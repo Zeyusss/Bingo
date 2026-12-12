@@ -108,6 +108,7 @@ const ROWS: Row[] = [
       kind: "partial",
       label: partialRefundLabel,
       amount: 150,
+      line: null,
       caveat: null,
       // The waiting-time line, which the view carries so a hand payout can drop it.
       note: partialRefundNote,

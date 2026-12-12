@@ -7,7 +7,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
-import { caseRefusedLine, refundCaveatOf, refundFailedLine, refundStatusOf, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
+import { refundCaveatOf, refundFailedLine, refundStatusOf, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
 import {
   MONEY_STATES_THAT_SAY_THE_FAILURE,
   stateCarriesMoneyFact,
@@ -243,10 +243,6 @@ const page = () => {
       // from the copy module so this page and the case page cannot drift.
       caseCashRefundLineFor(orderCase?.refundStatus) ?? orderCashRefundLineFor(order?.refundStatus)
     : null;
-  // A case on this order decided that no refund is owed. refundStatusOf already
-  // returns null for one, so the refund line below cannot appear beside this; what
-  // this adds is the answer itself, which the page never showed.
-  const caseRefused = order ? caseRefusedLine(order) : null;
   // The case's automatic refund failed and the order still reads Paid: there is
   // no refund status to render, so without this the page shows a paid order and
   // says nothing about money that never came back. The paragraph it renders is the
@@ -261,14 +257,16 @@ const page = () => {
   const refundView = order
     ? refundViewOf({ ...order, state: order.state ?? null }, { moneyOutcome })
     : ({ kind: "silent" } as const);
-  // A cash order is the one row the resolver does not speak for: nothing went through
+  const replacesRefusal = (refundView.kind === "partial" || refundView.kind === "settled") &&
+    refundView.replacesRefusal === true;
+  // A cash order is the one row the resolver does not ordinarily speak for: nothing went through
   // the platform, and its money is described by the case row above. The failure flag is
   // the only money fact such a row can carry here, so it keeps its own read of it.
   const cashRefundCaveat = cashOrder && order?.refundFailed === true ? refundFailedLine(order) : null;
   // The second Refund paragraph: a failure the line above does not already describe, or
   // - when the line above has nothing to say - the failure itself.
   const refundCaveat =
-    order === null
+    order === null || replacesRefusal
       ? null
       : refundView.kind === "failed"
         ? refundView.line
@@ -603,6 +601,7 @@ const page = () => {
         cancelledRefunded: order.cancelledRefunded ?? null,
         totalMajor: order.total ?? null,
         refundMethod: order.refundMethod ?? null,
+        refundAmountReplacesRefusal: replacesRefusal,
         // Which refund-sweep guard has stopped this row being asked again. The state cannot
         // carry it - the guards are columns the log never sees - so the sentence that says
         // "we will try again" is chosen from it in the state module.
@@ -737,11 +736,13 @@ const page = () => {
         <p className="text-lg font-semibold text-gray-900">
           {statusView ? statusView.label : "We cannot show this order's status."}
         </p>
-        <p className="mt-1 text-sm text-gray-700">
-          {statusView
-            ? statusView.sentence
-            : "This order was placed before we started keeping its history, so we cannot show its progress on this page."}
-        </p>
+        {(!statusView || statusView.sentence) && (
+          <p className="mt-1 text-sm text-gray-700">
+            {statusView
+              ? statusView.sentence
+              : "This order was placed before we started keeping its history, so we cannot show its progress on this page."}
+          </p>
+        )}
         {statusView?.lines.map((line) => (
           <p key={line} className="mt-2 text-sm text-gray-600">
             {line}
@@ -1041,11 +1042,11 @@ const page = () => {
             <span className="font-medium">{figure.value}</span>
           </p>
         ))}
-        {caseRefused && (
+        {refundView.kind === "refused" && (
           <p>
             <span className="font-semibold">Case decision:</span>{" "}
             <span className="font-medium">
-              {caseRefused}{" "}
+              {refundView.line}{" "}
               {REFUSAL_FOLLOW_UP_LEAD}{" "}
               <Link href={REFUSAL_FOLLOW_UP_HREF} className="text-blue-600 underline whitespace-nowrap">
                 {REFUSAL_FOLLOW_UP_LINK}
@@ -1058,7 +1059,7 @@ const page = () => {
             one money sentence, in the place the design puts it. These blocks stay for
             the orders that have no log yet, which is the only case where the order's
             own columns are the whole truth. */}
-        {!stateCarriesMoneyFact(order?.state) && cashRefundLine ? (
+        {!replacesRefusal && !stateCarriesMoneyFact(order?.state) && cashRefundLine ? (
           // A cash order: the case row is the only place its refund is described,
           // and the sentence is the copy module's, not a second one written here.
           <p>
@@ -1081,16 +1082,13 @@ const page = () => {
               )}
             </span>
           </p>
-        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "settled" ? (
-          // The row whose settled figure reached the order's total with no status
-          // anywhere: the money went back, every arm before this one had nothing to say,
-          // and the page printed Paid and a total. The sentence is the copy module's own
-          // refunded line - the same words a row with the status gets - not new copy.
+        ) : (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "settled" ? (
+          // A confirmed whole refund can replace the case refusal or fill a gap in the log.
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{refundView.line}</span>
           </p>
-        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "partial" ? (
+        ) : (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "partial" ? (
           // The gap the states leave: a partial refund, which reads as a paid order.
           // The sentence carries both figures so the buyer does not have to subtract,
           // and says nothing about the order's fate - the rest of it still stands.
@@ -1100,7 +1098,7 @@ const page = () => {
             <p>
               <span className="font-semibold">Refund:</span>{" "}
               <span className="font-medium">
-                {partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))}
+                {refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))}
               </span>
             </p>
             {refundView.note ? (

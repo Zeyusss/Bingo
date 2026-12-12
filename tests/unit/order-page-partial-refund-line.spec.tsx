@@ -9,7 +9,7 @@
 // about the money that had already gone back - the buyer's only record of it was their
 // own statement. These cases pin the sentence that fills that gap, and pin that it does
 // not appear beside a state that already describes the refund.
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, within } from "@testing-library/react";
 
 const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
 jest.mock("next/navigation", () => ({
@@ -173,16 +173,67 @@ it("says nothing about a cash order, whose money never went online", async () =>
   expect(screen.queryByText(PARTIAL)).toBeNull();
 });
 
-it("leaves a refused case's answer as the row's only money line", async () => {
+it.each([
+  [15000, PARTIAL],
+  [50000, "500 EGP has been refunded."],
+])("gives a refused case one money line when %i minor units settled", async (refundSettledMinor, sentence) => {
   route(
-    { ...partlyRefunded, caseDecision: { outcome: "no_refund", decidedAt: "2026-12-05T10:00:00Z" } },
+    {
+      ...partlyRefunded,
+      refundSettledMinor,
+      caseDecision: { outcome: "no_refund", decidedAt: "2026-12-05T10:00:00Z" },
+      ...(refundSettledMinor === 50000 ? {
+        state: {
+          status: "Paid", headline: "delivered", deliveryStatus: "Delivered",
+          moneyState: "refunded", paymentTerms: "prepaid", refundedMinor: 50000, unknownKinds: [],
+        },
+      } : {}),
+    },
     { id: "case-1", status: "decided" },
   );
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(/Case decision:/)).toBeTruthy());
-  expect(screen.queryByText(PARTIAL)).toBeNull();
+  await waitFor(() => {
+    const money = within(screen.getByTestId("money-block"));
+    expect({
+      amount: money.queryByText(sentence)?.textContent ?? null,
+      refusal: money.queryByText(/no refund is due/i)?.textContent ?? null,
+      decisionHeading: money.queryByText("Case decision:")?.textContent ?? null,
+      refundLines: screen.queryAllByText("Refund:").length,
+      waitingNote: screen.queryByText(/business days/i)?.textContent ?? null,
+    }).toEqual({ amount: sentence, refusal: null, decisionHeading: null, refundLines: 1, waitingNote: null });
+  });
+  expect(refundWordsFor({
+    ...partlyRefunded,
+    refundSettledMinor,
+    caseDecision: { outcome: "no_refund" },
+  })).toBe(refundSettledMinor < 50000 ? partialRefundLabel : "Refund issued");
+});
+
+it("does not print the fold's refund line beside the confirmed amount that replaced a refusal", async () => {
+  route({
+    ...partlyRefunded,
+    refundFailed: true,
+    caseDecision: { outcome: "no_refund" },
+    state: {
+      status: "Paid", headline: "delivered", deliveryStatus: "Delivered",
+      moneyState: "partly_refunded", paymentTerms: "prepaid", refundedMinor: 10000, unknownKinds: [],
+    },
+  });
+
+  render(<OrderPage />);
+
+  await waitFor(() => {
+    const money = within(screen.getByTestId("money-block"));
+    const status = within(screen.getByTestId("status-block"));
+    expect({
+      amount: money.queryByText(PARTIAL)?.textContent ?? null,
+      headings: money.queryAllByText(/^(Refund|Case decision):$/).map((el) => el.textContent),
+      staleFoldAmount: status.queryByText(/100 EGP of 500 EGP/i),
+      waitingNote: screen.queryByText(/business days/i),
+    }).toEqual({ amount: PARTIAL, headings: ["Refund:"], staleFoldAmount: null, waitingNote: null });
+  });
 });
 
 // The list rows: a buyer who sees the refund on the order page and "Paid" on the list

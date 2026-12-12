@@ -394,6 +394,9 @@ export const partialRefundWithoutAmount = (total: string): string =>
 export const partialRefundSentence = (settled: string, total: string): string =>
   `${settled} of ${total} has been refunded.`;
 
+/** Confirmed amount without a comparison or a statement window. */
+export const refundedAmountSentence = (settled: string): string => `${settled} has been refunded.`;
+
 /**
  * The line under a partial refund's sentence: when the money shows up.
  *

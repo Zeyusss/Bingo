@@ -9,6 +9,7 @@
 // minute; and "disputed" never promises a refund, because the bank is taking the
 // money back.
 
+import { formatEgp } from "@packages/utils/currency";
 import type { MoneyOutcome } from "@packages/utils/money-outcome";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import type { MoneyFactState } from "@packages/utils/order-state";
@@ -20,6 +21,7 @@ import {
   WITH_OUR_TEAM_LABEL,
   noRefundSentence,
   partialRefundNote,
+  refundedAmountSentence,
   refundLabelFor,
   refundLineFor,
   settledReachesTotal,
@@ -331,11 +333,9 @@ export const partialRefundLabel = "Partially refunded";
  *
  * So: one answer, three sources, in this order.
  *
- * 1. The case's refusal. A decision that no refund is owed is the answer for the
- *    order whatever a status still says, and the statuses are written by paths that
- *    know nothing about the decision. It comes before the cash guard: a cash row
- *    whose case refused a refund still has a decision to print, and the lists printed
- *    it until this resolver existed.
+ * 1. The case's refusal, unless a settled amount proves money went back. A stale
+ *    status alone cannot replace the decision. This comes before the cash guard so
+ *    a cash row can still show its decision or the amount actually paid back.
  * 2. Cash silence. A cash order gets no sentence about money moving: nothing went
  *    through the platform, and the refundStatus a cancel path writes for one
  *    describes cash the seller is holding.
@@ -354,7 +354,7 @@ export type RefundView =
   | { kind: "silent" }
   | { kind: "refused"; label: string; line: string; caveat: string | null }
   | { kind: "status"; status: RefundStatus; label: string; line: string; caveat: string | null }
-  | { kind: "settled"; label: string; line: string }
+  | { kind: "settled"; label: string; line: string; replacesRefusal?: true }
   | {
       kind: "partial";
       label: string;
@@ -366,6 +366,8 @@ export type RefundView =
        * nobody can keep.
        */
       note: string | null;
+      replacesRefusal?: true;
+      line: string | null;
     }
   | { kind: "failed"; label: string; line: string };
 
@@ -453,12 +455,34 @@ export const refundViewOf = (
     moneyOutcome?: MoneyOutcome;
   } = {}
 ): RefundView => {
-  // The decision comes first, before the cash guard. A refusal is a decision about the
-  // money, not a sentence about money moving, so a cash row whose case decided no
-  // refund still has an answer worth printing - and the lists printed it until this
-  // resolver took the precedence over.
   const refused = caseRefusedLine(order);
   if (refused !== null) {
+    const settled = Math.round(Number(order.refundSettledMinor ?? 0));
+    if (Number.isFinite(settled) && settled > 0) {
+      const amount = settled / 100;
+      if (settledInFull(order)) {
+        return {
+          kind: "settled",
+          label: refundLabelFor("refunded"),
+          line: refundedAmountSentence(formatEgp(amount)),
+          replacesRefusal: true,
+        };
+      }
+      // The confirmed amount is the whole answer on this row. The usual partial
+      // refund can still carry a statement window; this replacement must stay one line.
+      const hasTotal = Number.isFinite(order.total) && Number(order.total) > 0;
+      return {
+        kind: "partial",
+        label: hasTotal
+          ? partialRefundLabel
+          : refundLabelFor("refunded"),
+        amount,
+        line: hasTotal ? null : refundedAmountSentence(formatEgp(amount)),
+        note: null,
+        caveat: null,
+        replacesRefusal: true,
+      };
+    }
     return { kind: "refused", label: "No refund", line: refused, caveat: failureCaveat(order, null) };
   }
   // A cash order gets no sentence about money moving from this module: nothing was
@@ -512,6 +536,7 @@ export const refundViewOf = (
         kind: "partial",
         label: partialRefundLabel,
         amount: settled / 100,
+        line: null,
         caveat: failureCaveat(order, null),
         // The waiting-time line is about a statement. A hand payout - cash in hand, or a
         // settle by our team rather than through the provider - never shows on one, so it
@@ -593,6 +618,7 @@ export const refundViewOf = (
       kind: "partial",
       label: partialRefundLabel,
       amount: partial,
+      line: null,
       caveat: failureCaveat(order, null),
       note: refundMethodOf(order) === "cash" ? null : partialRefundNote,
     };
