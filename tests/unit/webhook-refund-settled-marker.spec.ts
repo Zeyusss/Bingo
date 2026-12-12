@@ -512,47 +512,34 @@ describe("a provider refund on an order that already carries the money", () => {
     expect(rows.o2.refundUnattributedAt).toBeUndefined();
   });
 
-  it("does not name an order the money was already on as where it was placed", async () => {
-    // 500.00 refunded against two 300.00 orders: 300.00 of it lands on the order that
-    // already held it and the other 200.00 on the sibling. Only the sibling's figure
-    // moved, so only the sibling is where this event placed money. Naming the first
-    // order sends a seller looking for a movement that did not happen there, and syncs
-    // its ledger as though it had.
+  it("settles both wallets without naming the pre-existing reservation as newly placed money", async () => {
     const { rows } = orderRows([decisionRow(), siblingRow()]);
-
     await run(partialCharge(50000, [settledRefund("re_1", 50000, "o1")]));
 
     expect(rows.o1.refundSettledMinor).toBe(30000);
-    expect(mockSyncQuietly.mock.calls.map((call: any[]) => call[0])).toEqual(["o2"]);
+    expect(mockSyncInTransaction.mock.calls.map((call: any[]) => call[0])).toEqual(["o1", "o2"]);
     const message = String(db.notifications.create.mock.calls[0]?.[0]?.data?.message ?? "");
     expect(message).toContain("recorded across order o2");
     expect(message).not.toContain("o1");
   });
 
-  it("re-syncs a replay under the same refund event, so the ledger key cannot double-write", async () => {
-    // A replay of the same event writes no figure, so every order the plan placed money
-    // on is synced again. That is safe only because the key is the order plus the
-    // provider's own refund ids: the same event carries the same ids, so the second sync
-    // lands on the row the first one wrote instead of adding a second reversal. This
-    // pins the key, not just the call: a different refundEventId here would be a second
-    // reversal for one refund.
+  it("does not write either order or either wallet again on replay", async () => {
     const { rows, writes } = orderRows([decisionRow(), siblingRow()]);
     await run(partialCharge(50000, [settledRefund("re_1", 50000, "o1")]));
-    expect(mockSyncQuietly.mock.calls.map((call: any[]) => [call[0], call[2]?.refundEventId])).toEqual([
+    expect(mockSyncInTransaction.mock.calls.map((call: any[]) => [call[0], call[2]?.refundEventId])).toEqual([
+      ["o1", "re_1"],
       ["o2", "re_1"],
     ]);
 
-    mockSyncQuietly.mockClear();
+    mockSyncInTransaction.mockClear();
     writes.length = 0;
     await run(partialCharge(50000, [settledRefund("re_1", 50000, "o1")]), "evt_2");
 
     expect(writes).toHaveLength(0);
     expect(rows.o1.refundSettledMinor).toBe(30000);
     expect(rows.o2.refundSettledMinor).toBe(20000);
-    expect(mockSyncQuietly.mock.calls.map((call: any[]) => [call[0], call[2]?.refundEventId])).toEqual([
-      ["o1", "re_1"],
-      ["o2", "re_1"],
-    ]);
+    expect(mockSyncInTransaction).not.toHaveBeenCalled();
+    expect(mockSyncQuietly).not.toHaveBeenCalled();
   });
   it("cannot write a reversal against an order that was never credited", async () => {
     // The replay syncs the order that was already carrying the money, so this is the guard

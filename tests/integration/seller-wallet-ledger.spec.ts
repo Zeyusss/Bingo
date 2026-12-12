@@ -1136,6 +1136,185 @@ describe("the unattributed gap report", () => {
   });
 });
 
+describe("a settled partial refund from the provider webhook", () => {
+  it.each([false, true])("retries a failed reversal without counting it twice (multi-shop: %s)", async (multiShop) => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId });
+    const intentId = `pi_${orderId}`;
+    const refundId = `re_${orderId}`;
+    const eventId = `evt_${orderId}`;
+    const sibling = multiShop ? await makeShop() : null;
+    const siblingId = sibling ? await makeOrder({ shopId: sibling.shopId }) : null;
+    if (siblingId) {
+      await setOrder(siblingId, { paymentIntentId: intentId, createdAt: new Date("2026-12-12T22:00:00Z") });
+      await syncSellerLedgerForOrder(siblingId);
+    }
+    const movedPerOrder = siblingId ? 5000 : 10000;
+    await setOrder(orderId, { paymentIntentId: intentId });
+    await syncSellerLedgerForOrder(orderId);
+
+    const { stripe } = require("../../apps/order-service/src/controllers/order/shared");
+    const redis = require("@packages/libs/redis").default;
+    const construct = jest.spyOn(stripe.webhooks, "constructEvent").mockReturnValue({
+      id: eventId, type: "charge.refunded",
+      data: { object: {
+        id: `ch_${orderId}`, payment_intent: intentId, amount_refunded: 10000, currency: "egp",
+        refunds: { has_more: false, data: [{ id: refundId, amount: 10000, status: "succeeded", metadata: siblingId ? {} : { orderId } }] },
+      } },
+    });
+    const { RELEASE_IF_OURS } = require("@packages/libs/cron-lock");
+    const eventKey = `stripe-event:${eventId}`;
+    const claims = new Map<string, string>();
+    const set = jest.spyOn(redis, "set").mockImplementation(
+      async (...args: unknown[]) => {
+        const [key, value, , , condition] = args;
+        if (typeof key !== "string" || typeof value !== "string") throw new Error("unexpected claim write");
+        if (condition === "NX" && claims.has(key)) return null;
+        claims.set(key, value);
+        return "OK";
+      },
+    );
+    const get = jest.spyOn(redis, "get").mockImplementation(async (...args: unknown[]) => {
+      const [key] = args;
+      if (typeof key !== "string") throw new Error("unexpected claim read");
+      return claims.get(key) ?? null;
+    });
+    const ttl = jest.spyOn(redis, "ttl").mockResolvedValue(59);
+    const release = jest.spyOn(redis, "eval").mockImplementation(
+      async (...args: unknown[]) => {
+        const [script, keyCount, key, owner] = args;
+        if (script !== RELEASE_IF_OURS || keyCount !== 1 || typeof key !== "string" || typeof owner !== "string") {
+          throw new Error("unexpected claim release");
+        }
+        if (claims.get(key) !== owner) return 0;
+        return claims.delete(key) ? 1 : 0;
+      },
+    );
+    const { createOrder } = require("../../apps/order-service/src/controllers/order/orders");
+    const deliver = async () => {
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+      const next = jest.fn();
+      await createOrder({ headers: { "stripe-signature": "mocked" } }, res, next);
+      return { res, next };
+    };
+    const state = (id = orderId) => prisma.orders.findUnique({ where: { id }, select: {
+      refundedMinor: true, refundSettledMinor: true, refundSettledIds: true,
+    } });
+    try {
+      const before = await state();
+      const siblingBefore = siblingId ? await state(siblingId) : null;
+      const validator = await prisma.$runCommandRaw({
+        collMod: "ledger_entries",
+        validator: { idempotencyKey: { $ne: `order:${siblingId ?? orderId}:reversal:${refundId}` } },
+        validationLevel: "strict",
+        validationAction: "error",
+      });
+      expect(validator.ok).toBe(1);
+      let failed: Awaited<ReturnType<typeof deliver>>;
+      try {
+        failed = await deliver();
+      } finally {
+        await prisma.$runCommandRaw({ collMod: "ledger_entries", validator: {} });
+      }
+      expect(await state()).toEqual(before);
+      if (siblingId) {
+        expect(await state(siblingId)).toEqual(siblingBefore);
+        expect((await rowsFor(siblingId)).map((row) => row.entryType)).toEqual(["sale_earning"]);
+      }
+      expect((await rowsFor(orderId)).map((row) => row.entryType)).toEqual(["sale_earning"]);
+      expect(failed.next).toHaveBeenCalledWith(expect.any(Error));
+      expect(failed.res.status).not.toHaveBeenCalled();
+      const firstOwner = set.mock.calls[0][1];
+      expect(release).toHaveBeenCalledWith(RELEASE_IF_OURS, 1, eventKey, firstOwner);
+      expect(claims.has(eventKey)).toBe(false);
+      expect(set).not.toHaveBeenCalledWith(eventKey, "processed", "EX", 86400);
+
+      const retried = await deliver();
+      expect(retried.next).not.toHaveBeenCalled();
+      expect(retried.res.status).toHaveBeenCalledWith(200);
+      const nextOwner = set.mock.calls[1][1];
+      expect(set).toHaveBeenNthCalledWith(2, eventKey, nextOwner, "EX", 60, "NX");
+      expect(nextOwner).not.toBe(firstOwner);
+      expect(claims.get(eventKey)).toBe("processed");
+      const settled = { refundedMinor: movedPerOrder, refundSettledMinor: movedPerOrder, refundSettledIds: [refundId] };
+      expect(await state()).toEqual(settled);
+      const rows = await rowsFor(orderId);
+      expect(rows.filter((row) => row.entryType === "sale_reversal")).toEqual([
+        expect.objectContaining({ direction: "debit", amountMinor: movedPerOrder * 0.9 }),
+      ]);
+      expect((await walletFor(fresh.shopId)).availableMinor).toBe(45000 - movedPerOrder * 0.9);
+      const siblingRows = siblingId ? await rowsFor(siblingId) : null;
+      if (siblingId) {
+        expect(await state(siblingId)).toEqual(settled);
+        expect(siblingRows?.filter((row) => row.entryType === "sale_reversal")).toEqual([
+          expect.objectContaining({ direction: "debit", amountMinor: 4500 }),
+        ]);
+      }
+
+      // Simulate the processed key being lost. The same event reaches Mongo again,
+      // rather than being short-circuited by Redis, and must move no money.
+      claims.delete(eventKey);
+      set.mockClear();
+      const replayed = await deliver();
+      expect(set).toHaveBeenNthCalledWith(1, eventKey, expect.any(String), "EX", 60, "NX");
+      expect(claims.get(eventKey)).toBe("processed");
+      expect(replayed.next).not.toHaveBeenCalled();
+      expect(replayed.res.status).toHaveBeenCalledWith(200);
+      expect(await state()).toEqual(settled);
+      if (siblingId) {
+        expect(await state(siblingId)).toEqual(settled);
+        expect(await rowsFor(siblingId)).toEqual(siblingRows);
+      }
+      expect(await rowsFor(orderId)).toEqual(rows);
+    } finally {
+      construct.mockRestore();
+      set.mockRestore();
+      get.mockRestore();
+      ttl.mockRestore();
+      release.mockRestore();
+    }
+  });
+
+  it("debits only the settled portion of a larger refund reservation", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId });
+    const intentId = `pi_${orderId}`;
+    const refundId = `re_${orderId}`;
+    await setOrder(orderId, { paymentIntentId: intentId });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundStatus: "manual_pending", refundedMinor: 20000, refundSettledMinor: 0 });
+    const { stripe } = require("../../apps/order-service/src/controllers/order/shared");
+    const redis = require("@packages/libs/redis").default;
+    const construct = jest.spyOn(stripe.webhooks, "constructEvent").mockReturnValue({
+      id: `evt_${orderId}`, type: "charge.refunded",
+      data: { object: {
+        id: `ch_${orderId}`, payment_intent: intentId, amount_refunded: 10000, currency: "egp",
+        refunds: { has_more: false, data: [{ id: refundId, amount: 10000, status: "succeeded", metadata: { orderId } }] },
+      } },
+    });
+    const set = jest.spyOn(redis, "set").mockResolvedValue("OK");
+    try {
+      const { createOrder } = require("../../apps/order-service/src/controllers/order/orders");
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+      const next = jest.fn();
+      await createOrder({ headers: { "stripe-signature": "mocked" } }, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(await prisma.orders.findUnique({ where: { id: orderId } })).toMatchObject({
+        refundStatus: "manual_pending", refundedMinor: 20000, refundSettledMinor: 10000,
+      });
+      expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toEqual([
+        expect.objectContaining({ direction: "debit", amountMinor: 9000 }),
+      ]);
+      const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
+      expect(await writer.reservedRefundHoldMinorForShop(fresh.shopId)).toBe(9000);
+    } finally {
+      construct.mockRestore();
+      set.mockRestore();
+    }
+  });
+});
+
 describe("the coupon discount line", () => {
   it("contributes nothing for a fully refunded order, and half for a half-refunded one", async () => {
     // A coupon comes out of the seller's money, so the line follows what the seller

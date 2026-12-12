@@ -342,7 +342,7 @@ const releaseChargebackMinor = async (
  */
 export const syncSellerLedgerForOrder = async (
   orderId: string,
-  options: { refundEventId?: string; refundSettled?: boolean; barrier?: boolean } = {},
+  options: { refundEventId?: string; refundSettled?: boolean; refundSettledFromMarker?: boolean; barrier?: boolean } = {},
   client: any = prisma,
 ): Promise<SyncResult> => {
   const order = (await client.orders.findUnique({
@@ -464,12 +464,16 @@ export const syncSellerLedgerForOrder = async (
   // seller still has, and the difference against the ledger would be zero. When the
   // caller has watched the money move, the order is viewed with the status its
   // refund has earned: the same rule a full refund uses, not a second one.
-  const settledViewOf = (subject: OrderForLedger): OrderForLedger =>
-    options.refundSettled === true &&
-    subject.refundStatus !== "refunded" &&
-    Math.round(Number(subject.refundedMinor ?? 0)) > 0
+  const settledViewOf = (subject: OrderForLedger): OrderForLedger => {
+    if (subject.refundStatus === "refunded") return subject;
+    if (options.refundSettledFromMarker) {
+      const settled = Math.round(Number(subject.refundSettledMinor ?? 0));
+      return settled > 0 ? { ...subject, refundStatus: "refunded", refundedMinor: settled } : subject;
+    }
+    return options.refundSettled === true && Math.round(Number(subject.refundedMinor ?? 0)) > 0
       ? { ...subject, refundStatus: "refunded" }
       : subject;
+  };
 
   // The reversal's key carries how many reversals this order already has, not a
   // value read off the order: the refunded amount can come back down when a case
@@ -923,7 +927,7 @@ export const syncSellerLedgerForOrder = async (
 export const syncSellerLedgerInTransaction = async (
   orderId: string,
   tx: any,
-  options: { refundEventId?: string; refundSettled?: boolean } = {},
+  options: { refundEventId?: string; refundSettled?: boolean; refundSettledFromMarker?: boolean } = {},
 ): Promise<SyncResult> => syncSellerLedgerForOrder(orderId, { ...options, barrier: true }, tx);
 
 /** What a finished sync has to say to a person: its refusals, and any movement it lost. */

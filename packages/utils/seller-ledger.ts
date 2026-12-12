@@ -83,6 +83,7 @@ export type OrderForLedger = {
    */
   platformFeeRecordedAt?: Date | string | null;
   refundedMinor?: number | null;
+  refundSettledMinor?: number | null;
   refundStatus?: string | null;
   refundUnattributedAt?: Date | string | null;
   fundsHeldBy?: string | null;

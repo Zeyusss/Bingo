@@ -486,7 +486,7 @@ describe("charge.refunded", () => {
     // The partial branch is the one the reviewer found writing no reversal at all:
     // the sync used to sit inside the settled-in-full branch, which a partial refund
     // never reaches. This case bites the moment the call moves or disappears.
-    mockSyncQuietly.mockClear();
+    mockSyncInTransaction.mockClear();
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
       refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }] },
@@ -494,10 +494,10 @@ describe("charge.refunded", () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
     // The flag is the point: a partial refund leaves the order's status alone, so the
-    // writer only reverses it because the caller says it watched this refund settle.
-    expect(mockSyncQuietly).toHaveBeenCalledWith("o1", expect.anything(), {
+    // writer must price the amount that actually settled, not the amount committed.
+    expect(mockSyncInTransaction).toHaveBeenCalledWith("o1", db, {
       refundEventId: "re_1",
-      refundSettled: true,
+      refundSettledFromMarker: true,
     });
   });
 
@@ -974,17 +974,24 @@ describe("charge.refunded", () => {
     expect(logged).toContain("Refund drift on charge ch_1");
   });
 
-  it("keeps the writes that landed when a later one conflicts, and rebuilds over them", async () => {
-    // Two orders on one 50.00 charge, split 30.00 / 40.00 of a 100.00 payment, so
-    // the split is 30.00 and 20.00. The first write lands. The second finds the
-    // order already at 20.00, written by someone else in the gap. The landed write
-    // must not be undone, the other writer's figure must stand, and exactly one
-    // rebuild must happen over the fresh read.
+  it("rebuilds the whole allocation after a guard misses", async () => {
+    // A competing write on o2 must survive the abort, but this transaction's
+    // earlier write on o1 must not. The rebuilt plan must still place the rest.
     const store: Record<string, number> = { o1: 0, o2: 0 };
     db.orders.findMany.mockImplementation(async () => [
       { ...order, id: "o1", total: 60, refundedMinor: store.o1 },
       { ...order, id: "o2", total: 40, refundedMinor: store.o2, shop: { sellerId: "seller-2" } },
     ]);
+    const before = db.$transaction;
+    db.$transaction = jest.fn(async (fn: any) => {
+      const firstOrderBefore = store.o1;
+      try {
+        return await fn(db);
+      } catch (error) {
+        store.o1 = firstOrderBefore;
+        throw error;
+      }
+    });
     let refundWrites = 0;
     db.orders.updateMany.mockImplementation(async (args: any) => {
       if (args.data?.refundedMinor === undefined) return { count: 1 };
@@ -1002,11 +1009,13 @@ describe("charge.refunded", () => {
       refunds: { data: [{ id: "re_1", amount: 5000, status: "succeeded", metadata: {} }], has_more: false },
     });
 
-    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
+    try {
+      await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
+    } finally {
+      db.$transaction = before;
+    }
 
-    // The landed write stands and the other writer's figure stands: nothing was
-    // taken below what each order had recorded.
-    expect(store.o1).toBeGreaterThanOrEqual(3000);
+    expect(store.o1 + store.o2).toBe(5000);
     expect(store.o2).toBeGreaterThanOrEqual(2000);
     // Exactly one rebuild, and every write of the figure is guarded.
     expect(db.orders.findMany).toHaveBeenCalledTimes(2);

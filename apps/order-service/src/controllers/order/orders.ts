@@ -2413,10 +2413,6 @@ export const createOrder = async (
       // Which orders a partial refund was recorded on, for the sentence below:
       // "no order was marked" is only true when nothing could place the money.
       let placedOn: string[] = [];
-      // The identity of the refunds a partial refund was placed from, kept out
-      // here because the list is read inside the branch that plans the allocation
-      // and the sync below runs after it.
-      let partialRefundEventId: string | undefined;
       // True when the plan placed money that every order already records, so
       // there is nothing to write and nothing to tell anyone.
       let planAddedNothing = false;
@@ -2695,7 +2691,7 @@ export const createOrder = async (
         // different list. keepRefunds narrows the same objects for the plan.
         const rawRefundsForPlan = await readChargeRefundList(charge);
         const refundsForPlan = rawRefundsForPlan === null ? null : keepRefunds(rawRefundsForPlan);
-        partialRefundEventId = refundEventIdOf(rawRefundsForPlan);
+        const partialRefundEventId = refundEventIdOf(refundsForPlan);
         // The refunds whose money actually moved, read from the raw list rather than from the
         // narrower one the plan was built from: a refund the plan could not keep still moved if
         // the provider says it did, and both the marker's claim and the "this order is refunded
@@ -2794,143 +2790,152 @@ export const createOrder = async (
         // figure a person reconciles against: the rebuilt plan's own unallocated
         // remainder says nothing about money that was planned and never written.
         let unrecordedMinor = 0;
+        const allocationConflict = new Error("Partial refund allocation changed during the write");
         for (let attempt = 0; plan && attempt < 2; attempt += 1) {
           toWrite = plannedWrites(plan);
-          let conflicted = false;
           unrecordedMinor = toWrite.reduce((sum, entry) => sum + entry.allocation.addedMinor, 0);
           addedNoFigure = toWrite.every((entry) => entry.allocation.addedMinor === 0);
-          for (const { allocation, movedMinor } of toWrite) {
-            // Only the refunds this allocation placed, and only those the provider says moved.
-            // Only the refunds this allocation placed and the provider says moved: an id
-            // recorded for one that failed would let a later failure subtract money this order
-            // never counted, and the floor would not catch it because the marker is high for
-            // other reasons.
-            const claimedIds = allocation.refundIds.filter((id: string) => settledRefundIds.has(id));
-            // The id claim, decided in code from a read of the order rather than in the where.
-            // Prisma's "does not contain" filter ANDs the $in with a `$ne $$REMOVE` guard, so it
-            // excludes a document whose list field is absent - and an omitted String[] is absent
-            // in the document, not empty, which is most rows. An id the order already counts, or
-            // one the provider already reported failed, must not be counted again; that decision
-            // belongs here, and the write stays a compare-and-set on the figure.
-            //
-            // A separate read rather than a widened one: this pass holds the allocation plan and
-            // the marker figures, not the order rows themselves, so there is nothing here to
-            // widen. It runs once per allocation that names ids, and only then.
-            const claimRow = claimedIds.length > 0
-              ? await prisma.orders.findUnique({
-                  where: { id: allocation.orderId },
-                  select: { refundSettledIds: true, refundFailedIds: true },
-                })
-              : null;
-            const alreadyClaimed = claimedIds.length > 0 && (() => {
-              const settledIds: string[] = Array.isArray((claimRow as any)?.refundSettledIds) ? (claimRow as any).refundSettledIds : [];
-              const failedIds: string[] = Array.isArray((claimRow as any)?.refundFailedIds) ? (claimRow as any).refundFailedIds : [];
-              return claimedIds.some((id: string) => settledIds.includes(id) || failedIds.includes(id));
-            })();
-            if (alreadyClaimed) continue;
-            const written = await prisma.orders.updateMany({
-              where: {
-                ...(allocation.alreadyMinor === 0
-                  ? {
+          try {
+            // The split is one decision across the payment. If any order or debit
+            // fails, do not leave a partly posted split for the next plan to price again.
+            if (toWrite.length > 0) await prisma.$transaction(async (tx) => {
+              for (const { allocation, movedMinor } of toWrite) {
+                const claimedIds = allocation.refundIds.filter((id: string) => settledRefundIds.has(id));
+                // The id claim, decided in code from a read of the order rather than in the where.
+                // Prisma's "does not contain" filter ANDs the $in with a `$ne $$REMOVE` guard, so it
+                // excludes a document whose list field is absent - and an omitted String[] is absent
+                // in the document, not empty, which is most rows. An id the order already counts, or
+                // one the provider already reported failed, must not be counted again; that decision
+                // belongs here, and the write stays a compare-and-set on the figure.
+                //
+                // A separate read rather than a widened one: this pass holds the allocation plan and
+                // the marker figures, not the order rows themselves, so there is nothing here to
+                // widen. It runs once per allocation that names ids, and only then.
+                const claimRow = claimedIds.length > 0
+                  ? await tx.orders.findUnique({
+                      where: { id: allocation.orderId },
+                      select: { refundSettledIds: true, refundFailedIds: true },
+                    })
+                  : null;
+                const alreadyClaimed = claimedIds.length > 0 && (() => {
+                  const settledIds: string[] = Array.isArray((claimRow as any)?.refundSettledIds) ? (claimRow as any).refundSettledIds : [];
+                  const failedIds: string[] = Array.isArray((claimRow as any)?.refundFailedIds) ? (claimRow as any).refundFailedIds : [];
+                  return claimedIds.some((id: string) => settledIds.includes(id) || failedIds.includes(id));
+                })();
+                if (alreadyClaimed) continue;
+                const written = await tx.orders.updateMany({
+                  where: {
+                    ...(allocation.alreadyMinor === 0
+                      ? {
+                          id: allocation.orderId,
+                          // Prisma on Mongo does not match a plain 0 against a field
+                          // that was never set, so an order with no figure on record
+                          // needs its own arms.
+                          OR: [
+                            { refundedMinor: null },
+                            { refundedMinor: { isSet: false } },
+                            { refundedMinor: 0 },
+                          ],
+                        }
+                      : { id: allocation.orderId, refundedMinor: allocation.alreadyMinor }),
+                    // The claim, on the ids this allocation placed and the provider says moved:
+                    // an id already counted or already failed cannot be counted again, which is
+                    // what makes a redelivered charge.refunded write nothing.
+                    // Prisma's list filters have no `not`, so the refusal is a top-level NOT:
+                    // an id already counted, or already reported failed, cannot be counted again.
+                    // No id clause: the claim is decided above, from the row this event just read.
+                  },
+                  data: {
+                    // The figure, and only on the allocation that adds one: a write that adds
+                    // nothing is here for the marker alone, because its figure already holds
+                    // this money and re-stating it is an increment of zero under a guard that
+                    // has to keep matching.
+                    ...(allocation.addedMinor > 0 ? { refundedMinor: allocation.targetMinor } : {}),
+                    // This branch records a refund the provider has already paid back, so what it
+                    // records as settled is settled by definition. The marker rides the same
+                    // guarded write as the figure, from the values the plan was built from: the
+                    // money this write moved, never the target, so a partial after a partial adds
+                    // rather than replacing.
+                    ...settledMarkerFor({
+                      currentMarker: markerById.get(allocation.orderId) ?? null,
+                      statusBefore: statusById.get(allocation.orderId) ?? null,
+                      amountMovedMinor: movedMinor,
+                      committedTotalAfterMinor: allocation.targetMinor,
+                      now: new Date(),
+                      refundIds: claimedIds,
+                    }),
+                    updatedAt: new Date(),
+                  },
+                });
+                if ((written?.count ?? 0) === 0) throw allocationConflict;
+                // Row 1001's blocker. A settled refund can refund one order of the payment
+                // in full while the charge itself is not refunded in full, which lands in
+                // this branch - and then the order carries its total with a status that
+                // says nothing. netRevenueOf reads exactly that pair as the reservation
+                // this writer leaves behind and returns the full total, so the order keeps
+                // counting as revenue that came back, and the cancel guard, which refuses
+                // when refundStatus is set, stays open on it. The status is written here,
+                // under the figure the write above just set, so it can never lower one.
+                //
+                // The status guard leaves a row a case or a dispute owns alone: their own
+                // routes settle it, and the figure above is this writer's existing
+                // behaviour for those rows.
+                // The status promotion below belongs to an allocation that recorded the figure:
+                // it says this order's own total came back through this event. An allocation
+                // that adds nothing wrote the marker on a row whose figure is a reservation a
+                // case owns, and that row's status is the case's to close.
+                const totalMinor = totalById.get(allocation.orderId) ?? 0;
+                const refundedInFull =
+                  allocation.addedMinor > 0 &&
+                  totalMinor > 0 &&
+                  allocation.targetMinor >= totalMinor &&
+                  allocation.refundIds.length > 0 &&
+                  allocation.refundIds.every((id) => settledRefundIds.has(id));
+                if (refundedInFull) {
+                  // refundRecord is the one writer of a refund's fields, so the status
+                  // write carries the same shape every other settle path writes.
+                  const promotion = {
+                    ...refundRecord(true, totalMajorById.get(allocation.orderId) ?? 0),
+                    updatedAt: new Date(),
+                  };
+                  const promoted = await tx.orders.updateMany({
+                    where: {
                       id: allocation.orderId,
-                      // Prisma on Mongo does not match a plain 0 against a field
-                      // that was never set, so an order with no figure on record
-                      // needs its own arms.
+                      refundedMinor: allocation.targetMinor,
                       OR: [
-                        { refundedMinor: null },
-                        { refundedMinor: { isSet: false } },
-                        { refundedMinor: 0 },
+                        { refundStatus: { notIn: ["refunded", "disputed", "manual_pending", "unverified"] } },
+                        { refundStatus: { isSet: false } },
                       ],
-                    }
-                  : { id: allocation.orderId, refundedMinor: allocation.alreadyMinor }),
-                // The claim, on the ids this allocation placed and the provider says moved:
-                // an id already counted or already failed cannot be counted again, which is
-                // what makes a redelivered charge.refunded write nothing.
-                // Prisma's list filters have no `not`, so the refusal is a top-level NOT:
-                // an id already counted, or already reported failed, cannot be counted again.
-                // No id clause: the claim is decided above, from the row this event just read.
-              },
-              data: {
-                // The figure, and only on the allocation that adds one: a write that adds
-                // nothing is here for the marker alone, because its figure already holds
-                // this money and re-stating it is an increment of zero under a guard that
-                // has to keep matching.
-                ...(allocation.addedMinor > 0 ? { refundedMinor: allocation.targetMinor } : {}),
-                // This branch records a refund the provider has already paid back, so what it
-                // records as settled is settled by definition. The marker rides the same
-                // guarded write as the figure, from the values the plan was built from: the
-                // money this write moved, never the target, so a partial after a partial adds
-                // rather than replacing.
-                ...settledMarkerFor({
-                  currentMarker: markerById.get(allocation.orderId) ?? null,
-                  statusBefore: statusById.get(allocation.orderId) ?? null,
-                  amountMovedMinor: movedMinor,
-                  committedTotalAfterMinor: allocation.targetMinor,
-                  now: new Date(),
-                  refundIds: claimedIds,
-                }),
-                updatedAt: new Date(),
-              },
-            });
-            if ((written?.count ?? 0) === 0) {
-              conflicted = true;
-              break;
-            }
-            // Row 1001's blocker. A settled refund can refund one order of the payment
-            // in full while the charge itself is not refunded in full, which lands in
-            // this branch - and then the order carries its total with a status that
-            // says nothing. netRevenueOf reads exactly that pair as the reservation
-            // this writer leaves behind and returns the full total, so the order keeps
-            // counting as revenue that came back, and the cancel guard, which refuses
-            // when refundStatus is set, stays open on it. The status is written here,
-            // under the figure the write above just set, so it can never lower one.
-            //
-            // The status guard leaves a row a case or a dispute owns alone: their own
-            // routes settle it, and the figure above is this writer's existing
-            // behaviour for those rows.
-            // The status promotion below belongs to an allocation that recorded the figure:
-            // it says this order's own total came back through this event. An allocation
-            // that adds nothing wrote the marker on a row whose figure is a reservation a
-            // case owns, and that row's status is the case's to close.
-            const totalMinor = totalById.get(allocation.orderId) ?? 0;
-            const refundedInFull =
-              allocation.addedMinor > 0 &&
-              totalMinor > 0 &&
-              allocation.targetMinor >= totalMinor &&
-              allocation.refundIds.length > 0 &&
-              allocation.refundIds.every((id) => settledRefundIds.has(id));
-            if (refundedInFull) {
-              // refundRecord is the one writer of a refund's fields, so the status
-              // write carries the same shape every other settle path writes.
-              const promotion = {
-                ...refundRecord(true, totalMajorById.get(allocation.orderId) ?? 0),
-                updatedAt: new Date(),
-              };
-              const promoted = await prisma.orders.updateMany({
-                where: {
-                  id: allocation.orderId,
-                  refundedMinor: allocation.targetMinor,
-                  OR: [
-                    { refundStatus: { notIn: ["refunded", "disputed", "manual_pending", "unverified"] } },
-                    { refundStatus: { isSet: false } },
-                  ],
-                },
-                data: promotion,
-              });
-              // A miss here is the guard working, not a fault: the row's status is
-              // owned by a case decision ("manual_pending") or a dispute, and their own
-              // route is what settles it. Said at debug, because a case-owned row is
-              // not a warning on every provider refund that lands on it.
-              if ((promoted?.count ?? 0) === 0) {
-                logger.debug(
-                  `[stripe] charge.refunded ${charge.id}: order ${allocation.orderId} was refunded in full by this event, and its status was left to the case or dispute that owns it.`
-                );
+                    },
+                    data: promotion,
+                  });
+                  // A miss here is the guard working, not a fault: the row's status is
+                  // owned by a case decision ("manual_pending") or a dispute, and their own
+                  // route is what settles it. Said at debug, because a case-owned row is
+                  // not a warning on every provider refund that lands on it.
+                  if ((promoted?.count ?? 0) === 0) {
+                    logger.debug(
+                      `[stripe] charge.refunded ${charge.id}: order ${allocation.orderId} was refunded in full by this event, and its status was left to the case or dispute that owns it.`
+                    );
+                  }
+                }
+                // The marker is money actually returned. A larger committed cap is
+                // still a reservation, not a reason to debit the difference.
+                const ledger = await syncSellerLedgerInTransaction(allocation.orderId, tx, {
+                  refundEventId: partialRefundEventId,
+                  refundSettledFromMarker: true,
+                });
+                if (ledger?.dropped) throw new Error(ledger.dropped);
               }
-            }
-            unrecordedMinor -= allocation.addedMinor;
+            }, { maxWait: 5000, timeout: 15000 });
+            writeConflict = false;
+            break;
+          } catch (error) {
+            // A failed debit is not a stale plan. It must fail the webhook so Stripe can redeliver.
+            if (error !== allocationConflict) throw error;
+            writeConflict = true;
+            if (attempt === 1) break;
           }
-          writeConflict = conflicted;
-          if (!conflicted || attempt === 1) break;
 
           const freshOrders = await prisma.orders.findMany({
             where: { paymentIntentId: intentId, isDeleted: false },
@@ -3188,20 +3193,6 @@ export const createOrder = async (
             `[stripe] could not read the cases waiting on a settle for payment ${intentId}: ${readError?.message}`
           );
         }
-      }
-
-      // A partial refund still has to reach the seller's wallet. The
-      // settled-in-full branch syncs inside its own loop; this is the only place
-      // the partial path knows which orders it wrote, and without it a partial
-      // refund - including two partial refunds of one payment, the case the
-      // reversal key exists for - would write no reversal at all.
-      for (const placedOrderId of placedOn) {
-        await syncSellerLedgerQuietly(placedOrderId, logger, {
-          refundEventId: partialRefundEventId,
-          // This branch only runs on refunds the provider reports as settled, so the
-          // money is back even though the order's status stays where it was.
-          refundSettled: true,
-        });
       }
 
       // Admin only: a seller cannot settle a case, so telling them one is open
