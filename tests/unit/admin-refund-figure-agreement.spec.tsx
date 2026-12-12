@@ -130,28 +130,32 @@ const queueSentence = () => {
   return match ? (match.textContent ?? "") : "";
 };
 
-// Each case names the AMOUNT both surfaces must name, not the sentence each one wraps it in.
-// The detail's row says "250.00 EGP committed, nothing settled" once the qualifier lands
-// (#1528) and "250.00 EGP" before it; the queue says it inside a refusal. Pinning the whole
-// sentence here would make this file depend on that other cut's wording, and the question this
-// file asks is whether the two screens name the same money - which they must, in either wording.
+// Each case names the AMOUNT both surfaces must name, and the exact sentence the detail's row
+// prints for it. The qualifier ("committed, nothing settled") landed with #1528, so on this tree
+// the whole sentence is assertable rather than only the figure inside it - and it should be
+// asserted, because a row that stopped saying the commitment has not settled would be back to
+// claiming money came back. The queue names the same amount inside its refusal.
 const CASES: {
   label: string;
   figures: Figures;
-  /** The amount the detail's row must name, in major units, or null when it names none. */
+  /** The amount both surfaces must name, in major units, or null when the detail names none. */
   amount: number | null;
+  /** Exactly what the detail's row prints for this record. */
+  detail: string | null;
   queue: "in part" | "in full" | "committed" | "on record";
 }[] = [
   {
     label: "a half refund, settled",
     figures: { committed: 25000, settled: 25000 },
     amount: 250,
+    detail: formatEgp(250),
     queue: "in part",
   },
   {
     label: "the whole order, settled",
     figures: { committed: 50000, settled: 50000 },
     amount: 500,
+    detail: formatEgp(500),
     queue: "in full",
   },
   {
@@ -159,18 +163,21 @@ const CASES: {
     label: "a commitment with nothing settled",
     figures: { committed: 25000, settled: 0 },
     amount: 250,
+    detail: `${formatEgp(250)} committed, nothing settled`,
     queue: "committed",
   },
   {
     label: "a zero on the row",
     figures: { committed: 0, settled: 0 },
     amount: null,
+    detail: null,
     queue: "on record",
   },
   {
     label: "no amount on the row",
     figures: {},
     amount: null,
+    detail: null,
     queue: "on record",
   },
 ];
@@ -179,12 +186,10 @@ describe("the refund figure, read on both admin surfaces", () => {
   it("names the committed figure on the order detail, and only when there is one", async () => {
     for (const testCase of CASES) {
       await mountDetail(testCase.figures);
-      const figure = figurePrinted();
-      const named =
-        testCase.amount === null
-          ? figure === null
-          : figure !== null && figure.includes(formatEgp(testCase.amount));
-      expect({ label: testCase.label, named }).toEqual({ label: testCase.label, named: true });
+      expect({ label: testCase.label, figure: figurePrinted() }).toEqual({
+        label: testCase.label,
+        figure: testCase.detail,
+      });
       cleanup();
     }
   });
