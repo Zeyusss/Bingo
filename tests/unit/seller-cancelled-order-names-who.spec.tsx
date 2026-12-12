@@ -76,6 +76,18 @@ it("says the platform cancelled it when the expiry decision did", async () => {
   );
 });
 
+it("says the payment did not go through when the provider cancelled it", async () => {
+  // The shape Stripe's own cancellation leaves: an `order_closed` written with actorType
+  // "provider" that sets the status to Cancelled, so the page draws its cancelled block with no
+  // `cancelled` event in the log. The seller needs to know the shop did not cancel it and there
+  // is nothing for them to do, which the generic sentence does not say.
+  await renderOrder(order({ status: "Cancelled", deliveryStatus: "Ordered", cancelledBy: "provider" }));
+  expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
+    "The payment didn't go through, so this order was cancelled.",
+  );
+  expect(screen.queryByText("This order was cancelled.")).toBeNull();
+});
+
 it("says nothing about who when the log holds no cancellation at all", async () => {
   // A row whose delivery says Cancelled and whose log has no cancellation-shaped event: a row
   // written before the log recorded one, or one whose events did not replay. It is the only

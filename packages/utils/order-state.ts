@@ -123,14 +123,15 @@ export const isCancellationEvent = (event: {
  * buyer's page passes into `orderStatusView`) and this module turns it into a sentence, so
  * the two screens cannot describe one cancellation in two ways.
  *
- * Only the three actors that can write a cancellation today are named, and nothing else is:
- * `cancelOrderClaim` writes `buyer` by default, `admin` when the caller cancels as an operator,
- * and the expiry decision passes `system` ("the expiry decision cancels as the platform",
- * order-cancel.ts:230). `seller` and `provider` are in the actor type but no route writes either
- * on a cancellation - the only cancel route requires the order's owner unless it is acting as an
- * admin, and the seller's status control cannot reach Cancelled - so they get the generic
- * sentence rather than a sentence about an action the product cannot perform. An actor this file
- * has never seen gets the same generic one rather than a guess.
+ * The four actors that can write a cancellation today each get a sentence: `cancelOrderClaim`
+ * writes `buyer` by default and `admin` when the caller cancels as an operator, the expiry
+ * decision passes `system` ("the expiry decision cancels as the platform", order-cancel.ts:230),
+ * and Stripe's own cancellation writes `provider` on an `order_closed` that sets the status to
+ * Cancelled (orders.ts, the `intent-canceled` arm). `seller` is the one actor in the type that
+ * nothing writes: the only cancel route requires the order's owner unless it acts as an admin,
+ * and the seller's status control cannot reach Cancelled. It falls to the generic sentence, as
+ * does an actor this file has never seen, rather than a sentence about an action the product
+ * cannot perform.
  *
  * Null is a real answer: an order cancelled before the log recorded an actor, or a row whose
  * events did not replay. It returns null so the page says nothing rather than naming nobody.
@@ -144,6 +145,11 @@ export function sellerCancelledByLine(
     case "admin":
     case "system":
       return "The platform cancelled this order.";
+    case "provider":
+      // The payment never completed: Stripe cancelled the intent and the order closed with it.
+      // A seller reading this needs to know the shop did not cancel it and there is nothing for
+      // them to do - which the platform sentence does not say, and the generic one says least.
+      return "The payment didn't go through, so this order was cancelled.";
     case null:
     case undefined:
       return null;
