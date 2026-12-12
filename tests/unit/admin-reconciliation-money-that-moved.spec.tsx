@@ -1,0 +1,98 @@
+/**
+ * @jest-environment jsdom
+ */
+// The reconciliation queue classified a row's money from `refundedMinor`, which is the cap a
+// decision committed to and which also carries reservations - a cash decision writes its amount
+// there before anything is paid. So an order whose case committed the whole total with nothing
+// settled read as "full" and offered "Close as refunded" under a note saying the money had
+// already gone back, and one that committed part of it read as "partial" and said the money came
+// back in part. Both sentences were about money that never moved; the first also had a control
+// that closes the order as Cancelled.
+//
+// The row is classified from the money that moved now, and a commitment with nothing settled has
+// its own answer with no control at all. Rendered at the DOM, one row per shape.
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
+
+const http = axiosInstance as any;
+
+const row = (over: Record<string, any> = {}) => ({
+  id: "ord_01HZX9ABCDEFGH",
+  status: "paid",
+  total: 200,
+  paymentMethod: "card",
+  refundStatus: "manual",
+  needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+  reconciliationReason: "stock released",
+  createdAt: new Date().toISOString(),
+  user: { id: "u1", name: "Nour Hassan" },
+  shop: { id: "s1", name: "Cairo Bazaar" },
+  ...over,
+});
+
+const renderRows = async (orders: any[]) => {
+  http.get.mockResolvedValue({
+    data: { success: true, orders, total: orders.length, totalPages: 1 },
+  });
+  render(<ReconciliationQueuePage />);
+  // The row itself, not the footer: the footer's count is drawn from the same response, but a
+  // wait on the buyer's name is the one that says the decision cell has rendered.
+  await waitFor(() => expect(screen.getByText("Nour Hassan")).toBeTruthy());
+};
+
+afterEach(() => {
+  cleanup();
+  jest.clearAllMocks();
+});
+
+it("refuses the close on a commitment that covers the whole order and has settled nothing", async () => {
+  // The money shape: the promise is the whole total, so the cap alone called this "full".
+  await renderRows([row({ total: 200, refundedMinor: 20000, refundSettledMinor: 0 })]);
+  expect(screen.queryByText("Close as refunded")).toBeNull();
+  expect(screen.queryByText("Complete order")).toBeNull();
+  expect(screen.getByText("Refund committed, not paid out")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "A refund of 200.00 EGP is committed on this order and none of it has settled, so a close is refused: closing it would say the buyer got money back that has not moved.",
+    ),
+  ).toBeTruthy();
+  // The sentence the cap used to earn, which is false here.
+  expect(screen.queryByText(/already gone back in full/)).toBeNull();
+});
+
+it("says the same on a part commitment, instead of saying the money came back in part", async () => {
+  await renderRows([row({ total: 500, refundedMinor: 20000, refundSettledMinor: 0 })]);
+  expect(screen.queryByText("Refunded in part")).toBeNull();
+  expect(screen.queryByText("Close as refunded")).toBeNull();
+  expect(screen.getByText("Refund committed, not paid out")).toBeTruthy();
+  expect(screen.getByText(/A refund of 200\.00 EGP is committed on this order and none of it has settled/)).toBeTruthy();
+});
+
+it("still closes an order whose money really did go back in full", async () => {
+  await renderRows([row({ total: 200, refundedMinor: 20000, refundSettledMinor: 20000 })]);
+  expect(screen.getByText("Close as refunded")).toBeTruthy();
+  expect(screen.getByText(/The money has already gone back in full/)).toBeTruthy();
+  expect(screen.queryByText("Refund committed, not paid out")).toBeNull();
+});
+
+it("says the money came back in part when part of it settled", async () => {
+  await renderRows([row({ total: 500, refundedMinor: 50000, refundSettledMinor: 20000 })]);
+  expect(screen.getByText("Refunded in part")).toBeTruthy();
+  expect(screen.queryByText("Close as refunded")).toBeNull();
+  expect(screen.queryByText("Refund committed, not paid out")).toBeNull();
+});
+
+it("classifies from the settled figure even when the cap is lower", async () => {
+  // The cap and the settled figure disagree in the other direction: money moved past what the
+  // row records as committed. Money that moved decides, so this closes.
+  await renderRows([row({ total: 200, refundedMinor: 5000, refundSettledMinor: 20000 })]);
+  expect(screen.getByText("Close as refunded")).toBeTruthy();
+  expect(screen.queryByText("Refund committed, not paid out")).toBeNull();
+});

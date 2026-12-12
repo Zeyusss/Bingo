@@ -137,6 +137,10 @@ describe("the reconciliation queue", () => {
       // the fallback, so the kind has to arrive with the row.
       "reconciliationKind",
       "reconciliationReason",
+      // The money that moved. The screen classifies the row's action from this and names the
+      // committed figure beside it: the cap alone offered "Close as refunded" on a reservation,
+      // which closes an order as Cancelled on money that never left.
+      "refundSettledMinor",
       "refundStatus",
       "refundedMinor",
       "shop",

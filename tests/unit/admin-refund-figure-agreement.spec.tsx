@@ -46,7 +46,13 @@ afterEach(() => {
 // pounds and `refundedMinor` in piastres, which is the pair the queue compares.
 const TOTAL_EGP = 500;
 
-const orderRow = (refundedMinor: number | undefined) => ({
+// The two figures the record holds, in piastres: what a refund committed, and what actually
+// moved. Every surface here is driven from the same pair, because that pair is what one order
+// carries - driving one column and hoping the other follows is how these two screens drifted
+// apart in the first place.
+type Figures = { committed?: number; settled?: number };
+
+const orderRow = (figures: Figures) => ({
   id: "o1",
   status: "Paid",
   deliveryStatus: "Ordered",
@@ -55,10 +61,11 @@ const orderRow = (refundedMinor: number | undefined) => ({
   createdAt: "2026-12-01T10:00:00Z",
   items: [],
   refundStatus: "refunded",
-  refundedMinor,
+  refundedMinor: figures.committed,
+  refundSettledMinor: figures.settled,
 });
 
-const queueRow = (refundedMinor: number | undefined) => ({
+const queueRow = (figures: Figures) => ({
   id: "ord_01HZX9ABCDEFGH",
   status: "paid",
   total: TOTAL_EGP,
@@ -66,43 +73,43 @@ const queueRow = (refundedMinor: number | undefined) => ({
   needsReconciliationAt: new Date().toISOString(),
   reconciliationReason: DEFAULT_RECONCILIATION_REASON,
   refundStatus: "refunded",
-  refundedMinor,
+  refundedMinor: figures.committed,
+  refundSettledMinor: figures.settled,
   user: { id: "u1", name: "Nour Hassan" },
   shop: { id: "s1", name: "Cairo Bazaar" },
 });
 
-const serve = (refundedMinor: number | undefined) => {
+const serve = (figures: Figures) => {
   getMock.mockImplementation((url: string) =>
     String(url).includes("get-order-details")
-      ? Promise.resolve({ data: { order: orderRow(refundedMinor) } })
+      ? Promise.resolve({ data: { order: orderRow(figures) } })
       : Promise.resolve({
-          data: { success: true, orders: [queueRow(refundedMinor)], total: 1, totalPages: 1 },
+          data: { success: true, orders: [queueRow(figures)], total: 1, totalPages: 1 },
         }),
   );
 };
 
-const mountDetail = async (refundedMinor: number | undefined) => {
-  serve(refundedMinor);
+const mountDetail = async (figures: Figures) => {
+  serve(figures);
   render(<OrderPage />);
   await screen.findByText("Payment Status:");
 };
 
 // The figure the detail prints, or null when it prints none. The row itself is always
 // drawn now - "None recorded on the order" is how the page says the order carries no
-// refunded figure,
-// which is the same answer as printing nothing, said out loud. The pin below is about the
-// figure, not about whether the row exists: WHETHER the row is drawn, and what it says
-// when there is no figure, is pinned in tests/unit/admin-order-header-refund-rows.spec.tsx.
-// This file deliberately stopped covering that, so a green run here must not be read as
-// evidence that the row appears.
+// refunded figure, which is the same answer as printing nothing, said out loud. The pin
+// below is about the figure, not about whether the row exists: WHETHER the row is drawn,
+// and what it says when there is no figure, is pinned in
+// tests/unit/admin-order-header-refund-rows.spec.tsx. This file deliberately stopped
+// covering that, so a green run here must not be read as evidence that the row appears.
 const figurePrinted = () => {
   const label = screen.queryByText("Refunded:");
   const text = label ? (label.parentElement!.children[1] as HTMLElement).textContent : null;
   return text === "None recorded on the order" ? null : text;
 };
 
-const mountQueue = async (refundedMinor: number | undefined) => {
-  serve(refundedMinor);
+const mountQueue = async (figures: Figures) => {
+  serve(figures);
   render(<ReconciliationQueuePage />);
   // The heading renders before the read lands, so the row is what to wait for.
   await screen.findByText("Nour Hassan");
@@ -112,59 +119,150 @@ const mountQueue = async (refundedMinor: number | undefined) => {
 const queueSays = () => {
   if (screen.queryByText("Refunded in part")) return "in part";
   if (screen.queryByText("Close as refunded")) return "in full";
+  if (screen.queryByText("Refund committed, not paid out")) return "committed";
   if (screen.queryByText("Refund on record")) return "on record";
   return "nothing";
 };
 
+// What the queue's own sentence says about the money, for the shapes where it names a figure.
+const queueSentence = () => {
+  const match = screen.queryByText(/A refund of .* is committed on this order/);
+  return match ? (match.textContent ?? "") : "";
+};
+
+// Each case names the AMOUNT both surfaces must name, not the sentence each one wraps it in.
+// The detail's row says "250.00 EGP committed, nothing settled" once the qualifier lands
+// (#1528) and "250.00 EGP" before it; the queue says it inside a refusal. Pinning the whole
+// sentence here would make this file depend on that other cut's wording, and the question this
+// file asks is whether the two screens name the same money - which they must, in either wording.
 const CASES: {
   label: string;
-  refundedMinor: number | undefined;
-  figure: number | null;
-  queue: "in part" | "in full" | "on record";
+  figures: Figures;
+  /** The amount the detail's row must name, in major units, or null when it names none. */
+  amount: number | null;
+  queue: "in part" | "in full" | "committed" | "on record";
 }[] = [
-  { label: "a half refund", refundedMinor: 25000, figure: 250, queue: "in part" },
-  { label: "the whole order", refundedMinor: 50000, figure: 500, queue: "in full" },
-  { label: "a zero on the row", refundedMinor: 0, figure: null, queue: "on record" },
-  { label: "no amount on the row", refundedMinor: undefined, figure: null, queue: "on record" },
+  {
+    label: "a half refund, settled",
+    figures: { committed: 25000, settled: 25000 },
+    amount: 250,
+    queue: "in part",
+  },
+  {
+    label: "the whole order, settled",
+    figures: { committed: 50000, settled: 50000 },
+    amount: 500,
+    queue: "in full",
+  },
+  {
+    // The shape that used to read as money that came back on both screens.
+    label: "a commitment with nothing settled",
+    figures: { committed: 25000, settled: 0 },
+    amount: 250,
+    queue: "committed",
+  },
+  {
+    label: "a zero on the row",
+    figures: { committed: 0, settled: 0 },
+    amount: null,
+    queue: "on record",
+  },
+  {
+    label: "no amount on the row",
+    figures: {},
+    amount: null,
+    queue: "on record",
+  },
 ];
 
 describe("the refund figure, read on both admin surfaces", () => {
-  it("prints the committed figure on the order detail, and only when there is one", async () => {
+  it("names the committed figure on the order detail, and only when there is one", async () => {
     for (const testCase of CASES) {
-      await mountDetail(testCase.refundedMinor);
-      // The row names the figure as the commitment it is, and says nothing has settled on these
-      // rows: the comparison is on the amount, the qualifier is the row's own words.
-      expect(figurePrinted()).toBe(
-        testCase.figure === null ? null : `${formatEgp(testCase.figure)} committed, nothing settled`,
-      );
+      await mountDetail(testCase.figures);
+      const figure = figurePrinted();
+      const named =
+        testCase.amount === null
+          ? figure === null
+          : figure !== null && figure.includes(formatEgp(testCase.amount));
+      expect({ label: testCase.label, named }).toEqual({ label: testCase.label, named: true });
       cleanup();
     }
   });
 
-  it("classifies the same order on the queue from the same field", async () => {
+  it("classifies the same order on the queue from the money that moved", async () => {
     for (const testCase of CASES) {
-      await mountQueue(testCase.refundedMinor);
-      expect(queueSays()).toBe(testCase.queue);
+      await mountQueue(testCase.figures);
+      expect({ label: testCase.label, queue: queueSays() }).toEqual({
+        label: testCase.label,
+        queue: testCase.queue,
+      });
       cleanup();
     }
   });
 
   it("gives one answer about one order: the two surfaces cannot disagree", async () => {
-    // The pin. Whatever either screen reads, these two readings of one payload have to
-    // describe the same money: an amount is printed exactly when the queue sees money
-    // that came back, and when the queue calls it the whole order, the figure printed is
-    // the whole order. Change one side's field and this reds on that side alone.
+    // The pin, restated for the two figures. The detail's row names what a refund COMMITTED
+    // (and says when none of it settled); the queue decides what it may do with the money that
+    // MOVED. So the two must agree on the record rather than on a boolean:
+    //   - where money moved, the figure the detail prints is the settled amount, and the queue's
+    //     answer is that same amount against the total;
+    //   - where nothing settled, the detail names the commitment and says so, and the queue names
+    //     the same commitment in its refusal and offers no control.
+    // Change either side's column and this reds on that side alone.
     for (const testCase of CASES) {
-      await mountDetail(testCase.refundedMinor);
+      await mountDetail(testCase.figures);
       const figure = figurePrinted();
       cleanup();
-      await mountQueue(testCase.refundedMinor);
+      await mountQueue(testCase.figures);
       const queue = queueSays();
+      const sentence = queueSentence();
+      // Read before the unmount: after cleanup() the document is empty and every query answers
+      // null, which is how a control assertion in this file came to be one that could not fail.
+      // It asks a question queueSays() does not: how many controls the row's action cell carries
+      // at all. A committed row that fell through to "Complete order" would keep queueSays() at
+      // "committed" and still be caught here.
+      const controls = Array.from(document.querySelectorAll("tbody tr td:last-child button")).length;
       cleanup();
 
-      expect(figure !== null).toBe(queue === "in part" || queue === "in full");
+      const settled = Number(testCase.figures.settled ?? 0);
+      const committed = Number(testCase.figures.committed ?? 0);
+
       if (queue === "in full") {
-        expect(figure).toBe(`${formatEgp(TOTAL_EGP)} committed, nothing settled`);
+        expect({ label: testCase.label, names: figure?.includes(formatEgp(TOTAL_EGP)) }).toEqual({
+          label: testCase.label,
+          names: true,
+        });
+        expect(settled).toBeGreaterThanOrEqual(TOTAL_EGP * 100);
+      }
+      if (queue === "in part") {
+        expect({ label: testCase.label, names: figure?.includes(formatEgp(settled / 100)) }).toEqual({
+          label: testCase.label,
+          names: true,
+        });
+        expect(settled).toBeGreaterThan(0);
+        expect(settled).toBeLessThan(TOTAL_EGP * 100);
+      }
+      if (queue === "committed") {
+        // The detail names the commitment, the queue names the same commitment in its refusal,
+        // and neither offers a control on money that has not moved.
+        expect({ label: testCase.label, names: figure?.includes(formatEgp(committed / 100)) }).toEqual({
+          label: testCase.label,
+          names: true,
+        });
+        // Both screens name the same amount AND both say it has not been paid out: the queue in
+        // its refusal, the detail in the qualifier after its figure. A person with the two open
+        // side by side reads one story, which is what this pin is for.
+        expect(sentence).toContain(`A refund of ${formatEgp(committed / 100)} is committed`);
+        expect(sentence).toContain("none of it has settled");
+        expect(figure).toContain(formatEgp(committed / 100));
+        expect({ label: testCase.label, controls }).toEqual({
+          label: testCase.label,
+          controls: 0,
+        });
+        expect(settled).toBe(0);
+      }
+      if (queue === "on record" || queue === "nothing") {
+        expect({ label: testCase.label, figure }).toEqual({ label: testCase.label, figure: null });
       }
     }
   });

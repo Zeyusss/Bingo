@@ -5688,7 +5688,11 @@ export const getReconciliationQueue = async (
           // The money, so the screen can stop offering a completion that the
           // clear route would refuse anyway.
           refundStatus: true,
+          // The commitment, and the money that actually moved. The screen classifies the row
+          // from the second and names the first, because a decision writes its amount here
+          // before anything is paid.
           refundedMinor: true,
+          refundSettledMinor: true,
           needsReconciliationAt: true,
           reconciliationReason: true,
           reconciliationKind: true,

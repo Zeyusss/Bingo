@@ -75,7 +75,14 @@ export type ReconciliationQueueRow = {
   total: number | null;
   paymentMethod?: string | null;
   refundStatus?: string | null;
+  // What a refund committed, in minor units. A cap, and it carries reservations: a case
+  // decision writes its amount here before anything is paid, so a positive figure is not
+  // money that came back.
   refundedMinor?: number | null;
+  // Money that actually moved. `settledMarkerFor` is its only writer and it only ever rises
+  // (`reconciliation-queue.ts:291`), which is why the classification below reads this one and
+  // not the cap above.
+  refundSettledMinor?: number | null;
   needsReconciliationAt: string;
   reconciliationReason?: string | null;
   // Row 1189. Which of the four facts the stamp is, written with it. Absent on rows stamped
@@ -172,15 +179,28 @@ const isOldest = (stamp: string) => Date.now() - new Date(stamp).getTime() >= 48
 // handler writes on the same money, so an order under chargeback drew "Complete
 // order" - the control the clear route refuses under a dispute.
 const orderTotalMinor = (total?: number | null) => Math.round(Number(total ?? 0) * 100);
-const rowMoney = (row: ReconciliationQueueRow): "none" | "full" | "partial" | "onRecord" => {
+// "committed" is the shape this screen used to answer with the wrong arm: a refund a decision
+// promised, with no money settled. It read as "full" when the promise was the whole order - which
+// offered "Close as refunded" and a note saying the money had already gone back - and as "partial"
+// otherwise, which said the money came back in part. Both sentences were about money that never
+// moved. It gets its own answer now, with no control at all, because the one thing this screen
+// must not do is close an order as Cancelled on a reservation.
+const rowMoney = (
+  row: ReconciliationQueueRow
+): "none" | "full" | "partial" | "committed" | "onRecord" => {
   const total = orderTotalMinor(row.total);
-  const refunded = Number(row.refundedMinor ?? 0);
+  // Money that moved, not the cap: the cap counts a decision's promise from the moment it is
+  // made, and it carries reservations as well as refunds. The settled figure is the one the
+  // seller's card, netRevenueOf and the refund queue all price a row from.
+  const settled = Number(row.refundSettledMinor ?? 0);
+  const committed = Number(row.refundedMinor ?? 0);
   const status = String(row.refundStatus ?? "");
-  if (refunded > 0) {
-    if (total > 0 && refunded < total) return "partial";
+  if (settled > 0) {
+    if (total > 0 && settled < total) return "partial";
     // No total to compare against: the route refuses rather than guess.
     return total > 0 ? "full" : "onRecord";
   }
+  if (committed > 0) return "committed";
   if (REFUND_DECIDED_STATES.includes(status)) return "onRecord";
   return "none";
 };
@@ -197,6 +217,19 @@ const isDisputed = (row: ReconciliationQueueRow) => String(row.refundStatus ?? "
 // operator after an amount that would change nothing.
 const onRecordLabel = (row: ReconciliationQueueRow) =>
   isDisputed(row) ? "Under dispute" : "Refund on record";
+// What a row with a commitment and no money settled says. It names the figure, because the
+// column beside it prints the order's total and not the refund, and it says what a close would
+// claim rather than what the admin may do - the control is not here, and the order page is where
+// the refund is settled.
+//
+// Only called from the "committed" arm, which rowMoney reaches only when the settled figure is
+// zero, so there is no partially settled variant of this sentence: a commitment with money
+// against it is classified "partial" and gets that arm's words. A branch here for settled > 0
+// would be copy nothing can print.
+const committedRefusal = (row: ReconciliationQueueRow) => {
+  const committed = Number(row.refundedMinor ?? 0);
+  return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled, so a close is refused: closing it would say the buyer got money back that has not moved.`;
+};
 const onRecordRefusal = (row: ReconciliationQueueRow) =>
   isDisputed(row)
     ? "The buyer's bank has this payment under a dispute, so a close is refused until the dispute is settled. Recording an amount here would not change that."
@@ -738,6 +771,15 @@ const ReconciliationQueuePage = () => {
                             <p className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
                               The money came back in part, so the order is still open: closing it
                               would say the buyer got all of it back.
+                            </p>
+                          </div>
+                        ) : rowMoney(row) === "committed" ? (
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
+                              Refund committed, not paid out
+                            </span>
+                            <p className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
+                              {committedRefusal(row)}
                             </p>
                           </div>
                         ) : rowMoney(row) === "onRecord" ? (

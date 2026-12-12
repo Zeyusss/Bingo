@@ -208,7 +208,7 @@ describe("the reconciliation queue screen", () => {
 
   it("offers a close, not a completion, for a row whose money came back in full", async () => {
     respondWith([
-      row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700 }),
+      row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700, refundSettledMinor: 48700 }),
       row({ id: "ord_01HZX9CLEAN1" }),
     ]);
     render(<ReconciliationQueuePage />);
@@ -221,7 +221,7 @@ describe("the reconciliation queue screen", () => {
   });
 
   it("offers no close when only part of the money came back", async () => {
-    respondWith([row({ id: "ord_01HZX9PARTIAL", refundStatus: "pending", refundedMinor: 10000 })]);
+    respondWith([row({ id: "ord_01HZX9PARTIAL", refundStatus: "pending", refundedMinor: 10000, refundSettledMinor: 10000 })]);
     render(<ReconciliationQueuePage />);
 
     await waitFor(() => expect(screen.getByText("Refunded in part")).toBeTruthy());

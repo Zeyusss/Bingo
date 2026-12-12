@@ -68,8 +68,11 @@ const row = (over: Record<string, any> = {}) => ({
 // them is the row's action, so every one of them has to be inside the pinned cell.
 const everyFamily = () => [
   row({ id: "ord_01HZX9CLEAN1" }),
-  row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700 }),
-  row({ id: "ord_01HZX9PARTSEN", refundedMinor: 10000 }),
+  // The money that moved is the settled figure: the cap alone is a commitment, and a row
+  // whose commitment has not settled is its own family now.
+  row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700, refundSettledMinor: 48700 }),
+  row({ id: "ord_01HZX9PARTSEN", refundedMinor: 10000, refundSettledMinor: 10000 }),
+  row({ id: "ord_01HZX9COMMIT", refundStatus: "manual", refundedMinor: 48700, refundSettledMinor: 0 }),
   row({ id: "ord_01HZX9ONREC1", refundStatus: "manual_pending" }),
   row({
     id: "ord_01HZX9EXPIRY",
@@ -136,7 +139,7 @@ it("pins the cell that carries the action of every kind of row", async () => {
     // action moved to another cell would leave an empty pinned column and fail here.
     const holdsAction =
       action.querySelector("button") !== null ||
-      ["Refunded in part", "Refund on record", "Decision owed"].some((state) =>
+      ["Refunded in part", "Refund committed, not paid out", "Refund on record", "Decision owed"].some((state) =>
         (action.textContent ?? "").includes(state),
       );
     expect({ row: tr.textContent?.slice(0, 40), holdsAction }).toEqual({

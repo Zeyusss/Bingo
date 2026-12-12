@@ -55,7 +55,7 @@ afterEach(() => {
 it("keeps each action's explanation on the page, not in a title", async () => {
   respondWith([
     row({ id: "ord_01HZX9CLEAN1" }),
-    row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700 }),
+    row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700, refundSettledMinor: 48700 }),
     row({
       id: "ord_01HZX9DISPUT",
       status: "Paid",
@@ -91,7 +91,7 @@ it("keeps each action's explanation on the page, not in a title", async () => {
 });
 
 it("says why a partly refunded order is not closed", async () => {
-  respondWith([row({ id: "ord_01HZX9PARTSEN", refundedMinor: 10000, total: 487 })]);
+  respondWith([row({ id: "ord_01HZX9PARTSEN", refundedMinor: 10000, refundSettledMinor: 10000, total: 487 })]);
   render(<ReconciliationQueuePage />);
 
   const label = await waitFor(() => screen.getByText("Refunded in part"));
@@ -157,7 +157,7 @@ it("keeps a dispute stamp's own reason on a row the loss action does not apply t
 
 it("draws the state label heavier than the sentence it introduces", async () => {
   respondWith([
-    row({ id: "ord_01HZX9PARTIAL", refundedMinor: 10000 }),
+    row({ id: "ord_01HZX9PARTIAL", refundedMinor: 10000, refundSettledMinor: 10000 }),
     row({ id: "ord_01HZX9ONREC1", refundStatus: "manual_pending" }),
   ]);
   render(<ReconciliationQueuePage />);
