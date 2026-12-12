@@ -175,6 +175,9 @@ const BUYER_KEYS = [
   // Row 2222: why it was cancelled. The buyer's status sentence branches on it, so a shop an
   // operator closed and an order a newer checkout replaced stop reading identically.
   "cancelledCause",
+  // Row 2222: and whether the refund went through, because the shop-closed sentence promises the
+  // money only when the event says it went back.
+  "cancelledRefunded",
   "state",
   "stateKnown",
   // The decision the order's case reached: a no_refund decision writes nothing on
@@ -243,7 +246,9 @@ const STAFF_KEYS = BUYER_KEYS.filter(
     key !== "refundSweepStopped" &&
     // Row 2222: the cause feeds a sentence on the buyer's page and the seller's line. The
     // admin's order page reads the order's state and its case log instead, so it is not sent.
-    key !== "cancelledCause",
+    key !== "cancelledCause" &&
+    // The same two fields: the buyer's page and the seller's line are the readers.
+    key !== "cancelledRefunded",
 );
 
 // Row 1222: the refund figures the seller's order page prints, and the only place

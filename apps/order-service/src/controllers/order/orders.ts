@@ -4449,7 +4449,10 @@ export const getOrderDetails = async (
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field
         // stays out of the other two audiences' payloads rather than widening them.
-        ...(audience === "seller" ? { cancelledRefunded } : {}),
+        // Both pages that read the cause also read the money: the seller's line and the buyer's
+        // sentence both have to say what happened to a refund that did not land, and a page that
+        // can see the cause but not the money would promise a refund the event contradicts.
+        ...(audience === "buyer" || audience === "seller" ? { cancelledRefunded } : {}),
         // The cause, for the two pages that choose a sentence from it: the seller's line and the
         // buyer's status sentence. The admin reads the order's state and its case log instead.
         ...(audience === "buyer" || audience === "seller" ? { cancelledCause } : {}),

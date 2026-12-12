@@ -869,6 +869,15 @@ export type OrderStatusContext = {
    */
   cancelledCause?: OrderCancellationCause | null;
   /**
+   * Whether the cancellation's refund went through, off the same event (row 2222).
+   *
+   * The shop_blocked sentence promised the buyer their money was on its way back, and the write
+   * that closes a blocked shop carries `refunded: false` when the refund failed. The seller's
+   * line had the branch and the buyer's did not, which is how a shared fact becomes a one-sided
+   * claim. Passed in for the same reason the cause is: the fold does not carry it.
+   */
+  cancelledRefunded?: boolean | null;
+  /**
    * The order's total in the units `orders.total` stores - major, not piastres.
    *
    * The caller passes the row's own field, and this module converts once, because a
@@ -1123,7 +1132,14 @@ export const orderStatusView = (
         ctx.cancelledBy === "buyer"
           ? "You cancelled this order."
           : ctx.cancelledCause === "shop_blocked"
-            ? "The shop is no longer available, so this order was cancelled. Your money is on its way back."
+            ? // The money is only promised when the event says it went back. A refund that failed
+              // is a different sentence, and the seller's line has said so since this cut's first
+              // version - the buyer's has to agree with it.
+              ctx.cancelledRefunded === false
+              ? "The shop is no longer available, so this order was cancelled. The refund has not gone through yet."
+              : ctx.cancelledRefunded === true
+                ? "The shop is no longer available, so this order was cancelled. Your money is on its way back."
+                : "The shop is no longer available, so this order was cancelled."
             : ctx.cancelledCause === "session_replaced"
               ? "A newer checkout replaced this order, so it was cancelled."
               : ctx.cancelledCause === "intent_cancelled"

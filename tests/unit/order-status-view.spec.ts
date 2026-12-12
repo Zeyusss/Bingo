@@ -270,14 +270,26 @@ describe("the sentence under the status line", () => {
   // Row 2222. The buyer read one sentence for every cancellation that was not their own, so a
   // shop an operator closed and an order a newer checkout replaced said the same thing. Each
   // cause gets its own whole sentence, and the shape with no cause keeps the plain one.
-  it("V12a a cancellation caused by an operator closing the shop says so", () => {
-    const view = orderStatusView(fold([...PAID, ev(3, "order_closed", { actorType: "provider" })]), {
-      cancelledBy: "provider",
-      cancelledCause: "shop_blocked",
-    });
-    expect(view.sentence).toBe(
+  it("V12a a cancellation caused by an operator closing the shop promises the money only when it went back", () => {
+    // The write carries `refunded` on the same event and it is false when the refund failed, so
+    // the sentence has three shapes. The version that promised the money unconditionally told a
+    // buyer their refund was coming on a row where it had failed.
+    const cancelled = fold([...PAID, ev(3, "order_closed", { actorType: "provider" })]);
+    const sentenceFor = (cancelledRefunded: boolean | null) =>
+      orderStatusView(cancelled, {
+        cancelledBy: "provider",
+        cancelledCause: "shop_blocked",
+        cancelledRefunded,
+      }).sentence;
+
+    expect(sentenceFor(true)).toBe(
       "The shop is no longer available, so this order was cancelled. Your money is on its way back.",
     );
+    expect(sentenceFor(false)).toBe(
+      "The shop is no longer available, so this order was cancelled. The refund has not gone through yet.",
+    );
+    // No money fact on the event: the sentence says the cancellation and stops.
+    expect(sentenceFor(null)).toBe("The shop is no longer available, so this order was cancelled.");
   });
 
   it("V12b a cancellation caused by a newer checkout says so", () => {

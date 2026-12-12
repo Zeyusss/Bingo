@@ -514,6 +514,9 @@ const page = () => {
         // Why it was cancelled, off the same event (row 2222). Without it a shop an operator
         // closed and an order a newer checkout replaced read identically to the buyer.
         cancelledCause: order.cancelledCause ?? null,
+        // Whether the refund went through, so the shop-closed sentence does not promise one the
+        // event says failed.
+        cancelledRefunded: order.cancelledRefunded ?? null,
         totalMajor: order.total ?? null,
         refundMethod: order.refundMethod ?? null,
         // Which refund-sweep guard has stopped this row being asked again. The state cannot
