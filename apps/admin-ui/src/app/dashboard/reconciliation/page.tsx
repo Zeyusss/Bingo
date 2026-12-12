@@ -228,7 +228,18 @@ const onRecordLabel = (row: ReconciliationQueueRow) =>
 // would be copy nothing can print.
 const committedRefusal = (row: ReconciliationQueueRow) => {
   const committed = Number(row.refundedMinor ?? 0);
-  return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled, so a close is refused: closing it would say the buyer got money back that has not moved.`;
+  // The last clause is the door. The two sentences before it say only what cannot be done
+  // here, and a row that refuses three times and names no next step is the dead end this
+  // screen's other arms already avoid by ending on what their control does.
+  //
+  // The route named is the order page's case panel: a refund is decided and recorded there,
+  // through the case's own decision and `POST /order/cases/:id/settle-refund`, which is the
+  // only hand-payout route an admin has. It is said as where the money is recorded rather
+  // than "settle it there", because a row can reach this arm with the money already back
+  // (a provider refund that raised the commitment and never wrote the settled marker) and on
+  // that shape the panel correctly says nothing is owed - a sentence promising a payout there
+  // would be the same lie one layer down.
+  return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled, so a close is refused: closing it would say the buyer got money back that has not moved. The case on the order page is where a refund is decided and recorded.`;
 };
 const onRecordRefusal = (row: ReconciliationQueueRow) =>
   isDisputed(row)
