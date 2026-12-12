@@ -172,8 +172,26 @@ export function refundReason(order: RefundQueueRow): string {
     return "Whether the payment provider already sent this refund is not known from the order. Check it at the provider before recording a payout here.";
   }
   switch (order.refundStatus) {
-    case "manual_pending":
+    case "manual_pending": {
+      // Three shapes reach this state and the figure beside each one decides the sentence.
+      const owed = refundOutstanding(order);
+      if (owed === null) {
+        // No amount on the record, which the cell prints as "No amount recorded": "Finish it"
+        // has no object, and "record where the money went" invites a payout on a row where
+        // nothing here says what is owed, which is the one thing this queue exists to prevent.
+        // So the row is sent to the order, where the case and the ledger are, and told not to
+        // pay before reading them. The caption and button under it already say "No case is
+        // waiting on this" and "Open the order", so the sentence does not repeat where.
+        return "A hand refund was started on this order and the amount it was for is not recorded here. Open the order to read what the case and the ledger hold before paying anything.";
+      }
+      if (owed === 0) {
+        // The cap is recorded and fully settled, so the cell says "Nothing left to refund" and
+        // "Finish it" points at nothing. What is left to do is write down where the money went,
+        // so the row can leave the queue.
+        return "A hand refund was started and has not been finished. Record where the money went.";
+      }
       return "A hand refund was started and has not been finished. Finish it, or record where the money went.";
+    }
     case "manual":
       return "The payment provider could not send this refund, so it has to be sent by hand.";
     case "pending": {

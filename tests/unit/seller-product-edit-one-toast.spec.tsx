@@ -98,7 +98,7 @@ describe("a failed product edit", () => {
     // Give the rejection a turn to settle before asserting the absence of a second toast.
     await waitFor(() => expect(toastError).not.toHaveBeenCalled());
     // What the seller is told instead, in the dialog they are still looking at.
-    expect(await screen.findByText("Your changes were not saved.")).toBeTruthy();
+    expect(await screen.findByText("Your changes may not have been saved.")).toBeTruthy();
   });
 
   it("says the route's sentence itself when the interceptor stayed quiet", async () => {
@@ -121,7 +121,7 @@ describe("a failed product edit", () => {
     await openEditorAndSave();
 
     await waitFor(() => expect(http.put).toHaveBeenCalled());
-    expect(screen.queryByText("Your changes were not saved.")).toBeNull();
+    expect(screen.queryByText("Your changes may not have been saved.")).toBeNull();
   });
 
   it("falls back to its own line when the answer carries no sentence", async () => {

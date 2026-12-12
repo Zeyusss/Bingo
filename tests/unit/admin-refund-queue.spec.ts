@@ -486,9 +486,11 @@ describe("refundReason", () => {
     expect(refundReason({ id: "o", refundStatus: "manual" })).toBe(
       "The payment provider could not send this refund, so it has to be sent by hand."
     );
-    expect(refundReason({ id: "o", refundStatus: "manual_pending" })).toContain(
-      "has not been finished"
-    );
+    // With the amount still on the record the sentence is followable, because "Finish it"
+    // points at the figure on the same line.
+    expect(
+      refundReason({ id: "o", refundStatus: "manual_pending", refundOwedMinor: 45_000 })
+    ).toContain("has not been finished");
     expect(refundReason({ id: "o", refundStatus: "pending", refundAttempts: 4 })).toContain(
       "after 4 attempts"
     );
@@ -497,6 +499,58 @@ describe("refundReason", () => {
     );
     // An unknown state still lands somewhere a person can act on.
     expect(refundReason({ id: "o", refundStatus: "something-new" })).toContain("needs a person");
+  });
+
+  it("sends a manual_pending row with no recorded amount to the order, not to a payout", () => {
+    // Row 2315. One sentence for every manual_pending row told a person to "Finish it, or
+    // record where the money went" on a row whose amount cell reads "No amount recorded":
+    // "Finish it" has no object there, and the second half invites a payout the screen cannot
+    // size, which is the one thing this queue exists to prevent.
+    const noAmount = { id: "o", refundStatus: "manual_pending", refundOwedMinor: null };
+
+    expect(refundOutstanding(noAmount)).toBeNull();
+    expect(refundReason(noAmount)).toBe(
+      "A hand refund was started on this order and the amount it was for is not recorded here. Open the order to read what the case and the ledger hold before paying anything."
+    );
+    // It says the amount is gone from the record, not the money, and it never says "pay".
+    expect(refundReason(noAmount)).not.toContain("Finish it");
+    expect(refundReason(noAmount)).not.toContain("record where the money went");
+  });
+
+  it("keeps the followable sentence on a recorded amount that is fully settled", () => {
+    // Row 2315, the branch next door. `refundOutstanding` returns 0 here - the cap is recorded
+    // and the money has gone back - and the cell prints "Nothing left to refund". A null test
+    // widened to a falsy one would give this row the no-amount sentence, which would be false
+    // and would contradict the cell on the same line.
+    const settled = {
+      id: "o",
+      refundStatus: "manual_pending",
+      refundOwedMinor: 45_000,
+      // The cap was written beside the marker at 0, and the money that went back since is the
+      // whole cap: what is still owed is the difference, which is zero.
+      refundSettledBaseMinor: 0,
+      refundSettledMinor: 45_000,
+    };
+
+    expect(refundOutstanding(settled)).toBe(0);
+    // Nothing is left to send, so "Finish it" points at nothing; recording where the money went
+    // is the whole of what is left to do.
+    expect(refundReason(settled)).toBe(
+      "A hand refund was started and has not been finished. Record where the money went."
+    );
+    expect(refundReason(settled)).not.toContain("Finish it");
+    expect(refundReason(settled)).not.toContain("not recorded here");
+  });
+
+  it("keeps the followable sentence when the amount is recorded", () => {
+    // The other arm of the same switch: the figure is on the line, so the instruction has an
+    // object and the two sentences cannot drift back into one.
+    const withAmount = { id: "o", refundStatus: "manual_pending", refundOwedMinor: 45_000 };
+
+    expect(refundOutstanding(withAmount)).not.toBeNull();
+    expect(refundReason(withAmount)).toBe(
+      "A hand refund was started and has not been finished. Finish it, or record where the money went."
+    );
   });
 });
 
