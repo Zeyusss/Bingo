@@ -47,6 +47,25 @@ import {
 import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
 import { positionedDiscriminator, recordOrderEvent } from "../../utils/order-events";
 
+/**
+ * The refusal a clear gives when its compare-and-set matched nothing.
+ *
+ * The claim is four terms - the id, the status this request read, the reconciliation
+ * stamp, and the refund marker pinned to the figure it read - so a miss can mean any
+ * of them moved, and only some of them mean the order stopped waiting. A
+ * `charge.refunded` landing between the read and the write raises the marker alone and
+ * moves no status, no stamp and no committed figure, which is the very race the pinned
+ * marker exists to catch: in it the order is still stamped and still waiting for
+ * reconciliation. The sentence that named that one outcome - "no longer waiting for
+ * reconciliation" - was false in exactly the case the guard was built for.
+ *
+ * So it names the terms and claims only what a miss proves: nothing was written, and
+ * the row has to be read again before anyone acts on it.
+ */
+const ORDER_CHANGED_DURING_CLEAR =
+  "Something on this order moved while you were looking at it: its status, its reconciliation stamp, or the refund it records. Nothing was written. Reload it before acting again.";
+
+
 const logger = createLogger("order-service");
 
 /**
@@ -290,11 +309,7 @@ export const clearReconciliation = async (
         return result;
       });
       if (closed.count !== 1) {
-        return sendApiError(
-          res,
-          409,
-          "This order is no longer waiting for reconciliation: it may have been completed, cancelled or refunded since it was read. Nothing was changed. Reload it before acting again.",
-        );
+        return sendApiError(res, 409, ORDER_CHANGED_DURING_CLEAR);
       }
       if (!closedQueueRow && onTheExpiryQueue) {
         // Gated on the expiry kinds, because on every other kind there is no expiry row to close
@@ -1317,11 +1332,7 @@ export const closeLostChargeback = async (
       );
     }
     if (movedOn) {
-      return sendApiError(
-        res,
-        409,
-        "This order is no longer waiting for reconciliation: it may have been closed, refunded or won since it was read. Nothing was changed. Reload it before acting again.",
-      );
+      return sendApiError(res, 409, ORDER_CHANGED_DURING_CLEAR);
     }
 
     // The seller hears it, after the commit rather than inside it: the sentence says the

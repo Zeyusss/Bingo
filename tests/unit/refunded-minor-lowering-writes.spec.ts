@@ -533,7 +533,7 @@ describe("every lowering write of refundedMinor this scan can see compares the s
     // site in a shape the scan does not know will not appear, and the header says which shapes
     // those are.
     expect(lowering.map((site) => `${site.file}:${site.line}`).sort()).toEqual([
-      "apps/order-service/src/controllers/order/reconciliation.ts:1126",
+      "apps/order-service/src/controllers/order/reconciliation.ts:1141",
       "apps/order-service/src/utils/case-decision.ts:1077",
       "apps/order-service/src/utils/case-decision.ts:1863",
       "apps/order-service/src/utils/case-decision.ts:714",

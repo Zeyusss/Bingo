@@ -526,7 +526,12 @@ describe("clearing a reconciliation stamp", () => {
     const { res } = await call();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0][0].message).toMatch(/no longer waiting for reconciliation/);
+    // The claim pins the refund marker to the figure it read, so a miss can mean the
+    // marker moved while the order is still stamped and still waiting. The sentence
+    // names the terms and claims only that nothing was written.
+    expect(res.json.mock.calls[0][0].message).toMatch(/moved while you were looking at it/);
+    expect(res.json.mock.calls[0][0].message).toMatch(/Nothing was written/);
+    expect(res.json.mock.calls[0][0].message).not.toMatch(/no longer waiting for reconciliation/);
     expect(db.audit_logs.create).not.toHaveBeenCalled();
   });
 
