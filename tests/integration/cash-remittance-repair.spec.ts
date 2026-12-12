@@ -537,6 +537,13 @@ it("counts a reversal only when this run wrote it, not when the total moved betw
   const result = await repairSellerLedger();
 
   expect((await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal")).toHaveLength(1);
+  // A whole-database total: the pass walks every order, so this can go red for an order another
+  // spec left behind, not for anything this test did. The row assertion above is the part that is
+  // about this order. It is one of three in this file read that way - `first.earningRowsWritten`
+  // at 327 and `first.reversalRowsWritten` at 572 are the same shape and are not commented, so a
+  // reader should not take this note as saying the rest of the file is safe.
+  // Clearing `ledger_entries` in the fixture does not fix it - it manufactures work for the
+  // pass instead, because every earlier order then has no row to read.
   expect(result.reversalRowsWritten).toBe(0);
 }, 30000);
 it("leaves a movement another writer already wrote alone, and repairs it when it is missing", async () => {
