@@ -23,6 +23,7 @@ import {
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-note";
+import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
 import { paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
@@ -608,6 +609,17 @@ const page = () => {
         refundSweepStopped: order.refundSweepStopped ?? null,
       })
     : null;
+  // The service's common headline wins. The old view still supplies the detail lines
+  // and is the fallback during a rolling deploy with an older service.
+  const orderHeadline: Pick<OrderHeadlineView, "label" | "sentence"> = order.orderHeadline ?? statusView ?? ORDER_HEADLINE_UNAVAILABLE;
+  const specificStatusLine = order.orderHeadline && !orderHeadline.sentence && statusView?.sentence &&
+    orderHeadline.label === statusView.label &&
+    statusView.sentence !== orderHeadline.sentence
+      ? statusView.sentence
+      : null;
+  const partialRefundLine = refundView.kind === "partial"
+    ? refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))
+    : null;
   const terminalState = order?.state ? isTerminalHeadline(order.state.headline) : false;
   // Whether the promise this order carries has already run out, with the parcel not here and
   // the order not over. The card used to print "Estimated delivery: 7 Dec" and a present-tense
@@ -734,16 +746,13 @@ const page = () => {
           bar, and it says the same thing when the state is unknown. */}
       <div data-testid="status-block" className="my-4 rounded-lg border border-gray-200 p-4">
         <p className="text-lg font-semibold text-gray-900">
-          {statusView ? statusView.label : "We cannot show this order's status."}
+          {orderHeadline.label}
         </p>
-        {(!statusView || statusView.sentence) && (
-          <p className="mt-1 text-sm text-gray-700">
-            {statusView
-              ? statusView.sentence
-              : "This order was placed before we started keeping its history, so we cannot show its progress on this page."}
-          </p>
+        {orderHeadline.sentence && (
+          <p data-testid="order-headline-sentence" className="mt-1 text-sm text-gray-700">{orderHeadline.sentence}</p>
         )}
-        {statusView?.lines.map((line) => (
+        {specificStatusLine && <p className="mt-2 text-sm text-gray-600">{specificStatusLine}</p>}
+        {statusView?.lines.filter((line) => line !== orderHeadline.sentence).map((line) => (
           <p key={line} className="mt-2 text-sm text-gray-600">
             {line}
           </p>
@@ -1009,7 +1018,7 @@ const page = () => {
           // status sentence is already the payment answer - a cash order, an order
           // that closed without payment - the same sentence would render twice on one
           // screen, which is two voices for one fact even when both are true.
-          paymentLine && paymentLine !== statusView?.sentence ? (
+          paymentLine && paymentLine !== orderHeadline.sentence ? (
             <p>
               <span className="font-semibold">Payment</span>{" "}
               <span className="font-medium">{paymentLine}</span>
@@ -1066,11 +1075,12 @@ const page = () => {
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{cashRefundLine}</span>
           </p>
-        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "status" ? (
+        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "status" &&
+          (refundView.line !== orderHeadline.sentence || refundView.status === "manual") ? (
           <p>
-            <span className="font-semibold">Refund:</span>{" "}
+            {refundView.line !== orderHeadline.sentence && <span className="font-semibold">Refund: </span>}
             <span className="font-medium">
-              {refundView.line}
+              {refundView.line !== orderHeadline.sentence ? refundView.line : null}
               {refundView.status === "manual" && (
                 <>
                   {" "}If you have questions,{" "}
@@ -1082,7 +1092,7 @@ const page = () => {
               )}
             </span>
           </p>
-        ) : (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "settled" ? (
+        ) : (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "settled" && refundView.line !== orderHeadline.sentence ? (
           // A confirmed whole refund can replace the case refusal or fill a gap in the log.
           <p>
             <span className="font-semibold">Refund:</span>{" "}
@@ -1095,12 +1105,14 @@ const page = () => {
           // The smaller line under it says when the money lands: the figure behind the
           // sentence is the provider's settlement, not a balance the buyer can see.
           <>
-            <p>
-              <span className="font-semibold">Refund:</span>{" "}
-              <span className="font-medium">
-                {refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))}
-              </span>
-            </p>
+            {partialRefundLine !== orderHeadline.sentence && (
+              <p>
+                <span className="font-semibold">Refund:</span>{" "}
+                <span className="font-medium">
+                  {partialRefundLine}
+                </span>
+              </p>
+            )}
             {refundView.note ? (
               <p className="text-xs text-gray-500">{refundView.note}</p>
             ) : null}

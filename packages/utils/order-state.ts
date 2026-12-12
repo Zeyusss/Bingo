@@ -1048,6 +1048,8 @@ export type OrderStatusView = {
   label: string;
   /** The sentence under it. */
   sentence: string;
+  /** The sentence directly addresses the buyer. */
+  buyerUpdate: boolean;
   /** The secondary lines, in the order the design puts them. */
   lines: string[];
 };
@@ -1185,6 +1187,7 @@ export const orderStatusView = (
   };
 
   let sentence = "";
+  let buyerUpdate = false;
   // Set when the status sentence itself says the bank took this payment back. The money
   // line has its own wording of the same cause, and printing both on one card is one fact
   // told twice - the row this change is for. Scoped to the sentence that says it: on a
@@ -1204,12 +1207,14 @@ export const orderStatusView = (
       // cash sentence keeps the flag and adds the condition the ruling names - it
       // may not render on an order the log says is paid.
       if (state.problemResolved) {
+        buyerUpdate = true;
         // Without this the page reads as if the problem was never raised, and it
         // outranks the payment sentence: the buyer already knows they paid, and the
         // problem they raised is the thing they are waiting on an answer about.
         sentence =
           "The problem you reported was looked at, and the order is moving again.";
       } else if (ctx.moneyOutcome?.kind === "disputed_open") {
+        buyerUpdate = true;
         // The bank is taking it back and has not decided. Present tense, and no claim about
         // where the money is: a dispute in flight is not a clawback, and the row that said
         // so was reading a token written when the dispute opened.
@@ -1217,12 +1222,14 @@ export const orderStatusView = (
           "Your bank is taking this payment back through a chargeback, so nothing is settled on this order until the bank decides.";
         sentenceStatesChargeback = true;
       } else if (ctx.moneyOutcome?.kind === "taken_back_by_bank") {
+        buyerUpdate = true;
         // The bank has the money, so nothing on this card may say the shop does. The order
         // is still placed; what changed is who holds the payment.
         sentence =
           "Your bank has taken this payment back through a chargeback, so the shop does not have your money.";
         sentenceStatesChargeback = true;
       } else if (state.moneyState !== "unpaid") {
+        buyerUpdate = true;
         // Any money state but unpaid, not only paid. A partly refunded order reached
         // the arm below and was told "We will start on this order when the payment
         // goes through" over money that had gone in and partly come back - a sentence
@@ -1239,6 +1246,7 @@ export const orderStatusView = (
         state.paymentTerms === "cod" ||
         (state.paymentTerms === null && ctx.cashOnDelivery)
       ) {
+        buyerUpdate = true;
         sentence = "You pay when it arrives.";
       } else {
         // No paid state in the log, and the caller's flag does not make one. The flag
@@ -1253,6 +1261,7 @@ export const orderStatusView = (
     case "packed":
     case "shipped":
     case "out_for_delivery":
+      buyerUpdate = state.deliveryStatus === "Out for Delivery";
       sentence =
         DELIVERY_STEP_SENTENCE[state.deliveryStatus ?? ""] ??
         DELIVERY_STEP_SENTENCE.Ordered;
@@ -1261,15 +1270,19 @@ export const orderStatusView = (
       sentence = "It arrived.";
       break;
     case "problem_reported":
+      buyerUpdate = true;
       sentence = state.caseOpen
         ? "You reported a problem and a case is open on it. We will answer you on this page."
         : "You reported a problem with this order. We are looking at it.";
       break;
     case "refunded":
+      buyerUpdate = !ctx.refundAmountReplacesRefusal;
       // The refund sentence is the status line here: the money is the outcome.
       sentence = ctx.refundAmountReplacesRefusal ? "" : refundLineFor("refunded", ctx.refundMethod ?? "card");
       break;
     case "cancelled":
+      buyerUpdate = ctx.cancelledBy === "buyer" || ctx.cancelledCause === "session_replaced" ||
+        (ctx.cancelledCause === "shop_blocked" && !ctx.refundAmountReplacesRefusal && typeof ctx.cancelledRefunded === "boolean");
       // Their own cancellation first, then the cause, then the plain fact. The cause is the only
       // thing that separates a shop an operator closed from an order a newer checkout replaced,
       // and a buyer told only "This order was cancelled" has nothing to act on in either case.
@@ -1356,5 +1369,5 @@ export const orderStatusView = (
     push(REFUNDED_BEFORE_DELIVERY_LINE);
   }
 
-  return { label: ORDER_HEADLINE_LABEL[state.headline], sentence, lines };
+  return { label: ORDER_HEADLINE_LABEL[state.headline], sentence, buyerUpdate, lines };
 };

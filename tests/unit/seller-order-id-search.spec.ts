@@ -22,6 +22,9 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     shops: { findUnique: jest.fn() },
     orders: { findMany: jest.fn(), count: jest.fn() },
+    order_events: { findMany: jest.fn(async () => []) },
+    order_cases: { findMany: jest.fn(async () => []) },
+    ledger_entries: { findMany: jest.fn(async () => []) },
   },
 }));
 

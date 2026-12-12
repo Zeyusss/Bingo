@@ -14,6 +14,7 @@ import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationA
 import { formatEgp } from "@packages/utils/currency";
 import { formatDay } from "@packages/utils/date";
 import { DELIVERY_STATUSES, deliveryClassOf } from "@packages/utils/delivery-status";
+import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 
@@ -72,6 +73,30 @@ const OrdersTable = () => {
       ),
     },
     {
+      id: "orderHeadline",
+      header: "Order status",
+      cell: ({ row }: any) => {
+        const headline: OrderHeadlineView = row.original.orderHeadline ?? ORDER_HEADLINE_UNAVAILABLE;
+        return (
+          <div data-testid="order-headline" className="min-w-[14rem] lg:min-w-[22rem] whitespace-normal text-left text-gray-900">
+            <p className="font-semibold">{headline.label}</p>
+            {headline.sentence && (
+              <p className="mt-1 text-sm text-gray-600">
+                {headline.buyerUpdate && <><span className="text-xs font-medium">Buyer update:</span>{" "}</>}
+                <span data-testid="order-headline-sentence">{headline.sentence}</span>
+              </p>
+            )}
+            {headline.refundDetail && (
+              <p className="mt-1 text-sm text-gray-600">
+                {headline.refundDetail.buyerUpdate && <><span className="text-xs font-medium">Buyer update:</span>{" "}</>}
+                {headline.refundDetail.sentence}
+              </p>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       accessorKey: "user.name",
       header: "Buyer",
       cell: ({ row }: any) => (
@@ -104,7 +129,7 @@ const OrdersTable = () => {
       // "Status" and "Order Status" side by side named neither column for what
       // it holds: the one headed "Status" is the money, and the one headed
       // "Order Status" is the delivery. Each header now says its subject.
-      header: "Payment",
+      header: "Payment record",
       cell: ({ row }: any) => (
         <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
           row.original.status === "Paid"
@@ -194,7 +219,7 @@ const OrdersTable = () => {
 
   return (
     <div className="min-h-screen bg-[#F4F2EF]" style={{ backgroundImage: 'url("https://ik.imagekit.io/w7lwh7wre/wood-texture.jpg?updatedAt=1754240423756")', backgroundSize: 'cover', backgroundAttachment: 'fixed' }}>
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <div className="mx-auto w-full px-4 sm:px-6 lg:px-8 py-8">
         <div className="flex justify-between items-center mb-8">
           <div>
             <h1 className="text-3xl font-bold text-gray-900 font-[Poppins]">Orders Management</h1>
@@ -252,7 +277,10 @@ const OrdersTable = () => {
             <TableRow className="bg-orange-50/50">
               {table.getHeaderGroups().map(headerGroup => (
                 headerGroup.headers.map(header => (
-                  <TableHead key={header.id} className="text-center font-semibold text-gray-800 font-[Poppins]">
+                  <TableHead
+                    key={header.id}
+                    className={`${header.column.id === "orderHeadline" ? "text-left" : "text-center"} font-semibold text-gray-800 font-[Poppins]`}
+                  >
                     {flexRender(header.column.columnDef.header, header.getContext())}
                   </TableHead>
                 ))
@@ -262,7 +290,7 @@ const OrdersTable = () => {
           <TableBody>
             {isLoading ? (
               <TableRow>
-                <TableCell colSpan={7} className="text-center py-12">
+                <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
                   <div className="flex flex-col items-center justify-center space-y-3">
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500" />
                     <span className="text-gray-600 font-[Work Sans]">Loading orders...</span>
@@ -271,7 +299,7 @@ const OrdersTable = () => {
               </TableRow>
             ) : table.getRowModel().rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={7} className="text-center py-12">
+                <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
                   <div className="flex flex-col items-center justify-center space-y-3">
                     <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center">
                       <svg className="w-8 h-8 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">

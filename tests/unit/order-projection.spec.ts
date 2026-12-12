@@ -27,7 +27,7 @@ jest.mock("@packages/libs/prisma", () => ({
     products: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
-    ledger_entries: { findFirst: jest.fn() },
+    ledger_entries: { findFirst: jest.fn(), findMany: jest.fn() },
     order_cases: { findFirst: jest.fn(), findMany: jest.fn() },
   },
 }));
@@ -227,6 +227,7 @@ const BUYER_KEYS = [
 // separate list rather than a member of BUYER_KEYS because STAFF_KEYS is derived from
 // BUYER_KEYS and the admin's detail deliberately does not carry it.
 const BUYER_REFUND_KEYS = ["refundSettledMinor"];
+const HEADLINE_KEY = ["orderHeadline"];
 
 const STAFF_KEYS = BUYER_KEYS.filter(
   (key) =>
@@ -321,7 +322,9 @@ const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
 beforeEach(() => {
   jest.clearAllMocks();
   db.orders.findUnique.mockResolvedValue(fullOrderRow());
+  db.order_events.findMany.mockResolvedValue([]);
   db.ledger_entries.findFirst.mockResolvedValue(null);
+  db.ledger_entries.findMany.mockResolvedValue([]);
   db.order_cases.findFirst.mockResolvedValue(null);
   db.order_cases.findMany.mockResolvedValue([]);
   db.orders.findMany.mockResolvedValue([fullOrderRow()]);
@@ -357,7 +360,7 @@ describe("the order a buyer gets", () => {
   it("is exactly the fields the buyer's page renders", async () => {
     const order = await runDetail("user");
 
-    expect(Object.keys(order).sort()).toEqual([...BUYER_KEYS, ...BUYER_REFUND_KEYS].sort());
+    expect(Object.keys(order).sort()).toEqual([...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...HEADLINE_KEY].sort());
   });
 
   it("selects the columns the refund-sweep stop is computed from, on the detail and the list", () => {
@@ -1132,7 +1135,7 @@ describe("the seller's order list", () => {
   it("carries the seller line fields, the buyer and the personalisation", async () => {
     const orders = await runSeller();
 
-    expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, "items", "user"].sort());
+    expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, ...HEADLINE_KEY, "items", "user"].sort());
     // The row the mock returns carries the buyer's email, as a wider query
     // would: the response must still not, and neither may the query ask for it.
     expect(Object.keys(orders[0].user).sort()).toEqual(["avatar", "id", "name"]);
@@ -1181,6 +1184,10 @@ describe("the seller's order list", () => {
       "userId",
       "notes",
       "shippingAddressSnapshot",
+      "stateProjection",
+      "stateVersion",
+      "refundSettledMinor",
+      "chargebackLostAt",
     ]) {
       expect(Object.keys(orders[0])).not.toContain(internal);
     }
@@ -1192,7 +1199,8 @@ describe("the seller's order list", () => {
     const args = db.orders.findMany.mock.calls[0][0];
     expect(args).not.toHaveProperty("include");
     expect(args.select).not.toHaveProperty("refundNote");
-    expect(args.select).not.toHaveProperty("needsReconciliationAt");
+    expect(args.select).toHaveProperty("needsReconciliationAt", true);
+    expect(args.select).toHaveProperty("stateProjection", true);
   });
 });
 
@@ -1407,5 +1415,109 @@ describe("the state a route answers with when the row carries a snapshot", () =>
     expect(order.state.deliveryStatus).toBe("Packed");
     expect(order.state).toEqual(deriveOrderState(log as any));
     expect(order.state).not.toEqual(deriveOrderStateFromProjection(stale));
+  });
+});
+
+describe("one order headline for the buyer detail and seller list", () => {
+  const log = ["order_placed", "payment_settled", "shipped"].map((kind, i) => ({
+    seq: i + 1, kind, actorType: "system", at: new Date("2026-12-01T10:00:00Z"), data: null,
+  }));
+  const snapshot = log.reduce<ReturnType<typeof projectOrderState> | null>(
+    (prior, event) => projectOrderState(prior, event, event.seq),
+    null,
+  );
+  const otherId = "6512a1b2c3d4e5f60718293f";
+  const runList = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await getSellerOrders({ seller: { id: "seller-1" }, query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  it.each([
+    { refundStatus: null, refundSettledMinor: null, label: "Shipped", part: "left the shop" },
+    { refundStatus: "pending", refundSettledMinor: null, label: "Refund pending", part: "not been able to confirm" },
+    { refundStatus: "refunded", refundSettledMinor: 25000, label: "Refund issued", part: "has been issued" },
+    { refundStatus: "refunded", refundSettledMinor: 10000, label: "Partially refunded", part: "has been refunded" },
+    { refundStatus: "manual_settled", refundSettledMinor: null, label: "Shipped", part: "left the shop" },
+  ])("uses existing words for $label; reads the same fact from the fold or the order row", async ({ label, part, ...facts }) => {
+    const order = {
+      ...fullOrderRow(), ...facts, needsReconciliationAt: null,
+      stateVersion: 3, stateProjection: snapshot, deliveryStatus: "Packed",
+    };
+    db.orders.findUnique.mockResolvedValue(order);
+    db.orders.findMany.mockResolvedValue([order]);
+    db.orders.count.mockResolvedValue(1);
+    db.order_events.findMany.mockResolvedValue(log);
+
+    const buyer = await runDetail("user");
+    db.order_events.findMany.mockClear();
+    const [seller] = await runList();
+    expect(seller.orderHeadline).toEqual(buyer.orderHeadline);
+    expect(seller.orderHeadline).toEqual({ label, sentence: expect.stringContaining(part), buyerUpdate: label !== "Shipped" });
+    expect(seller.status).toBe("Paid");
+    expect(seller.deliveryStatus).toBe("Packed");
+    expect(db.order_events.findMany).not.toHaveBeenCalled();
+  });
+
+  it("uses the existing settled-part sentence when an older bare token would read as a whole refund", async () => {
+    const settled = { ...log[2], kind: "refund_settled", seq: 4, data: { full: false, amountMinor: 10000 } };
+    const order = {
+      ...fullOrderRow(), refundStatus: "refunded", refundSettledMinor: null,
+      stateVersion: 4, stateProjection: projectOrderState(snapshot, settled, 4),
+    };
+    db.order_events.findMany.mockResolvedValue([...log, settled]);
+    db.orders.findUnique.mockResolvedValue(order);
+    db.orders.findMany.mockResolvedValue([order]);
+    db.orders.count.mockResolvedValue(1);
+    const buyer = await runDetail("user");
+    const [seller] = await runList();
+    expect(seller.orderHeadline).toEqual(buyer.orderHeadline);
+    expect(seller.orderHeadline).toEqual({ label: "Partially refunded", sentence: "100.00 EGP of 250.00 EGP has been refunded.", buyerUpdate: true });
+  });
+
+  it("looks up a current cancelled snapshot's cause in a page-scoped batch", async () => {
+    const close = { seq: 4, kind: "order_closed", actorType: "provider", at: log[2].at, data: { cause: "shop_blocked", refunded: true } };
+    const order = {
+      ...fullOrderRow(), status: "Cancelled", refundStatus: "refunded", refundSettledMinor: 25000,
+      stateVersion: 4, stateProjection: projectOrderState(snapshot, close, 4),
+    };
+    db.orders.findUnique.mockResolvedValue(order);
+    db.orders.findMany.mockResolvedValue([order]);
+    db.orders.count.mockResolvedValue(1);
+    db.order_events.findMany.mockResolvedValue([...log, close].map((event) => ({ ...event, orderId: ORDER_ID })));
+    const buyer = await runDetail("user");
+    db.order_events.findMany.mockClear();
+    const [seller] = await runList();
+    expect(seller.orderHeadline).toEqual(buyer.orderHeadline);
+    expect(seller.orderHeadline).toMatchObject({ label: "Cancelled", sentence: "The shop is no longer available, so this order was cancelled.", buyerUpdate: false });
+    expect(seller.orderHeadline.refundDetail.sentence).toContain("The refund has been issued");
+    expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("replays missing histories in one page-scoped query without mixing orders", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { ...fullOrderRow(), id: ORDER_ID, stateVersion: 3, stateProjection: { ...snapshot, version: 2 }, refundStatus: null },
+      { ...fullOrderRow(), id: otherId, stateVersion: 2, stateProjection: null, refundStatus: null },
+    ]);
+    db.orders.count.mockResolvedValue(2);
+    db.order_events.findMany.mockResolvedValue([
+      ...log.map((event) => ({ ...event, orderId: ORDER_ID })),
+      ...log.slice(0, 2).map((event) => ({ ...event, orderId: otherId })),
+    ]);
+
+    const [first, second] = await runList();
+    expect(first.orderHeadline.label).toBe("Shipped");
+    expect(second.orderHeadline.label).toBe("Order placed");
+    expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
+    expect(db.order_events.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { orderId: { in: [ORDER_ID, otherId] } },
+      orderBy: { seq: "asc" },
+    }));
+    for (const read of [db.order_cases.findMany, db.ledger_entries.findMany]) {
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read.mock.calls[0][0].where.orderId).toEqual({ in: [ORDER_ID, otherId] });
+    }
   });
 });

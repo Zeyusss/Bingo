@@ -170,7 +170,7 @@ it("has a row for every kind in the union, and no row for anything else", () => 
   // Scanned from the source rather than listed twice: a kind added to RefundView without a
   // row here is a sentence nothing asserts.
   const source = fs.readFileSync(
-    path.resolve(__dirname, "../../apps/user-ui/src/shared/refund-status.ts"),
+    path.resolve(__dirname, "../../packages/utils/refund-status.ts"),
     "utf8",
   );
   // To the blank line after the union: its members carry semicolons of their own, so the

@@ -21,12 +21,18 @@ import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { uncollectedCodCloseAnswer, uncollectedCodCloseRefusal } from "../../utils/uncollected-cod-close";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import {
-  isCancellationCause,
-  isCancellationEvent,
   orderStateForScreen,
-  type OrderCancellationCause,
+  projectionIsCurrent,
   type StoredOrderEvent,
 } from "@packages/utils/order-state";
+import {
+  cancellationForHeadline,
+  HEADLINE_CASE_SELECT,
+  HEADLINE_CASH_ENTRY,
+  HEADLINE_EVENT_SELECT,
+  readHeadlineForOrder,
+  storedHeadlineEvent,
+} from "../../utils/order-headline";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -3775,6 +3781,11 @@ export const getSellerOrders = async (
         // page, plus the buyer they need to recognise the order by.
         select: {
           ...orderLineView("seller"),
+          // Headline inputs are select-only; do not put them in orderLineView.
+          ...ORDER_BUYER_REFUND_VIEW,
+          ...ORDER_BUYER_REFUND_GUARD_VIEW,
+          stateProjection: true,
+          stateVersion: true,
           user: { select: orderSellerBuyerSelect() },
           items: { select: orderItemView("seller") },
         },
@@ -3787,6 +3798,43 @@ export const getSellerOrders = async (
       }),
     ]);
 
+    const orderIds = orders.map((order) => order.id);
+    const historyIds = orders
+      .filter((order) => {
+        const projection = order.stateProjection;
+        // The cached fold does not carry the cancellation actor or cause.
+        return !projectionIsCurrent(projection, order.stateVersion) || projection.status === "Cancelled";
+      })
+      .map((order) => order.id);
+    const [eventRows, caseRows, handPaidRows] = await Promise.all([
+      historyIds.length ? prisma.order_events.findMany({
+        where: { orderId: { in: historyIds } },
+        orderBy: { seq: "asc" },
+        select: { orderId: true, ...HEADLINE_EVENT_SELECT },
+      }) : [],
+      orderIds.length ? prisma.order_cases.findMany({
+        where: { orderId: { in: orderIds } },
+        orderBy: [{ openedAt: "desc" }, { id: "desc" }],
+        select: { orderId: true, ...HEADLINE_CASE_SELECT },
+      }) : [],
+      orderIds.length ? prisma.ledger_entries.findMany({
+        where: { orderId: { in: orderIds }, entryType: HEADLINE_CASH_ENTRY },
+        select: { orderId: true },
+      }) : [],
+    ]);
+    const eventsByOrder = new Map<string, StoredOrderEvent[]>();
+    for (const row of eventRows) {
+      const event = storedHeadlineEvent(row);
+      const events = eventsByOrder.get(row.orderId);
+      if (events) events.push(event);
+      else eventsByOrder.set(row.orderId, [event]);
+    }
+    const casesByOrder = new Map<string, (typeof caseRows)[number]>();
+    for (const row of caseRows) {
+      if (!casesByOrder.has(row.orderId)) casesByOrder.set(row.orderId, row);
+    }
+    const handPaidOrders = new Set(handPaidRows.map((row) => row.orderId));
+
     const totalPages = Math.ceil(total / limit);
     const hasNext = page < totalPages;
     const hasPrev = page > 1;
@@ -3795,6 +3843,13 @@ export const getSellerOrders = async (
       success: true,
       orders: orders.map((order: any) => ({
         ...orderResponse(order, orderLineView("seller")),
+        orderHeadline: readHeadlineForOrder(
+          order,
+          orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? []),
+          casesByOrder.get(order.id),
+          handPaidOrders.has(order.id),
+          cancellationForHeadline(eventsByOrder.get(order.id) ?? []),
+        ),
         user: pickSellerBuyer(order.user),
         items: order.items.map((item: any) => pickFields(item, orderItemView("seller"))),
       })),
@@ -4370,18 +4425,15 @@ export const getOrderDetails = async (
     const [refundLedgerRow, refundCase] = await Promise.all([
       audience === "buyer"
         ? prisma.ledger_entries.findFirst({
-            where: { orderId, entryType: "cod_settlement" },
+            where: { orderId, entryType: HEADLINE_CASH_ENTRY },
             select: { id: true },
           })
         : Promise.resolve(null),
       audience === "buyer"
         ? prisma.order_cases.findFirst({
             where: { orderId },
-            orderBy: { openedAt: "desc" },
-            // The decision as well as the refund status: a case decided with no
-            // refund writes nothing on the order, so the buyer's page had no way
-            // to know the question had been answered at all.
-            select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
+            orderBy: [{ openedAt: "desc" }, { id: "desc" }],
+            select: HEADLINE_CASE_SELECT,
           })
         : audience === "admin"
           ? prisma.order_cases.findFirst({
@@ -4438,76 +4490,14 @@ export const getOrderDetails = async (
       product: productMap.get(item.productId) || null,
     }));
 
-    // The order's own history, folded once. The screens read this instead of the
-    // two projected columns: one definition of what a sequence of facts means
-    // (packages/utils/order-state.ts), and the same one the nightly replay checks
-    // against those columns. One query on a route that already runs five.
-    // Prisma hands back `data` as JsonValue; the fold and the cancellation rule both read it as
-    // a record. Narrowing it once here, with a runtime check, is what keeps the cast out of the
-    // two call sites - and a row whose payload is not an object is read as no payload at all
-    // rather than as a record that happens to be a string.
-    const storedOrderEvent = (event: {
-      seq: number;
-      kind: string;
-      actorType: string | null;
-      at: Date;
-      data: unknown;
-    }): StoredOrderEvent => ({
-      seq: event.seq,
-      kind: event.kind,
-      actorType: event.actorType,
-      at: event.at,
-      data:
-        event.data !== null && typeof event.data === "object" && !Array.isArray(event.data)
-          ? (event.data as Record<string, unknown>)
-          : null,
-    });
     const orderEventRows = await prisma.order_events.findMany({
       where: { orderId },
       orderBy: { seq: "asc" },
-      select: { seq: true, kind: true, actorType: true, at: true, data: true },
+      select: HEADLINE_EVENT_SELECT,
     });
-    // The snapshot the writer left on the row, when it can prove it folded the log it
-    // sits on: its stamp is the row's own stateVersion. Otherwise the log is folded here,
-    // exactly as before - a row written before the column existed, or one whose events do
-    // not replay cleanly, is never given a snapshot-derived answer, and its fold carries
-    // `unknownKinds`, which is the line that says the record may be behind. The snapshot is
-    // a cached fold and not an answer of its own.
-    const state = orderStateForScreen(
-      order.stateProjection,
-      order.stateVersion,
-      orderEventRows.map(storedOrderEvent),
-    );
-    // Who cancelled is on the event row and not in the fold yet, so it is read
-    // here, off the rows this request already holds. It goes into the fold when
-    // that file is next open for changes; until then the call site owns it.
-    //
-    // The event it reads has to be a cancellation, not only the kind named
-    // "cancelled": the fold cancels on four other shapes too, and the dispute
-    // resolution sets status and deliveryStatus to Cancelled on the seller's own
-    // screen while writing only a `dispute_resolved`. `isCancellationEvent` is that
-    // rule, beside the fold, so this read and the state the page draws cannot
-    // disagree about whether the order was cancelled at all.
-    const cancellationEvent =
-      [...orderEventRows].reverse().map(storedOrderEvent).find((event) => isCancellationEvent(event)) ?? null;
-    const cancelledBy = cancellationEvent?.actorType ?? null;
-    // What the cancellation recorded about the money, when it recorded anything: `refunded` is
-    // true on the three provider writes that refunded the payment and false on a refund that did
-    // not go through, and absent on the one that closed a payment that never completed. The
-    // seller's sentence branches on it rather than on the actor, because the actor alone cannot
-    // tell a refunded order from an unpaid one.
-    const cancelledRefunded =
-      typeof (cancellationEvent?.data as any)?.refunded === "boolean"
-        ? ((cancellationEvent?.data as any).refunded as boolean)
-        : null;
-    // Why it was cancelled, when the writer recorded a cause (row 2222). Guarded by the closed
-    // vocabulary rather than trusted: a writer that invents a fourth value sends nothing rather
-    // than a cause the pages would have to guess at.
-    const cancelledCause: OrderCancellationCause | null = isCancellationCause(
-      (cancellationEvent?.data as any)?.cause
-    )
-      ? ((cancellationEvent?.data as any).cause as OrderCancellationCause)
-      : null;
+    const events = orderEventRows.map(storedHeadlineEvent);
+    const state = orderStateForScreen(order.stateProjection, order.stateVersion, events);
+    const { cancelledBy, cancelledRefunded, cancelledCause } = cancellationForHeadline(events);
 
     // Built from the audience's fields rather than spread from the row: the
     // query above is wider than the response on purpose, and a spread would put
@@ -4523,6 +4513,9 @@ export const getOrderDetails = async (
         // which one the screen is looking at.
         state,
         stateKnown: Boolean(state),
+        ...(audience === "buyer"
+          ? { orderHeadline: readHeadlineForOrder(order, state, refundCase, Boolean(refundLedgerRow), { cancelledBy, cancelledRefunded, cancelledCause }) }
+          : {}),
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field
         // stays out of the other two audiences' payloads rather than widening them.

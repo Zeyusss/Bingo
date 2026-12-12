@@ -84,11 +84,16 @@ const SCHEMA = {
     "id", "shopId", "userId", "user", "items", "shop", "status", "deliveryStatus",
     "estimatedDeliveryAt", "estimatedDeliverySource", "total", "discountAmount",
     "createdAt", "paymentMethod", "refundStatus", "isDeleted", "deletedAt",
+    "refundSettledMinor", "needsReconciliationAt", "fundsFrozenAt", "openCaseId",
+    "chargebackLostAt", "chargebackLostMinor", "stateProjection", "stateVersion",
   ],
   shops: ["id", "sellerId", "name", "slug", "isDeleted"],
   order_items: ["productId", "quantity", "price", "selectedOptions", "personalizationData"],
   users: ["id", "name", "avatar"],
   images: ["id", "url"],
+  order_events: ["orderId", "seq", "kind", "actorType", "at", "data"],
+  order_cases: ["orderId", "id", "openedAt", "refundStatus", "decisionOutcome", "decidedAt", "reasonCode"],
+  ledger_entries: ["orderId", "entryType"],
 };
 
 const orderRows = [
