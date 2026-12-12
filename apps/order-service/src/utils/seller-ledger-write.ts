@@ -648,7 +648,14 @@ export const syncSellerLedgerForOrder = async (
         // disputed item. Recorded once per order per payment - the collection's key makes a
         // second pass write nothing - with the error it carries stated plainly, and with the
         // fact that nothing in this tree can move money between shops.
-        if (!paymentSplitRecorded && livePaymentOrders.length > 1 && shareMinor !== null) {
+        // Only when the share came from the apportionment. A dispute row with no figure takes
+        // its share from the loss recorded on the order, which is this order's own amount and
+        // was never split, so the sentence below would be false and would print "null" for the
+        // bank's figure. The split exists for a payment figure spread across orders, and that
+        // is exactly when the event carried a finite one.
+        const splitApportioned =
+          typeof dispute.providerAmountMinor === "number" && Number.isFinite(dispute.providerAmountMinor);
+        if (!paymentSplitRecorded && livePaymentOrders.length > 1 && splitApportioned && shareMinor !== null) {
           paymentSplitRecorded = true;
           refusals.push(
             await recordRefusal({
@@ -755,8 +762,10 @@ export const syncSellerLedgerForOrder = async (
                 ...(unquantified ? { amountUnknown: true } : {}),
                 reason: "chargeback-exceeds-earning",
                 detail: unquantified
-                  ? `dispute ${dispute.disputeId} took money the wallet could not give up, and the event carried no amount for it, so this loss cannot be priced: the order's ${earningMinor} minor-unit earning was already given up when it arrived`
-                  : `the bank took ${bankTookMinor} on dispute ${dispute.disputeId}, this order's share of it is ${shareMinor} minor units, and this dispute took ${wroteMinor} of the order's ${earningMinor} minor-unit earning, so ${shortfallMinor} minor units is the platform's share of it - the figure is capped at the seller's earning, and anything the bank took above that earning is not recorded here`,
+                  ? `dispute ${dispute.disputeId} took money the wallet could not give up, and neither the event nor the order carried an amount for it, so this loss cannot be priced: the order's ${earningMinor} minor-unit earning was already given up when it arrived`
+                  : bankTookMinor === null
+                    ? `the event carried no figure for dispute ${dispute.disputeId}, so this order's share came from the ${shareMinor} minor units recorded on the order; this dispute took ${wroteMinor} of the order's ${earningMinor} minor-unit earning, so ${shortfallMinor} minor units is the platform's share of it`
+                    : `the bank took ${bankTookMinor} on dispute ${dispute.disputeId}, this order's share of it is ${shareMinor} minor units, and this dispute took ${wroteMinor} of the order's ${earningMinor} minor-unit earning, so ${shortfallMinor} minor units is the platform's share of it - the figure is capped at the seller's earning, and anything the bank took above that earning is not recorded here`,
               }, client),
             );
           }

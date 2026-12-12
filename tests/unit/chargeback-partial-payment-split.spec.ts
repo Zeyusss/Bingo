@@ -251,6 +251,21 @@ describe("a partial dispute debits the seller's share of what the bank took", ()
     expect(rows[0].amountMinor).toBe(12_000);
   });
 
+  it("writes no apportionment line when the share came from the order's recorded loss", async () => {
+    // A multi-order payment whose dispute row carries no figure: the share is this order's own
+    // recorded loss, nothing was apportioned, and a line saying "the bank took null ... so this
+    // order's share of it is 30000, apportioned by each order's total" would be three
+    // falsehoods in one sentence a person reads.
+    seed(
+      [makeOrder("o1", 500, 5000, { chargebackLostMinor: 30_000 }), makeOrder("o2", 500, 5000)],
+      { o1: [{ disputeId: "dp_1", state: "lost", providerAmountMinor: null }] },
+    );
+    await syncSellerLedgerForOrder("o1");
+
+    expect(debits("o1").map((row: any) => row.amountMinor)).toEqual([30_000]);
+    expect(splitRows()).toEqual([]);
+  });
+
   it("writes no apportionment line for a single-order payment", async () => {
     seed([makeOrder("o1", 500, 5000)], { o1: [{ disputeId: "dp_1", state: "lost", providerAmountMinor: 30_000 }] });
     await syncSellerLedgerForOrder("o1");
