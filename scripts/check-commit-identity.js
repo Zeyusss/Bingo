@@ -14,6 +14,12 @@
  *   node scripts/check-commit-identity.js <range>      # any git revision range
  *
  * Exit 0 when every commit in the range is clean, 1 otherwise.
+ *
+ * It refuses; it does not repair. A gate that rewrote the commits would hand the lane a different
+ * sha than the one it just certified, inside the step whose whole job is to certify the sha being
+ * pushed. So the refusal prints the one command that sets both fields, and says why the committer is
+ * the field that goes wrong: a replay re-creates the commit, the author survives, the committer does
+ * not. docs/commit-identity.md carries the same command as a step in the replay.
  */
 
 const { execFileSync } = require("node:child_process");
@@ -93,7 +99,13 @@ if (failures.length > 0) {
     console.error(`  ${failure.sha.slice(0, 8)} ${failure.subject}`);
     for (const problem of failure.problems) console.error(`    - ${problem}`);
   }
-  console.error("Fix with: git commit --amend --author=\"Zeyad  Ali <dght839@gmail.com>\" --reset-author, then set the committer, or re-author the commit before pushing.");
+  console.error(
+    "Fix with the four variables on one amend, which sets both fields at once:\n" +
+      "  GIT_AUTHOR_NAME='Zeyad  Ali' GIT_AUTHOR_EMAIL=dght839@gmail.com \\\n" +
+      "  GIT_COMMITTER_NAME='Zeyad  Ali' GIT_COMMITTER_EMAIL=dght839@gmail.com \\\n" +
+      "  git commit --amend --reset-author --no-edit\n" +
+      "A rebase, a cherry-pick or `git am` re-creates the commit with this machine's config as the committer while the author survives, so a replay is where the committer goes wrong - `--author=` alone does not set it."
+  );
   process.exit(1);
 }
 

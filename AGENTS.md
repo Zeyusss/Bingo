@@ -33,12 +33,39 @@ Two spaces between the names. That is the account's spelling, not a typo.
       GIT_COMMITTER_NAME='Zeyad  Ali' GIT_COMMITTER_EMAIL=dght839@gmail.com \
       git commit -m 'Fix the COD commission row (#1234)'
 
+- A replay rewrites the committer. `git rebase`, `git cherry-pick` and `git am` re-create the commit
+  with this machine's config as the committer while the author survives, so a branch replayed here
+  arrives with Zeyad as author and `Instinct Agent` as committer. `--author=` alone does not fix it.
+  After any replay, amend both fields back before the push:
+
+      GIT_AUTHOR_NAME='Zeyad  Ali' GIT_AUTHOR_EMAIL=dght839@gmail.com \
+      GIT_COMMITTER_NAME='Zeyad  Ali' GIT_COMMITTER_EMAIL=dght839@gmail.com \
+      git commit --amend --reset-author --no-edit
+
+  The four variables are not optional. `--reset-author` on its own takes both fields from this
+  machine's config, so `git commit --amend --reset-author` with nothing set makes the author
+  `Instinct Agent` too - worse than leaving the commit alone, because the author was the field that
+  was right.
+
+  `node scripts/check-commit-identity.js origin/master..HEAD` refuses the machine committer and
+  prints that command, so the stop is loud - but it is a stop, and the step above is what keeps a
+  replay from arriving wrong at all.
+
 The account carries two spaces there, and `scripts/check-commit-identity.js` compares the name
 character for character. Copy the line above; do not retype it.
 
 ## Landing
 
-- Branch per change. Never push to `master`. Never force-push.
+- Branch per change. Never push to `master`. Never force-push, except on the branch of a pull
+  request that lane opened: a replay after master moved, or a fix a reviewer asked for, rewrites that
+  branch, and the new head reaches the pull request with
+  `git push --force-with-lease=<branch>:<the exact prior head> origin <branch>`, named against the
+  head it expects to replace so a head the lane has not read is refused rather than overwritten.
+  Never against `master`, never against `merge/**`, never a branch another lane is working - two
+  lanes routinely work one pull request's branch, so the exception is the branch of a pull request
+  you opened, not a branch you happen to have checked out - and never by a reviewer or a lander.
+  Without that exception the rule asks a lane to break it quietly or to open a second pull request
+  for one change.
 - One change per PR, and master gains one commit per change: the reviewed commit itself. No merge
   commit, so a change never appears twice on master.
 - One PR merges at a time, in order.

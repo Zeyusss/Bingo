@@ -16,6 +16,28 @@ end in a PR number, whose body carries a `co-authored-by` trailer, or that names
 as an author in its subject or on a trailer-shaped line. Prose may describe how a commit
 came to carry the wrong identity; attribution may not claim one.
 
+## A replay rewrites the committer
+
+`git rebase`, `git cherry-pick` and `git am` re-create each commit rather than moving it. The author
+survives from the original; the committer is taken from the machine that ran the replay, and
+`/etc/gitconfig` on these boxes says `Instinct Agent`. So a replayed branch arrives with Zeyad as
+author and the machine as committer - and `git commit --amend --author=...`, the command this file
+used to give, sets the field that was already right.
+
+Amend both fields after a replay, on every commit the replay re-created:
+
+    GIT_AUTHOR_NAME='Zeyad  Ali' GIT_AUTHOR_EMAIL=dght839@gmail.com \
+    GIT_COMMITTER_NAME='Zeyad  Ali' GIT_COMMITTER_EMAIL=dght839@gmail.com \
+    git commit --amend --reset-author --no-edit
+
+The four variables are not optional. `--reset-author` on its own takes both fields from this
+machine's config, so the same amend without them ends with `Instinct Agent` as the author as well - a
+worse commit than the one it was meant to fix, and the reason the command above sets all four rather
+than showing the flag on its own.
+
+`scripts/check-commit-identity.js` refuses the commit if this is skipped. It refused one on
+2026-12-12, which is the gate doing its job - the step above is what keeps it from having to.
+
 ## Why this exists
 
 Three commits on `master` carry another machine's git identity rather than the user's:

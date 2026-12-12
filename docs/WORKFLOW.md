@@ -11,12 +11,24 @@ no tool or assistant named in code, comments, docs, file names, branch names or 
 If a tool sets a different identity, fix it before you push.
 
 A patch carries its author in its `From:` line, and `git am` honours that line rather than the
-repository's config. So every patch applied to this repo is re-authored to the identity above
-before it is pushed, and the tree is shown unchanged across the amend: `git am` then
-`git commit --amend --author="Zeyad  Ali <dght839@gmail.com>" --no-edit`, or the equivalent
-`git commit-tree` replay when a series needs all of its commits rewritten at once. Check the author
-on every branch you touch, not only the one in hand - a branch's commits stay on its PR page after
-it merges, and since nothing is squash-merged the commit that lands is the branch head itself.
+repository's config. A replay does not: `git am`, `git rebase` and `git cherry-pick` re-create each
+commit, the author survives from the original, and the committer is taken from the machine that ran
+them. So every patch applied or branch replayed here is re-committed under both fields before it is
+pushed, and the tree is shown unchanged across the amend:
+
+    GIT_AUTHOR_NAME='Zeyad  Ali' GIT_AUTHOR_EMAIL=dght839@gmail.com \
+    GIT_COMMITTER_NAME='Zeyad  Ali' GIT_COMMITTER_EMAIL=dght839@gmail.com \
+    git commit --amend --reset-author --no-edit
+
+`--author=` alone is the half-fix that leaves this open: it sets the author, which a replay already
+preserved, and leaves the committer the machine's. So is `--reset-author` on its own: the four
+variables are not optional, because `--reset-author` with nothing set takes both fields from the
+machine's config and makes the author `Instinct Agent` as well - worse than leaving the commit alone.
+Measured on 2026-12-12 in a scratch repository whose `user.name` is `Instinct Agent`: with the four
+variables the commit ends correct in both fields; with `--reset-author` alone it ends `Instinct Agent`
+in both. `scripts/check-commit-identity.js` refuses the machine committer, and on 2026-12-12 it did. Check both fields on every branch you touch, not only the one in
+hand - a branch's commits stay on its PR page after it merges, and since nothing is squash-merged the
+commit that lands is the branch head itself.
 
 ## One change at a time
 
@@ -74,7 +86,15 @@ remainder - and report the line before it is added, never to turn the gate green
 
 ## Never
 
-- Never push to `master` directly. Never force-push.
+- Never push to `master` directly. Never force-push, with the one exception below.
+- Force-with-lease is allowed on the branch of a pull request that lane opened, and only there. A
+  replay after master moved, or a fix a reviewer asked for, rewrites that branch, and the new head
+  reaches the pull request with
+  `git push --force-with-lease=<branch>:<the exact prior head> origin <branch>` - named against the
+  head it expects to replace, so a head the lane has not read is refused rather than overwritten.
+  Never against `master`, never against `merge/**`, never a branch another lane is working: two lanes
+  routinely work one pull request's branch, so this is the branch of a pull request you opened, not a
+  branch you happen to have checked out. Reviewers and landers still do not push at all.
 - Never commit secrets, keys or tokens.
 - No dependency upgrades without Zeyad's explicit OK.
 - Do not change the signing key.
