@@ -341,6 +341,15 @@ jobs:
       - name: Suites that clear a database call the name guard
         run: node scripts/check-test-database-guard.js
 
+      # The e2e job's Service logs step exists to explain a failure and must never add one.
+      # It read /tmp/e2e/*.log and cat'd the chatting-service log with no guard, so a run whose
+      # services never started failed at the teardown and the run page named the step that broke
+      # instead of the one that failed. #1515 fixed it; this holds the fix by running the step's
+      # own block out of e2e.yml in the three filesystem states that matter, rather than
+      # grepping the YAML for the spelling of the fix.
+      - name: The e2e teardown stays a diagnostic
+        run: node scripts/check-e2e-service-logs.js
+
       - name: Withdrawal reads share the freeze builder
         run: node scripts/check-withdrawal-freeze-read.js
 

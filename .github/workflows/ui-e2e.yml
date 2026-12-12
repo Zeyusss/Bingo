@@ -329,10 +329,33 @@ jobs:
         if: always()
         run: node tests/ui/screens.mjs
 
+      # Diagnostics, never a verdict: this step exists to explain a failure and must not add a
+      # second one. It read /tmp/e2e/*.log with no guard, so a run whose services never started
+      # failed here and the run page named the teardown instead of the step that broke.
+      #
+      # The emptiness test e2e.yml uses would be wrong here. The Stripe stand-in writes
+      # /tmp/e2e/stripe-stub.log before any service starts, so on the run this step is for - the
+      # one where nothing came up - a .log file exists, the test passes, and the step prints the
+      # stand-in's log while the reader is looking for why the app did not start. What this step
+      # is about is the services' own logs, one per service, so those are what it counts; the
+      # stand-in's log is printed beside them when there is one to print.
       - name: Service logs
         if: always()
         run: |
-          for f in /tmp/e2e/*.log; do echo "=== $f"; tail -n 30 "$f"; done
+          shopt -s nullglob
+          logs=()
+          for f in /tmp/e2e/*.log; do
+            if [ "$(basename "$f")" = "stripe-stub.log" ]; then continue; fi
+            logs+=("$f")
+          done
+          if [ ${#logs[@]} -eq 0 ]; then
+            echo "::notice::no service logs: /tmp/e2e holds no log from a service, so no service started in this run. The step that failed before them is the one to read."
+            exit 0
+          fi
+          for f in "${logs[@]}"; do echo "=== $f"; tail -n 30 "$f"; done
+          if [ -f /tmp/e2e/stripe-stub.log ]; then
+            echo "=== stripe stand-in log"; tail -n 30 /tmp/e2e/stripe-stub.log
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
