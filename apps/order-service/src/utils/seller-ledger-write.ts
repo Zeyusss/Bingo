@@ -31,6 +31,7 @@ import {
   chargebackDisputeKeyOf,
   chargebackEntryFor,
   chargebackEntryForDispute,
+  chargebackShareMinorOf,
   chargebackWonEntryFor,
   chargebackWonEntryForDispute,
   chargebackWonKeyOf,
@@ -62,6 +63,10 @@ export const ORDER_LEDGER_SELECT = {
   isDeleted: true,
   paymentMethod: true,
   total: true,
+  // The payment this order belongs to: one payment can carry several orders, and a
+  // chargeback's figure is the payment's, so the share belonging to this order cannot be
+  // worked out without the others.
+  paymentIntentId: true,
   platformFeeMinor: true,
   platformFeeRecordedAt: true,
   refundedMinor: true,
@@ -177,7 +182,14 @@ export type LedgerRefusal = {
      * visible, and it must not share `chargeback-exceeds-earning`: that reason says the platform
      * carries the loss, and a person summing it by amount would write off money the seller paid.
      */
-    | "chargeback-per-order-loss";
+    | "chargeback-per-order-loss"
+    /**
+     * A payment carrying more than one order, where the bank's single figure had to be
+     * apportioned across them. It is not a loss and must not be summed with
+     * `chargeback-exceeds-earning`: it records that the split is the app's own arithmetic,
+     * because nothing in the event says which item was disputed.
+     */
+    | "chargeback-payment-split";
   detail: string;
 };
 
@@ -564,10 +576,25 @@ export const syncSellerLedgerForOrder = async (
       // another pass can invalidate, so the conditional increment on the order's cap
       // document decides how much this dispute may actually debit (claimChargebackMinor).
       const earningMinor = Math.max(0, Math.round(Number(orderMoneyOf(order).sellerEarning ?? 0) * 100));
+      // The orders sharing this payment, read once per sync rather than once per dispute:
+      // the bank's figure is the payment's, so an order's share of it is its total over the
+      // payment's total. A row with no payment intent - cash, or one written before the
+      // column - reads nothing, and the share falls back to the order's own total.
+      const paymentOrders =
+        typeof order.paymentIntentId === "string" && order.paymentIntentId.length > 0
+          ? ((await client.orders.findMany({
+              where: { paymentIntentId: order.paymentIntentId },
+              select: { id: true, total: true, isDeleted: true },
+            })) as Array<{ id: string; total?: number | null; isDeleted?: boolean | null }>)
+          : [];
+      const livePaymentOrders = paymentOrders.filter((row) => row.isDeleted !== true);
       // One row for a per-order loss, however many disputes the order carries: the second
       // dispute that finds the earning gone is the same loss, and a row per dispute is the
       // refusal collection counting it twice.
       let perOrderLossRecorded = false;
+      // And one row per payment saying how its figure was split, because the split is the
+      // app's arithmetic and nothing in the event says which item was disputed.
+      let paymentSplitRecorded = false;
       for (const dispute of disputes) {
         if (dispute.state === "won") continue;
         const beforeRows = await recordedRowsOf();
@@ -578,9 +605,17 @@ export const syncSellerLedgerForOrder = async (
         // the "already taken" the plan reads is this row, and a shortfall would report the
         // same loss twice on a dispute that is fully accounted for.
         const ownDebitWritten = beforeRows.some((row) => row.idempotencyKey === ownKey);
+        const shareMinor = chargebackShareMinorOf({
+          orderId: order.id,
+          orderTotal: order.total,
+          providerAmountMinor: dispute.providerAmountMinor,
+          orderChargebackLostMinor: order.chargebackLostMinor,
+          paymentOrders,
+        });
         const plan = chargebackEntryForDispute(order, {
           disputeId: dispute.disputeId,
           alreadyTakenMinor: takenMinor,
+          shareMinor,
         });
         // A debit written before the identity existed is this dispute's own when the order
         // has one dispute and no per-dispute debit: the legacy key was the only key then, so
@@ -606,9 +641,28 @@ export const syncSellerLedgerForOrder = async (
           typeof dispute.providerAmountMinor === "number" && Number.isFinite(dispute.providerAmountMinor)
             ? Math.max(0, Math.round(dispute.providerAmountMinor))
             : null;
+        // The split itself is the app's arithmetic: the provider reports one figure for the
+        // payment, and nothing in the event says which of the payment's orders carried the
+        // disputed item. Recorded once per order per payment - the collection's key makes a
+        // second pass write nothing - with the error it carries stated plainly, and with the
+        // fact that nothing in this tree can move money between shops.
+        if (!paymentSplitRecorded && livePaymentOrders.length > 1 && shareMinor !== null) {
+          paymentSplitRecorded = true;
+          refusals.push(
+            await recordRefusal({
+              orderId: order.id,
+              shopId,
+              movementKey: `payment:${String(order.paymentIntentId)}:chargeback-split`,
+              entryType: SELLER_ENTRY.chargeback,
+              amountMinor: shareMinor,
+              reason: "chargeback-payment-split",
+              detail: `the bank took ${bankTookMinor} on a payment carrying ${livePaymentOrders.length} orders, so this order's share of it is ${shareMinor} minor units, apportioned by each order's total; the provider does not say which order's item was disputed, so the seller whose order carried it is under-charged by this split and the others are over-charged, while the platform's total loss stays right. There is no ledger adjustment endpoint in this tree: this row makes the split visible, it does not correct it`,
+            }, client),
+          );
+        }
         const wantMinor = plan.entry
           ? plan.entry.amountMinor
-          : Math.min(earningMinor, bankTookMinor ?? earningMinor);
+          : Math.min(earningMinor, shareMinor ?? earningMinor);
         const granted =
           plan.entry && !ownDebitWritten
             ? await claimChargebackMinor(client, {
@@ -686,7 +740,7 @@ export const syncSellerLedgerForOrder = async (
         // and no row is written - the wallet gives up a figure nobody knows without a word.
         if (!ownDebitWritten && !legacyDebitCoversThisDispute) {
           const shortfallMinor =
-            bankTookMinor === null ? null : Math.max(0, Math.min(earningMinor, bankTookMinor) - wroteMinor);
+            shareMinor === null ? null : Math.max(0, Math.min(earningMinor, shareMinor) - wroteMinor);
           const unquantified = shortfallMinor === null && wroteMinor === 0;
           if (unquantified || (shortfallMinor !== null && shortfallMinor > 0)) {
             refusals.push(
@@ -700,7 +754,7 @@ export const syncSellerLedgerForOrder = async (
                 reason: "chargeback-exceeds-earning",
                 detail: unquantified
                   ? `dispute ${dispute.disputeId} took money the wallet could not give up, and the event carried no amount for it, so this loss cannot be priced: the order's ${earningMinor} minor-unit earning was already given up when it arrived`
-                  : `the bank took ${bankTookMinor} on dispute ${dispute.disputeId} and this dispute took ${wroteMinor} of the order's ${earningMinor} minor-unit earning, so ${shortfallMinor} minor units is the platform's share of it - the figure is capped at the seller's earning, and anything the bank took above that earning is not recorded here`,
+                  : `the bank took ${bankTookMinor} on dispute ${dispute.disputeId}, this order's share of it is ${shareMinor} minor units, and this dispute took ${wroteMinor} of the order's ${earningMinor} minor-unit earning, so ${shortfallMinor} minor units is the platform's share of it - the figure is capped at the seller's earning, and anything the bank took above that earning is not recorded here`,
               }, client),
             );
           }

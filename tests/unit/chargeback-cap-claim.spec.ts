@@ -349,13 +349,19 @@ describe("the per-order row's figure", () => {
 
 describe("the shortfall is what the bank took, not what this service assumed", () => {
   it("prices the second dispute's loss at its own amount", async () => {
-    // Both disputes say 30,000. The first takes the wallet's whole 45,000 earning; the second
-    // took 30,000 the wallet could not cover, and 30,000 is what a person has to see. The old
-    // figure was min(earning, taken) - the earning, whatever the bank actually wanted.
+    // The first dispute's bank figure is 50,000 against a 45,000 earning, so it takes the
+    // wallet's whole earning; the second took 30,000 the wallet could not cover, and 30,000 is
+    // what a person has to see. The old figure was min(earning, taken) - the earning, whatever
+    // the bank actually wanted.
+    //
+    // The first figure was 30,000 here until the debit was sized from the bank's own amount:
+    // a 30,000 dispute on a 45,000 earning now leaves 15,000 of capacity rather than emptying
+    // the wallet, so the second dispute would take that remainder and be refused only 15,000.
+    // The fixture states a figure that does empty the wallet, which is the case this asserts.
     reset([{ disputeId: "dp_A", state: "lost" }], []);
     state().disputeQueue = [
       [
-        { disputeId: "dp_A", state: "lost", providerAmountMinor: 30_000 },
+        { disputeId: "dp_A", state: "lost", providerAmountMinor: 50_000 },
         { disputeId: "dp_B", state: "lost", providerAmountMinor: 30_000 },
       ],
     ];

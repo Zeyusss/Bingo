@@ -68,6 +68,12 @@ export type OrderForLedger = {
   isDeleted?: boolean | null;
   paymentMethod?: string | null;
   total?: number | null;
+  /**
+   * The payment this order belongs to. One payment can carry several orders, which is why
+   * it is here: a chargeback's figure is the payment's, and the share of it that belongs to
+   * one order cannot be worked out without the others.
+   */
+  paymentIntentId?: string | null;
   platformFeeMinor?: number | null;
   /**
    * When the fee above was written. The fee column is non-nullable and defaults
@@ -369,7 +375,14 @@ export const chargebackEntryFor = (order: OrderForLedger): PlannedEntry | null =
   // loss on top would take one order's money twice.
   const money = orderMoneyOf(order);
   if (money.sellerEarning === null) return null;
-  const amountMinor = Math.round(money.sellerEarning * 100);
+  const earnedMinor = Math.round(money.sellerEarning * 100);
+  // Capped by the loss a person recorded, when there is one: the earning is what the wallet
+  // holds, and the recorded figure is what the bank took. Taking the whole earning when the
+  // bank took less is the same defect the per-dispute arm had, from the other side - and the
+  // cap only ever lowers the debit, so a recorded loss above the earning still cannot take
+  // the platform's fee out of the seller.
+  const amountMinor =
+    lostMinor > 0 ? Math.min(earnedMinor, lostMinor) : earnedMinor;
   if (amountMinor <= 0) return null;
   return {
     entryType: SELLER_ENTRY.chargeback,
@@ -462,10 +475,88 @@ export const legacyChargebackWonKeyOf = (orderId: string): string =>
   `order:${orderId}:chargeback:won`;
 
 /**
+ * The seller's share of what a bank took on this order's payment, in minor units, or null
+ * when the event carried no figure.
+ *
+ * The provider reports one disputed amount per payment, and the app copies it onto the
+ * dispute row of every order that payment carries. Dividing it by each order's own total
+ * would therefore debit the whole figure from every order - three orders on one payment,
+ * three times the loss - so the denominator is the payment's own total: the sum of `total`
+ * over the orders sharing the payment that are not deleted. That is the only denominator
+ * that makes the shares sum to what the bank took, and a payment with a single order
+ * reduces to a cap at the bank's figure, which is the overwhelming majority of them.
+ *
+ * The split is an apportionment, not a fact: nothing in the event says which item was
+ * disputed. It is allocated by largest remainder so the parts add up to the whole - equal
+ * thirds of 100 minor units are 34, 33 and 33 - with ties broken by order id so the same
+ * payment always splits the same way.
+ *
+ * Two fallbacks, stated rather than silent: an unknown figure returns null and the caller
+ * keeps the earning-based cap it used before this existed; a missing payment total, or an
+ * order that is not in the payment's list, divides by the order's own total.
+ */
+export const chargebackShareMinorOf = (input: {
+  orderId?: string | null;
+  orderTotal?: number | null;
+  providerAmountMinor?: number | null;
+  orderChargebackLostMinor?: number | null;
+  paymentOrders?:
+    | ReadonlyArray<{ id?: string | null; total?: number | null; isDeleted?: boolean | null }>
+    | null;
+}): number | null => {
+  const reported = input.providerAmountMinor;
+  if (typeof reported !== "number" || !Number.isFinite(reported)) {
+    // The provider said nothing about this dispute. That is not hypothetical: the
+    // reconciliation close writes a dispute row from a decision the provider reported and
+    // does not always carry a figure, and it records the amount a person entered on the
+    // order instead. A recorded figure beats an assumption, so it becomes the share - and
+    // it needs no apportionment, because it is this order's own loss rather than a figure
+    // the payment reported for all of them. Null only when neither exists, and the caller
+    // then keeps the earning as its ceiling.
+    const recorded = input.orderChargebackLostMinor;
+    if (typeof recorded !== "number" || !Number.isFinite(recorded)) return null;
+    const recordedMinor = Math.max(0, Math.round(recorded));
+    return recordedMinor > 0 ? recordedMinor : null;
+  }
+  const tookMinor = Math.max(0, Math.round(reported));
+  const orderTotalMinor = Math.max(0, Math.round(Number(input.orderTotal ?? 0) * 100));
+  const orderId = String(input.orderId ?? "");
+
+  const shares = (input.paymentOrders ?? [])
+    .filter((row) => row && row.isDeleted !== true && String(row.id ?? "").length > 0)
+    .map((row) => ({
+      id: String(row.id),
+      totalMinor: Math.max(0, Math.round(Number(row.total ?? 0) * 100)),
+    }))
+    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  const paymentTotalMinor = shares.reduce((sum, row) => sum + row.totalMinor, 0);
+  const mine = shares.find((row) => row.id === orderId);
+
+  if (!mine || paymentTotalMinor <= 0 || orderTotalMinor <= 0) {
+    return Math.min(tookMinor, orderTotalMinor > 0 ? orderTotalMinor : tookMinor);
+  }
+
+  const allocated = shares.map((row) => {
+    const exact = tookMinor * row.totalMinor;
+    return { id: row.id, base: Math.floor(exact / paymentTotalMinor), remainder: exact % paymentTotalMinor };
+  });
+  let unallocated = tookMinor - allocated.reduce((sum, row) => sum + row.base, 0);
+  const byRemainder = [...allocated].sort(
+    (left, right) => right.remainder - left.remainder || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+  );
+  for (const row of byRemainder) {
+    if (unallocated <= 0) break;
+    row.base += 1;
+    unallocated -= 1;
+  }
+  return allocated.find((row) => row.id === orderId)?.base ?? Math.min(tookMinor, orderTotalMinor);
+};
+
+/**
  * The debit one dispute's chargeback needs, or the shortfall it cannot cover.
  *
- * The amount is the seller's share of the order - the same figure the per-order arm
- * above debits - capped by what the wallet still holds for that order: `earning` less
+ * The amount is the seller's share of what the bank took on this dispute, capped by the
+ * order's earning and by what the wallet still holds for that order: `earning` less
  * `alreadyTakenMinor`, the order's net chargeback position (every chargeback debit
  * less every credit already written). The cap is the difference between charging a
  * seller for money they had and charging them twice for one sale: when a second
@@ -480,7 +571,7 @@ export const legacyChargebackWonKeyOf = (orderId: string): string =>
  */
 export const chargebackEntryForDispute = (
   order: OrderForLedger,
-  options: { disputeId: string; alreadyTakenMinor: number },
+  options: { disputeId: string; alreadyTakenMinor: number; shareMinor?: number | null },
 ): { entry: PlannedEntry | null; shortfallMinor: number } => {
   // Only money the wallet credited may be taken back out of it, for the reason the
   // per-order arm gives: a destination charge paid the seller directly and the bank
@@ -492,7 +583,14 @@ export const chargebackEntryForDispute = (
   if (earningMinor <= 0) return { entry: null, shortfallMinor: 0 };
 
   const taken = Math.max(0, Math.round(Number(options.alreadyTakenMinor) || 0));
-  const amountMinor = Math.min(earningMinor, earningMinor - taken);
+  // What this dispute may take is the seller's share of what the bank took, never more than
+  // the order earned. Without a share - an event that carried no figure - the earning stands
+  // in for it, which is what this arm did before the share existed.
+  const ceilingMinor =
+    options.shareMinor === null || options.shareMinor === undefined
+      ? earningMinor
+      : Math.min(earningMinor, Math.max(0, Math.round(Number(options.shareMinor) || 0)));
+  const amountMinor = Math.min(ceilingMinor, earningMinor - taken);
   if (amountMinor <= 0) {
     // The order's whole earning is already given up. The dispute still took money;
     // how much of the seller's share it could not reach is what a person has to see.
