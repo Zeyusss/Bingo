@@ -199,7 +199,7 @@ describe("closing a delivered cash order whose cash never came", () => {
     const openCase = await close("seller", { openCaseId: "case-1" });
     expect(openCase.res.status).toHaveBeenCalledWith(409);
 
-    // And the claim pins the same three absences, because the read and the write are not one
+    // And the claim pins every absence the read refused on, because the read and the write are not one
     // instant: a dispute opened between them must make the claim miss, not slip past it.
     const claim = (await close("seller")).res;
     expect(claim.status).toHaveBeenCalledWith(200);
@@ -220,10 +220,13 @@ describe("closing a delivered cash order whose cash never came", () => {
     // Closing it would tell a buyer who handed over cash that nothing was charged, which is the one
     // wrong answer this route could give, so the stamp is a refusal of its own rather than a
     // condition the claim alone carries.
-    const { res } = await close("seller", { cashRemittedAt: new Date("2026-12-09T10:00:00.000Z") });
+    // The stamp is 00:30 on 10 December in Cairo, and 22:30 on the 9th in UTC. The sentence has to
+    // say the 10th: reading the day off the ISO string dated a seller's money record a day early,
+    // which is the defect `formatDay` exists for.
+    const { res } = await close("seller", { cashRemittedAt: new Date("2026-12-09T22:30:00.000Z") });
     expect(res.status).toHaveBeenCalledWith(409);
     const said = String(res.json.mock.calls[0][0]?.message ?? "");
-    expect(said).toMatch(/recorded on 2026-12-09/);
+    expect(said).toMatch(/recorded on 10 Dec 2026/);
     expect(said).toMatch(/waiting on the confirmation, not on the cash/);
     expect(UPDATES).toHaveLength(0);
     expect(EVENTS).toHaveLength(0);

@@ -15,6 +15,7 @@ import {
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
+import { formatDay } from "@packages/utils/date";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import {
   isCancellationCause,
@@ -7488,8 +7489,9 @@ export const cancelOrder = async (
  * step alone (`applyOrderEvent`, order-state.ts:493-494) - the parcel stays Delivered, so the
  * buyer's page keeps saying it arrived (S2's `wasDelivered`). It writes no refund columns: a cash
  * order that was never paid has nothing to give back, and `order-cancel.ts`'s paid-only branch is
- * the same rule on the other door. The money state stays `unpaid`, so `moneyOutcomeOf` answers
- * `not_charged` and nothing tells the buyer they paid something they did not.
+ * the same rule on the other door. The money state stays `unpaid`, and under a cancelled headline
+ * the payment block prints no money sentence at all (`payment-copy.ts:79`), so the page neither
+ * demands nor denies a payment: nothing there tells the buyer they paid something they did not.
  *
  * Reached by a person, never by the system. The sweep only knows the buyer never confirmed, which
  * is the hold itself; a system close would be that same automatic outcome on a slower clock, and
@@ -7600,7 +7602,10 @@ export const closeUncollectedCodOrder = async (
     // Pending + Delivered + no refund state for up to a week. That is this route's shape exactly,
     // and closing it would tell a buyer who handed cash over that nothing was charged.
     if (order.cashRemittedAt) {
-      const recordedOn = new Date(order.cashRemittedAt as any).toISOString().slice(0, 10);
+      // The day is the marketplace's, not UTC's. `toISOString().slice(0, 10)` printed the UTC day,
+      // so cash recorded at 00:30 in Cairo was dated the day before on a seller's money record.
+      // `formatDay` reads the instant in MARKETPLACE_TIME_ZONE, the clock every money surface uses.
+      const recordedOn = formatDay(order.cashRemittedAt);
       return sendApiError(
         res,
         409,
