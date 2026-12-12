@@ -560,6 +560,14 @@ model orders {
   deliveredAt             DateTime?
   deliveryConfirmedAt     DateTime?
   deliveryConfirmReminderSentAt DateTime?
+  /// Set when the sweep tried to send the day-5 "did your order arrive?" reminder, whether
+  /// or not the send landed. `deliveryConfirmReminderSentAt` records the send itself and is
+  /// what stops a second reminder; this records the attempt, and it is what the day-7
+  /// auto-confirm requires. Without it a reminder that fails for a reason specific to its row
+  /// would leave the order unconfirmed forever, with no wallet credit and no release clock.
+  /// Null on every row written before the column existed: the confirm treats a sent stamp as
+  /// an attempt, so those rows need no backfill.
+  deliveryConfirmReminderAttemptedAt DateTime?
   deliveryDisputedAt      DateTime?
   deliveryDisputeNote     String?
   items                   order_items[]

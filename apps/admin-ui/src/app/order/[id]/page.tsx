@@ -45,6 +45,14 @@ interface Order {
   id: string;
   deliveryStatus: string;
   status: string;
+  /**
+   * The receipt reminder, for the admin only: a delivered cash order that nobody confirmed
+   * is the row an operator looks at when a buyer says they were never asked. The pair
+   * distinguishes "reminded, no answer" from "the send failed, so nobody was reached" -
+   * which is the difference the day-7 auto-confirm now depends on.
+   */
+  deliveryConfirmReminderSentAt?: string | null;
+  deliveryConfirmReminderAttemptedAt?: string | null;
   total: number;
   discountAmount: number;
   couponCode?: CouponCode | null;
@@ -308,6 +316,17 @@ const Page = () => {
             <div className="mb-6">
               <DeliveryProgressCard progress={deliveryProgress} audience="admin" />
             </div>
+            {(order.deliveryConfirmReminderSentAt || order.deliveryConfirmReminderAttemptedAt) && (
+              // One line, and only when there is something to say. The sent stamp is the
+              // reminder that reached the buyer; the attempt without it is a send that failed,
+              // which is the row where the order still auto-confirms at day seven on the
+              // attempt - so an operator reading it knows the buyer was never asked.
+              <p className="mb-6 text-sm text-gray-300" data-testid="receipt-reminder-state">
+                {order.deliveryConfirmReminderSentAt
+                  ? `Receipt reminder sent ${formatMoment(order.deliveryConfirmReminderSentAt)}.`
+                  : `Receipt reminder attempted ${formatMoment(order.deliveryConfirmReminderAttemptedAt!)} and the send failed, so the buyer was not reached. The order still auto-confirms on the attempt.`}
+              </p>
+            )}
             <div className="flex flex-col sm:flex-row items-center gap-4">
               {isCancelled ? (
                 // No control at all: a disabled select says "you may not", and the

@@ -59,6 +59,7 @@ const logger = createLogger('order-service');
 // The outcome shape and the one rule for what it records live in ./job-run-status, so the
 // rule can be tested without the cron wrapper this file needs.
 import { jobRunStatusOf, type JobRunOutcome } from './job-run-status';
+import { receiptConfirmStep } from './receipt-confirm-step';
 
 const trackedRun = (jobId: string, job: () => Promise<JobRunOutcome>) => async () => {
   const startedAt = new Date().toISOString();
@@ -908,8 +909,9 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
 // buyer confirms receipt; a buyer who never taps anything must not hold the
 // seller's money forever, so the order auto-confirms 7 days after delivery.
 // One reminder goes to the buyer at day 5. An open dispute stops both.
-const RECEIPT_REMINDER_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
-const RECEIPT_AUTO_CONFIRM_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+// The decision itself lives in ./receipt-confirm-step, where it can be tested without the
+// cron lock, the schedule wrapper and a database - and where the two arms that keep a buyer
+// who was never asked from being auto-confirmed are written down once.
 
 export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered', '17 * * * *', trackedRun('order_confirm_delivered', async () => {
   try {
@@ -924,6 +926,7 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
         userId: true,
         deliveredAt: true,
         deliveryConfirmReminderSentAt: true,
+        deliveryConfirmReminderAttemptedAt: true,
       },
     });
 
@@ -936,10 +939,14 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
     let confirmed = 0;
     let reminded = 0;
     let failed = 0;
+    // Orders confirmed with an attempt on record and no reminder ever sent: the figure this
+    // row exists to make answerable, because it is the class a buyer is reached on only by a
+    // failed attempt.
+    let confirmedUnasked = 0;
     for (const order of candidates) {
-      const deliveredMs = now - order.deliveredAt!.getTime();
+      const step = receiptConfirmStep(order, now);
       try {
-        if (deliveredMs >= RECEIPT_AUTO_CONFIRM_AFTER_MS) {
+        if (step === 'confirm') {
           // Claim while still Pending so a buyer tap cannot double-transition.
           // deliveryDisputedAt: null is re-checked at the claim: a dispute
           // opened after the read must not be auto-confirmed into Paid.
@@ -959,6 +966,7 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
           );
           if (claimed.count === 1) {
             confirmed += 1;
+            if (!order.deliveryConfirmReminderSentAt) confirmedUnasked += 1;
             logger.info(`[order-lifecycle] Auto-confirmed receipt for COD order ${order.id} 7 days after delivery.`);
             // A confirmed cash order still has no money in the seller's wallet
             // until the courier's cash is remitted, so this writes nothing today.
@@ -968,7 +976,7 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
             // nobody could explain from the order.
             await syncSellerLedgerQuietly(order.id, logger);
           }
-        } else if (deliveredMs >= RECEIPT_REMINDER_AFTER_MS && !order.deliveryConfirmReminderSentAt) {
+        } else if (step === 'remind') {
           // The reminder is sent before its stamp is written. The stamp used to
           // come first and be put back when the send failed, and a rollback that
           // failed itself left it in place: no later run sent the reminder, and at
@@ -988,8 +996,16 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
               },
             });
           } catch (notifyError) {
-            // Nothing was stamped, so this is a reminder that will be tried again
-            // rather than one that was lost.
+            // The send failed. The reminder stamp is still not written, so the next run
+            // sends it again - but the attempt is recorded, because otherwise the only
+            // record of "we tried to ask" is a log line, and an order whose send fails for a
+            // reason specific to its row would wait forever for a buyer nobody reached.
+            // The attempt is what lets the day-7 confirm proceed; it is not a claim that the
+            // buyer was told.
+            await prisma.orders.updateMany({
+              where: { id: order.id, AND: [unset('deliveryConfirmReminderAttemptedAt')] },
+              data: { deliveryConfirmReminderAttemptedAt: new Date() },
+            });
             failed += 1;
             logger.error(
               `[order-lifecycle] Receipt reminder for COD order ${order.id} failed; nothing was stamped, so the next run sends it again: ${notifyError}`,
@@ -999,7 +1015,9 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
           reminded += 1;
           const stamped = await prisma.orders.updateMany({
             where: { id: order.id, AND: [unset('deliveryConfirmReminderSentAt')] },
-            data: { deliveryConfirmReminderSentAt: new Date() },
+            // The attempt goes with the stamp, in one write: a row that was reminded has an
+            // attempt, and the two facts cannot disagree about whether the buyer was asked.
+            data: { deliveryConfirmReminderSentAt: new Date(), deliveryConfirmReminderAttemptedAt: new Date() },
           });
           if (claimedReminder(stamped)) {
             logger.info(`[order-lifecycle] Sent receipt reminder for COD order ${order.id}.`);
@@ -1023,7 +1041,7 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
     // that threw on every order now records Failed with the reason, instead of Success
     // with an empty body.
     return {
-      details: { scanned: candidates.length, confirmed, reminded, failed },
+      details: { scanned: candidates.length, confirmed, confirmedUnasked, reminded, failed },
       failed,
     };
   } catch (error) {

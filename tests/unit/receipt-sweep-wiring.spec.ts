@@ -51,8 +51,34 @@ describe("the COD receipt sweep", () => {
     expect(body).toMatch(/catch \(orderError\) \{\s*failed \+= 1;/);
     // A reminder whose send failed is a failure to report, not a quiet retry.
     expect(body).toMatch(/failed \+= 1;\s*logger\.error\(\s*`\[order-lifecycle\] Receipt reminder/);
-    expect(body).toContain("details: { scanned: candidates.length, confirmed, reminded, failed }");
+    expect(body).toContain("details: { scanned: candidates.length, confirmed, confirmedUnasked, reminded, failed }");
     expect(body).toContain("      failed,\n    };");
     expect(body).not.toMatch(/return \{\};/);
+  });
+
+  // Row 669, second half: the decision is the rule's, and the attempt is recorded on both
+  // ends of the send. The rule's own cases are in receipt-confirm-step.spec.ts; what is
+  // pinned here is that this job asks it and that both writes are guarded, so a reminder
+  // that failed leaves an attempt and no stamp, and a reminder that landed leaves both.
+  it("asks the decision rule instead of deciding inline", () => {
+    const body = receiptJobSource();
+    expect(body).toContain("const step = receiptConfirmStep(order, now);");
+    expect(body).toContain("if (step === 'confirm')");
+    expect(body).toContain("} else if (step === 'remind')");
+    // The gate the rule carries cannot be re-derived inline without the attempt column.
+    expect(body).toContain("deliveryConfirmReminderAttemptedAt: true");
+    expect(body).not.toContain("deliveredMs >= RECEIPT_AUTO_CONFIRM_AFTER_MS");
+  });
+
+  it("records the attempt on both ends of the reminder send", () => {
+    const body = receiptJobSource();
+    // The failure path: an attempt, guarded, and no stamp.
+    expect(body).toMatch(
+      /catch \(notifyError\) \{[\s\S]{0,900}?unset\('deliveryConfirmReminderAttemptedAt'\)[\s\S]{0,300}?data: \{ deliveryConfirmReminderAttemptedAt: new Date\(\) \}/,
+    );
+    // The success path: the attempt beside the stamp, in one write.
+    expect(body).toMatch(
+      /data: \{ deliveryConfirmReminderSentAt: new Date\(\), deliveryConfirmReminderAttemptedAt: new Date\(\) \}/,
+    );
   });
 });

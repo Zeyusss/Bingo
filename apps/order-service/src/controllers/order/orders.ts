@@ -3940,7 +3940,7 @@ type ItemFor<A extends OrderAudience> = ByAudience<
 type RefundFor<A extends OrderAudience> = ByAudience<
   typeof ORDER_BUYER_REFUND_VIEW,
   typeof ORDER_SELLER_REFUND_VIEW,
-  typeof ORDER_ADMIN_CHARGEBACK_LOSS_VIEW & typeof ORDER_ADMIN_REFUND_VIEW
+  typeof ORDER_ADMIN_CHARGEBACK_LOSS_VIEW & typeof ORDER_ADMIN_REFUND_VIEW & typeof ORDER_ADMIN_RECEIPT_VIEW
 >[A];
 
 type DetailLineFor<A extends OrderAudience> = LineFor<A> & RefundFor<A>;
@@ -4034,6 +4034,24 @@ const ORDER_SELLER_REFUND_VIEW = {
 // on the reconciliation queue, and the buyer's page has its own refund words.
 const ORDER_ADMIN_CHARGEBACK_LOSS_VIEW = { chargebackLostAt: true } as const;
 
+/**
+ * The receipt-reminder facts, for the admin's order page and no other audience.
+ *
+ * A delivered COD order that nobody confirmed is the row an operator has to look at when a
+ * buyer says they were never asked, and until now the two columns were written by the
+ * lifecycle job and read by nothing - the same shape as a column added now and read never.
+ * Both go: the sent stamp is what stops a second reminder, and the attempt is what the
+ * day-7 auto-confirm requires, so the pair is what distinguishes "reminded, no answer" from
+ * "the send failed, so the buyer was never reached".
+ *
+ * Admin-only because neither is the buyer's business: the buyer's page says what happened to
+ * their order, not how many times we tried to ask them.
+ */
+const ORDER_ADMIN_RECEIPT_VIEW = {
+  deliveryConfirmReminderSentAt: true,
+  deliveryConfirmReminderAttemptedAt: true,
+} as const;
+
 // What a refund committed, for the admin's order detail (row 1354).
 //
 // The state word alone says a refund happened; it cannot say whether the whole order
@@ -4101,7 +4119,9 @@ export const orderDetailLineView = <A extends OrderAudience>(audience: A): Detai
   ...orderLineView(audience),
   ...(audience === "buyer" ? ORDER_BUYER_REFUND_VIEW : {}),
   ...(audience === "seller" ? ORDER_SELLER_REFUND_VIEW : {}),
-  ...(audience === "admin" ? { ...ORDER_ADMIN_CHARGEBACK_LOSS_VIEW, ...ORDER_ADMIN_REFUND_VIEW } : {}),
+  ...(audience === "admin"
+    ? { ...ORDER_ADMIN_CHARGEBACK_LOSS_VIEW, ...ORDER_ADMIN_REFUND_VIEW, ...ORDER_ADMIN_RECEIPT_VIEW }
+    : {}),
 }) as DetailLineFor<A>;
 
 /** The query for one order: what the page sees, plus what the handler needs. */

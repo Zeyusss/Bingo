@@ -294,6 +294,18 @@ const SELLER_REFUND_FIGURE_KEYS = SELLER_REFUND_KEYS.filter(
 // printed the same gross total otherwise.
 const ADMIN_REFUND_KEYS = ["chargebackLostAt", "refundedMinor"];
 
+/**
+ * The receipt-reminder pair, and the admin is the only audience that gets it.
+ *
+ * Row 669's second half added the attempt column and made the day-7 auto-confirm require it,
+ * so the admin's order page renders one line distinguishing "reminded, no answer" from "the
+ * send failed, so the buyer was not reached". Neither fact is the buyer's business: their
+ * page says what happened to their order, not how many times we tried to ask them. Named
+ * here rather than inlined so the two assertions that compare audiences can both subtract it
+ * by name.
+ */
+const ADMIN_RECEIPT_KEYS = ["deliveryConfirmReminderSentAt", "deliveryConfirmReminderAttemptedAt"];
+
 const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
 beforeEach(() => {
   jest.clearAllMocks();
@@ -698,7 +710,7 @@ describe("the order an admin gets", () => {
     //   said the refund could not be priced. Admin only: it is the operator's view of a case
     //   that the buyer's own page describes in its own words.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
@@ -931,8 +943,20 @@ describe("the projection itself", () => {
     // The admin's detail reads the shop's name as well, which is the admin's own field:
     // the seller is the shop, so it is taken out of the comparison rather than added to the
     // seller's shape.
-    const adminWithoutShop = Object.keys(admin).filter((key) => key !== "shop");
+    // The admin's own fields, taken out of the comparison rather than added to the seller's
+    // shape: the shop's name, and the receipt-reminder pair the admin's page renders and the
+    // seller's does not. Both are the admin's by audience, not by accident.
+    const adminOnly = new Set(["shop", ...ADMIN_RECEIPT_KEYS]);
+    const adminWithoutShop = Object.keys(admin).filter((key) => !adminOnly.has(key));
     expect(Object.keys(admin)).toContain("shop");
+    for (const key of ADMIN_RECEIPT_KEYS) expect(Object.keys(admin)).toContain(key);
+    // And nobody else reads them. This is the guard the list edits above are not: if the pair
+    // ever widens into a shared view, the two comparisons would move by the same amount and
+    // stay green, which is how internal bookkeeping ends up in a buyer's response.
+    for (const key of ADMIN_RECEIPT_KEYS) {
+      expect(Object.keys(buyer)).not.toContain(key);
+      expect(Object.keys(seller)).not.toContain(key);
+    }
     expect(Object.keys(seller).sort()).toEqual(
       // Row 1222 is the one place the two staff shapes differ: the seller's detail
       // reads the refund figures its own page prints. The buyer's page has its own

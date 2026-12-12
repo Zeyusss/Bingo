@@ -156,7 +156,7 @@ const SCHEMA = {
     "discount", "shippingFee", "notes", "shippingAddressId", "shippingAddressSnapshot",
     "discountAmount", "createdAt", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts",
     "recoveryEmailLastAttemptAt", "checkoutExpiresAt", "deliveredAt", "deliveryConfirmedAt",
-    "deliveryConfirmReminderSentAt", "deliveryDisputedAt", "deliveryDisputeNote", "items", "shop",
+    "deliveryConfirmReminderSentAt", "deliveryConfirmReminderAttemptedAt", "deliveryDisputedAt", "deliveryDisputeNote", "items", "shop",
     "isDeleted", "deletedAt", "refundStatus", "refundUnattributedAt", "refundedMinor",
     "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "platformFeeMinor",
     "fundsHeldBy", "cashRemittedAt", "cashRemittedBy", "platformFeeRecordedAt",
@@ -1048,6 +1048,7 @@ const deliveredOrder = {
   userId: "buyer-1",
   deliveredAt: new Date(Date.now() - 6 * DAY),
   deliveryConfirmReminderSentAt: null,
+  deliveryConfirmReminderAttemptedAt: null,
 };
 
 describe("row 603: the receipt reminder is stamped only after it is sent", () => {
