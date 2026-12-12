@@ -260,8 +260,13 @@ describe("reopening a cash case", () => {
 
   it("catches a bare TransientTransactionError label, which carries no code at all", async () => {
     // The driver can label a rollback without giving it a code: the label is right for a write
-    // conflict and for NoSuchTransaction, and both rolled back. It is a label and not a code, so
-    // it is checked separately - without this the shape reaches next() as a server error.
+    // conflict and for NoSuchTransaction, and both rolled back. It is a label and not a code, and
+    // two arms catch it - the predicate this route calls (help-request-answer.ts:78-82 lists it
+    // beside P2034, code 112 and codeName WriteConflict) and the route's own `transientLabel`
+    // clause at cases.ts:1966-1968. Measured: deleting the predicate's label arm alone leaves
+    // this file 10/10, deleting the route clause alone leaves it 10/10, and deleting both reds it
+    // at 1 failed, 9 passed. So the case pins that the label is caught, not which arm catches it -
+    // which is what its title says.
     const r = res();
     const next = jest.fn();
     prisma.$transaction.mockRejectedValueOnce(
