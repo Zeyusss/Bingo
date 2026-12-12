@@ -298,7 +298,29 @@ router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
 // The seller's side of a help request (row 484): the open ones addressed to their
 // shop, and the answer that lands in the buyer's chat.
 router.get("/seller/help-requests", isAuthenticated, isSeller, caseSellerRateLimiter, listSellerHelpRequests);
-router.post("/seller/help-requests/:id/answer", isAuthenticatedFresh, isSeller, caseSellerRateLimiter, sellerCsrf, answerHelpRequest);
+// Two buckets, the way the close-cash door carries them. The one in front of the guards counts
+// the address, which is the only thing there is to count before anyone is authenticated, and it
+// is generous enough that a seller answering their own help requests never meets it. The one
+// behind the role guard counts the account, and the CSRF check sits between the two: a forged
+// request that can never carry a valid token is refused before it can spend a slot of the
+// seller's own allowance.
+router.post(
+  "/seller/help-requests/:id/answer",
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-seller-help-answer-net"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: { success: false, message: "Too many requests. Please wait a minute and try again.", retryAfter: 60 },
+  }),
+  isAuthenticatedFresh,
+  isSeller,
+  sellerCsrf,
+  caseSellerRateLimiter,
+  answerHelpRequest
+);
 // Every case action is an admin write, and an admin write takes a fresh session:
 // a token issued before a password change must not keep deciding cases or
 // settling payouts. These carried isAuthenticated alone.
@@ -556,8 +578,8 @@ router.post(
   "/seller/payout-destinations",
   isAuthenticated,
   isSeller,
-  payoutDestinationWriteLimiter,
   sellerCsrf,
+  payoutDestinationWriteLimiter,
   requireRecentReauth,
   createPayoutDestination
 );
@@ -565,8 +587,8 @@ router.delete(
   "/seller/payout-destinations/:id",
   isAuthenticated,
   isSeller,
-  payoutDestinationArchiveLimiter,
   sellerCsrf,
+  payoutDestinationArchiveLimiter,
   requireRecentReauth,
   archivePayoutDestination
 );
@@ -581,8 +603,8 @@ router.post(
   "/seller/withdrawals",
   isAuthenticated,
   isSeller,
-  withdrawalRequestLimiter,
   sellerCsrf,
+  withdrawalRequestLimiter,
   requireRecentReauth,
   requestWithdrawal
 );
@@ -648,8 +670,8 @@ router.post(
   "/seller/withdrawals/:id/cancel",
   isAuthenticated,
   isSeller,
-  withdrawalCancelLimiter,
   sellerCsrf,
+  withdrawalCancelLimiter,
   // Cancelling is a money decision too: it is the seller taking a claim off the queue, and
   // the same guard the request route carries applies to it.
   requireRecentReauth,
@@ -719,8 +741,8 @@ router.put(
   "/update-status/:orderId",
   isAuthenticated,
   isSeller,
-  sellerOrderStatusRateLimiter,
   sellerCsrf,
+  sellerOrderStatusRateLimiter,
   updateDeliveryStatus
 );
 // Admins move any shop's order. The seller route above refuses them ("You are
@@ -923,6 +945,12 @@ router.post(
   }),
   isAuthenticatedFresh,
   isSeller,
+  // The CSRF check sits between the role guard and the account bucket. It reads only
+  // cookies, so it needs no account; the bucket does, which is why it stays behind the
+  // guard. In front of the bucket, a forged request that can never carry a valid token is
+  // refused without spending a slot of the seller's own allowance - the door's 20-a-minute
+  // ceiling is small enough that twenty forged attempts would close it for the minute.
+  sellerCsrf,
   rateLimit({
     windowMs: ADMIN_CASE_LIMIT.windowMs,
     max: ADMIN_CASE_LIMIT.max,
@@ -936,7 +964,6 @@ router.post(
       retryAfter: 60,
     },
   }),
-  sellerCsrf,
   closeUncollectedCodOrder
 );
 router.post(

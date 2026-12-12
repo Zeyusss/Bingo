@@ -1734,6 +1734,45 @@ function checkRouteGuards(
     });
   }
 
+  // A seller write route's CSRF check must come before the limiter that counts the
+  // seller, not after it.
+  //
+  // The limiter's key is the seller account, and a cross-site forged request never
+  // carries a valid CSRF token - it does not have to. While the limiter ran first,
+  // every forged attempt spent a slot of that seller's own allowance before the
+  // refusal, so a page the seller merely visited could lock them out of their own
+  // payouts with requests that were always going to be refused. Six routes were
+  // reordered by hand on 2026-12-12 and a seventh, landed that same day, was
+  // missed: a hand-kept list of routes is a snapshot and this is the census.
+  //
+  // What counts as the limiter here: a limiter-shaped name AFTER the route's
+  // identity guard. A limiter in front of the guard is left alone - the close-cash
+  // door counts the address before anyone is authenticated, by design, and a rule
+  // that forbade that would either forbid the design or be exempted into silence.
+  const isCsrfGuard = (name) => /Csrf$/.test(name);
+  const isIdentityGuard = (name) => Boolean(GUARDS[name]);
+  for (const route of routes) {
+    if (route.base) continue;
+    if (!/(?:^|\/)seller\//.test(String(route.path ?? ""))) continue;
+    if (!CSRF_WRITE_METHODS.includes(route.method)) continue;
+    const middleware = route.middleware ?? [];
+    const csrfAt = middleware.findIndex(isCsrfGuard);
+    if (csrfAt < 0) continue;
+    const guardAt = middleware.reduce((last, name, index) => (isIdentityGuard(name) ? index : last), -1);
+    if (guardAt < 0) continue;
+    const limiterBeforeCsrf = middleware
+      .map((name, index) => ({ name, index }))
+      .filter(({ name, index }) => index > guardAt && index < csrfAt && LIMITER_NAME.test(name));
+    if (limiterBeforeCsrf.length === 0) continue;
+    violations.push({
+      rule: "csrf-after-limiter",
+      route,
+      message: `${route.method} ${route.path} runs ${limiterBeforeCsrf
+        .map(({ name }) => name)
+        .join(", ")} before its CSRF check; the limiter's key is the account, so a forged request that fails the CSRF check still spends the seller's own allowance - put the CSRF guard first`,
+    });
+  }
+
   // The same defect one level up: a route file that mounts the token at router
   // level, `router.use(checkInternalToken)`, with routes under it that carry no
   // guard of their own. The per-route rule above reads each route's own
