@@ -1160,6 +1160,123 @@ describe("the coupon discount line", () => {
   });
 });
 
+describe("a chargeback opened by the provider webhook", () => {
+  it("does not acknowledge the event until the dispute and wallet debit commit together", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId });
+    const intentId = `pi_${orderId}`;
+    const disputeId = `dp_${orderId}`;
+    const eventId = `evt_${orderId}`;
+    await setOrder(orderId, { paymentIntentId: intentId });
+    await syncSellerLedgerForOrder(orderId);
+
+    const { stripe } = require("../../apps/order-service/src/controllers/order/shared");
+    const redis = require("@packages/libs/redis").default;
+    const construct = jest.spyOn(stripe.webhooks, "constructEvent").mockReturnValue({
+      id: eventId, type: "charge.dispute.created",
+      data: { object: { id: disputeId, payment_intent: intentId, amount: 50000, currency: "egp" } },
+    });
+    const set = jest.spyOn(redis, "set").mockResolvedValue("OK");
+    const release = jest.spyOn(redis, "eval").mockResolvedValue(1);
+    const { createOrder } = require("../../apps/order-service/src/controllers/order/orders");
+    const deliver = async () => {
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+      const next = jest.fn();
+      await createOrder({ headers: { "stripe-signature": "mocked" } }, res, next);
+      return { res, next };
+    };
+    try {
+      const validator = await prisma.$runCommandRaw({
+        collMod: "ledger_entries",
+        validator: { idempotencyKey: { $ne: `order:${orderId}:chargeback:${disputeId}` } },
+        validationLevel: "strict",
+        validationAction: "error",
+      });
+      expect(validator.ok).toBe(1);
+      let failed: Awaited<ReturnType<typeof deliver>>;
+      try {
+        failed = await deliver();
+      } finally {
+        await prisma.$runCommandRaw({ collMod: "ledger_entries", validator: {} });
+      }
+
+      expect(failed.next).toHaveBeenCalledWith(expect.any(Error));
+      expect(failed.res.status).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledWith(expect.any(String), 1, `stripe-event:${eventId}`, set.mock.calls[0][1]);
+      expect(set).not.toHaveBeenCalledWith(`stripe-event:${eventId}`, "processed", "EX", 86400);
+      expect(await prisma.chargeback_disputes.count({ where: { orderId } })).toBe(0);
+      expect(await prisma.order_events.count({ where: { orderId, kind: "chargeback_opened" } })).toBe(0);
+      expect(await prisma.orders.findUnique({ where: { id: orderId } })).toMatchObject({
+        refundStatus: null,
+        needsReconciliationAt: null,
+      });
+      expect((await rowsFor(orderId)).map((row) => row.entryType)).toEqual(["sale_earning"]);
+
+      const retried = await deliver();
+      expect(retried.next).not.toHaveBeenCalled();
+      expect(retried.res.status).toHaveBeenCalledWith(200);
+      expect(set).toHaveBeenCalledWith(`stripe-event:${eventId}`, "processed", "EX", 86400);
+      expect(await prisma.chargeback_disputes.count({ where: { orderId, disputeId, state: "open" } })).toBe(1);
+      expect(await prisma.order_events.count({ where: { orderId, kind: "chargeback_opened" } })).toBe(1);
+      expect(await prisma.orders.findUnique({ where: { id: orderId } })).toMatchObject({ refundStatus: "disputed" });
+      expect((await rowsFor(orderId)).filter((row) => row.entryType === "chargeback_loss")).toEqual([
+        expect.objectContaining({ direction: "debit", amountMinor: 45000 }),
+      ]);
+      expect((await walletFor(fresh.shopId)).availableMinor).toBe(0);
+
+      const noticeCount = () => prisma.notifications.count({
+        where: { receiverId: fresh.sellerId, title: "Chargeback opened" },
+      });
+      expect(await noticeCount()).toBe(1);
+
+      // Force the same id through once more as if the process had lost its cache
+      // after the DB commit. The database, not the stubbed cache, must dedupe it.
+      const replayed = await deliver();
+      expect(replayed.next).not.toHaveBeenCalled();
+      expect(replayed.res.status).toHaveBeenCalledWith(200);
+      expect(await noticeCount()).toBe(1);
+      expect(await prisma.chargeback_disputes.count({ where: { orderId, disputeId } })).toBe(1);
+      expect(await prisma.order_events.count({ where: { orderId, kind: "chargeback_opened" } })).toBe(1);
+      expect(await prisma.chargeback_caps.findUnique({ where: { orderId } })).toMatchObject({ takenMinor: 45000 });
+      expect((await rowsFor(orderId)).filter((row) => row.entryType === "chargeback_loss")).toEqual([
+        expect.objectContaining({ direction: "debit", amountMinor: 45000 }),
+      ]);
+      expect((await walletFor(fresh.shopId)).availableMinor).toBe(0);
+
+      // Use the same close path a real win would use, then force the old open to
+      // run once more with the same cache bypass. The open must not re-hold it.
+      const openedEvent = construct.mock.results[0].value;
+      construct.mockReturnValueOnce({
+        id: `${eventId}_won`, type: "charge.dispute.closed",
+        data: { object: { ...openedEvent.data.object, status: "won" } },
+      });
+      const won = await deliver();
+      expect(won.next).not.toHaveBeenCalled();
+      expect(won.res.status).toHaveBeenCalledWith(200);
+      const readState = () => prisma.orders.findUnique({ where: { id: orderId }, select: {
+        refundStatus: true, needsReconciliationAt: true, chargebackDisputeId: true,
+      } });
+      const afterWin = await readState();
+      expect(afterWin).toMatchObject({ refundStatus: null, needsReconciliationAt: null });
+      const afterWinRows = await rowsFor(orderId);
+      expect(afterWinRows.filter((row) => row.entryType === "chargeback_won")).toEqual([
+        expect.objectContaining({ direction: "credit", amountMinor: 45000 }),
+      ]);
+      const lateOpen = await deliver();
+      expect(lateOpen.next).not.toHaveBeenCalled();
+      expect(lateOpen.res.status).toHaveBeenCalledWith(200);
+      expect(await readState()).toEqual(afterWin);
+      expect(await rowsFor(orderId)).toEqual(afterWinRows);
+      expect(await noticeCount()).toBe(1);
+      expect((await walletFor(fresh.shopId)).availableMinor).toBe(45000);
+    } finally {
+      construct.mockRestore();
+      set.mockRestore();
+      release.mockRestore();
+    }
+  });
+});
+
 describe("a partial refund on an order that is not marked refunded", () => {
   it("reverses the earning when the dispute route itself refunds a delivered order", async () => {
     // The route, not the writer: this case fails if the sync in

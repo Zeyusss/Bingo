@@ -21,7 +21,8 @@ import { chargebackLossStampWhere, chargebackWinClearData, chargebackWinClearWhe
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { syncSellerLedgerQuietly } from "./seller-ledger-write";
+import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "./seller-ledger-write";
+import type { Prisma } from "@prisma/client";
 
 const logger = createLogger("order-service");
 
@@ -104,10 +105,12 @@ export type ClosedDisputeWritesResult = {
  * decision to a picture of the orders taken before the crash.
  */
 export const applyClosedDisputeWrites = async (
-  input: ClosedDisputeWritesInput
+  input: ClosedDisputeWritesInput,
+  openingTx?: Prisma.TransactionClient,
 ): Promise<ClosedDisputeWritesResult> => {
   const { intentId, dispute, decision, now, disputedOrders } = input;
   const won = decision === "won";
+  const tx = openingTx ?? prisma;
 
   // The reconciliation stamp goes on every order of the payment, whatever
   // refund state it carries, and it carries the reason it was written for.
@@ -118,7 +121,7 @@ export const applyClosedDisputeWrites = async (
   // so an order whose refund was already queued stops being paid while the
   // bank is pulling the money back. That was the hole: the write below skips a
   // queued refund, so nothing marked such an order and the settle job paid it.
-  await prisma.orders.updateMany({
+  await tx.orders.updateMany({
     where: won
       ? // Scoped to the dispute this event is about (row 1434). By reason alone,
         // whatever the order's refund state. Narrowing
@@ -187,7 +190,7 @@ export const applyClosedDisputeWrites = async (
   // Row 1636: the ids behind `blocked`, kept so a caller can act on exactly those orders.
   const blockedOrderIds: string[] = [];
   if (decision === "open") {
-    const changed = await prisma.orders.updateMany({
+    const changed = await tx.orders.updateMany({
       where: {
         paymentIntentId: intentId,
         AND: [REFUND_STATE_A_DISPUTE_MUST_NOT_OVERWRITE],
@@ -297,7 +300,12 @@ export const applyClosedDisputeWrites = async (
     // single counter document, so a second delivery for another dispute on the same
     // order cannot debit the same earning twice: it is refused and recorded instead
     // (rows 1434, 1437).
-    await syncSellerLedgerQuietly(disputed.id, logger);
+    if (openingTx) {
+      const ledger = await syncSellerLedgerInTransaction(disputed.id, openingTx);
+      if (ledger.dropped) throw new Error(ledger.dropped);
+    } else {
+      await syncSellerLedgerQuietly(disputed.id, logger);
+    }
     synced.push({ id: disputed.id, sellerId: disputed.shop?.sellerId ?? null });
   }
 

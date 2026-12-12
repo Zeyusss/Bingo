@@ -9,7 +9,7 @@ jest.mock("stripe", () => {
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), ttl: jest.fn().mockResolvedValue(58) },
+  default: { get: jest.fn(), del: jest.fn(), eval: jest.fn().mockResolvedValue(1), set: jest.fn(), ttl: jest.fn().mockResolvedValue(58) },
 }));
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -87,7 +87,7 @@ const order = {
 
 // The claim carries the time the attempt started, so a delivery that finds it
 // later can tell a live attempt from one that died holding the event.
-const claimValue = () => expect.stringMatching(/^\{"at":\d+\}$/);
+const claimValue = () => expect.stringMatching(/^\{"at":\d+,"token":"[a-f0-9-]+"\}$/);
 
 const makeRes = () => {
   const res: any = {};
@@ -376,7 +376,8 @@ describe("payment_intent.succeeded webhook", () => {
     const { next } = await run();
 
     expect(next).toHaveBeenCalled();
-    expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_1");
+    expect(cache.eval).toHaveBeenCalledWith(expect.any(String), 1, "stripe-event:evt_1", cache.set.mock.calls[0][1]);
+    expect(cache.del).not.toHaveBeenCalled();
   });
 
   it("does nothing when another delivery already holds the event", async () => {

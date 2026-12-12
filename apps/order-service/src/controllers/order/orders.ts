@@ -1,5 +1,8 @@
 import { NextFunction, Request, Response } from "express";
 import Stripe from "stripe";
+import type { Prisma } from "@prisma/client";
+import { randomUUID } from "node:crypto";
+import { RELEASE_IF_OURS } from "@packages/libs/cron-lock";
 import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
@@ -573,7 +576,7 @@ const CLAIM_STALE_AFTER_MS = 45_000;
 // no-op and a 200 is the right answer.
 const SETTLED_EVENT_STATES = new Set(["processed", "needs-reconciliation", "refund-queued"]);
 
-const claimValueFor = (startedAt: number) => JSON.stringify({ at: startedAt });
+const claimValueFor = (startedAt: number) => JSON.stringify({ at: startedAt, token: randomUUID() });
 
 // A read that cannot answer is null, not an exception: this runs while deciding
 // whether to answer Stripe 200 or 500, and a Redis hiccup must not turn that
@@ -832,7 +835,7 @@ export const createOrder = async (
   // Set once this delivery owns the event, so a failure below can hand it back.
   // Stripe retries a 500 within seconds, and a claim that outlives the attempt
   // would turn that retry into a 200: the paid event would never be handled.
-  let claimedEventKey: string | null = null;
+  let ownedEventClaim: { key: string; value: string } | null = null;
   // Row 1523: a closed event's decision is committed before the order writes it decides, so
   // a throw in between leaves a decided row over orders that were never touched. The queue
   // reads the orders, and an order this arm never stamped is not in it, so a failure with no
@@ -879,7 +882,8 @@ export const createOrder = async (
     // every branch below replaces it with "processed" (or "needs-reconciliation")
     // for a day, which is what makes a redelivery a no-op.
     const eventKey = `stripe-event:${event.id}`;
-    const claimedEvent = await redis.set(eventKey, claimValueFor(Date.now()), "EX", CLAIM_TTL_SECONDS, "NX");
+    const claimValue = claimValueFor(Date.now());
+    const claimedEvent = await redis.set(eventKey, claimValue, "EX", CLAIM_TTL_SECONDS, "NX");
     if (claimedEvent === null) {
       // Someone else holds this event. A 200 is right for a redelivery of an
       // event that already finished, and for the other delivery of a pair that
@@ -906,7 +910,7 @@ export const createOrder = async (
       );
       return res.status(500).json({ received: false });
     }
-    claimedEventKey = eventKey;
+    ownedEventClaim = { key: eventKey, value: claimValue };
 
     if (event.type === "payment_intent.succeeded") {
       const paymentIntent = event.data.object as Stripe.PaymentIntent;
@@ -1166,7 +1170,7 @@ export const createOrder = async (
         // Hand the claim back: Stripe's retry can arrive inside the minute the
         // claim would otherwise hold, and it has to be handled, not acked.
         await redis.del(eventKey);
-        claimedEventKey = null;
+        ownedEventClaim = null;
         return res.status(500).json({ received: false });
       }
 
@@ -1560,7 +1564,7 @@ export const createOrder = async (
         // Same reasoning: retry instead of dropping a paid order.
         logger.error(`User ${userId} not found while processing paid order for session ${sessionId}; answering 500 so Stripe retries.`);
         await redis.del(eventKey);
-        claimedEventKey = null;
+        ownedEventClaim = null;
         return res.status(500).json({ received: false });
       }
 
@@ -1661,7 +1665,7 @@ export const createOrder = async (
           });
           if (!paidSessionSettled(outcome)) {
             await redis.del(eventKey);
-            claimedEventKey = null;
+            ownedEventClaim = null;
             return res.status(500).json({ received: false });
           }
           await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
@@ -1681,7 +1685,7 @@ export const createOrder = async (
           });
           if (!paidSessionSettled(outcome)) {
             await redis.del(eventKey);
-            claimedEventKey = null;
+            ownedEventClaim = null;
             return res.status(500).json({ received: false });
           }
           await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
@@ -2002,18 +2006,11 @@ export const createOrder = async (
       // again, and the credit a win owes would never be written because the row would no
       // longer say the dispute was won.
       // The closed arm has written its rows already, in the claim above and before the order
-      // writes that claim gates. Writing them again here would put the decision back after
-      // the writes it was meant to decide, which is the shape this row is about.
-      //
-      // It runs here, before the shared writes rather than between them, because the wallet
-      // sync inside them is planned from these rows: it was between the refund-state write
-      // and the sync, and that position no longer exists now that the two writes and the
-      // sync are one function (utils/chargeback-order-writes.ts). Nothing between the two
-      // positions reads the row, so the move costs nothing; a row written after the sync
-      // would plan a debit from a record that did not exist yet.
-      if (!closed) {
+      // writes that claim gates. Do not write closed decisions here a second time.
+      const recordDispute = async (client: Prisma.TransactionClient) => {
+        let opened = 0;
         for (const disputed of disputedOrders) {
-          await prisma.chargeback_disputes.upsert({
+          await client.chargeback_disputes.upsert({
             where: { orderId_disputeId: { orderId: disputed.id, disputeId: dispute.id } },
             create: {
               orderId: disputed.id,
@@ -2040,19 +2037,14 @@ export const createOrder = async (
           // was in the type and never on a row, so a page could say "disputed" and no order
           // ever did.
           //
-          // Written after the row above, not before. The dispute row is the money input the
-          // seller ledger plans its debit from; the event is the state a screen reads. If a
-          // crash lands between the two, the money record is the one that has to survive - a
-          // page that understates is recoverable, a wallet that never debited is not.
-          //
           // The key is the dispute, because a dispute opens once and `charge.dispute.created`
           // is redelivered routinely: the courtesy read finds the row this wrote and moves
           // nothing, and the unique index on the key refuses a second delivery that races the
           // first. It cannot fire twice for one dispute, and it does not fire for a
           // reinstatement - that is a win, not an opening.
           if (!closed && !reinstated) {
-            await recordOrderEventIn(
-              prisma,
+            const recorded = await recordOrderEventIn(
+              client,
               {
                 orderId: disputed.id,
                 kind: "chargeback_opened",
@@ -2062,23 +2054,13 @@ export const createOrder = async (
               },
               { where: { id: disputed.id }, data: {} },
             );
+            opened += recorded.count;
           }
         }
-      }
+        return opened;
+      };
 
-      // Only the orders this actually blocked: a refunded order, and one whose refund is
-      // still owed, are skipped by the writes. The population is the writes' own exported
-      // set rather than a copy, because the notice below counts the orders worth naming
-      // from it and a copy that drifted would name the wrong ones.
-
-      // The stamp, the refund state and the wallet sync are one implementation, shared with
-      // the crash repair (utils/chargeback-order-writes.ts). They were this handler's body
-      // and they moved when the repair began calling them: a sweep that re-runs a decision
-      // has to apply exactly what this handler would, and a second copy is how the two
-      // drift until the repair writes something the handler never would. Their order is
-      // the original one and it is load-bearing - the wallet sync is planned from the
-      // columns the two writes above it set.
-      const { blocked, blockedOrderIds, synced } = await applyClosedDisputeWrites({
+      const writes = {
         intentId,
         dispute,
         // Read off `disputeState`, which is the one place this handler maps the provider's
@@ -2090,7 +2072,25 @@ export const createOrder = async (
           disputeState === "open" ? "open" : disputeState === "won" ? "won" : "lost",
         now,
         disputedOrders,
-      });
+      } satisfies Parameters<typeof applyClosedDisputeWrites>[0];
+
+      // For an opening, the dispute record, order writes and debit land together.
+      // A failed write leaves the webhook claim retryable, not processed.
+      if (reinstated) await recordDispute(prisma);
+      const { blocked, blockedOrderIds, synced, opened } = disputeState === "open"
+        ? await prisma.$transaction(async (tx) => {
+            // One dispute is one provider outcome for the whole payment. An old
+            // opening must not put the hold back after that dispute was decided,
+            // including on an order this delivery finds for the first time.
+            const decisions = await tx.chargeback_disputes.findMany({
+              where: { paymentIntentId: intentId, disputeId: dispute.id, state: { not: "open" } },
+              select: { orderId: true },
+            });
+            if (decisions.length > 0) return { blocked: 0, blockedOrderIds: [], synced: [], opened: 0 };
+            const opened = await recordDispute(tx);
+            return { ...await applyClosedDisputeWrites(writes, tx), opened };
+          }, { maxWait: 5000, timeout: 15000 })
+        : { ...await applyClosedDisputeWrites(writes), opened: 0 };
 
       // The decision has been applied to the orders, so the marker that says it never was
       // comes off. Written after the wallet sync and before the notices: a throw from here
@@ -2286,7 +2286,9 @@ export const createOrder = async (
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
 
-      try {
+      // If Redis lost the processed key after commit, the order log still says
+      // this opening has already been recorded. Do not send a second notice.
+      if (disputeState !== "open" || opened > 0) try {
         const sellerIds = [
           ...new Set(disputedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
         ] as string[];
@@ -3338,7 +3340,7 @@ export const createOrder = async (
         // would otherwise hold. Nothing is closed and nothing is marked: the
         // orders stay exactly where they are until the session can be read.
         await redis.del(eventKey);
-        claimedEventKey = null;
+        ownedEventClaim = null;
         return res.status(500).json({ received: false });
       }
 
@@ -3586,11 +3588,11 @@ export const createOrder = async (
   } catch (error) {
     // The attempt died before it could finish: give the event back so the retry
     // that follows a 500 is handled instead of being answered as a duplicate.
-    if (claimedEventKey) {
+    if (ownedEventClaim) {
       try {
-        await redis.del(claimedEventKey);
-      } catch (delError) {
-        logger.error(`Could not release the claim on ${claimedEventKey}: ${(delError as Error)?.message}`);
+        await redis.eval(RELEASE_IF_OURS, 1, ownedEventClaim.key, ownedEventClaim.value);
+      } catch (releaseError) {
+        logger.error(`Could not release the claim on ${ownedEventClaim.key}: ${(releaseError as Error)?.message}. It may stay until expiry.`);
       }
     }
     // Row 1523: the decision landed and the writes it decides did not, so the order rows say

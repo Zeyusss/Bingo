@@ -3,7 +3,7 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hget: jest.fn(), hset: jest.fn() },
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hget: jest.fn(), hset: jest.fn(), eval: jest.fn() },
 }));
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -41,6 +41,7 @@ jest.mock("@packages/libs/prisma", () => ({
     // Row 1636: the reinstatement arm re-opens the session's refund obligation, which reads
     // the cases opened on the eligible orders and claims the obligation row. Both are on the
     // double so the arm can run rather than fail into its catch and record a missed re-open.
+    $transaction: jest.fn((fn: any) => fn(db)),
     order_cases: { findMany: jest.fn().mockResolvedValue([]) },
     refund_obligations: { updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
@@ -72,6 +73,7 @@ jest.mock("../../apps/order-service/src/utils/refund-obligations", () => ({
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   ...jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write"),
   syncSellerLedgerQuietly: jest.fn(),
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ dropped: null })),
 }));
 
 // The re-price that puts a case's released hand refund back has its own spec, where the
@@ -254,6 +256,21 @@ describe("charge.dispute.created", () => {
       where: { paymentIntentId: "pi_1", AND: [NOT_REFUNDED_OR_OWED] },
       data: { refundStatus: "disputed", updatedAt: expect.any(Date)      },
     });
+  });
+
+  it("does not put the order back on hold when the opening is replayed after the matching win", async () => {
+    db.chargeback_disputes.findMany.mockResolvedValueOnce([{ orderId: "o1", disputeId: "dp_1", state: "won" }]);
+
+    const { res, next } = await run("charge.dispute.created", {
+      id: "dp_1", payment_intent: "pi_1", amount: 25000, currency: "egp",
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.chargeback_disputes.upsert).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.order_events.create).not.toHaveBeenCalled();
+    expect(db.notifications.create).not.toHaveBeenCalled();
   });
 
   it("stamps every order of the payment, including one whose refund is already queued", async () => {

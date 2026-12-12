@@ -18,7 +18,7 @@ jest.mock("stripe", () => {
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), ttl: jest.fn() },
+  default: { get: jest.fn(), del: jest.fn(), eval: jest.fn(), set: jest.fn(), ttl: jest.fn() },
 }));
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -86,7 +86,8 @@ beforeEach(() => {
     type: "payment_intent.succeeded",
     data: { object: { id: "pi_1", metadata: { sessionId: "session-1", userId: "user-1" } } },
   });
-  cache.del.mockResolvedValue(1);
+  cache.del.mockReset().mockResolvedValue(1);
+  cache.eval.mockReset().mockResolvedValue(1);
   cache.ttl.mockResolvedValue(58);
 });
 
@@ -191,10 +192,56 @@ describe("a delivery that takes the claim", () => {
 
     const { next } = await deliver();
 
-    expect(cache.set).toHaveBeenCalledWith(EVENT_KEY, JSON.stringify({ at: NOW }), "EX", 60, "NX");
-    // The attempt failed, so the claim goes back for the retry that follows.
-    expect(cache.del).toHaveBeenCalledWith(EVENT_KEY);
+    const [, owner] = cache.set.mock.calls[0];
+    expect(cache.set).toHaveBeenCalledWith(EVENT_KEY, owner, "EX", 60, "NX");
+    expect(JSON.parse(owner)).toMatchObject({ at: NOW, token: expect.any(String) });
+    expect(cache.eval).toHaveBeenCalledWith(expect.any(String), 1, EVENT_KEY, owner);
+    expect(cache.del).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalled();
+  });
+
+  it("does not delete the replacement when the failed delivery's Redis claim expired", async () => {
+    let current: string | null = null;
+    const newOwner = JSON.stringify({ at: NOW + 60_001, token: "replacement" });
+    cache.set.mockImplementationOnce(async (_key: string, owner: string) => {
+      current = owner;
+      return "OK";
+    });
+    cache.del.mockImplementationOnce(async () => {
+      current = null;
+      return 1;
+    });
+    cache.eval.mockImplementationOnce(async (_lua: string, _count: number, _key: string, owner: string) => {
+      if (current !== owner) return 0;
+      current = null;
+      return 1;
+    });
+    const error = new Error("order write failed after expiry");
+    db.orders.findMany.mockImplementationOnce(async () => {
+      // Model the expiry and a second handler's successful SET NX.
+      current = newOwner;
+      throw error;
+    });
+
+    const result = await deliver();
+
+    expect(current).toBe(newOwner);
+    expect(cache.del).not.toHaveBeenCalled();
+    expect(result.next).toHaveBeenCalledWith(error);
+  });
+
+  it("returns the write error even when Redis cannot release the claim", async () => {
+    cache.set.mockResolvedValueOnce("OK");
+    cache.eval.mockRejectedValueOnce(new Error("Redis unreachable"));
+    const error = new Error("order write failed");
+    db.orders.findMany.mockRejectedValueOnce(error);
+
+    const result = await deliver();
+
+    expect(result.next).toHaveBeenCalledWith(error);
+    expect(result.res.status).not.toHaveBeenCalled();
+    expect(cache.eval).toHaveBeenCalledWith(expect.any(String), 1, EVENT_KEY, cache.set.mock.calls[0][1]);
+    expect(cache.del).not.toHaveBeenCalled();
   });
 });
 
