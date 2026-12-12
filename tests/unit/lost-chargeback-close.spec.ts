@@ -668,7 +668,11 @@ describe("closing a lost chargeback", () => {
     const { res } = await call();
 
     expect(statusOf(res)).toBe(409);
-    expect(refusal(res)).toContain("Reload it");
+    // The whole sentence, because the terms in it are the guard: a miss can mean the status,
+    // the stamp or the refund moved, so it names all three and claims only what a miss proves.
+    expect(refusal(res)).toBe(
+      "This order no longer matches the reconciliation row this close read: its status, its stamp or the refund it records moved since it was read, so nothing on the order was changed - the loss was not recorded, the refund it would have cancelled was left alone and the hand-refund notice was not cleared. Reload the queue before acting again.",
+    );
     expect(db.audit_logs.create).not.toHaveBeenCalled();
   });
 

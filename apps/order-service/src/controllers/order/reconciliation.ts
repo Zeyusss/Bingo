@@ -65,6 +65,51 @@ import { positionedDiscriminator, recordOrderEvent } from "../../utils/order-eve
 const ORDER_CHANGED_DURING_CLEAR =
   "Something on this order moved while you were looking at it: its status, its reconciliation stamp, or the refund it records. Nothing was written. Reload it before acting again.";
 
+/**
+ * The refusal a chargeback close gives when one of its compare-and-sets matched nothing.
+ *
+ * The close's guard has four terms: the id, the status this request read, the reconciliation
+ * stamp, and the refund marker pinned to the figure it read. A miss can mean any of them
+ * moved, and only some of them mean the order stopped waiting - a `charge.refunded` between
+ * the read and the write moves the pinned marker alone and leaves the row stamped and still
+ * waiting. So the sentence names the terms and claims only what a miss proves: the order was
+ * not changed, the loss was not recorded, and the row has to be read again before anyone acts.
+ *
+ * It stops at the order on purpose. This route writes one thing before its transaction opens -
+ * the provider-confirmed dispute record, upserted at :919 when the provider says the bank kept
+ * the money and the record has not caught up - and a compare-and-set miss inside the
+ * transaction cannot roll that back. So a sentence saying nothing was written at route scope
+ * would describe a state the route did not reach, which is the class of sentence this project
+ * keeps having to fix. The pre-write is its own row: state that decides money, written outside
+ * the transaction that can still fail, should be transacted or made idempotent on its own cut.
+ *
+ * The lesson the four terms carry: a refusal's sentence has to be true of every term in the
+ * guard, not of the one term that prompted the guard. Naming a single outcome here is how the
+ * clear's own refusal came to be false in the case its guard was built for.
+ */
+const CHARGEBACK_CLOSE_MOVED_ON =
+  "This order no longer matches the reconciliation row this close read: its status, its stamp or the refund it records moved since it was read, so nothing on the order was changed - the loss was not recorded, the refund it would have cancelled was left alone and the hand-refund notice was not cleared. Reload the queue before acting again.";
+
+/** The marker a compare-and-set miss raises inside the close's transaction. */
+const CHARGEBACK_CLOSE_MOVED_ON_CODE = "CHARGEBACK_CLOSE_MOVED_ON";
+
+class ChargebackCloseMovedOn extends Error {
+  readonly code = CHARGEBACK_CLOSE_MOVED_ON_CODE;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ChargebackCloseMovedOn";
+  }
+}
+
+/**
+ * Whether an error is that marker. Checked by its code rather than `instanceof`: the class is
+ * transpiled, and a second copy of it (a bundle, a test double) would fail an identity check
+ * while carrying the same fact.
+ */
+const isChargebackCloseMovedOn = (error: unknown): boolean =>
+  Boolean(error && (error as { code?: unknown }).code === CHARGEBACK_CLOSE_MOVED_ON_CODE);
+
 
 const logger = createLogger("order-service");
 
@@ -924,7 +969,6 @@ export const closeLostChargeback = async (
     // refund is in the same commit for the same reason - a row must not end up with
     // the loss recorded and the refund still asking to be paid.
     const now = new Date();
-    let movedOn = false;
     let reservationNotAttributable = false;
     await prisma.$transaction(async (tx: any) => {
       // The figure this branch assigns is one column for the whole order, and a case
@@ -1090,14 +1134,20 @@ export const closeLostChargeback = async (
       // transaction back rather than returning.
       if (releaseMinor > 0) {
         // The same guard the write below carries, asked as a read first. A row that has left
-        // the queue is not an error: it is the 409 that says there is nothing here to clear,
-        // and it is taken before anything is released so that sentence stays true. The
-        // release's own refusal then means only what it should - the figure moved, or the
-        // status is one that must never be lowered - and both of those stay loud.
+        // the queue is the 409 that says so, and it is taken before anything is released so
+        // that sentence stays true. The release's own refusal then means only what it should -
+        // the figure moved, or the status is one that must never be lowered - and both of
+        // those stay loud.
+        //
+        // It is raised as the marker rather than returned, because the re-arm above has
+        // already written `refundNotifiedAt: null` in this same transaction: returning from an
+        // interactive transaction commits what it wrote, so a return here would clear a notice
+        // and answer "nothing was written" over a row that had just been changed.
         const stillWaiting = await tx.orders.count({ where: closeWhere });
         if (Number(stillWaiting) !== 1) {
-          movedOn = true;
-          return;
+          throw new ChargebackCloseMovedOn(
+            `order ${order.id} left the reconciliation queue before the hand refund this close cancelled was released, so the close wrote nothing on the order`,
+          );
         }
         const released = await releaseRefundedMinor({
           tx,
@@ -1174,16 +1224,22 @@ export const closeLostChargeback = async (
       });
       if (closed.count !== 1) {
         // A release that already lowered the figure above must not commit without this
-        // write: returning here would leave the reservation off the row with no loss
-        // recorded over it, which is the half-commit the release's own guard exists to
-        // prevent. Nothing released means the row simply moved, and that is the 409.
+        // write: leaving here would put the reservation off the row with no loss recorded
+        // over it, which is the half-commit the release's own guard exists to prevent. The
+        // marker rejects the transaction, so the release rolls back with it either way.
         if (releaseMinor > 0) {
-          throw new Error(
-            `order ${order.id} moved while the chargeback loss was being recorded on it, so the hand refund this close cancelled was not released and nothing was written`,
+          throw new ChargebackCloseMovedOn(
+            `order ${order.id} moved while the chargeback loss was being recorded on it, so the hand refund this close cancelled was not released and the close wrote nothing on the order`,
           );
         }
-        movedOn = true;
-        return;
+        // This arm used to reason only about the release - "nothing released means the row
+        // simply moved, and that is the 409" - and that is true of the release and false of
+        // the re-arm above, which has already written `refundNotifiedAt: null` on a
+        // manual_pending row. A return here committed it and made the 409's "nothing was
+        // written" untrue, which is the same defect one arm later than the release's own.
+        throw new ChargebackCloseMovedOn(
+          `order ${order.id} was no longer the row this close read when the loss was written, so the close wrote nothing on the order`,
+        );
       }
 
       // The seller's money, released in the same commit as the loss. The reservation came
@@ -1331,10 +1387,6 @@ export const closeLostChargeback = async (
         "This order has more than one case still holding its refund, so the refund figure it records cannot be attributed to this one. A case counts whether it is still open or it still has a refund reserved on it, so a closed case with a reservation counts too. Nothing was written: cancelling the queued refund here could take another case's money with it. Settle or close the other case first, then record the loss.",
       );
     }
-    if (movedOn) {
-      return sendApiError(res, 409, ORDER_CHANGED_DURING_CLEAR);
-    }
-
     // The seller hears it, after the commit rather than inside it: the sentence says the
     // sale stops counting, and by now the debit exists. Best effort, because a close that
     // has committed must not be turned into an error by a notice - a retry would find the
@@ -1381,6 +1433,13 @@ export const closeLostChargeback = async (
       },
     });
   } catch (error) {
+    // A compare-and-set miss is this route's own 409: the row moved under the read and the
+    // transaction that would have written the loss rolled back, so the sentence is true.
+    // Everything else - the release's own refusal, the disputed status, the log claim, the
+    // dispute record - stays loud through next(error).
+    if (isChargebackCloseMovedOn(error)) {
+      return sendApiError(res, 409, CHARGEBACK_CLOSE_MOVED_ON);
+    }
     return next(error);
   }
 };

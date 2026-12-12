@@ -72,6 +72,10 @@ import { CHARGEBACK_LOSS_NO_REFUND_NOTE } from "@packages/utils/reconciliation-c
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 
 const ORDER_ID = "5f2b8c1e9a7d4b0012ab34cd";
+// The refusal the close answers a compare-and-set miss with. It names the guard's terms and
+// claims only what a miss proves, because any of the four can be the one that moved.
+const MOVED_ON =
+  "This order no longer matches the reconciliation row this close read: its status, its stamp or the refund it records moved since it was read, so nothing on the order was changed - the loss was not recorded, the refund it would have cancelled was left alone and the hand-refund notice was not cleared. Reload the queue before acting again.";
 const SHOP_ID = "shop-1";
 
 type Row = Record<string, any>;
@@ -219,7 +223,11 @@ const closeOnce = async (
   // aborted attempt had already applied in memory. The release runs before the close's
   // own write, which is why a close that misses after it rolls back rather than commits.
   const error = (next.mock.calls[0] ?? [])[0] as Error | undefined;
-  if (error) {
+  const answered = res.status.mock.calls[0]?.[0];
+  // A throw inside the transaction aborts it, and so does a compare-and-set miss: the miss
+  // is raised in the callback and answered as the close's own 409 after the transaction
+  // rejected, so the double puts the row back for both.
+  if (error || answered === 409) {
     for (const key of Object.keys(row)) delete row[key];
     Object.assign(row, before);
   }
@@ -413,11 +421,14 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
     // The release runs before the close's write now, so a close that then matches nothing
     // must roll back rather than commit a released reservation with no loss recorded over
     // it. The row is left exactly as it was: status, figure and note.
-    const { row, error, tx } = await closeOnce(reservationOrder(), {
+    // The answer is the close's own 409, not an error through next: the miss is raised as a
+    // marker inside the callback, which rejects the transaction, so the sentence that says
+    // nothing was written is true of the release as well as the loss.
+    const { row, body, status, tx } = await closeOnce(reservationOrder(), {
       closedMiss: true,
-      expectThrow: true,
     });
-    expect(error?.message).toContain("moved while the chargeback loss was being recorded");
+    expect(status).toBe(409);
+    expect(String(body?.message)).toBe(MOVED_ON);
     expect(row.refundStatus).toBe("manual_pending");
     expect(row.refundedMinor).toBe(8000);
     expect(row.refundNote).toBeUndefined();
@@ -479,8 +490,8 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
   });
 
   it("says nothing to the seller when the close did not happen", async () => {
-    const { error } = await closeOnce(reservationOrder(), { closedMiss: true, expectThrow: true });
-    expect(error).toBeInstanceOf(Error);
+    const { status } = await closeOnce(reservationOrder(), { closedMiss: true });
+    expect(status).toBe(409);
     expect(prisma.notifications.create).not.toHaveBeenCalled();
   });
 });
