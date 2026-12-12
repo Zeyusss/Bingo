@@ -22,7 +22,7 @@ export {
   REFUND_QUEUE_STATUSES,
   REFUND_QUEUE_STUCK_ATTEMPTS,
 } from "./orders";
-export { cancelOrder, adminCancelOrder } from "./orders";
+export { cancelOrder, adminCancelOrder, closeUncollectedCodOrder } from "./orders";
 export { clearReconciliation, closeLostChargeback } from "./reconciliation";
 export {
   getReconciliationWorkItems,

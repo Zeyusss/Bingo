@@ -101,6 +101,12 @@ export const ORDER_CANCELLATION_CAUSES = [
   "shop_blocked",
   /** Stripe cancelled an intent that never completed: no money was taken. */
   "intent_cancelled",
+  /**
+   * A delivered cash order whose cash was never collected, closed by the seller or an operator
+   * after the auto-confirm stopped taking it. The parcel arrived and the money did not, which is
+   * why this is a close and not a cancellation of the sale.
+   */
+  "cod_uncollected",
 ] as const;
 
 export type OrderCancellationCause = (typeof ORDER_CANCELLATION_CAUSES)[number];
@@ -117,6 +123,12 @@ export type OrderCancellationCause = (typeof ORDER_CANCELLATION_CAUSES)[number];
  *   that acted from the party the row belongs to, so this line is the only thing that says it.
  * - `intent_cancelled` is a payment that never completed, on a checkout the buyer abandoned or the
  *   provider cancelled. No money moved and no party is at fault.
+ *
+ * - `cod_uncollected` is nobody's fault to attribute and everybody's to notice: a cash order was
+ *   delivered, the buyer never confirmed and never paid, and a person closed it. The buyer owes
+ *   nothing more and the seller was not paid; a query that counts these against a seller's
+ *   fulfilment record is counting the cash that did not arrive, which is the fact the row exists
+ *   to make countable.
  *
  * Anything else - no cause, or a cause this build does not know - may be concluded to say nothing
  * about who caused it.

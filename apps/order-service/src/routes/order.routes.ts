@@ -34,6 +34,7 @@ import {
   getSellerAbandonmentAnalytics,
   getAdminAbandonmentAnalytics,
   cancelOrder,
+  closeUncollectedCodOrder,
   confirmCashOnDelivery,
   getOrderWhatsAppLink,
   resolveDeliveryDispute,
@@ -892,6 +893,81 @@ router.post(
 // drift. What it adds is a required reason, kept on the order, and an audit row
 // naming the admin. Pre-dispatch only - an order that has been delivered is a
 // return, not a cancellation, and returns are not built yet.
+// Closing a delivered cash order whose cash was never collected. Not a cancellation: the
+// parcel arrived, and the ordinary cancel routes refuse a delivered order on purpose
+// (`NON_CANCELLABLE_DELIVERY_STATUSES`). This is the exit the receipt hold leaves open, and it
+// is a person's decision because the sweep cannot know whether the cash arrived.
+//
+// Two registrations rather than one route for either audience: each carries the role guard and
+// the CSRF check its own session uses, so neither door accepts the other's token and no
+// security check needs widening to serve both. The handler reads `req.role` and, for a seller,
+// requires the order's shop to be theirs.
+//
+// Each door carries two buckets, the way the reconciliation routes do, and they answer different
+// questions. The one in front of the guards counts the network: it bounds unauthenticated load on a
+// route that is about to read an order for whoever asks, and it is the limiter ahead of the
+// authorization check that the static analysis needs to see. The one behind the role guard counts
+// the account, and it stays behind because `ADMIN_CASE_LIMIT.key` reads `req.user`
+// (middleware/rateLimiter.ts:33-34): in front of the guard that bucket would be the address, which
+// is the bucket above it. Per-route stores, so the two counts never share a key.
+router.post(
+  "/seller/close-uncollected-cod/:orderId",
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-close-uncollected-cod-net"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: { success: false, message: ADMIN_CASE_ADDRESS_MESSAGE, retryAfter: 60 },
+  }),
+  isAuthenticatedFresh,
+  isSeller,
+  rateLimit({
+    windowMs: ADMIN_CASE_LIMIT.windowMs,
+    max: ADMIN_CASE_LIMIT.max,
+    store: new RedisRateLimitStore("order-close-uncollected-cod"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_LIMIT.key,
+    message: {
+      success: false,
+      message: "Too many requests. Please wait a minute before trying again.",
+      retryAfter: 60,
+    },
+  }),
+  sellerCsrf,
+  closeUncollectedCodOrder
+);
+router.post(
+  "/admin-close-uncollected-cod/:orderId",
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-close-uncollected-cod-net"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: { success: false, message: ADMIN_CASE_ADDRESS_MESSAGE, retryAfter: 60 },
+  }),
+  isAuthenticatedFresh,
+  isAdmin,
+  rateLimit({
+    windowMs: ADMIN_CASE_LIMIT.windowMs,
+    max: ADMIN_CASE_LIMIT.max,
+    store: new RedisRateLimitStore("order-close-uncollected-cod"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_LIMIT.key,
+    message: {
+      success: false,
+      message: "Too many requests. Please wait a minute before trying again.",
+      retryAfter: 60,
+    },
+  }),
+  adminCsrf,
+  closeUncollectedCodOrder
+);
 router.post(
   "/admin-cancel-order/:orderId",
   isAuthenticatedFresh,

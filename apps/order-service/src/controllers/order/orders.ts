@@ -7474,6 +7474,221 @@ export const cancelOrder = async (
  * guards, so the two can never both reach the refund. What it adds is the reason
  * on the order and an audit row naming the admin.
  */
+/**
+ * Close a delivered cash order whose cash was never collected.
+ *
+ * The receipt sweep stops auto-confirming a delivered cash order once it is held, which leaves a
+ * shape with no exit: not reminded into a payment that is not coming, not confirmed, and not
+ * cancellable - `NON_CANCELLABLE_DELIVERY_STATUSES` includes "Delivered" and both cancel doors
+ * check it, so an ordinary cancellation refuses these on purpose. That refusal is right and this
+ * route does not weaken it: the parcel arrived, so this is not a cancellation of a sale that never
+ * happened, it is a close of one whose money did not.
+ *
+ * What it writes is the existing `order_closed` fact, which sets the status and leaves the delivery
+ * step alone (`applyOrderEvent`, order-state.ts:493-494) - the parcel stays Delivered, so the
+ * buyer's page keeps saying it arrived (S2's `wasDelivered`). It writes no refund columns: a cash
+ * order that was never paid has nothing to give back, and `order-cancel.ts`'s paid-only branch is
+ * the same rule on the other door. The money state stays `unpaid`, so `moneyOutcomeOf` answers
+ * `not_charged` and nothing tells the buyer they paid something they did not.
+ *
+ * Reached by a person, never by the system. The sweep only knows the buyer never confirmed, which
+ * is the hold itself; a system close would be that same automatic outcome on a slower clock, and
+ * the whole point of the hold is that a machine should not decide the cash did not arrive. The
+ * seller knows, so the seller may close it, and an operator may too. The reason is required
+ * because it is the only record of what happened to the cash.
+ */
+export const closeUncollectedCodOrder = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const orderId = pathParam(req, "orderId");
+    const reason =
+      typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 500) : "";
+    if (!reason) {
+      return next(
+        new ValidationError(
+          "Say why this order is being closed. The reason is the only record of what happened to the cash."
+        )
+      );
+    }
+
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        userId: true,
+        shopId: true,
+        status: true,
+        deliveryStatus: true,
+        paymentMethod: true,
+        refundStatus: true,
+        deliveryDisputedAt: true,
+        fundsFrozenAt: true,
+        openCaseId: true,
+        cashRemittedAt: true,
+        stateVersion: true,
+      },
+    });
+    if (!order) return next(new NotFoundError("Order not found with this id!"));
+
+    // The shop's own seller, or an operator. A buyer has their own route for a delivery problem,
+    // and it does not close the order.
+    if (req.role === "seller") {
+      const shop = await prisma.shops.findUnique({
+        where: { sellerId: req.seller.id },
+        select: { id: true },
+      });
+      if (!shop || order.shopId !== shop.id) return res.status(403).json({ message: "Forbidden" });
+    } else if (req.role !== "admin") {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    if (!isCashOnDeliveryOrder(order.paymentMethod)) {
+      return next(
+        new ValidationError(
+          "Only a cash on delivery order can be closed for cash that was never collected. A paid order is cancelled or refunded, not closed here."
+        )
+      );
+    }
+    if (order.deliveryStatus !== "Delivered") {
+      return next(
+        new ValidationError(
+          "This order's parcel has not been delivered, so there is no cash to have been missed. Cancel the order instead."
+        )
+      );
+    }
+    // The shape this route exists for, and the answer to a second call: an order that is not
+    // waiting on the cash has already been closed, refunded or confirmed, and none of those is a
+    // thing this route may overwrite.
+    if (order.status !== "Pending") {
+      return sendApiError(
+        res,
+        409,
+        "This order is not waiting on a cash payment any more, so there is nothing to close here."
+      );
+    }
+    if (order.refundStatus) {
+      return sendApiError(
+        res,
+        409,
+        "This order already has a refund state on it, so it is not an uncollected cash order."
+      );
+    }
+    // The buyer's own remedy runs first. A dispute the buyer opened says the parcel is contested,
+    // and closing the order would take the decision away from the path that owns it; a case
+    // holding the money is the same rule from the other direction. Both are refusals rather than
+    // conditions the claim alone carries, because a person needs to be told why.
+    if (order.deliveryDisputedAt) {
+      return sendApiError(
+        res,
+        409,
+        "The buyer has reported a problem with this delivery. That is the dispute path's decision, not this one."
+      );
+    }
+    if (order.fundsFrozenAt || order.openCaseId) {
+      return sendApiError(
+        res,
+        409,
+        "A case is holding this order's money, so it cannot be closed here. The case's decision owns the order."
+      );
+    }
+    // The cash may already be recorded. `recordCashRemittance` (wallet.ts:272-277) writes the stamp
+    // and leaves the status alone - its own comment says a remittance normally lands on an order
+    // that is still Pending, and the day-7 confirm is what moves it - so a remitted order sits at
+    // Pending + Delivered + no refund state for up to a week. That is this route's shape exactly,
+    // and closing it would tell a buyer who handed cash over that nothing was charged.
+    if (order.cashRemittedAt) {
+      const recordedOn = new Date(order.cashRemittedAt as any).toISOString().slice(0, 10);
+      return sendApiError(
+        res,
+        409,
+        `The courier's cash for this order was recorded on ${recordedOn}, so it is waiting on the confirmation, not on the cash. It confirms itself when the window closes.`
+      );
+    }
+
+    const closed = await withOrderEvent(
+      prisma,
+      {
+        orderId: order.id,
+        kind: "order_closed",
+        // The first writer of `seller` in this tree: the seller's own screen is where the cash
+        // that never arrived is known, and the page's "who cancelled" line reads this field.
+        actorType: req.role === "admin" ? "admin" : "seller",
+        actorId: req.user?.id ?? req.seller?.id ?? null,
+        // Positioned on the status it was read from, like every other transition key: a second
+        // call after the close matches nothing on the claim below, and a row that somehow came
+        // back would write a second, differently keyed fact rather than a duplicate.
+        discriminator: positionedDiscriminator(
+          `close-uncollected-cod:${order.status}`,
+          order.stateVersion ?? 0
+        ),
+        data: { reason, cause: "cod_uncollected" },
+      },
+      {
+        // Everything this decision read, pinned: the two states the gate above read (still waiting
+        // on the cash, still delivered), the method it read, and the four absences it refused on.
+        // A buyer confirming, a refund landing, a dispute opening, a case taking the money or a
+        // courier's remittance arriving between that read and this write makes the claim match
+        // nothing rather than closing an order whose decision somebody else now owns - or one whose
+        // cash has already been collected.
+        where: {
+          id: order.id,
+          status: "Pending",
+          deliveryStatus: "Delivered",
+          paymentMethod: order.paymentMethod,
+          AND: [
+            unset("refundStatus"),
+            unset("deliveryDisputedAt"),
+            noCaseHoldsTheMoney(),
+            unset("cashRemittedAt"),
+          ],
+        },
+        // No refund columns: nothing was collected. No deliveryStatus: the parcel arrived, and
+        // `order_closed` is the event that ends an order without unsaying that.
+        data: { status: "Cancelled", updatedAt: new Date() },
+      }
+    );
+
+    if (closed.count !== 1) {
+      return sendApiError(res, 409, "The order changed while this was open. Reload and try again.");
+    }
+
+    logger.info(
+      `[order] Closed order ${order.id} as an uncollected cash order (${req.role}): ${reason}`
+    );
+
+    // The buyer is told the order ended and that nothing was charged. Not that a payment is due:
+    // there is none, and this is the one sentence that would make them think there is.
+    try {
+      await prisma.notifications.create({
+        data: {
+          title: "Order closed",
+          message: `Order ${order.id} was closed. Nothing was charged for it.`,
+          creatorId: req.user?.id ?? req.seller?.id ?? order.id,
+          receiverId: order.userId,
+          redirect_link: `/order/${order.id}`,
+        },
+      });
+    } catch (notifyError) {
+      // The close is the fact and it is committed. A failed notice is reported and does not
+      // pretend the close did not happen.
+      logger.error(
+        `Order ${order.id} was closed as an uncollected cash order but the buyer could not be told: ${(notifyError as Error)?.message}`
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      message:
+        "The order is closed. Nothing was charged for it, the parcel still shows as delivered, and the buyer has been told.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 export const adminCancelOrder = async (
   req: any,
   res: Response,
