@@ -49,6 +49,7 @@ import { auditRoute } from "@packages/libs/audit/audit-log";
 import { requireCsrf } from "@packages/middleware/csrf";
 import { rateLimit } from "express-rate-limit";
 import { sellerPublicReadOptions, sellerShopBackstopOptions, sellerShopReadOptions } from "../middleware/publicReadLimiter";
+import { sellerShopWriteOptions, sellerWriteOptions } from "../middleware/sellerWriteLimiter";
 
 const router: Router = express.Router();
 
@@ -70,12 +71,12 @@ const sellerCsrf = requireCsrf(["seller"]);
 
 // debug endpoint removed in cleanup
 
-router.delete("/delete", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.delete", "shop"), deleteShop);
-router.put("/restore", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.restore", "shop"), restoreShop);
-router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, uploadImage);
-router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.image_update", "shop"), updateProfilePictures);
-router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), editSellerProfile);
-router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), updateShopSlug);
+router.delete("/delete", isAuthenticatedFresh, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many shop changes. Please wait a minute and try again.")), auditRoute("shop.delete", "shop"), deleteShop);
+router.put("/restore", isAuthenticatedFresh, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many shop changes. Please wait a minute and try again.")), auditRoute("shop.restore", "shop"), restoreShop);
+router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many image uploads. Please wait a minute and try again.")), uploadImage);
+router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many image uploads. Please wait a minute and try again.")), auditRoute("shop.image_update", "shop"), updateProfilePictures);
+router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many profile updates. Please wait a minute and try again.")), auditRoute("seller.profile_update", "seller"), editSellerProfile);
+router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many shop address changes. Please wait a minute and try again.")), auditRoute("shop.slug_update", "shop"), updateShopSlug);
 // The four public shop reads are the only routes on this mount that no session
 // guard protects, and they are where the two CodeQL alerts sit
 // (js/missing-rate-limiting on GET /get-seller/:id and GET /get-reviews/:id) plus
@@ -108,6 +109,7 @@ router.patch(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions("Too many notification changes. Please wait a minute and try again.")),
   markAllSellerNotificationsAsRead,
 );
 router.delete(
@@ -115,6 +117,7 @@ router.delete(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions("Too many notification changes. Please wait a minute and try again.")),
   bulkDeleteReadNotifications,
 );
 router.patch(
@@ -122,6 +125,7 @@ router.patch(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions("Too many notification changes. Please wait a minute and try again.")),
   markSellerNotificationAsRead,
 );
 router.delete(
@@ -129,19 +133,20 @@ router.delete(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions("Too many notification changes. Please wait a minute and try again.")),
   deleteSellerNotification,
 );
-router.post("/create-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.create", "event", { bodyKey: "product" }), createEvent);
-router.put("/update-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.update", "event", { idParam: "id" }), updateEvent);
-router.delete("/remove-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.delete", "event", { idParam: "id" }), removeEvent);
-router.post("/follow-shop", isAuthenticated, hasUserAccount, userCsrf, followShop);
-router.post("/unfollow-shop", isAuthenticated, hasUserAccount, userCsrf, unfollowShop);
+router.post("/create-event/:id", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many event changes. Please wait a minute and try again.")), auditRoute("event.create", "event", { bodyKey: "product" }), createEvent);
+router.put("/update-event/:id", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many event changes. Please wait a minute and try again.")), auditRoute("event.update", "event", { idParam: "id" }), updateEvent);
+router.delete("/remove-event/:id", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many event changes. Please wait a minute and try again.")), auditRoute("event.delete", "event", { idParam: "id" }), removeEvent);
+router.post("/follow-shop", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions("Too many follow changes. Please wait a minute and try again.")), rateLimit(sellerShopWriteOptions("Too many follow changes. Please wait a minute and try again.")), followShop);
+router.post("/unfollow-shop", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions("Too many follow changes. Please wait a minute and try again.")), rateLimit(sellerShopWriteOptions("Too many follow changes. Please wait a minute and try again.")), unfollowShop);
 router.get("/is-following/:id", isAuthenticated, hasUserAccount, isFollowing);
-router.post("/create-review", isAuthenticated, hasUserAccount, userCsrf, createShopReview);
+router.post("/create-review", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions("Too many review changes. Please wait a minute and try again.")), rateLimit(sellerShopWriteOptions("Too many review changes. Please wait a minute and try again.")), createShopReview);
 router.get("/get-reviews/:id", rateLimit(sellerPublicReadOptions()), getShopReviews);
-router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, deleteShopReview);
+router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions("Too many review changes. Please wait a minute and try again.")), deleteShopReview);
 // A seller reports a review; an admin decides. Reporting never hides it.
-router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, reportReview);
+router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerWriteOptions("Too many review changes. Please wait a minute and try again.")), reportReview);
 router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, getUserReview);
 router.get("/analytics", isAuthenticated, isSeller, getShopAnalytics);
 
@@ -187,6 +192,8 @@ router.post(
   isAuthenticated,
   hasUserAccount,
   userCsrf,
+  rateLimit(sellerWriteOptions("Too many visit records. Please wait a minute and try again.")),
+  rateLimit(sellerShopWriteOptions("Too many visit records. Please wait a minute and try again.")),
   trackShopVisitor,
 );
 
@@ -202,6 +209,7 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions("Too many verification changes. Please wait a minute and try again.")),
   uploadVerificationDocument,
 );
 router.post(
@@ -209,6 +217,7 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions("Too many verification changes. Please wait a minute and try again.")),
   acceptTerms,
 );
 router.post(
@@ -216,6 +225,7 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions("Too many verification changes. Please wait a minute and try again.")),
   submitVerification,
 );
 router.get(
