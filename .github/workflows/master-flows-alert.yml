@@ -31,6 +31,32 @@ name: Master flows alert
 # it opens says it came from a manual dispatch, so a test alert stays
 # distinguishable from a real one in the tracker.
 #
+# It also closes what it opened. The issue it files says master has no finished run
+# of that suite, and that claim is answered by a finished green run of the same
+# suite on master, not by the fix landing: a fix can land and the next run can
+# still be red, and master can go green on a commit that is not the fix (a revert,
+# or a flake that does not come back). The tracker follows master's state either
+# way, because that is the question a reader clicking through the repository is
+# asking.
+#
+# The close only happens when the green run is the head of master. Push A can be
+# green and slow while push B fails fast, so A completes after B and would close
+# the issue B had just opened: the tracker saying green while master is red, which
+# is the defect this change removes, one layer up. Neither suite cancels the other
+# on push, so completion order is free. A green run that is not the head closes
+# nothing and says so in the log; the head's own run closes the issue if it is
+# green, and opens one if it is not.
+#
+# One issue per suite, not one per run. A second red run of a suite that already
+# has an open issue comments on that issue, so a bad night is one issue with a
+# list of commits rather than a wall of them. The workflow finds its own issues by
+# label - `master-alert` plus `master-alert:<suite>` - which it puts on every
+# issue it opens, and never by title, which carries the sha of the run that opened
+# it and so could only ever match that same run again. The issues the earlier
+# version of this watcher opened carry no labels, so this code does not touch
+# them: they have to be closed by hand, and until they are, the tracker shows both
+# the old one-per-run issues and the new one-per-suite issue.
+#
 # No secret: it uses the workflow's own token with `issues: write`.
 
 on:
@@ -72,71 +98,5 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
-            const {
-              decisionFor,
-              titleFor,
-              bodyFor,
-              dispatchProblem,
-            } = require(`${process.env.GITHUB_WORKSPACE}/scripts/master-flows-alert.js`);
-
-            const manual = context.eventName === 'workflow_dispatch';
-            let run;
-            if (manual) {
-              const input = context.payload.inputs || {};
-              const runId = Number(input.run_id);
-              if (!Number.isInteger(runId) || runId <= 0) {
-                core.setFailed(`run_id "${input.run_id}" is not a run id`);
-                return;
-              }
-              const response = await github.rest.actions.getWorkflowRun({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                run_id: runId,
-              });
-              run = response.data;
-              // The dispatch must not be able to invent an alert for a run that
-              // passed, for a run whose real outcome is not what was passed, or
-              // for a suite this watcher does not cover: the run's own
-              // conclusion is the only one that is reported.
-              const problem = dispatchProblem(run, input);
-              if (problem) {
-                core.setFailed(problem);
-                return;
-              }
-            } else {
-              run = context.payload.workflow_run;
-            }
-
-            const decision = decisionFor(run);
-            if (!decision.alert) {
-              core.info(`no alert: ${decision.reason}`);
-              return;
-            }
-            core.info(`alerting: ${decision.reason}`);
-
-            const title = titleFor(run);
-            const body = bodyFor(run, { manual });
-            const issues = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              per_page: 100,
-            });
-            const existing = issues.data.find((issue) => issue.title === title);
-            if (existing) {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: existing.number,
-                body,
-              });
-              core.info(`commented on #${existing.number}`);
-            } else {
-              const created = await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title,
-                body,
-              });
-              core.info(`opened #${created.data.number}`);
-            }
+            const { runAlert } = require(`${process.env.GITHUB_WORKSPACE}/scripts/master-flows-alert.js`);
+            await runAlert({ github, context, core });

@@ -5,6 +5,13 @@
 // (a8f4757c, 3fdab10a, 64b788d0, 23f5f8af) whose UI browser checks run was
 // cancelled with no completed run behind it.
 //
+// It also has to close what it opened. An issue saying master has no finished run
+// of a suite is answered by a finished green run of that suite on master, and
+// nothing closed one: 37 issues opened over a single bad night still claimed master
+// was red after it was green. The close is driven here too, and so is the label the
+// workflow finds its own issues by, because a title carries the sha of the run that
+// opened it and could never match a later run.
+//
 // The decision lives in scripts/master-flows-alert.js so this spec can drive it.
 // The workflow file is read here for the two things the module cannot show: that
 // both suite names are in its trigger list, and that its job condition cannot
@@ -14,10 +21,12 @@
 const {
   SUITES,
   WATCHED_WORKFLOWS,
+  ALERT_LABEL,
   decisionFor,
   titleFor,
   bodyFor,
   dispatchProblem,
+  runAlert,
 } = require("../../scripts/master-flows-alert.js");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -146,6 +155,17 @@ describe("an alert names the suite it is about", () => {
     expect(body).toContain(uiCancelled.head_sha);
   });
 
+  it("says what the title's sha means, above the run link", () => {
+    // The alert is not head-gated, so the sha in the title can be a commit master
+    // has moved past. The body has to say so, and it has to say it before the
+    // reader follows the run link.
+    const body = bodyFor(uiCancelled);
+    expect(body).toContain("This is the commit that failed.");
+    expect(body).toContain("may no longer be master's head");
+    expect(body).toContain("closes by itself when a green run of this suite lands on master's head");
+    expect(body.indexOf("This is the commit that failed.")).toBeLessThan(body.indexOf(uiCancelled.html_url));
+  });
+
   it("marks a dispatched alert as a test, so it cannot be read as a real one", () => {
     expect(bodyFor(uiCancelled, { manual: true })).toContain("came from a manual dispatch");
     expect(bodyFor(uiCancelled)).not.toContain("came from a manual dispatch");
@@ -205,7 +225,15 @@ describe("the watcher cannot silently stop watching", () => {
     expect(alertWorkflow).toContain("actions/checkout@v4");
     expect(alertWorkflow).toContain("ref: master");
     expect(alertWorkflow).toContain("scripts/master-flows-alert.js");
-    expect(alertWorkflow).toContain("decisionFor");
+    expect(alertWorkflow).toContain("runAlert");
+  });
+
+  it("keeps no logic in the YAML, so the behaviour this spec drives is the behaviour that runs", () => {
+    // Everything below this line is asserted against runAlert driven by a fake
+    // client. A grep on the YAML could not tell a label lookup from a title match;
+    // a call cannot drift from the function it calls.
+    expect(alertWorkflow).not.toContain("github.rest");
+    expect(alertWorkflow).toContain("await runAlert({ github, context, core })");
   });
 });
 
@@ -234,5 +262,331 @@ describe("the alert keys on workflow names, and each check name means one suite"
   it("still cancels a superseded pull request run", () => {
     expect(uiWorkflow).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
     expect(e2eWorkflow).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The workflow body, driven against a fake tracker.
+//
+// The assertions above this line are about the module's decisions. These are
+// about what the workflow does with them: which issue it creates, which it
+// comments on, which it closes, and which it leaves alone. They read the store
+// afterwards, so a title match or a missing label cannot walk past them the way
+// it walks past a grep on the workflow text.
+// ---------------------------------------------------------------------------
+
+type FakeIssue = {
+  number: number;
+  title: string;
+  body: string;
+  labels: { name: string }[];
+  state: string;
+  comments: string[];
+};
+
+type FakeOptions = {
+  run?: Run;
+  headSha?: string | null;
+  headThrows?: boolean;
+  issues?: FakeIssue[];
+  eventName?: string;
+  payload?: any;
+};
+
+const uiIssue = (number = 200): FakeIssue => ({
+  number,
+  title: "master UI browser checks failure on 1111aaaa",
+  body: "opened earlier",
+  labels: [{ name: ALERT_LABEL }, { name: `${ALERT_LABEL}:ui-browser-checks` }],
+  state: "open",
+  comments: [],
+});
+
+const makeTracker = (options: FakeOptions = {}) => {
+  const store: FakeIssue[] = (options.issues || []).map((issue) => ({
+    ...issue,
+    labels: issue.labels.map((label) => ({ ...label })),
+    comments: [...issue.comments],
+  }));
+  const labels = new Set<string>(store.flatMap((issue) => issue.labels.map((label) => label.name)));
+  const createdLabels: string[] = [];
+  const labelsAtCreate: string[][] = [];
+  const warnings: string[] = [];
+  const infos: string[] = [];
+  const failures: string[] = [];
+  let next = store.reduce((max, issue) => Math.max(max, issue.number), 100) + 1;
+
+  const github = {
+    rest: {
+      repos: {
+        getBranch: async () => {
+          if (options.headThrows) throw new Error("head unavailable");
+          return { data: { commit: { sha: options.headSha === undefined ? null : options.headSha } } };
+        },
+      },
+      actions: {
+        getWorkflowRun: async () => ({ data: options.run }),
+      },
+      issues: {
+        getLabel: async ({ name }: { name: string }) => {
+          if (!labels.has(name)) {
+            const error: any = new Error("Not Found");
+            error.status = 404;
+            throw error;
+          }
+          return { data: { name } };
+        },
+        createLabel: async ({ name }: { name: string }) => {
+          labels.add(name);
+          createdLabels.push(name);
+          return { data: { name } };
+        },
+        listForRepo: async ({ state, labels: filter }: { state: string; labels: string }) => {
+          const wanted = String(filter || "")
+            .split(",")
+            .filter(Boolean);
+          return {
+            data: store.filter(
+              (issue) =>
+                issue.state === state && wanted.every((name) => issue.labels.some((label) => label.name === name))
+            ),
+          };
+        },
+        create: async ({ title, body, labels: wanted }: any) => {
+          // GitHub drops a label that does not exist, silently. Model that, so an
+          // issue created before its label exists is created with fewer labels and
+          // the later close cannot find it.
+          const present = (wanted || []).filter((name: string) => labels.has(name));
+          labelsAtCreate.push(present);
+          const issue: FakeIssue = {
+            number: next++,
+            title,
+            body,
+            labels: present.map((name: string) => ({ name })),
+            state: "open",
+            comments: [],
+          };
+          store.push(issue);
+          return { data: issue };
+        },
+        createComment: async ({ issue_number, body }: any) => {
+          const issue = store.find((candidate) => candidate.number === issue_number);
+          if (!issue) throw new Error(`no issue ${issue_number}`);
+          issue.comments.push(body);
+          return { data: {} };
+        },
+        update: async ({ issue_number, state }: any) => {
+          const issue = store.find((candidate) => candidate.number === issue_number);
+          if (!issue) throw new Error(`no issue ${issue_number}`);
+          issue.state = state;
+          return { data: issue };
+        },
+      },
+    },
+  };
+
+  const core = {
+    info: (message: string) => infos.push(message),
+    warning: (message: string) => warnings.push(message),
+    setFailed: (message: string) => failures.push(message),
+  };
+
+  const context = {
+    eventName: options.eventName || "workflow_run",
+    repo: { owner: "Zeyusss", repo: "Bingo" },
+    payload: options.payload || { workflow_run: options.run },
+  };
+
+  const runOnce = () => runAlert({ github, context, core });
+  const setRun = (next: Run) => {
+    options.run = next;
+    context.payload = { workflow_run: next };
+  };
+
+  return { store, labels, createdLabels, labelsAtCreate, warnings, infos, failures, runOnce, setRun };
+};
+
+const red = (over: Partial<Run> = {}) =>
+  run({ conclusion: "failure", head_sha: "1111aaaa2222bbbb3333cccc4444dddd5555eeee", ...over });
+const greenRun = (over: Partial<Run> = {}) =>
+  run({ conclusion: "success", head_sha: "9999ffff8888eeee7777dddd6666cccc5555bbbb", ...over });
+
+describe("a red master run", () => {
+  it("creates the labels and then one issue, and the issue carries both", async () => {
+    const tracker = makeTracker({ run: red() });
+    const result = await tracker.runOnce();
+
+    expect(result.action).toBe("opened");
+    expect(tracker.createdLabels).toEqual([ALERT_LABEL, `${ALERT_LABEL}:ui-browser-checks`]);
+    expect(tracker.store).toHaveLength(1);
+    expect(tracker.store[0].labels.map((label) => label.name)).toEqual([
+      ALERT_LABEL,
+      `${ALERT_LABEL}:ui-browser-checks`,
+    ]);
+    // The labels existed before the issue did: a create that named a label which
+    // was not there yet would have produced an issue without it.
+    expect(tracker.labelsAtCreate[0]).toEqual([ALERT_LABEL, `${ALERT_LABEL}:ui-browser-checks`]);
+  });
+
+  it("comments on the open issue for that suite instead of opening a second one", async () => {
+    const tracker = makeTracker({ run: red(), issues: [uiIssue()] });
+    const result = await tracker.runOnce();
+
+    expect(result.action).toBe("commented");
+    expect(tracker.store).toHaveLength(1);
+    expect(tracker.store[0].comments).toHaveLength(1);
+    expect(tracker.store[0].comments[0]).toContain("still not green");
+  });
+
+  it("makes three red runs one issue and two comments", async () => {
+    // Three pushes, so three different shas and three different titles: this is the
+    // case a title match cannot pass, because every title it would look for is new.
+    const tracker = makeTracker({ run: red({ head_sha: "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa" }) });
+    await tracker.runOnce();
+    tracker.setRun(red({ head_sha: "2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb" }));
+    await tracker.runOnce();
+    tracker.setRun(red({ head_sha: "3333cccc3333cccc3333cccc3333cccc3333cccc" }));
+    await tracker.runOnce();
+
+    expect(tracker.store).toHaveLength(1);
+    expect(tracker.store[0].comments).toHaveLength(2);
+  });
+
+  it("leaves the other suite's issue alone", async () => {
+    const e2eIssue = { ...uiIssue(201), title: "master E2E flows failure on 1111aaaa", labels: [{ name: ALERT_LABEL }, { name: `${ALERT_LABEL}:e2e-flows` }] };
+    const tracker = makeTracker({ run: red(), issues: [e2eIssue] });
+    await tracker.runOnce();
+
+    expect(tracker.store).toHaveLength(2);
+    expect(tracker.store[0].state).toBe("open");
+    expect(tracker.store[0].comments).toHaveLength(0);
+  });
+});
+
+describe("a green master run", () => {
+  it("closes the open issue for its own suite when it is master's head", async () => {
+    const head = greenRun();
+    const tracker = makeTracker({ run: head, headSha: head.head_sha, issues: [uiIssue()] });
+    const result = await tracker.runOnce();
+
+    expect(result.action).toBe("closed");
+    expect(tracker.store[0].state).toBe("closed");
+    expect(tracker.store[0].comments).toHaveLength(1);
+    expect(tracker.store[0].comments[0]).toContain("not the landing of a particular fix");
+  });
+
+  it("does nothing when nothing is open", async () => {
+    const head = greenRun();
+    const tracker = makeTracker({ run: head, headSha: head.head_sha });
+    const result = await tracker.runOnce();
+
+    expect(result.action).toBe("none");
+    expect(tracker.store).toHaveLength(0);
+  });
+
+  it("does nothing on a branch that is not master", async () => {
+    const tracker = makeTracker({
+      run: greenRun({ head_branch: "row-textarea-grow" }),
+      headSha: greenRun().head_sha,
+      issues: [uiIssue()],
+    });
+    const result = await tracker.runOnce();
+
+    expect(result.action).toBe("none");
+    expect(tracker.store[0].state).toBe("open");
+  });
+
+  it("does nothing to the other suite's issue", async () => {
+    const e2eIssue = { ...uiIssue(201), title: "master E2E flows failure on 1111aaaa", labels: [{ name: ALERT_LABEL }, { name: `${ALERT_LABEL}:e2e-flows` }] };
+    const head = greenRun();
+    const tracker = makeTracker({ run: head, headSha: head.head_sha, issues: [e2eIssue] });
+    await tracker.runOnce();
+
+    expect(tracker.store[0].state).toBe("open");
+    expect(tracker.store[0].comments).toHaveLength(0);
+  });
+
+  it("closes nothing when master's head cannot be read", async () => {
+    const head = greenRun();
+    const tracker = makeTracker({ run: head, headThrows: true, issues: [uiIssue()] });
+    const result = await tracker.runOnce();
+
+    expect(result.action).toBe("none");
+    expect(tracker.store[0].state).toBe("open");
+    expect(tracker.warnings.join("\n")).toContain("could not be read");
+  });
+
+  it("warns when the label it needs is missing, instead of reporting a clean nothing-to-close", async () => {
+    const head = greenRun();
+    const tracker = makeTracker({ run: head, headSha: head.head_sha });
+    await tracker.runOnce();
+
+    expect(tracker.warnings.join("\n")).toContain("label does not exist");
+    expect(tracker.infos.join("\n")).not.toContain("nothing to close");
+  });
+});
+
+describe("two pushes interleaving", () => {
+  it("does not let a slow green run close the issue a faster red run just opened", async () => {
+    // Push A is green and slow, push B is red and fast. B completes first and opens
+    // the issue; A completes second, and master's head is B, so A must close nothing.
+    const pushA = greenRun({ head_sha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111" });
+    const pushB = red({ head_sha: "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222" });
+    const tracker = makeTracker({ run: pushB, headSha: pushB.head_sha });
+
+    const redResult = await tracker.runOnce();
+    expect(redResult.action).toBe("opened");
+
+    const greenResult = await runAlert({
+      github: {
+        rest: {
+          repos: { getBranch: async () => ({ data: { commit: { sha: pushB.head_sha } } }) },
+          actions: { getWorkflowRun: async () => ({ data: pushA }) },
+          issues: {
+            getLabel: async () => ({ data: {} }),
+            createLabel: async () => ({ data: {} }),
+            listForRepo: async () => ({ data: tracker.store }),
+            create: async () => ({ data: {} }),
+            createComment: async () => ({ data: {} }),
+            update: async () => ({ data: {} }),
+          },
+        },
+      },
+      context: { eventName: "workflow_run", repo: { owner: "Zeyusss", repo: "Bingo" }, payload: { workflow_run: pushA } },
+      core: { info: () => {}, warning: () => {}, setFailed: () => {} },
+    });
+
+    expect(greenResult.action).toBe("none");
+    expect(greenResult.reason).toContain("does not speak for master's state");
+    expect(tracker.store[0].state).toBe("open");
+    expect(tracker.store[0].comments).toHaveLength(0);
+  });
+});
+
+describe("a manual dispatch", () => {
+  it("opens an issue that says it came from a dispatch", async () => {
+    const cancelled = red({ conclusion: "cancelled" });
+    const tracker = makeTracker({
+      run: cancelled,
+      eventName: "workflow_dispatch",
+      payload: { inputs: { run_id: "48240843025", conclusion: "cancelled" } },
+    });
+    const result = await tracker.runOnce();
+
+    expect(result.action).toBe("opened");
+    expect(tracker.store[0].body).toContain("came from a manual dispatch");
+  });
+
+  it("refuses a dispatch that claims a conclusion the run did not have", async () => {
+    const cancelled = red({ conclusion: "cancelled" });
+    const tracker = makeTracker({
+      run: cancelled,
+      eventName: "workflow_dispatch",
+      payload: { inputs: { run_id: "48240843025", conclusion: "failure" } },
+    });
+    await tracker.runOnce();
+
+    expect(tracker.store).toHaveLength(0);
+    expect(tracker.failures.join("\n")).toContain('concluded "cancelled"');
   });
 });
