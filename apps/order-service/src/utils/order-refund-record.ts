@@ -893,11 +893,13 @@ export const settledMarkerMinor = async (
  * order's total, which is the condition the buyer's page reads (the settled arm of
  * refundViewOf in the buyer app: the settled figure reaching the order's total).
  *
- * The base is 0 rather than null, for the reason that sweep's write states: to
- * caseHandRefundPrice a null base means the row was written before the column existed,
- * and it then reads the whole marker as money that settled before the decision and
- * prices the entire decision as still owed. 0 says what is true of this write - the
- * money arrived here - and the cap it clears goes in the same data.
+ * The base is 0 rather than null, for the reason that sweep's write states: a null base
+ * on a row that has NOT completed its refund means the row was written before the column
+ * existed, and caseHandRefundPrice then reads the whole marker as money that settled
+ * before the decision and prices the entire decision as still owed. 0 says what is true of
+ * this write - the money arrived here - and the cap it clears goes in the same data. (A
+ * row whose status says the refund completed is priced from its marker whether or not a
+ * base is there, so this is about the rows that are still owed.)
  *
  * Only for a provider answer that the refund settled. A refund the provider accepted
  * and has not settled writes `refundRecord(false, total)` and no marker, because no

@@ -429,6 +429,33 @@ export const caseHandRefundPrice = (row: {
   // only question here is about a refund that is done.
   if (row.status === "refunded" && settledMinor === 0) return { kind: "unprovable" };
   const baseRecorded = row.settledBaseMinor !== null && row.settledBaseMinor !== undefined;
+  // A refund that completed needs no base to be priced. The status says the money went back
+  // and the marker says how much, so everything on the marker settled - the decision is
+  // measured against the marker itself rather than against a baseline the row never kept.
+  //
+  // Without this a completed refund fell to the no-base branch below, which refuses when the
+  // last settle is stamped after the decision: the ordinary order of events, because a case
+  // decides and the money moves afterwards. So a refund that had finished read as a figure
+  // nobody could prove, and both callers refuse - sending a person to the provider to
+  // establish something the row already said.
+  //
+  // Only the no-base row takes this arm. A row that recorded its base answers exactly as it did
+  // before - measured on both trees, `{base: 20000, marker: 30000}` is owed 20000 and
+  // `{base: 0, marker: 30000}` is covered 30000 at either - and the zero-marker guard above
+  // still refuses the row that records the outcome and not the money, which is the double pay
+  // this function exists to stop.
+  //
+  // What did move is the no-base row whose last settle is stamped BEFORE the decision: it used
+  // to be priced at baseline = marker, which said the whole decision was still owed on a refund
+  // that had completed, and it now reads the marker as the money that moved. That arm was
+  // priced before, so this is a change to a priced answer and not only to a refusal - it is the
+  // double pay the function exists to stop, arriving through the provable sub-case instead of
+  // the unprovable one.
+  if (row.status === "refunded" && !baseRecorded) {
+    return settledMinor >= decisionMinor
+      ? { kind: "covered", settledSinceDecisionMinor: settledMinor }
+      : { kind: "owed", owedMinor: decisionMinor - settledMinor };
+  }
   let baselineMinor: number;
   if (baseRecorded) {
     baselineMinor = Math.max(0, Math.round(Number(row.settledBaseMinor)));

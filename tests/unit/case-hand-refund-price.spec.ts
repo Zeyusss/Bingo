@@ -100,6 +100,87 @@ describe("a row written before the base existed", () => {
   });
 });
 
+describe("a refund that completed and kept no base", () => {
+  // The ordinary order of events for a decision that was paid: the case decides, the money
+  // moves afterwards, and the row's last settle is therefore stamped after the decision. With
+  // no base and no status the function refuses that row, correctly - it cannot say how much of
+  // the marker settled before the decision. But when the status says the refund completed, the
+  // row does say: the money went back, and the marker is how much.
+  it("is covered by its own marker rather than refused as unprovable", () => {
+    expect(
+      caseHandRefundPrice({
+        status: "refunded",
+        decisionMinor: 30000,
+        settledMinor: 30000,
+        settledBaseMinor: null,
+        settledAt: "2026-12-09T07:00:00.000Z",
+        decidedAt: DECIDED,
+      }),
+    ).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
+  });
+
+  it("owes the difference when the marker records less than the decision", () => {
+    expect(
+      caseHandRefundPrice({
+        status: "refunded",
+        decisionMinor: 30000,
+        settledMinor: 10000,
+        settledBaseMinor: null,
+        settledAt: "2026-12-09T07:00:00.000Z",
+        decidedAt: DECIDED,
+      }),
+    ).toEqual({ kind: "owed", owedMinor: 20000 });
+  });
+
+  it("prices the row that settled before the decision, instead of owing the whole decision", () => {
+    // The provable sub-case of the no-base branch: the settle is stamped before the decision,
+    // so the old branch read the whole marker as money that arrived before the decision was
+    // priced and answered "owed 30000" - on a refund whose status says it completed. That is
+    // the double pay this function exists to stop, and it was a priced answer, not a refusal,
+    // so this case is the one that records the change.
+    expect(
+      caseHandRefundPrice({
+        status: "refunded",
+        decisionMinor: 30000,
+        settledMinor: 30000,
+        settledBaseMinor: null,
+        settledAt: "2026-11-30T00:00:00.000Z",
+        decidedAt: DECIDED,
+      }),
+    ).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
+  });
+
+  it("answers covered with the figure when more settled than the decision asked for", () => {
+    // More money moved than this decision asked for: another refund settled on the same order
+    // after it. The question here is how much of THIS decision is still owed, and the answer is
+    // nothing - so it is covered, and the figure travels with the answer rather than being
+    // clamped to the decision. A caller that wants to see the excess can see it; one that only
+    // asks "is there anything left to pay" reads the kind.
+    expect(
+      caseHandRefundPrice({
+        status: "refunded",
+        decisionMinor: 30000,
+        settledMinor: 45000,
+        settledBaseMinor: null,
+        settledAt: "2026-12-09T07:00:00.000Z",
+        decidedAt: DECIDED,
+      }),
+    ).toEqual({ kind: "covered", settledSinceDecisionMinor: 45000 });
+  });
+
+  it("still refuses the row that records the outcome and no money", () => {
+    expect(
+      caseHandRefundPrice({
+        status: "refunded",
+        decisionMinor: 30000,
+        settledMinor: 0,
+        settledBaseMinor: null,
+        decidedAt: DECIDED,
+      }),
+    ).toEqual({ kind: "unprovable" });
+  });
+});
+
 describe("a row whose status says the refund settled and which records no marker", () => {
   it("cannot be priced, because the money the provider paid is nowhere on the row", () => {
     // The double pay this closes, in the order a person would hit it: a 300.00 order, a
