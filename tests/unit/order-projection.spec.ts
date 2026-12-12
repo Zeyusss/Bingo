@@ -172,6 +172,9 @@ const BUYER_KEYS = [
   // it: whether the log had anything to read, and who cancelled when it did. The
   // page renders its status from these rather than from `status`/`deliveryStatus`.
   "cancelledBy",
+  // Row 2222: why it was cancelled. The buyer's status sentence branches on it, so a shop an
+  // operator closed and an order a newer checkout replaced stop reading identically.
+  "cancelledCause",
   "state",
   "stateKnown",
   // The decision the order's case reached: a no_refund decision writes nothing on
@@ -237,16 +240,19 @@ const STAFF_KEYS = BUYER_KEYS.filter(
     key !== "caseDecision" &&
     // And so is the refund sweep's stop: it decides one sentence on the buyer's page, and
     // staff screens read the stamp and the loss record themselves.
-    key !== "refundSweepStopped",
+    key !== "refundSweepStopped" &&
+    // Row 2222: the cause feeds a sentence on the buyer's page and the seller's line. The
+    // admin's order page reads the order's state and its case log instead, so it is not sent.
+    key !== "cancelledCause",
 );
 
 // Row 1222: the refund figures the seller's order page prints, and the only place
 // the seller's detail shape differs from the admin's. One named list, read by both
 // pins below, so the next patch extends the list rather than re-spelling it.
-// The one field that is not a figure: what the cancellation recorded about the money. The
-// seller's sentence for a provider cancellation branches on it, because the provider closes
-// refunded orders and unpaid ones and the actor alone cannot tell them apart.
-const SELLER_CANCELLATION_KEYS = ["cancelledRefunded"];
+// The two fields that are not figures: what the cancellation recorded about the money, and why it
+// happened. The seller's sentence for a provider cancellation branches on both, because the
+// provider closes refunded orders and unpaid ones and the actor alone cannot tell them apart.
+const SELLER_CANCELLATION_KEYS = ["cancelledRefunded", "cancelledCause"];
 
 const SELLER_REFUND_KEYS = [
   // Row 1272: the moment the bank decided a chargeback, and the only field on this list
@@ -532,23 +538,60 @@ describe("who cancelled", () => {
   it("carries what the provider's cancellation recorded about the money", async () => {
     const payloads = [
       // replaced-session and seller-unavailable: the payment went through and was refunded
-      { label: "replaced session", data: { refunded: true, from: "pending_payment" }, refunded: true },
-      { label: "replaced session reclaim", data: { refunded: true, from: "abandoned" }, refunded: true },
-      { label: "seller unavailable", data: { refunded: true, from: "Paid" }, refunded: true },
+      { label: "replaced session", data: { refunded: true, from: "pending_payment", cause: "session_replaced" }, refunded: true, cause: "session_replaced" },
+      { label: "replaced session reclaim", data: { refunded: true, from: "abandoned", cause: "session_replaced" }, refunded: true, cause: "session_replaced" },
+      { label: "seller unavailable", data: { refunded: true, from: "Paid", cause: "shop_blocked" }, refunded: true, cause: "shop_blocked" },
       // the same write when the refund did not land
-      { label: "seller unavailable, refund failed", data: { refunded: false, from: "Paid" }, refunded: false },
+      { label: "seller unavailable, refund failed", data: { refunded: false, from: "Paid", cause: "shop_blocked" }, refunded: false, cause: "shop_blocked" },
       // Stripe cancelled an intent that never completed: no `refunded` on the event at all
-      { label: "intent cancelled", data: { reason: "abandoned" }, refunded: null },
+      { label: "intent cancelled", data: { reason: "abandoned", cause: "intent_cancelled" }, refunded: null, cause: "intent_cancelled" },
     ];
     for (const payload of payloads) {
       db.order_events.findMany.mockResolvedValue([eventRow("order_closed", "provider", payload.data)]);
       const order = await runDetail("seller");
-      expect({ label: payload.label, by: order.cancelledBy, refunded: order.cancelledRefunded }).toEqual({
+      expect({
+        label: payload.label,
+        by: order.cancelledBy,
+        refunded: order.cancelledRefunded,
+        cause: order.cancelledCause,
+      }).toEqual({
         label: payload.label,
         by: "provider",
         refunded: payload.refunded,
+        cause: payload.cause,
       });
     }
+  });
+
+  it("sends the cause to the two pages that choose a sentence from it, and not to the admin", async () => {
+    db.order_events.findMany.mockResolvedValue([
+      eventRow("order_closed", "provider", { refunded: true, from: "Paid", cause: "shop_blocked" }),
+    ]);
+    const buyer = await runDetail("user");
+    expect(buyer.cancelledCause).toBe("shop_blocked");
+    db.order_events.findMany.mockResolvedValue([
+      eventRow("order_closed", "provider", { refunded: true, from: "Paid", cause: "shop_blocked" }),
+    ]);
+    const seller = await runDetail("seller");
+    expect(seller.cancelledCause).toBe("shop_blocked");
+    db.order_events.findMany.mockResolvedValue([
+      eventRow("order_closed", "provider", { refunded: true, from: "Paid", cause: "shop_blocked" }),
+    ]);
+    const admin = await runDetail("admin");
+    expect(admin).not.toHaveProperty("cancelledCause");
+  });
+
+  it("drops a cause outside the closed vocabulary rather than passing it on", async () => {
+    // A writer that invents a fourth value sends nothing, so no page has to guess at a cause this
+    // build does not understand.
+    db.order_events.findMany.mockResolvedValue([
+      eventRow("order_closed", "provider", { refunded: true, from: "Paid", cause: "seller_penalty" }),
+    ]);
+    const order = await runDetail("seller");
+    expect({ by: order.cancelledBy, cause: order.cancelledCause }).toEqual({
+      by: "provider",
+      cause: null,
+    });
   });
 
   it("carries no refund figure for a cancellation that recorded none", async () => {

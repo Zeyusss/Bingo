@@ -267,6 +267,45 @@ describe("the sentence under the status line", () => {
     );
   });
 
+  // Row 2222. The buyer read one sentence for every cancellation that was not their own, so a
+  // shop an operator closed and an order a newer checkout replaced said the same thing. Each
+  // cause gets its own whole sentence, and the shape with no cause keeps the plain one.
+  it("V12a a cancellation caused by an operator closing the shop says so", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "order_closed", { actorType: "provider" })]), {
+      cancelledBy: "provider",
+      cancelledCause: "shop_blocked",
+    });
+    expect(view.sentence).toBe(
+      "The shop is no longer available, so this order was cancelled. Your money is on its way back.",
+    );
+  });
+
+  it("V12b a cancellation caused by a newer checkout says so", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "order_closed", { actorType: "provider" })]), {
+      cancelledBy: "provider",
+      cancelledCause: "session_replaced",
+    });
+    expect(view.sentence).toBe("A newer checkout replaced this order, so it was cancelled.");
+  });
+
+  it("V12c a cancellation caused by a payment that never completed says nothing was charged", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "order_closed", { actorType: "provider" })]), {
+      cancelledBy: "provider",
+      cancelledCause: "intent_cancelled",
+    });
+    expect(view.sentence).toBe(
+      "The payment didn't go through, so this order was cancelled. Nothing was charged.",
+    );
+  });
+
+  it("V12d a cancellation with no cause on the record keeps the plain sentence", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "order_closed", { actorType: "provider" })]), {
+      cancelledBy: "provider",
+      cancelledCause: null,
+    });
+    expect(view.sentence).toBe("This order was cancelled.");
+  });
+
   it("V12 cancelled by the buyer addresses the buyer", () => {
     const view = orderStatusView(
       fold([...PAID, ev(3, "cancelled", { actorType: "buyer" })]),

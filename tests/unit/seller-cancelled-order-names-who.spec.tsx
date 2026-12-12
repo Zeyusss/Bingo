@@ -106,6 +106,54 @@ it("centres both lines, so a wrapped cause lines up with the wall under it", asy
   }
 });
 
+// Row 2222: the cause the writer records, one case per cause the four closes can produce. The
+// seller-unavailable close is an operator blocking or deleting the shop, so its sentence names
+// the platform - the seller did nothing and must not read their own name over it.
+it("says the platform closed the shop when an operator blocked it", async () => {
+  await renderOrder(
+    order({
+      status: "Cancelled",
+      deliveryStatus: "Ordered",
+      cancelledBy: "provider",
+      cancelledRefunded: true,
+      cancelledCause: "shop_blocked",
+    }),
+  );
+  expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
+    "The platform closed the shop, so this order was cancelled and the buyer was refunded.",
+  );
+});
+
+it("says the refund has not gone through when the shop was closed and the refund failed", async () => {
+  await renderOrder(
+    order({
+      status: "Cancelled",
+      deliveryStatus: "Ordered",
+      cancelledBy: "provider",
+      cancelledRefunded: false,
+      cancelledCause: "shop_blocked",
+    }),
+  );
+  expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
+    "The platform closed the shop, so this order was cancelled and the refund has not gone through.",
+  );
+});
+
+it("says a newer checkout replaced the order when the buyer paid again", async () => {
+  await renderOrder(
+    order({
+      status: "Cancelled",
+      deliveryStatus: "Ordered",
+      cancelledBy: "provider",
+      cancelledRefunded: true,
+      cancelledCause: "session_replaced",
+    }),
+  );
+  expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
+    "A newer checkout replaced this order, and the buyer was refunded.",
+  );
+});
+
 it("says the buyer was refunded when the provider cancelled a paid order", async () => {
   // The replaced-session and seller-unavailable writes both carry `refunded: true`: the payment
   // went through and the provider returned it. Claiming the payment never completed here is the
