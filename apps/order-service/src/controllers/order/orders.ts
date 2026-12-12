@@ -6003,6 +6003,11 @@ export const getRefundsNeedingAttention = async (
         // addresses, line items and payment ids the queue has no use for.
         select: {
           id: true,
+          // The label every other admin surface prints for this order ("ORD-1044"),
+          // so the queue's row and the order page behind its link name the same order
+          // the same way. The id stays because the row's fallback for a number written
+          // before the column existed is the id's tail, and because the link needs it.
+          orderNumber: true,
           status: true,
           paymentMethod: true,
           total: true,

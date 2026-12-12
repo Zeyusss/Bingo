@@ -11,6 +11,12 @@ import { refundOwedOf } from "@packages/utils/order-status";
 
 export interface RefundQueueRow {
   id: string;
+  /**
+   * The label the rest of admin prints for this order, "ORD-1044". Absent on a row
+   * written before the numbers existed (and on a fixture inserted straight through
+   * prisma), which is why the screen keeps a fallback rather than printing a blank.
+   */
+  orderNumber?: string | null;
   status?: string | null;
   paymentMethod?: string | null;
   total?: number | null;

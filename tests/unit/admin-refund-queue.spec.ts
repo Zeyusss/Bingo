@@ -376,6 +376,9 @@ describe("getRefundsNeedingAttention", () => {
     const select = db.orders.findMany.mock.calls[0][0].select;
     for (const field of [
       "id",
+      // The label the screen prints, so the queue names an order the way the order page
+      // does. Dropping it is silent: the row keeps its id and falls back to the fragment.
+      "orderNumber",
       "status",
       "refundStatus",
       "refundNote",
@@ -661,7 +664,12 @@ describe("the refund queue table", () => {
   it("shows the order, the money still owed, why it is there and the provider's reason", () => {
     const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
 
-    expect(html).toContain("#08091234");
+    // A row with no number keeps the fragment, in the shape the shared helper prints it:
+    // six characters, upper case. It used to print eight raw characters of the id, which
+    // is not a reference anyone can read down a phone and not the fallback the order page
+    // behind this link shows for the same row.
+    expect(html).toContain(">#091234<");
+    expect(html).not.toContain(">#08091234<");
     expect(html).toContain('href="/order/66f1a2b3c4d5e6f708091234"');
     expect(html).toContain("Nour");
     // The address is broken at a hint rather than mid-character (this PR's change),
@@ -672,6 +680,20 @@ describe("the refund queue table", () => {
     expect(html).toContain("sent by hand");
     expect(html).toContain("transfer_reversal_failed");
     expect(html).toContain("3 hours ago");
+  });
+
+  it("names the order the way the rest of admin names it, when the row carries a number", () => {
+    // The queue's row read "#475ec0b4" while the order page behind the same link read
+    // "Order ORD-1044": one order, two names, and the queue's was the one a person
+    // cannot say out loud. The row now prints the shared reference.
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, { rows: [{ ...row, orderNumber: "ORD-1044" }] })
+    );
+
+    expect(html).toContain("ORD-1044");
+    expect(html).not.toContain("#091234");
+    // The link still loads the order by its id: the number is a label, not a key.
+    expect(html).toContain('href="/order/66f1a2b3c4d5e6f708091234"');
   });
 
   it("says nothing is left to refund in words, not as a zero", () => {
@@ -2243,5 +2265,51 @@ describe("the row the queue hands the screen", () => {
 
     expect(Object.keys(listed)).toContain("refundSettledBaseMinor");
     expect(refundStillOwedMinor(listed)).toBe(60000);
+  });
+
+  it("carries the order's number, so the row can print it instead of the id's tail", async () => {
+    // The queue's payload had no orderNumber at all, so the screen could only print
+    // the id: the read was the half that was missing, not the label. This row goes
+    // through the real select and then through the table, because a number the read
+    // drops and a number the table ignores fail the same way on the screen.
+    const row: Record<string, any> = {
+      id: "66f1a2b3c4d5e6f708091234",
+      orderNumber: "ORD-1044",
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundStatus: "manual",
+      refundOwedMinor: 80000,
+      refundSettledMinor: 20000,
+      refundSettledBaseMinor: 80000,
+      total: 1000,
+      refundedMinor: 80000,
+      refundAttempts: 0,
+      refundLastAttemptAt: new Date("2026-12-08T00:00:00.000Z"),
+      refundNote: null,
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+      reconciliationKind: null,
+      chargebackLostAt: null,
+      chargebackLostMinor: null,
+      createdAt: new Date("2026-12-08T00:00:00.000Z"),
+      updatedAt: new Date("2026-12-08T00:00:00.000Z"),
+      user: { id: "buyer-1", name: "Buyer", email: "b@example.test" },
+      shop: { id: "shop-1", name: "Shop" },
+    };
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(1);
+    db.orders.findMany.mockImplementation(async ({ select }: any) => {
+      const projected: Record<string, any> = {};
+      for (const key of Object.keys(select)) if (key in row) projected[key] = row[key];
+      return [projected];
+    });
+
+    const res = await call();
+    const listed = body(res).orders[0];
+
+    expect(listed.orderNumber).toBe("ORD-1044");
+    const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [listed] }));
+    expect(html).toContain("ORD-1044");
+    expect(html).not.toContain("#091234");
   });
 });

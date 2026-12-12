@@ -3,6 +3,7 @@
 
 import React from "react";
 import Link from "next/link";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "../../../utils/format-currency";
 import {
   refundOutstanding,
@@ -84,7 +85,7 @@ const RefundsTable = ({
                   href={`/order/${row.id}`}
                   className="font-medium text-blue-600 underline hover:text-blue-700"
                 >
-                  #{String(row.id).slice(-8)}
+                  {orderReferenceOf(row)}
                 </Link>
                 <span className="text-xs text-gray-500">{row.status ?? ""}</span>
                 <span className="text-gray-900">{row.user?.name || "Buyer"}</span>
