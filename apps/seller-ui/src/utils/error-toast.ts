@@ -1,0 +1,40 @@
+/**
+ * Whether the interceptor has already shown the seller a toast for this answer, and what a page
+ * should say when it has not.
+ *
+ * The 429 branch in `axiosInstance.tsx` is the one place that toasts an answer the caller cannot
+ * see, and the pages that catch their own failures toast `response.data.message` themselves. So
+ * one refused request put the same sentence on screen twice: once from the interceptor, once from
+ * the page that caught it, which had no way to tell it had already been said. Row 1850 fixed the
+ * earlier half of this - a generic "Server is busy" beside the route's precise sentence - so what
+ * was left was the same sentence twice rather than two different ones.
+ *
+ * The marker lives in its own module rather than beside the interceptor because a page spec mocks
+ * `axiosInstance` wholesale; a page that imports a helper from there gets `undefined` in every
+ * such spec, which is a failure in the tests rather than in the product.
+ */
+
+/** The property the interceptor sets on an answer it has toasted. */
+const TOASTED = "__sellerToastShown";
+
+/** Called by the interceptor when it shows a toast for a failed answer. */
+export const markToastShown = (error: unknown): void => {
+  if (error && typeof error === "object") (error as any)[TOASTED] = true;
+};
+
+/** Whether the interceptor has already toasted this answer. */
+export const toastAlreadyShown = (error: unknown): boolean =>
+  Boolean(error && typeof error === "object" && (error as any)[TOASTED]);
+
+/**
+ * The sentence a page should toast for a failed request, or null when one is already on screen.
+ *
+ * The server's own message when it has one, the caller's fallback when it has not, and null when
+ * the interceptor already toasted this answer.
+ */
+export const errorToastText = (error: any, fallback: string): string | null => {
+  if (toastAlreadyShown(error)) return null;
+  const message = error?.response?.data?.message;
+  if (typeof message === "string" && message.trim()) return message.trim();
+  return fallback;
+};

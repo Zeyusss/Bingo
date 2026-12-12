@@ -25,6 +25,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { markReauthDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
+import { markToastShown } from "apps/seller-ui/src/utils/error-toast";
 import WithdrawalsPage, {
   cancelToastOf,
   shortfallSentenceOf,
@@ -210,9 +211,9 @@ const refused = (declined: boolean) => {
 
 // `action` picks which of the page's two money calls is refused: the request itself, or the
 // cancel of the row below it.
-const refuseAfter = async (action: "request" | "cancel", declined: boolean) => {
+const refuseWith = async (action: "request" | "cancel", makeError: () => any) => {
   const utils = await mount({ availableMinor: 120000 }, { availableMinor: 120000 });
-  http.post.mockImplementation(() => Promise.reject(refused(declined)));
+  http.post.mockImplementation(() => Promise.reject(makeError()));
   if (action === "request") {
     const input = utils.container.querySelector('input[placeholder="0.00"]') as HTMLInputElement;
     fireEvent.change(input, { target: { value: "100" } });
@@ -227,6 +228,44 @@ const refuseAfter = async (action: "request" | "cancel", declined: boolean) => {
   // The mutation has settled by here; a toast raised from onError would already be recorded.
   await new Promise((resolve) => setTimeout(resolve, 50));
 };
+
+const refuseAfter = (action: "request" | "cancel", declined: boolean) =>
+  refuseWith(action, () => refused(declined));
+
+// The interceptor toasts a 429 itself, and the page cannot see that it did - so one refused
+// request showed the same sentence twice. The page now asks errorToastText, which answers null
+// when the answer carries the interceptor's marker. Both money calls are covered, for the same
+// reason the block above covers both: the guard is written twice.
+describe("an answer the interceptor already toasted", () => {
+  const toasted = (message: string) => () => {
+    const error: any = new Error(message);
+    error.response = { status: 429, data: { message } };
+    markToastShown(error);
+    return error;
+  };
+
+  it("raises no error toast on the cancel, because the interceptor already showed it", async () => {
+    await refuseWith("cancel", toasted("You have cancelled ten requests this hour."));
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it("raises no error toast on the request itself", async () => {
+    await refuseWith("request", toasted("You have tried to withdraw ten times this hour."));
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it("still raises the sentence when the answer carries no marker", async () => {
+    // The same 429 shape without the marker: an interceptor that did not toast leaves the page to
+    // say it, so the guard cannot be "skip every 429".
+    await refuseWith("cancel", () => {
+      const error: any = new Error("You have cancelled ten requests this hour.");
+      error.response = { status: 429, data: { message: "You have cancelled ten requests this hour." } };
+      return error;
+    });
+    expect(errorToast).toHaveBeenCalledTimes(1);
+    expect(String(errorToast.mock.calls[0][0])).toBe("You have cancelled ten requests this hour.");
+  });
+});
 
 describe("a re-auth refusal (REAUTH_REQUIRED) whose password prompt the seller declined", () => {
   it("raises no error toast on the cancel, because the prompt's answer was already the cancel", async () => {

@@ -60,6 +60,7 @@ import redis from "@packages/libs/redis";
 import router from "../../apps/order-service/src/routes/order.routes";
 import { sessionFor } from "../helpers/csrf-session";
 import sellerClient, { setToastFunction } from "../../apps/seller-ui/src/utils/axiosInstance";
+import { errorToastText, toastAlreadyShown } from "../../apps/seller-ui/src/utils/error-toast";
 
 const r = redis as any;
 
@@ -149,5 +150,68 @@ describe("the 429 toast", () => {
 
     expect(toasts).toHaveLength(1);
     expect(GENERIC).toContain(toasts[0].message);
+  });
+});
+
+// The second half of the row: the interceptor's toast is invisible to the page that catches the
+// same error, so the page toasted the server's sentence again and one refusal showed twice. The
+// marker is the rule that stops it, and the page asks through errorToastText.
+describe("one refusal, one toast", () => {
+  it("marks a 429 it toasted, so the page that catches it says nothing", async () => {
+    r.incr.mockResolvedValue(11);
+    const res = await askToWithdraw();
+    const body = await res.json();
+
+    const error = answer(429, body);
+    await expect(rejected(error)).rejects.toBeTruthy();
+
+    expect(toasts).toHaveLength(1);
+    expect(toastAlreadyShown(error)).toBe(true);
+    // What the page would have shown: nothing, because the sentence is already on screen.
+    expect(errorToastText(error, "The request was not cancelled.")).toBeNull();
+  });
+
+  it("marks a 429 that got the generic line too", async () => {
+    // The page's fallback would be a second sentence about one answer, generic or not.
+    const error = answer(429, { success: false, retryAfter: 60 });
+    await expect(rejected(error)).rejects.toBeTruthy();
+
+    expect(toasts).toHaveLength(1);
+    expect(toastAlreadyShown(error)).toBe(true);
+    expect(errorToastText(error, "The request was not cancelled.")).toBeNull();
+  });
+
+  it("leaves anything that is not a 429 to the page", async () => {
+    const refusal = answer(409, { message: "This request is already cancelled." });
+    await expect(rejected(refusal)).rejects.toBeTruthy();
+
+    expect(toasts).toHaveLength(0);
+    expect(toastAlreadyShown(refusal)).toBe(false);
+    expect(errorToastText(refusal, "The request was not cancelled.")).toBe(
+      "This request is already cancelled.",
+    );
+  });
+
+  // Row 1850's shape, one status over: the 5xx branch toasted the generic line over a body that
+  // had the real one, and then the page toasted the real one again. It shows the server's sentence
+  // now, and marks it, so the helper answers null for the page. The 8-second window is module
+  // state, so a second 5xx case in this file would be suppressed - a second one belongs in its own
+  // file.
+  it("shows a 5xx that carries a sentence as that sentence, once", async () => {
+    const sentence = "That withdrawal is already settled and cannot be reversed.";
+    const failure = answer(503, { message: sentence });
+
+    await expect(rejected(failure)).rejects.toBeTruthy();
+
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].message).toBe(sentence);
+    expect(toasts[0].type).toBe("error");
+    expect(toastAlreadyShown(failure)).toBe(true);
+    expect(errorToastText(failure, "The request was not sent.")).toBeNull();
+  });
+
+  it("gives the page its own fallback when the server wrote no sentence", async () => {
+    const bare = answer(409, {});
+    expect(errorToastText(bare, "The request was not cancelled.")).toBe("The request was not cancelled.");
   });
 });

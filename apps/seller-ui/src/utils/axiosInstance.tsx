@@ -4,6 +4,7 @@ import { refreshRecoveryMessage, refreshWasRefused } from '@packages/utils/http/
 import { clearSessionRecoveryNotice, setSessionRecoveryNotice } from './session-recovery';
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
 import { claimReauthReplay, markReauthDeclined, reauthReasonOf, requestReauth } from './reauth-prompt';
+import { markToastShown } from './error-toast';
 
 
 declare module 'axios' {
@@ -135,6 +136,9 @@ axiosInstance.interceptors.response.use(
       // carries no sentence to show.
       const refusal = refusalMessageOf(error);
       if (showToast) {
+        // The marker the pages read: whatever this branch shows, the answer has been toasted, so a
+        // caller that catches the same error must not show it again.
+        markToastShown(error);
         if (refusal) {
           showToast(refusal, 'error');
         } else if (rateLimitCount === 1) {
@@ -261,7 +265,17 @@ axiosInstance.interceptors.response.use(
     if (error.response?.status >= 500 && showToast) {
       if (currentTime - lastServerErrorToastAt > SERVER_ERROR_TOAST_WINDOW_MS) {
         lastServerErrorToastAt = currentTime;
-        showToast('The server had a problem with that request. Try again in a moment.', 'error');
+        // Row 1850's shape, one status over: a 5xx that carries a sentence says what happened,
+        // and the generic line under it would be a second, wrong account of one answer - the same
+        // defect the 429 branch had. Marked either way, because a toast was shown, so a page that
+        // catches the same error does not say it again. The window still applies: two 5xx in eight
+        // seconds is one toast, and a page that catches the second still has the sentence to show.
+        markToastShown(error);
+        const refusal = refusalMessageOf(error);
+        showToast(
+          refusal ?? 'The server had a problem with that request. Try again in a moment.',
+          'error',
+        );
       }
     }
 

@@ -2,6 +2,7 @@
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
+import { errorToastText } from "apps/seller-ui/src/utils/error-toast";
 import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
 import { PayoutDestinationForm } from "./PayoutDestinationForm";
 import { PayoutDestinationArchive } from "./PayoutDestinationArchive";
@@ -863,7 +864,10 @@ const WithdrawalsPage = () => {
       // The password prompt answered this refusal; a toast repeating its sentence
       // beside the prompt the seller just cancelled reads as a page that is stuck.
       if (!reauthWasDeclined(error)) {
-        toast.error(error?.response?.data?.message ?? "The request was not sent.");
+        // The interceptor may already have toasted this answer (a 429 shows the route's own
+        // sentence there), and a second identical toast for one refusal reads as a page stuck.
+        const sentence = errorToastText(error, "The request was not sent.");
+        if (sentence) toast.error(sentence);
       }
       // A refusal is the moment the page learns its figures are stale. The ceiling under the
       // field is computed from the balance and from what is left of the recipient wallet's
@@ -931,7 +935,8 @@ const WithdrawalsPage = () => {
     },
     onError: (error: any) => {
       if (!reauthWasDeclined(error)) {
-        toast.error(error?.response?.data?.message ?? "The request was not cancelled.");
+        const sentence = errorToastText(error, "The request was not cancelled.");
+        if (sentence) toast.error(sentence);
       }
     },
   });
