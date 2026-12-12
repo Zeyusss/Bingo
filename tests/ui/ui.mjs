@@ -360,6 +360,381 @@ async function main() {
     }
   });
   await mp.close();
+
+  // The dashboard itself at 390.
+  //
+  // #1469 made the seller nav a drawer below 768 and made the chart's days fit the card, so on
+  // master the aside is fixed and off screen, the content column is the viewport minus
+  // --content-padding, and the axis thins its ticks to the width it measures. None of that is
+  // visible to this harness: every /dashboard route above is opened at desktop width, so a
+  // dashboard that regressed at 390 and one that is fine look identical here - and a report
+  // against a build from before #1469 cannot be told from a report against this one. This case
+  // is the difference. It measures the three things #1469 claims rather than the classes that
+  // carry them, because a class can be right while the page is not.
+  const dp = await desktop.newPage();
+  await dp.setViewportSize({ width: 390, height: 844 });
+  await step(browser, "seller-ui mobile /dashboard", { ctx: desktop, page: dp }, async (p) => {
+    await go(`${SELLER_UI}/dashboard`)(p);
+    const viewport = await p.evaluate(() => window.innerWidth);
+    if (viewport > 391) throw new Error(`expected a 390px viewport, measured ${viewport}`);
+
+    // The nav is a drawer at this width: off screen, and taking no column with it. If it is in
+    // the flow, the content column is what is left of the phone - the state #1469 removed.
+    const nav = p.locator("#seller-nav");
+    await nav.waitFor({ timeout: 20000 });
+    const navBox = await nav.boundingBox();
+    if (navBox && Math.round(navBox.x + navBox.width) > 0) {
+      throw new Error(
+        `the seller nav holds ${Math.round(navBox.x + navBox.width)}px of the ${viewport}px viewport at 390; what this measures is a nav in the flow, which is the defect, and a nav that is not rendered at all has no box and passes here`
+      );
+    }
+
+    // The page itself must not scroll sideways either. A card with a min-width wider than the
+    // phone leaves the column at 390 - it does not grow with an overflowing child - so the
+    // column check above cannot see it and the phone scrolls 310px of nothing.
+    const dashWidth = await p.evaluate(() => ({
+      innerWidth: window.innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      bodyWidth: document.body.scrollWidth,
+    }));
+    const dashWidest = Math.max(dashWidth.documentWidth, dashWidth.bodyWidth);
+    if (dashWidest > dashWidth.innerWidth + 1) {
+      throw new Error(
+        `the dashboard is ${dashWidest}px wide in a ${dashWidth.innerWidth}px viewport, so the phone scrolls sideways`
+      );
+    }
+
+    // The column the page gets, measured rather than inferred from the classes.
+    const main = await p.locator("main").first().boundingBox();
+    if (!main) throw new Error("the dashboard has no main column at 390");
+    if (Math.round(main.width) < viewport - 66) {
+      throw new Error(
+        `the dashboard column is ${Math.round(main.width)}px of a ${viewport}px viewport; the nav is taking the rest`
+      );
+    }
+
+    // The Revenue Trends card: the plot has to be wide enough to read, and every label the
+    // chart prints has to sit inside the box it is drawn in. Labels printed over each other and
+    // an axis clipped at the card edge are the phone defects #1469's width-aware tick step
+    // exists to prevent.
+    // By attribute, not by the height class: the class can change without the chart changing.
+    const chart = p.locator('[data-chart="revenue-trends"]').first();
+    await chart.waitFor({ timeout: 30000 });
+    const svg = chart.locator("svg").first();
+    await svg.waitFor({ timeout: 30000 });
+    const svgBox = await svg.boundingBox();
+    if (!svgBox) throw new Error("the revenue chart has no box at 390");
+    if (svgBox.width < 240) {
+      throw new Error(`the revenue chart is ${Math.round(svgBox.width)}px wide in a ${viewport}px viewport`);
+    }
+    // The chart draws its fallback axis until its ResizeObserver reports the card's width: on a
+    // 30-day series that is eight labels where four fit, so the first paint at 390 prints them
+    // on top of each other and the next paint is correct. Measuring the first paint would red a
+    // chart that is right a frame later; measuring after a fixed delay would pass a chart that
+    // never settles. So read the labels until two consecutive reads agree, then assert on that -
+    // and a chart whose axis never settles is the failure, named with what it printed.
+    // Read in the page, in one call. Asking Playwright for each text's box one at a time takes a
+    // round trip per label, and the chart re-renders between the fallback axis and the settled
+    // one - so a handle taken before the re-render detaches and boundingBox waits thirty seconds
+    // for an element that is gone, which is what red this case at 675adf5b. One evaluate reads
+    // the whole axis from the DOM it actually has.
+    const readLabels = async () =>
+      svg.evaluate((node) => {
+        const origin = node.getBoundingClientRect();
+        return Array.from(node.querySelectorAll("text"))
+          .map((text) => {
+            const box = text.getBoundingClientRect();
+            return {
+              value: (text.textContent || "").trim(),
+              left: Math.round(box.x - origin.x),
+              right: Math.round(box.x + box.width - origin.x),
+              top: Math.round(box.y - origin.y),
+              bottom: Math.round(box.y + box.height - origin.y),
+            };
+          })
+          .filter((label) => label.value !== "");
+      });
+    const signatureOf = (list) => list.map((label) => `${label.value}@${label.left},${label.top}`).join("|");
+    const isDayLabel = (value) => /^(?:\d{1,2} [A-Z][a-z]{2}|[A-Z][a-z]{2} \d{1,2})$/.test(value);
+    // How many day labels this width allows, by the same arithmetic the chart uses:
+    // PX_PER_X_LABEL is 72 in revenue-x-axis.ts, and maxXLabelsFor floors the width by it. At 308
+    // that is 4, and a 30-day series then takes one label every 8 points.
+    const allowedDayTicks = Math.max(2, Math.min(8, Math.floor(Math.round(svgBox.width) / 72)));
+    // Agreement alone is not settling. The chart draws its fallback axis - eight labels whatever
+    // the width - until its ResizeObserver reports the card's width, and two reads 150ms apart can
+    // both catch that fallback and agree on it, which is what red this case at df2db197 with eight
+    // ticks at 308px. So the axis counts as settled only when two reads agree AND it carries no
+    // more day labels than the width allows; a chart that never measures fails here by name.
+    let labels = await readLabels();
+    let settled = false;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await p.waitForTimeout(150);
+      const next = await readLabels();
+      const same = signatureOf(next) === signatureOf(labels);
+      labels = next;
+      if (same && labels.filter((label) => isDayLabel(label.value)).length <= allowedDayTicks) {
+        settled = true;
+        break;
+      }
+    }
+    if (!settled) {
+      throw new Error(
+        `the chart's axis did not settle inside what its width allows: ${allowedDayTicks} day label(s) fit in ${Math.round(svgBox.width)}px and it printed ${labels.filter((label) => isDayLabel(label.value)).length} after three seconds - ${labels.map((label) => `"${label.value}" at ${label.left}`).join(", ")} - so it is still the fallback axis or still changing`
+      );
+    }
+    // Two frames, and what each one can actually catch, because two frames read as two defects
+    // covered otherwise. The SVG's box is the frame the chart draws in and clips at: a tick
+    // wider than the chart overflows it, and that is the check that can fail on position. The
+    // card's box is the frame outside it, and at 390 the card is about 25px wider than the SVG,
+    // so nothing inside the SVG can reach it today - it is here for the day a card is narrower
+    // than the chart it holds. Neither frame can see a label that is inside both and drawn too
+    // faint to read, which is why the paint and the tick count are printed below rather than
+    // assumed.
+    // The white card, not the chart div: `[data-chart]` is the h-80 element the svg fills, so
+    // measuring it measures the svg's own box and compares the frame to itself - which is what
+    // the first version of this check did. Walk up to the nearest ancestor that paints a white
+    // background and use that.
+    const cardBox = await chart.evaluate((node) => {
+      let element = node.parentElement;
+      while (element && !/(^|\s)bg-white(\s|$)/.test(String(element.className || ""))) {
+        element = element.parentElement;
+      }
+      if (!element) return null;
+      const box = element.getBoundingClientRect();
+      return {
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: box.height,
+        className: String(element.className || "").slice(0, 80),
+      };
+    });
+    if (!cardBox) throw new Error("the revenue chart has no white card around it at 390");
+    // A frame that is the svg's own box cannot fail on position, so it is not a frame. This is
+    // the check that the check is measuring something.
+    if (Math.round(cardBox.width) === Math.round(svgBox.width) && Math.round(cardBox.x) === Math.round(svgBox.x)) {
+      throw new Error(
+        `the chart's card frame is the svg's own box (${Math.round(cardBox.width)}px at x=${Math.round(cardBox.x)}), so comparing a label to it compares the frame to itself`
+      );
+    }
+    for (const label of labels) {
+      if (label.left < -1 || label.right > Math.round(svgBox.width) + 1 || label.top < -1 || label.bottom > Math.round(svgBox.height) + 1) {
+        throw new Error(
+          `the chart's "${label.value}" label sits ${label.left}..${label.right} x ${label.top}..${label.bottom} in a ${Math.round(svgBox.width)}x${Math.round(svgBox.height)} chart, so it is clipped by the chart`
+        );
+      }
+      // label.left and label.right are relative to the SVG, so the page position is the SVG's
+      // own origin plus them - not the card's origin plus them, which reads a whole card padding
+      // narrower than the truth and is looser than the comment above claims.
+      const pageLeft = Math.round(svgBox.x + label.left);
+      const pageRight = Math.round(svgBox.x + label.right);
+      const cardLeft = Math.round(cardBox.x);
+      const cardRight = Math.round(cardBox.x + cardBox.width);
+      if (pageLeft < cardLeft - 1 || pageRight > cardRight + 1) {
+        throw new Error(
+          `the chart's "${label.value}" label sits ${pageLeft}..${pageRight} on the page; the svg spans ${Math.round(svgBox.x)}..${Math.round(svgBox.x + svgBox.width)} and the card spans ${cardLeft}..${cardRight} (${Math.round(cardBox.width)}px, "${cardBox.className}"), so the card cuts the label`
+        );
+      }
+    }
+    // Printed, not asserted: the boxes and the paint of every text in the settled chart. A label
+    // that is inside both frames and still nearly invisible is the one shape these checks cannot
+    // catch by geometry, so the run has to say what it painted.
+    const paint = await svg.evaluate((node) => {
+      const texts = Array.from(node.querySelectorAll("text")).map((text) => {
+        const style = getComputedStyle(text);
+        return {
+          value: (text.textContent || "").trim(),
+          fill: style.fill,
+          opacity: style.opacity,
+          fillOpacity: text.getAttribute("fill-opacity"),
+        };
+      });
+      // The series length, read off the drawn line rather than assumed: curve "monotoneX" emits
+      // one C per segment, so a path's segments plus one is its point count. The day ticks are
+      // counted the same way the assertion counts them, so the two cannot disagree about what
+      // "a day label" means in this run.
+      const lines = Array.from(node.querySelectorAll("path"))
+        .map((path) => ({
+          stroke: path.getAttribute("stroke"),
+          segments: ((path.getAttribute("d") || "").match(/[CL]/g) || []).length,
+          width: path.getBoundingClientRect().width,
+        }))
+        .filter((path) => path.stroke && path.stroke !== "none" && path.width > 20);
+      const dayTicks = texts.filter((entry) => /^(?:\d{1,2} [A-Z][a-z]{2}|[A-Z][a-z]{2} \d{1,2})$/.test(entry.value)).length;
+      return { texts, lines, dayTicks, textCount: texts.length };
+    });
+    // The series the chart was fed, read from the endpoint the card reads rather than inferred
+    // from what it drew: a fixture with a different point count exercises a different axis, and
+    // the UI lane's 30 points is not the run's series. First and last labels plus the length are
+    // what say whether a label at the axis's end is a tick or something else.
+    const series = await p.evaluate(async () => {
+      const response = await fetch("/seller/api/dashboard/revenue?period=30d", { credentials: "include" });
+      if (!response.ok) return { status: response.status };
+      const body = await response.json();
+      const points = Array.isArray(body?.[0]?.data) ? body[0].data : [];
+      return {
+        status: response.status,
+        count: points.length,
+        first: points[0]?.x ?? null,
+        last: points[points.length - 1]?.x ?? null,
+      };
+    });
+    console.log(
+      `[series] status ${series.status} points ${series.count} first "${series.first}" last "${series.last}"`
+    );
+    console.log(
+      `[chart] svg ${Math.round(svgBox.width)}x${Math.round(svgBox.height)} card ${Math.round(cardBox.width)} ` +
+        `texts ${paint.textCount} dayTicks ${paint.dayTicks} series ${paint.lines.map((line) => `${line.segments + 1}pt`).join("+") || "no line"} | ` +
+        labels.map((label) => `"${label.value}" ${label.left}..${label.right}@${label.top}`).join(" | ") +
+        ` || paint ${paint.texts.map((entry) => `"${entry.value}" fill=${entry.fill} opacity=${entry.opacity} fill-opacity=${entry.fillOpacity}`).join(" | ")}`
+    );
+    if (labels.length === 0) {
+      throw new Error("the revenue chart printed no axis labels at 390, so its axis cannot be read");
+    }
+    // One row at a time: two labels on the same line that overlap are one unreadable label.
+    // Grouped by the exact top edge, not by a bucket: two labels four pixels apart landed in
+    // different buckets and were never compared.
+    const rows = new Map();
+    for (const label of labels) {
+      const key = label.top;
+      rows.set(key, [...(rows.get(key) || []), label]);
+    }
+    for (const row of rows.values()) {
+      row.sort((a, b) => a.left - b.left);
+      for (let i = 1; i < row.length; i += 1) {
+        if (row[i].left < row[i - 1].right - 1) {
+          throw new Error(
+            `the chart prints "${row[i - 1].value}" and "${row[i].value}" over each other on one line at 390: ${row[i - 1].left}..${row[i - 1].right} and ${row[i].left}..${row[i].right}`
+          );
+        }
+      }
+    }
+
+    // The days have to be on the axis and the line has to be in the plot. Neither is implied by
+    // the checks above: the y axis and the two axis titles satisfy "there are labels", and
+    // hiding every series path leaves the axes drawn with nothing under them. The seller needs
+    // to know which day a dip happened, so the days are the point of the card.
+    // By the format the axis actually prints, not by which half of the chart the label is in:
+    // the y axis prints its lower ticks in the bottom band too - "0 EGP", "200 EGP", "400 EGP"
+    // - so a band test counted three day labels on a card with no date on it. formatDayShort
+    // renders "11 Nov".
+    // Both forms, because the axis prints whichever the series carries: an ISO day comes back
+    // from formatDayShort as "13 Nov", and a label string that is not an ISO date is returned as
+    // it came - this card's 30-day series carries "Nov 13" - so a check for one order only would
+    // count zero days on a chart that prints four.
+    const dayLabels = labels.filter((label) => isDayLabel(label.value));
+    if (dayLabels.length < 2) {
+      throw new Error(
+        `the chart prints ${dayLabels.length} day label(s) at 390, so a seller cannot tell which day a dip happened`
+      );
+    }
+    // Two of the same day is one day: "Nov 13" printed twice satisfies a count of two, and two
+    // copies spaced apart would not trip the overlap check either. The card is supposed to say
+    // which days the line moved through, so the labels have to be different days.
+    const distinctDays = new Set(dayLabels.map((label) => label.value));
+    if (distinctDays.size < 2) {
+      throw new Error(
+        `the chart's day labels are all "${[...distinctDays][0]}", printed ${dayLabels.length} time(s), so the axis names one day at 390`
+      );
+    }
+    // The line, not the area fill under it: the fill is a path wider than 20px too, so a count
+    // of any path passed with the stroked line hidden and nothing but a filled block on screen.
+    // In the page as well, for the same reason: a per-path round trip races the chart's own
+    // re-render.
+    const stroked = await svg.evaluate((node) =>
+      Array.from(node.querySelectorAll("path")).filter((path) => {
+        const stroke = path.getAttribute("stroke");
+        return Boolean(stroke) && stroke !== "none" && path.getBoundingClientRect().width > 20;
+      }).length
+    );
+    if (stroked === 0) {
+      throw new Error("the chart draws no series line inside its plot at 390: the axes are there and the line is not");
+    }
+  });
+  // The storefront policy pages at 390.
+  //
+  // On 11 December nine of the twelve measured wider than the phone with a real horizontal
+  // scrollbar - 577 to 646 in a 390 viewport - every one of them carrying the same fixed
+  // w-[21%] contents rail with no breakpoint. #1469's subject says the policy contents became
+  // one rail, and the code agrees: the rail is `hidden lg:block` and the body offset is
+  // `ml-0 lg:ml-[21%]`, so below 1024 neither exists. This measures it on the built page for
+  // every route rather than for the one index page the mobile sweep visits.
+  //
+  // A policy page is measured as the visitor it is for, in a context that carries no session.
+  // The shared desktop context has a seller logged in by the time this step runs, and
+  // /api/logged-in-user answers 403 to a seller's cookie: the storefront handles that (the header
+  // renders anonymously) but logs a console error, because its code treats anything that is not
+  // 401 or 400 as unexpected. That is a real scenario - a seller browsing the shop on the same
+  // domain - and it is a row of its own, not something this case should either mask or measure.
+  // With no session the request is a 401 the app handles silently, and the page is the page an
+  // anonymous reader gets.
+  const anonContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const anonPage = await anonContext.newPage();
+  await step(browser, "user-ui mobile /policies/*", { ctx: anonContext, page: anonPage }, async (p) => {
+    const routes = [
+      "buyer-policy", "cases", "commuinty", "content-policy", "discrimination", "handmade",
+      "intellectual", "off-platform", "prohibites", "purchies", "seller-policy",
+    ];
+    for (const route of routes) {
+      // go() swallows the response, and a route that moved answers 404 with a not-found page
+      // that is narrow: every assertion below would pass on it and keep passing forever. The
+      // status is read here, and the policy body has to be on the page before it is measured.
+      const response = await p.goto(`${USER_UI}/policies/${route}`, { waitUntil: "domcontentloaded", timeout: 60000 });
+      await p.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+      if (!response) throw new Error(`/policies/${route} returned no response`);
+      if (response.status() >= 400) {
+        throw new Error(`/policies/${route} answered ${response.status()}, so this measured a not-found page rather than the policy`);
+      }
+      // Not h1: /policies/off-platform heads its sections with an h2 and has no h1 at all, so
+      // waiting for one times out on a page that is correct. Two of the eleven carry no
+      // `#section1` anchor either (off-platform and discrimination), so the wait is for the
+      // first heading or the first section, whichever the page uses.
+      await p.locator("h1, h2, #section1").first().waitFor({ timeout: 15000 });
+      // The rail is `hidden lg:block` and fixed at 21%: un-hidden at 390 it sits over the body -
+      // 82px at x=0 with a transparent background, printing the Contents labels over every line
+      // - while the document stays 390 wide, so the width check below cannot see it.
+      // The storefront asks who the visitor is on every page. With no session the answer is a
+      // 401 the app turns into the anonymous header rather than an error; asserted here rather
+      // than left to the console, because "the page handled the rejection" is the claim, and the
+      // login link is what a handled rejection looks like. It is rendered only when the user is
+      // null, in both header variants, so its presence is the anonymous branch and not a class.
+      // By selector, not by role: at 390 the header that carries the login link is `hidden
+      // lg:flex`, so it is display:none and out of the accessibility tree - and the mobile header
+      // and drawer carry no login affordance at all. The claim here is which branch the storefront
+      // settled on after the rejected user request, not where the link sits on a phone, and the
+      // link is rendered only when the user is null.
+      const loginLink = p.locator('a[href="/login"]');
+      if ((await loginLink.count()) === 0) {
+        throw new Error(
+          `/policies/${route} rendered no login link in its DOM, so the storefront did not settle on an anonymous visitor - either a session leaked into this context or the rejected user request was not handled`
+        );
+      }
+      const rail = p.locator('nav[aria-label="Contents"]');
+      const railBox = (await rail.count()) > 0 ? await rail.first().boundingBox() : null;
+      if (railBox && railBox.width > 0) {
+        throw new Error(
+          `/policies/${route} renders the fixed Contents rail at 390: ${Math.round(railBox.width)}px wide at x=${Math.round(railBox.x)}, over a body that is the full width below 1024`
+        );
+      }
+      const metrics = await p.evaluate(() => ({
+        innerWidth: window.innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        bodyWidth: document.body.scrollWidth,
+      }));
+      if (metrics.innerWidth > 391) {
+        throw new Error(`expected a 390px viewport on /policies/${route}, measured ${metrics.innerWidth}`);
+      }
+      const widest = Math.max(metrics.documentWidth, metrics.bodyWidth);
+      if (widest > metrics.innerWidth + 1) {
+        throw new Error(
+          `/policies/${route} is ${widest}px wide in a ${metrics.innerWidth}px viewport, so the phone scrolls sideways`
+        );
+      }
+    }
+  });
+  await anonPage.close();
+  await anonContext.close();
+  await dp.close();
   await sp.close();
 
   // admin-ui

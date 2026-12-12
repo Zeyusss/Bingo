@@ -143,7 +143,11 @@ const RevenueChart: React.FC = () => {
         </div>
       </CardHeader>
       <CardContent>
-        <div className="h-80" ref={chartRef}>
+        {/* The UI case measures this chart, so it is located by an attribute rather than by
+            the height class that happens to be on it: a case that reads `div.h-80` breaks the
+            day someone changes the height, and it is the class rather than the chart being
+            measured. */}
+        <div className="h-80" data-chart="revenue-trends" ref={chartRef}>
           <ResponsiveLine
             data={data || []}
             margin={{ top: 30, right: 30, bottom: 60, left: yAxis.marginLeft }}
