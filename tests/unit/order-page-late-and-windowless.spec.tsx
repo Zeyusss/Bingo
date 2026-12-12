@@ -12,7 +12,7 @@
 // moves the status leaves behind. The case window answers null there on purpose, and the page
 // printed nothing at all, though the buyer still had one clock: the 180-day limit the gate
 // refuses on. Both sentences are pinned here, each with the case that must stay silent.
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({
   useParams: () => ({ orderId: "64b7f0f0f0f0f0f0f0f0f0f0" }),
@@ -152,5 +152,37 @@ describe("the day the promise falls on", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe("the deadline before the buyer has asked", () => {
+  it("prints the date on a delivered order with no ask and no case, before any click", async () => {
+    // The state the code's own comment names: "a buyer who has not messaged the seller yet is
+    // the one who most needs the date". Both render sites needed a request or an open form, so
+    // the sentence was computed, correct, in the page's own state, and drawn nowhere. A case
+    // that clicked "There's a problem" first would have passed the broken version.
+    const closes = new Date(Date.now() + 10 * DAY).toISOString();
+    answer(
+      order({ estimatedDeliveryAt: tomorrow, deliveryStatus: "Delivered" }),
+      { closesAt: closes, refundLimitAt: null },
+    );
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByText(/The last day to open one is/)).toBeTruthy());
+    expect(screen.getAllByText(/The last day to open one is/)).toHaveLength(1);
+  });
+
+  it("does not print it twice once the ask form is open", async () => {
+    const closes = new Date(Date.now() + 10 * DAY).toISOString();
+    answer(
+      order({ estimatedDeliveryAt: tomorrow, deliveryStatus: "Delivered" }),
+      { closesAt: closes, refundLimitAt: null },
+    );
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByText(/The last day to open one is/)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /there's a problem/i }));
+    await waitFor(() => expect(screen.getByLabelText(/what went wrong/i)).toBeTruthy());
+    expect(screen.getAllByText(/The last day to open one is/)).toHaveLength(1);
   });
 });

@@ -751,6 +751,13 @@ const page = () => {
             the order is marked as received automatically 7 days after delivery.
           </p>
           )}
+          {/* The window's last day, drawn where the two actions are. Both render sites
+              below need a request or an open form, so on the state that most needs the
+              date - delivered, nothing asked, nothing open - the sentence was computed
+              and printed nowhere. It is the pre-ask copy only: the block below draws it
+              once a request exists, and the form draws its own while it is open, so the
+              buyer reads one date and never two. */}
+          {!helpForm && !caseOpen && !helpRequest && caseDeadlineLine}
         </div>
       )}
       {order?.deliveryDisputedAt && isPendingCod && (
