@@ -99,7 +99,10 @@ import {
   markDisputeOrdersWritten,
 } from "../../utils/chargeback-order-writes";
 import { reopenRefundObligationForClearedLoss } from "../../utils/refund-obligation-reopen";
-import { repriceCaseRefundForReinstatedLoss } from "../../utils/case-refund-reinstated";
+import {
+  repriceCaseRefundForReinstatedLoss,
+  REPRICE_REFUSALS_A_PERSON_SEES,
+} from "../../utils/case-refund-reinstated";
 import {
   chargebackReinstatedDetail,
   readReinstatedWallets,
@@ -2186,6 +2189,31 @@ export const createOrder = async (
             logger.warning(
               `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: left order ${left.orderId} alone - ${left.why}`
             );
+            // A log line is read once and scrolls; a record waits for a person and repeats
+            // daily until the payment is settled. Only the refusals that leave the reservation
+            // owed are recorded - a case that moved on, a decision that changed, or a decision
+            // already settled is the answer itself, and a record there would ask a person to
+            // undo a move somebody made on purpose. Keyed on the event AND the order: a payment
+            // can have several orders, and keyed on the event alone the second refusal would
+            // overwrite the first and lose the order a person has to open.
+            if (left.reason && REPRICE_REFUSALS_A_PERSON_SEES.has(left.reason)) {
+              try {
+                await recordReconciliation({
+                  eventId: `${event.id}:case-refund-refused:${left.orderId}`,
+                  intentId,
+                  kind: "case-refund-reprice-refused",
+                  reason: left.reason,
+                  orderIds: [left.orderId],
+                });
+              } catch (recordError: any) {
+                // The queue is Redis and this arm has already written the win. Losing the
+                // record must not lose the log line with it, so the failure is named here and
+                // the refusal above stays the only record of it.
+                logger.error(
+                  `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: could not queue the refusal on order ${left.orderId} for a person (${recordError?.message}); the line above is the only record of it.`
+                );
+              }
+            }
           }
         } catch (repriceError: any) {
           // What a person can and cannot do here, said precisely, because a log line that

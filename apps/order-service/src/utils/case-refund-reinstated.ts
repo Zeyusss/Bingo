@@ -39,9 +39,34 @@ import {
 export type RepriceResult = {
   /** The orders this call put a case's reservation back on, and for which case. */
   repriced: Array<{ orderId: string; caseId: string; amountMinor: number }>;
-  /** The orders it left alone, and why, so a reader is not left to infer it. */
-  skipped: Array<{ orderId: string; why: string }>;
+  /**
+   * The orders it left alone, and why, so a reader is not left to infer it. `reason` is the
+   * refusal's own token where it has one - the writer's three and the case guard's three -
+   * and absent on the skips this arm decides for itself, whose `why` sentence is the whole
+   * of the answer.
+   */
+  skipped: Array<{ orderId: string; why: string; reason?: string }>;
 };
+
+/**
+ * The refusals that leave a reservation owed with nothing that writes it back.
+ *
+ * A refusal is not all one thing. `conflict` is a race the writer lost on every attempt,
+ * `amount_above_total` is the order's own figures refusing the reservation, and `case_gone`
+ * is the row this reservation was priced from having been deleted - in each of the three the
+ * case decided a hand refund, the bank's money came back, and no route in the tree puts the
+ * reservation back, so a person has to hear about it.
+ *
+ * The other three are answers, not gaps. `case_moved_on` and `case_decision_changed` say
+ * somebody moved the case on purpose after the decision, and `nothing_left` says the decision
+ * has already been settled since. A record on any of them would ask a person to undo a move
+ * that was made deliberately, so they stay log lines.
+ */
+export const REPRICE_REFUSALS_A_PERSON_SEES: ReadonlySet<string> = new Set([
+  "conflict",
+  "amount_above_total",
+  "case_gone",
+]);
 
 const OWED_AGAIN_NOTE =
   "A hand refund this order's case decided is owed again: the bank returned the payment through a chargeback, so the money this refund was written off against came back to the shop.";
@@ -408,6 +433,9 @@ export const repriceCaseRefundForReinstatedLoss = async (
       result.skipped.push({
         orderId,
         why: describeWriteRefusal(written, { decisionMinor, totalMinor }),
+        // The token, alongside the sentence: the sentence is for the log, and the token is
+        // what decides whether this refusal reaches a person as a queued record.
+        reason: written.reason,
       });
       continue;
     }

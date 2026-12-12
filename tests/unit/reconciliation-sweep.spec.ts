@@ -376,6 +376,32 @@ describe("escalateReconciliation", () => {
     expect(cache.hdel).not.toHaveBeenCalled();
   });
 
+  it("names the refusal in the notice, so a person reads why and not only which arm", async () => {
+    // `kind` says which arm queued the payment and is stable on purpose; the refusal is the
+    // other half, and without it the notice names an arm whose three outcomes need three
+    // different answers from the person reading it.
+    const cache = makeCache();
+    queueWith(cache, record({ kind: "case-refund-reprice-refused", reason: "case_gone" }));
+    const db = makeDb();
+
+    await run(cache, db, makeApi(intentWith(heldCharge)));
+
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("case-refund-reprice-refused (case_gone)");
+  });
+
+  it("says the kind alone when the queue entry carries no refusal token", async () => {
+    const cache = makeCache();
+    queueWith(cache, record({ kind: "case-refund-reprice-missed" }));
+    const db = makeDb();
+
+    await run(cache, db, makeApi(intentWith(heldCharge)));
+
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("Why it is queued: case-refund-reprice-missed.");
+    expect(notice.message).not.toContain("case-refund-reprice-missed (");
+  });
+
   it("waits an hour before the first escalation", async () => {
     const cache = makeCache();
     queueWith(cache, record({ createdAt: hoursAgo(0.1) }));
