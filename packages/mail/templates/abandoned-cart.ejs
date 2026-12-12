@@ -150,7 +150,15 @@
         <div class="cart-items">
             <% cartItems.forEach(function(item) { %>
             <div class="cart-item">
-                <img src="<%= item.image || 'https://via.placeholder.com/80' %>" alt="<%= item.name %>" class="item-image">
+                <%# The image only when the product has one. It used to fall back to
+                    via.placeholder.com, which put a third-party URL in a buyer's email: the
+                    service has been unreliable for years, so the fallback showed a broken
+                    image box in the one email whose job is to bring them back, and it told a
+                    third party who opened it. The row keeps its name, quantity and price,
+                    which is what the email is for. %>
+                <% if (item.image) { %>
+                <img src="<%= item.image %>" alt="<%= item.name %>" class="item-image">
+                <% } %>
                 <div class="item-details">
                     <div class="item-name"><%= item.name %></div>
                     <div class="item-quantity">Quantity: <%= item.quantity %></div>
