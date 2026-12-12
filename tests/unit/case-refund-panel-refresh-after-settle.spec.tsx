@@ -121,7 +121,9 @@ it("takes the settled figures from the re-read, not the ones the panel priced be
   // would show a figure the server no longer agrees with - on the panel whose whole job
   // is naming the amount a person is about to hand over.
   getMock
-    .mockResolvedValueOnce(body(handCase(), { refundSettledMinor: 0, refundSettledBaseMinor: 0 }))
+    .mockResolvedValueOnce(
+      body(handCase(), { refundSettledMinor: 0, refundSettledBaseMinor: 0, reopen: { available: false, refusal: null } }),
+    )
     .mockResolvedValueOnce(
       body(handCase({ refundStatus: "manual_settled" }), {
         refundSettledMinor: 125000,
@@ -133,21 +135,36 @@ it("takes the settled figures from the re-read, not the ones the panel priced be
 
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   await waitFor(() => expect(screen.getByText("1,250.00 EGP")).toBeTruthy());
+  // The control is absent on the first read and present only after the payout, so the wait
+  // below is about the re-read rather than about the fixture: a panel that ignored the fresh
+  // answer would never show it.
+  expect(screen.queryByText("Reopen this case")).toBeNull();
   await payByHand();
 
-  // The fresh read says the whole decision has settled since it was made, so there is
-  // nothing left to pay by hand - the figure the panel priced before the write is gone.
-  await waitFor(() => expect(screen.getByText("No hand payout")).toBeTruthy());
-  expect(screen.queryByText("1,250.00 EGP")).toBeNull();
+  // The fresh read's case row is what the state cell and the reopen block are built from,
+  // so a re-read that refreshed nothing would leave both on the pre-write answer.
+  // The reopen control only exists because the re-read said the case can be reopened, so it
+  // is the surface that proves the fresh answer was taken - the state cell says "paid" from
+  // the recorded flag either way.
+  await waitFor(() => expect(screen.getByText("Reopen this case")).toBeTruthy());
+  expect(screen.queryByText(/waiting to be paid by hand/)).toBeNull();
+  // And the cell names the refund the case settled, not a payout figure: once the money has
+  // moved the question the cell answers changes from "how much do I hand over" to "what was
+  // refunded", and the answer to the second is the decision.
+  expect(screen.getByText("Refund amount")).toBeTruthy();
+  expect(screen.getByText("1,250.00 EGP")).toBeTruthy();
+  expect(screen.queryByText("No hand payout")).toBeNull();
 });
 
 it("takes the settled stamp from the re-read too, on a row that has no base figure", async () => {
-  // A row written before the base existed is priced from its own stamps: a settle that
-  // lands after the decision makes it unprovable. That answer lives in `settledAt`, so a
-  // re-read that dropped it would leave the panel pricing a row the server now calls
-  // unprovable as though it were still payable.
+  // A row written before the base existed is priced from its own stamps, and a settle that
+  // lands after the decision makes it unprovable - which is what this case used to assert
+  // here. It cannot any more, and the reason is the point: once the payout is recorded the
+  // cell names the refund the case settled rather than a figure to pay, so the stamp no
+  // longer decides what it says. The stamp still decides the pre-write price, which is the
+  // state the click is offered in, and `case-refund-figure-arrives` pins the re-read there.
   getMock
-    .mockResolvedValueOnce(body(handCase(), { refundSettledMinor: 0 }))
+    .mockResolvedValueOnce(body(handCase(), { refundSettledMinor: 0, reopen: { available: false, refusal: null } }))
     .mockResolvedValueOnce(
       body(handCase({ refundStatus: "manual_settled" }), {
         refundSettledMinor: 0,
@@ -159,8 +176,14 @@ it("takes the settled stamp from the re-read too, on a row that has no base figu
 
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   await waitFor(() => expect(screen.getByText("1,250.00 EGP")).toBeTruthy());
+  // The control is absent on the first read and present only after the payout, so the wait
+  // below is about the re-read rather than about the fixture: a panel that ignored the fresh
+  // answer would never show it.
+  expect(screen.queryByText("Reopen this case")).toBeNull();
   await payByHand();
 
-  await waitFor(() => expect(screen.getByText("Unprovable")).toBeTruthy());
-  expect(screen.queryByText("1,250.00 EGP")).toBeNull();
+  await waitFor(() => expect(screen.getByText("Reopen this case")).toBeTruthy());
+  expect(screen.getByText("Refund amount")).toBeTruthy();
+  expect(screen.getByText("1,250.00 EGP")).toBeTruthy();
+  expect(screen.queryByText("Unprovable")).toBeNull();
 });

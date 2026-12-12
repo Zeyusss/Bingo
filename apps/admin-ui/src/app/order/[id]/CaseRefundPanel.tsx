@@ -214,6 +214,20 @@ export default function CaseRefundPanel({
   const [confirming, setConfirming] = useState(false);
   const [posting, setPosting] = useState(false);
   const [recorded, setRecorded] = useState(false);
+  // What this click recorded, held because the re-read cannot answer it. A hand payout
+  // pays the decision LESS what the provider already returned, so on a row the provider had
+  // partly settled the decision is not the figure that moved - and once the row reads
+  // refunded the pricer answers `covered` and has no figure at all. The amount is known at
+  // the click and nowhere afterwards, so it is kept here. A close that pays nobody records
+  // the decision itself: that is the refund the case settled, and 0.00 under "Refund amount"
+  // would say no refund happened.
+  const [recordedMinor, setRecordedMinor] = useState<number | null>(null);
+  // And the reference, for the same reason and with a sharper cost: it is the only thing tying
+  // the ledger row to a bank statement, the route refuses a payout without one, and the field
+  // it was typed into disappears with the form the moment the payout lands. The card then said
+  // paid, with a figure, and nothing to check it against - the three things a person reconciles
+  // (state, amount, reference) never on the screen together.
+  const [recordedReference, setRecordedReference] = useState<string | null>(null);
   const [taken, setTaken] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // The server's sentence when a chargeback stands between this payout and the
@@ -481,6 +495,15 @@ export default function CaseRefundPanel({
             ? "Recorded. The payment provider had already paid this refund, so the case was closed as settled and nothing was paid by hand. This screen does not notify the buyer."
             : "Recorded. The ledger row and the case are written. This screen does not notify the buyer."
       );
+      // Any answer that closes the case without paying tells this screen the same thing:
+      // the money did not move here. The figure the case settled for is the decision, and
+      // the reference typed for a transfer that never happened is not printed as one. The
+      // closeOnly arm was the only one read that way, so a payable row the route closed
+      // (a hand payout already recorded, a chargeback, the provider's own refund) printed
+      // "Reference: TRX-..." beside a sentence saying nothing was paid.
+      const noPayout = closeOnly || Boolean(closed);
+      setRecordedMinor(noPayout ? decisionMinor : payableMinor);
+      setRecordedReference(noPayout ? null : reference.trim() || null);
       setRecorded(true);
       setConfirming(false);
       // The other two controls re-read the case after they land, and this one did
@@ -895,7 +918,25 @@ export default function CaseRefundPanel({
             <dd className="text-2xl font-bold text-amber-300">
               {undecided
                 ? "Not decided"
-                : amount ??
+                : recorded || taken
+                  ? // The money moved, so the cell has to say how much. Priced from the row, a
+                    // settled payout answers `covered` - the marker is at the decision and
+                    // there is no base - and the cell printed "No hand payout" under a label
+                    // reading "Refund amount"; on a legacy row with no marker behind the
+                    // status it printed "Unprovable". Both are the screen refusing a figure
+                    // for money it has just recorded.
+                    //
+                    // The two arms print from different sources on purpose. Recorded: what
+                    // this click recorded, held in state, because a hand payout pays the
+                    // decision LESS what the provider already returned - the decision is the
+                    // wrong figure exactly on the row where part of it had already gone back,
+                    // and the re-read cannot supply the right one once the row reads
+                    // refunded. Taken: the decision, because on that arm nobody paid by hand;
+                    // another admin settled the case and the decision is what the provider
+                    // settled. `?? decisionMinor` covers a page that reloaded after the
+                    // record, where the click is no longer in memory.
+                    formatEgp((recorded ? recordedMinor ?? decisionMinor : decisionMinor) / 100)
+                  : amount ??
                   (noFigure === "covered"
                     ? "No hand payout"
                     : noFigure === "no_decision"
@@ -1439,9 +1480,20 @@ export default function CaseRefundPanel({
         )}
 
         {recorded && (
-          <p className="flex items-center gap-2 text-sm text-green-400">
-            <CheckCircle2 className="w-4 h-4" /> {settledNote}
-          </p>
+          <div className="text-sm text-green-400">
+            <p className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4" /> {settledNote}
+            </p>
+            {/* The three things a person reconciles against a statement, on the screen
+                together: the state word in the cell above, the figure beside it, and this.
+                The form that collected it is gone once the payout lands, and without it the
+                card reads paid, with an amount, and nothing to check the amount against. */}
+            {recordedReference ? (
+              <p className="mt-1 ml-6 text-gray-300">
+                Reference: <span className="font-semibold text-gray-100">{recordedReference}</span>
+              </p>
+            ) : null}
+          </div>
         )}
         {taken && (
           <p className="text-sm text-gray-300" role="status">

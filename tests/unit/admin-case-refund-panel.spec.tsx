@@ -138,6 +138,16 @@ it("says the reference is required where a payout is recorded, and does not read
   expect(screen.getByLabelText("Transfer or receipt reference (required)")).toBeTruthy();
   expect(screen.getByText(/refuses to record one without it/)).toBeTruthy();
   expect(screen.queryByText("Transfer or receipt reference (optional)")).toBeNull();
+
+  // The label is not the rule. The route refuses a payout with no reference, and this
+  // screen stands in front of the money: the confirm does not fire while the field is
+  // empty, so the round trip that comes back refused is never taken.
+  fireEvent.click(screen.getByText("I paid this by hand"));
+  const confirm = screen.getByText("Yes, record the payout") as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  fireEvent.click(confirm);
+  await Promise.resolve();
+  expect(postMock).not.toHaveBeenCalled();
 });
 
 it("records the payout against the case route, with the reference the admin typed", async () => {
@@ -266,6 +276,12 @@ it("says nothing was paid when the route closed the case without a payout", asyn
     expect(screen.getByText(/A hand payout was already recorded on this order, so the case was closed as settled and nothing was paid a second time/)).toBeTruthy()
   );
   expect(screen.queryByText(/ledger row and the case are written/)).toBeNull();
+
+  // Nothing was paid by this click, so the cell names the figure the case settled for and
+  // the transfer reference typed for a transfer that never happened is not printed as one.
+  expect(screen.getByText("Refund amount")).toBeTruthy();
+  expect(screen.getByText("1,250.00 EGP")).toBeTruthy();
+  expect(screen.queryByText(/Reference:/)).toBeNull();
 });
 
 // Row 1300: the panel told a person to hand over the decision's whole amount, and
@@ -404,6 +420,14 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(postMock.mock.calls[0][0]).toBe("/order/api/cases/case-1/settle-refund");
     expect(postMock.mock.calls[0][1]).toEqual({ reference: "seen in Stripe" });
     await waitFor(() => expect(screen.getByText(/already paid this refund/)).toBeTruthy());
+
+    // The arm that pays nobody still has to name what the case settled for: the cell read
+    // the pricer's no-figure answer here, and 0.00 under "Refund amount" is the screen
+    // saying a case settled for nothing. The note typed above is a note on the case, not a
+    // transfer reference, so it is not printed under that label.
+    expect(screen.getByText("Refund amount")).toBeTruthy();
+    expect(screen.getByText("300.00 EGP")).toBeTruthy();
+    expect(screen.queryByText(/Reference:/)).toBeNull();
   });
 
   it("unprovable on an order that is not refunded offers no click and says what the server says about reopening", async () => {
@@ -594,5 +618,122 @@ describe("a completed refund on a hand-payout case", () => {
 
     expect(screen.getByText(/the order's refund reads "partially refunded"/)).toBeTruthy();
     expect(screen.queryByText(/the order's refund reads "no refund"/)).toBeNull();
+  });
+});
+
+// What the money cell says once the money has moved. The pricer answers `covered` on a
+// settled payout - the marker is at the decision and no base was kept - so the cell read
+// "No hand payout" under a label that said "Refund amount", on the row where a person had
+// just recorded paying. On a legacy row it read "Unprovable". Both refuse a figure for
+// money the screen itself has recorded.
+describe("the figure once the money has moved", () => {
+  it("prints the amount the payout recorded, not the pricer's no-hand-payout", async () => {
+    let reads = 0;
+    getMock.mockImplementation(() => {
+      reads += 1;
+      if (reads === 1)
+        return Promise.resolve(
+          panelBody(handCase(), { refundSettledMinor: null, refundSettledBaseMinor: null }),
+        );
+      return Promise.resolve({
+        data: {
+          case: handCase({ refundStatus: "refunded" }),
+          refundSettledMinor: 125000,
+          refundSettledBaseMinor: null,
+          refundSettledAt: "2026-12-10T09:00:00.000Z",
+          orderRefundStatus: "refunded",
+        },
+      });
+    });
+    postMock.mockResolvedValue({ data: { settled: true } });
+
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), { target: { value: "TRX-9" } });
+    fireEvent.click(screen.getByText("I paid this by hand"));
+    fireEvent.click(screen.getByText("Yes, record the payout"));
+
+    await waitFor(() => expect(screen.getByText(/The ledger row and the case are written/)).toBeTruthy());
+    expect(screen.getByText("Refund amount")).toBeTruthy();
+    expect(screen.getByText("1,250.00 EGP")).toBeTruthy();
+    expect(screen.queryByText("No hand payout")).toBeNull();
+    // The reference the admin typed, still on the card. It is the only thing tying the ledger
+    // row to a statement, the form that collected it is gone, and without it the card reads
+    // paid with an amount and nothing to check the amount against.
+    expect(screen.getByText(/Reference:/)).toBeTruthy();
+    expect(screen.getByText("TRX-9")).toBeTruthy();
+  });
+
+  it("keeps the 250.00 a partly-settled row already showed, instead of printing the 300.00 decision after the record", async () => {
+    // A regression guard, not a fix guard. Driven on the running stack at 48c7bbeb, this row
+    // already reads "Amount to pay the buyer / 250.00 EGP" before the click - decision 300.00,
+    // 200.00 returned before it, so 250.00 is what the panel prices and what the confirmation
+    // says a person paid. The first version of this cut printed the decision once the payout
+    // was recorded, which would have turned a correct 250.00 into a wrong 300.00 on a row that
+    // was right: a false negative replaced by a false magnitude. The case with nothing
+    // previously settled cannot see the difference, because there the two numbers are equal.
+    let reads = 0;
+    getMock.mockImplementation(() => {
+      reads += 1;
+      if (reads === 1)
+        return Promise.resolve(
+          panelBody(handCase({ decisionAmountMinor: 30000 }), {
+            refundSettledMinor: 25000,
+            refundSettledBaseMinor: 20000,
+          }),
+        );
+      return Promise.resolve({
+        data: {
+          case: handCase({ decisionAmountMinor: 30000, refundStatus: "refunded" }),
+          refundSettledMinor: 25000,
+          refundSettledBaseMinor: null,
+          refundSettledAt: "2026-12-10T09:00:00.000Z",
+          orderRefundStatus: "refunded",
+        },
+      });
+    });
+    postMock.mockResolvedValue({ data: { settled: true } });
+
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("250.00 EGP")).toBeTruthy());
+    expect(screen.getByText("Amount to pay the buyer")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), { target: { value: "TRX-9" } });
+    fireEvent.click(screen.getByText("I paid this by hand"));
+    fireEvent.click(screen.getByText("Yes, record the payout"));
+
+    await waitFor(() => expect(screen.getByText(/The ledger row and the case are written/)).toBeTruthy());
+    expect(screen.getByText("Refund amount")).toBeTruthy();
+    expect(screen.getByText("250.00 EGP")).toBeTruthy();
+    expect(screen.queryByText("300.00 EGP")).toBeNull();
+  });
+
+  it("prints the amount on a case someone else settled while the page was open", async () => {
+    // The taken arm, reached through the close that pays nobody: on this row there is no
+    // figure to pay, so the only control that posts is the close, and another admin can
+    // have settled the case between the read and the click. This screen never re-reads on a
+    // 409, so the cell kept whatever it had - "Unprovable" - while the sentence above it
+    // said the case was settled.
+    getMock.mockResolvedValue(
+      panelBody(handCase(), {
+        refundSettledMinor: 0,
+        refundSettledBaseMinor: null,
+        refundSettledAt: "2026-12-09T07:00:00.000Z",
+        orderRefundStatus: "refunded",
+      }),
+    );
+    postMock.mockRejectedValue({
+      response: { status: 409, data: { message: "already settled", details: { reason: "already_settled" } } },
+    });
+
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Unprovable")).toBeTruthy());
+    fireEvent.click(screen.getByText("Close without a hand payout"));
+    fireEvent.click(screen.getByText("Yes, close the case"));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Someone else settled this case while this page was open/)).toBeTruthy(),
+    );
+    expect(screen.getByText("1,250.00 EGP")).toBeTruthy();
+    expect(screen.queryByText("Unprovable")).toBeNull();
   });
 });
