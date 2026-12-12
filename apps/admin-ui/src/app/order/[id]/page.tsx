@@ -94,6 +94,43 @@ const Toast = ({ message, type, onClose }: { message: string; type: 'success' | 
   </div>
 );
 
+// What the Refunded row prints (row 1275's sibling, the two amounts).
+//
+// The order carries two refund figures and they answer different questions.
+// `refundedMinor` is the cap a decision committed to, and it also carries reservations:
+// a cash decision writes its amount there before anything is paid (cases.ts:1421), so it
+// can sit well above the money that went back. `refundSettledMinor` is money that actually
+// moved, and it only ever rises. Printing the cap alone under the word "Refunded" says more
+// came back than did, and it disagrees with every screen that prices the row from the
+// settled figure (the seller card, netRevenueOf, the refund queue).
+//
+// So when the two differ, the row names both and says which is which. When they agree there
+// is one figure and it needs no qualifier. When only the settled figure is on record the row
+// says so, as it did before, because a bare figure there would read as the commitment.
+//
+// The third shape is the one that matters most: a commitment with nothing settled. That is
+// the cash decision's shape - it writes its amount into `refundedMinor` before anything is
+// paid (cases.ts:1421) - and printing it bare under the word Refunded says 200.00 came back
+// when nothing did. It says "nothing settled" rather than "0.00 settled", because a zero
+// reads as a payment that was attempted and returned nothing, and the truth is that no
+// payment was made.
+function refundedRowText(order: Order): string {
+  const committed =
+    typeof order.refundedMinor === "number" && order.refundedMinor > 0 ? order.refundedMinor : 0;
+  const settled =
+    typeof order.refundSettledMinor === "number" && order.refundSettledMinor > 0
+      ? order.refundSettledMinor
+      : 0;
+
+  if (committed > 0 && settled > 0) {
+    if (committed === settled) return formatEgp(committed / 100);
+    return `${formatEgp(committed / 100)} committed, ${formatEgp(settled / 100)} settled`;
+  }
+  if (committed > 0) return `${formatEgp(committed / 100)} committed, nothing settled`;
+  if (settled > 0) return `${formatEgp(settled / 100)} (settled)`;
+  return "None recorded on the order";
+}
+
 const Page = () => {
   const params = useParams();
   const orderId = params.id as string;
@@ -406,14 +443,7 @@ const Page = () => {
                 <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refunded:</span>
                   <span className='font-bold text-yellow-400'>
-                    {typeof order.refundedMinor === "number" && order.refundedMinor > 0
-                      ? formatEgp(order.refundedMinor / 100)
-                      : typeof order.refundSettledMinor === "number" && order.refundSettledMinor > 0
-                        // The committed figure is absent and money has still moved: the row
-                        // says which of the two figures it is printing, because "Refunded"
-                        // over a settled-only row would otherwise read as the commitment.
-                        ? `${formatEgp(order.refundSettledMinor / 100)} (settled)`
-                        : "None recorded on the order"}
+                    {refundedRowText(order)}
                   </span>
                 </div>
               )}
