@@ -141,14 +141,19 @@ export async function fetchShopRevenueData(
       ...saleOrderWhere(),
       shop: { sellerId },
     },
-    // Net of refunds: a refunded order keeps `Paid`, so a chart summed over
-    // total showed money that had already been given back.
+    // Net of refunds AND of a recorded chargeback loss: a refunded order keeps
+    // `Paid`, so a chart summed over total showed money that had already been given
+    // back, and the bars used to read `netRevenueOf`, which subtracts the refunds and
+    // no loss - so on a month where the bank took a payment the bars counted money
+    // the shop does not have while the Total Revenue card above them did not. One
+    // basis, `reportedRevenueOf`, on both.
     select: {
       total: true,
       refundedMinor: true,
       refundSettledMinor: true,
       refundStatus: true,
       refundUnattributedAt: true,
+      chargebackLostMinor: true,
       createdAt: true,
     },
   });
@@ -161,7 +166,7 @@ export async function fetchShopRevenueData(
     if (point) {
       revenueByLabel.set(
         point.label,
-        (revenueByLabel.get(point.label) || 0) + netRevenueOf(order),
+        (revenueByLabel.get(point.label) || 0) + reportedRevenueOf(order),
       );
     }
   }

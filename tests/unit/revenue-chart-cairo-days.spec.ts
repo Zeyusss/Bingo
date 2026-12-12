@@ -106,3 +106,32 @@ it("puts a sale on either side of Cairo midnight in the Cairo column, not the UT
   expect(byLabel["Dec 06"]).toBe(100);
   expect(byLabel["Dec 07"]).toBe(100);
 });
+
+// The bars and the Total Revenue card above them are one basis. The card sums
+// reportedRevenueOf (net of refunds and of a recorded chargeback loss); the bars summed
+// netRevenueOf, which subtracts the refunds and no loss, so on a month where the bank
+// took a payment the bars counted money the shop does not have and the card did not -
+// a gap of exactly the loss, with nothing on screen explaining it.
+it("plots the reported basis, so a lost chargeback is not money on the chart", async () => {
+  jest.setSystemTime(new Date("2026-12-06T10:00:00.000Z"));
+  db.orders.findMany.mockResolvedValue([
+    {
+      total: 300,
+      refundedMinor: null,
+      refundSettledMinor: null,
+      refundStatus: "disputed",
+      refundUnattributedAt: null,
+      chargebackLostMinor: 10000,
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
+    },
+  ]);
+
+  const series: any = await fetchShopRevenueData("seller-1", "7d");
+  const byLabel = Object.fromEntries(series[0].data.map((p: any) => [p.x, p.y]));
+
+  // 300.00 taken, 100.00 lost to the bank: the card prints 200.00 and the bar says the
+  // same. Under netRevenueOf this bar read 300.00.
+  expect(byLabel["Dec 06"]).toBe(200);
+  // And the query asks for the column that decides it, or the loss is invisible here.
+  expect(db.orders.findMany.mock.calls[0][0].select.chargebackLostMinor).toBe(true);
+});

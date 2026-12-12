@@ -107,6 +107,19 @@ describe("the revenue card says which side of the platform fee its figure is on"
   });
 });
 
+describe("the revenue card states its period", () => {
+  it("says all time in the title, not only in the description", () => {
+    // The card is all time and the chart beside it is a window, so a bare "Total Revenue"
+    // invites a reader to compare a month of bars with a lifetime figure and call the gap a
+    // defect in the bars. The description already said "All time"; the title is what a reader
+    // scans first, so the period has to be there too.
+    const text = render({ totalRevenue: 1550, refundsTotal: 300 });
+
+    expect(text).toContain("Total Revenue (all time)");
+    expect(text).not.toContain(">Total Revenue<");
+  });
+});
+
 describe("the conversion card names the population it counts", () => {
   it("does not claim a count of paid orders", () => {
     // A fully refunded order keeps status Paid but drops out of the numerator
@@ -144,13 +157,20 @@ describe("the deduction is not called refunds when part of it is a chargeback lo
 });
 
 describe("the two neighbours name the deduction their own figure leaves out", () => {
-  it("says the trends total is net of refunds and before a recorded loss", () => {
+  it("says the trends total is net of refunds and recorded losses, which is now what it sums", () => {
     revenue = [{ id: "revenue", data: [{ x: "2026-12-01", y: 1650 }] }];
     const text = visibleText(renderToStaticMarkup(<RevenueChart />));
 
-    expect(text).toContain("Total, net of refunds");
-    // Its sum is netRevenueOf, which subtracts refunds and no chargeback loss.
-    expect(text).toContain("before recorded chargeback losses");
+    // The whole caption, including the fee qualifier: the `before fees` assertions elsewhere
+    // in this file render the card, not the chart, so they never reach this sentence - and a
+    // caption that drops the qualifier stayed green until this line covered it.
+    expect(text).toContain(
+      "Total, net of refunds and recorded chargeback losses, before fees",
+    );
+    // The label used to say "before recorded chargeback losses" over a sum that was
+    // netRevenueOf; the bars now read reportedRevenueOf, so the label says what the
+    // figure is rather than what it leaves out.
+    expect(text).not.toContain("before recorded chargeback losses");
     expect(text).toContain("1,650.00 EGP");
   });
 });

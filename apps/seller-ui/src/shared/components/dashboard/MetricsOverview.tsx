@@ -94,7 +94,10 @@ export const MetricsOverview: React.FC = () => {
       // chargeback loss too, so a 300.00 deduction can be 200.00 refunded and
       // 100.00 lost. The payload does not separate them, so the noun covers both
       // rather than calling a loss a refund - that split is its own row.
-      title: "Total Revenue",
+      // The label states its period. The card is all time and the chart beside it is
+      // a window, so "Total Revenue" over both invited a reader to compare a month of
+      // bars with a lifetime figure and call the gap a defect in the bars.
+      title: "Total Revenue (all time)",
       value: formatEgp(stats?.totalRevenue || 0),
       // A negative figure is a refund that came out of money the shop never took
       // in, and "net of X refunds" would read as an ordinary deduction. Below
