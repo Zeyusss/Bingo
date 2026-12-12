@@ -711,7 +711,37 @@ export const settleManualRefund = async (input: {
           ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
           refundStatus: reservationHoldingStatusClause(fresh?.refundStatus),
         },
-        data: { refundedMinor: committedAfterRelease, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+        // The status moves with the figures, so the order stops carrying a stale
+        // `manual_pending` token. It is not a queue leak: the order-side queue arm excludes
+        // a recorded loss (`chargebackLossAbsentWhere`, orders.ts:5898-5912), and the case
+        // arm drops the row the moment this transaction writes the case `manual_settled`.
+        // What the stale token does is misdescribe the order to every other reader of the
+        // column, and it leaves the row in a state the settle and reopen routes both refuse.
+        // On a loss recognised by amount alone, the seller's card reads the held row with no
+        // cap as unpriced and says a person is needed, on a case that is now settled; a row
+        // carrying `chargebackLostAt` takes the card's lost-chargeback arm before it reaches
+        // that, so the narrower shape is the one this names.
+        //
+        // Null is the state the sibling lost-chargeback close leaves, and the honest one
+        // here: nothing is owed to the buyer and nothing was paid by us. It is not
+        // "refunded", which would claim a refund we made and would be priced from
+        // `refundedMinor` by readers using netRevenueOf.
+        //
+        // The notice stamp goes in the same write. It is per entry into "manual_pending",
+        // and this transaction is the end of that entry: left set, the next entry into
+        // "manual_pending" would not notify anyone, because the claim at :2345-2353 only
+        // matches an unset stamp. The hand-payout settle clears it in its own compare-and-set
+        // ahead of its status write (:1001-1016) because that write changes the value the
+        // clear matches on; here the guarded write below is the one that changes it, so one
+        // write covers both.
+        data: {
+          refundedMinor: committedAfterRelease,
+          refundOwedMinor: null,
+          refundSettledBaseMinor: null,
+          refundNote: null,
+          refundStatus: null,
+          refundNotifiedAt: null,
+        },
       });
       if (released.count !== 1) {
         throw new Error(

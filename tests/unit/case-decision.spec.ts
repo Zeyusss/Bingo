@@ -2704,6 +2704,53 @@ describe("a chargeback outranks a hand payout", () => {
     expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data.refundedMinor).toBe(0);
   });
 
+  it("clears the order's stale refund status and notice stamp on a lost-chargeback close", async () => {
+    // The defect this pins: the close settled the case and cleared the cap, but left the
+    // order reading `manual_pending`. That token is stale, and it misdescribes the order to
+    // every reader of the column: on a loss recognised by amount alone, the seller's card
+    // reads a held row with no cap as unpriced and says a person is needed on a case that is
+    // now settled (a row carrying `chargebackLostAt` takes the card's lost-chargeback arm
+    // first, so the narrower shape is the one this describes), while settle
+    // refuses a case that is no longer `manual_pending` and reopen refuses once money has
+    // settled. It is not a queue leak: the order-side queue arm excludes a recorded loss,
+    // and the case arm drops the row when this transaction writes the case settled.
+    //
+    // This case asserts the write payload, not a queue read: the queue's own exclusion is
+    // pinned in its own spec. The status and the notice stamp both move in the same guarded
+    // write as the figures, and the count check throws if it did not land.
+    manualPending();
+    const lostAt = new Date();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 30_00,
+      chargebackLostAt: lostAt,
+      chargebackLostMinor: 80_000,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
+    const write = prisma.__tx.orders.updateMany.mock.calls[0][0];
+    expect(write.data.refundStatus).toBeNull();
+    // The notice stamp is per entry into "manual_pending", and this write ends that entry:
+    // left set, the next entry would not notify anyone, because the claim only matches an
+    // unset stamp.
+    expect(write.data.refundNotifiedAt).toBeNull();
+    // The status is not "refunded": we paid nothing, the bank returned the money, and a
+    // refunded row is priced from its refundedMinor by readers using netRevenueOf.
+    expect(write.data.refundStatus).not.toBe("refunded");
+    // The write stays guarded on the state it read, so a row that moved underneath it
+    // throws instead of clearing a status it never saw.
+    expect(write.where.refundStatus).toBeDefined();
+  });
+
   it("asks the row inside the transaction for the bank's loss record, so a lost chargeback closes instead of being refused as open", async () => {
     // The read inside the transaction is the one that decides this row: the guard outside
     // lets a lost chargeback through, and this read is what tells the close apart from a

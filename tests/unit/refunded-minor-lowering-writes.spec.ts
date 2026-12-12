@@ -256,9 +256,31 @@ const judge = (
   return { lowering: false, expr: text };
 };
 
+/** The nearest named function a write sits in, so a site can be named without its line number.
+ *  Line numbers move whenever anything above them is edited - an unrelated comment was enough to
+ *  red this file once - and a required check that reds on an unrelated edit gets bumped instead of
+ *  read. A function name moves only when the code moves. */
+const scopeOf = (node: ts.Node): string => {
+  for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
+    if (ts.isFunctionDeclaration(at) && at.name) return at.name.getText();
+    if (ts.isMethodDeclaration(at) && at.name) return at.name.getText();
+    // Only a binding that holds a function names a scope: the `data:` property a write sits in
+    // is not a name that survives a refactor, and every site would read as "data".
+    const holdsFunction = (init?: ts.Expression) =>
+      Boolean(init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)));
+    if (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) && holdsFunction(at.initializer))
+      return at.name.getText();
+    if (ts.isPropertyAssignment(at) && ts.isIdentifier(at.name) && holdsFunction(at.initializer))
+      return at.name.getText();
+    if (ts.isSourceFile(at)) break;
+  }
+  return "<top level>";
+};
+
 type Site = {
   file: string;
   line: number;
+  scope: string;
   where: ts.ObjectLiteralExpression | null;
   judgement: Judgement;
   context: Context;
@@ -319,7 +341,7 @@ const sitesInFile = (file: string, source: ts.SourceFile): Site[] => {
         for (const write of figureWritesIn(data)) {
           const judgement = judge(write.initializer, context);
           const line = source.getLineAndCharacterOfPosition(write.getStart()).line + 1;
-          found.push({ file: relative(ROOT, file), line, where, judgement, context });
+          found.push({ file: relative(ROOT, file), line, scope: scopeOf(write), where, judgement, context });
         }
       }
     }
@@ -532,13 +554,22 @@ describe("every lowering write of refundedMinor this scan can see compares the s
     // being seen reds here by name, rather than leaving the rules below vacuously true. A sixth
     // site in a shape the scan does not know will not appear, and the header says which shapes
     // those are.
-    expect(lowering.map((site) => `${site.file}:${site.line}`).sort()).toEqual([
-      "apps/order-service/src/controllers/order/reconciliation.ts:1141",
-      "apps/order-service/src/utils/case-decision.ts:1077",
-      "apps/order-service/src/utils/case-decision.ts:1863",
-      "apps/order-service/src/utils/case-decision.ts:714",
-      "apps/order-service/src/utils/order-refund-record.ts:634",
-    ]);
+    // Named by the function each write sits in, not by its line: a line moves with any edit
+    // above it, and this check went red on an unrelated sixteen-line comment once. A function
+    // name moves only when the code moves, which is when this list should be read again.
+    // Anchored on the function the write sits in plus the expression it computes, both of which
+    // move only when the code moves. Two writes in one function are told apart by their floor.
+    const anchor = (site: Site) =>
+      `${site.file}:${site.scope} | ${site.judgement.expr.replace(/\s+/g, " ").trim()}`;
+    expect(lowering.map(anchor).sort()).toEqual(
+      [
+        "apps/order-service/src/controllers/order/reconciliation.ts:closeLostChargeback | order.refundSettledMinor === null || order.refundSettledMinor === undefined ? null : Math.max(0, Math.round(Number(order.refundSettledMinor)))",
+        "apps/order-service/src/utils/case-decision.ts:decideCase | Math.max(reserved - releaseMinor, movedMinor)",
+        "apps/order-service/src/utils/case-decision.ts:settleManualRefund | Math.max(reserved - release, movedMinor)",
+        "apps/order-service/src/utils/case-decision.ts:settleManualRefund | Math.max(reserved - settledSinceDecisionMinor, markerAfterMinor)",
+        "apps/order-service/src/utils/order-refund-record.ts:releaseRefundedMinor | Math.max(recorded - input.amountMinor, movedMinor)",
+      ].sort(),
+    );
     expect(lowering.map((site) => site.file)).toEqual(
       expect.arrayContaining([
         "apps/order-service/src/utils/order-refund-record.ts",
