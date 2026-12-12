@@ -2,7 +2,9 @@
 // the order's units and coupon use were ever committed. A pending_payment order holds a reservation
 // and a claim, so restocking it adds units nobody sold; a Paid order's units are committed, so
 // skipping the restock strands them.
-jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {
+    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },} }));
 
 import { cancelOrderClaim } from "../../apps/order-service/src/utils/order-cancel";
 
@@ -55,7 +57,9 @@ const fakeTx = (options: { redemptions?: any[] } = {}) => {
         return { count: 1 };
       },
     },
-  };
+  
+  order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
   return { tx, calls };
 };
 
@@ -224,7 +228,9 @@ const liveRow = (fields: Record<string, any>) => {
     fundsFrozenAt: null,
     openCaseId: null,
     ...fields,
-  };
+  
+  order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
   const calls: any[] = [];
   const tx = {
     // The claim writes the order through recordOrderEvent, which needs the event model on the
@@ -251,7 +257,9 @@ const liveRow = (fields: Record<string, any>) => {
     coupon_redemptions: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) },
     coupon_user_usage: { updateMany: async () => ({ count: 1 }) },
     discount_codes: { updateMany: async () => ({ count: 1 }) },
-  };
+  
+    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
   return { row, calls, tx };
 };
 

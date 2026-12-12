@@ -8,6 +8,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import { cancelOrderClaim, cancelSafetyArms } from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
@@ -4993,6 +4994,12 @@ export const resolveDeliveryDispute = async (
     if (resolution === "cancel-refund") {
       const held = caseHoldsTheMoney(order);
       if (held) return sendApiError(res, 409, held);
+      // The same question the buyer's cancel asks: does a decided case still stand against
+      // this money moving? The open-case guard above cannot answer it, because the decision
+      // is what clears that mark. Read here so the admin is told before the claim runs; the
+      // claim asks it again on its own client.
+      const standing = await standingDecisionRefusal(prisma, order.id);
+      if (standing) return sendApiError(res, 409, standing.message);
     }
 
     const now = new Date();
@@ -6913,6 +6920,16 @@ export const cancelOrder = async (
     // while the case refunds under its own, and neither dedupes the other.
     const held = caseHoldsTheMoney(order);
     if (held) return sendApiError(res, 409, held);
+
+    // A decided case that still stands against the money moving blocks the cancel, and it is
+    // the decision that blocks it rather than the open-case mark above: the decision is what
+    // clears that mark, so on a decided order the guard above is always silent. Cancelling
+    // here would refund under this route's key what an operator decided to keep, pay the
+    // buyer back and still owe the replacement, or pay a second time for money the bank
+    // already returned. Read here to answer the buyer; the claim asks again in its own
+    // transaction, which is where it is enforced.
+    const standing = await standingDecisionRefusal(prisma, order.id);
+    if (standing) return sendApiError(res, 409, standing.message);
 
     // Can only cancel if not yet packed. The line lives in packages/utils/delivery-status.ts, because
     // the expiry decision cancels orders too (row 1139) and a second copy of this rule is how one

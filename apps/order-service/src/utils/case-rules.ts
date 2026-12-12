@@ -107,6 +107,47 @@ export const DECISION_OUTCOMES = [
   "replacement",
 ] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
+/**
+ * The decisions that keep an order's money where it is, so cancelling it would refund what
+ * the decision refused.
+ *
+ * Two of the four, and each for its own reason. `no_refund` kept the money: the claim
+ * failed, the sale stands, and a cancel would pay the buyer for an order an operator
+ * decided they had no claim on. `replacement` refunded nothing and owes goods: a cancel
+ * would pay the money back and still leave the replacement owed, which is both outcomes at
+ * once. The two refunding outcomes are deliberately absent - a decision that refunded writes
+ * a refund status on the order, and the cancel route already refuses every one of those
+ * states with its own sentence. Naming them here would give the buyer a second sentence
+ * about the same refusal, and it would fire only if the refund status were missing, which is
+ * a different fault.
+ */
+export const DECISION_OUTCOMES_THAT_BLOCK_CANCEL = ["no_refund", "replacement"] as const;
+
+/** Whether a decision's outcome keeps the order's money where it is. */
+export const decisionBlocksCancel = (outcome?: string | null): boolean =>
+  (DECISION_OUTCOMES_THAT_BLOCK_CANCEL as readonly string[]).includes(String(outcome ?? ""));
+
+/**
+ * What the buyer is told when a cancel is refused because of the decision.
+ *
+ * It has to name the decision: the open-case sentence can never fire here, because the
+ * decision is what cleared the mark it reads, and "packed" or "delivered" describes where the
+ * parcel is rather than why the money cannot move. An outcome this code does not know still
+ * refuses, and says only that a case was decided, which is the one thing that is certain.
+ */
+export const cancelRefusedByDecisionSentence = (outcome?: string | null): string => {
+  // "Decided against a refund", not "decided with no refund": the second reads as a decision
+  // that simply did not involve a refund, which suggests one is still coming. And it ends at
+  // the case page rather than saying "here", because there is no other cancel button for the
+  // buyer to go looking for.
+  if (outcome === "no_refund") {
+    return "The case on this order was decided against a refund, so the order cannot be cancelled. You can read the decision on your case.";
+  }
+  if (outcome === "replacement") {
+    return "The case on this order was decided in favour of a replacement, so the order cannot be cancelled. You can read the decision on your case.";
+  }
+  return "The case on this order has been decided, so the order cannot be cancelled. You can read the decision on your case.";
+};
 
 // The vocabulary and the clause text live in @packages/utils/refund-copy, which is the
 // module the buyer's page also reads: it cannot import from apps, and the page must not
