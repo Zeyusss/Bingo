@@ -3287,7 +3287,7 @@ describe("a refund that leaves the buyer with nothing gives the coupon use back 
     expect(tables.deleteMany).toHaveBeenCalledWith({ where: { id: "r1" } });
     // One row gone, so the code's counter comes down by one and never below zero.
     expect(tables.codes.updateMany).toHaveBeenCalledWith({
-      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+      where: { id: "coupon-1", usedCount: { gte: 1 } },
       data: { usedCount: { decrement: 1 } },
     });
     expect(tables.usage.updateMany).toHaveBeenCalled();

@@ -457,19 +457,35 @@ export const releaseOrderRedemptions = async ({
     if (Number(gone?.count ?? 0) > 0) removed.push({ couponId: row.couponId, createdAt: row.createdAt });
   }
   if (removed.length === 0) return removed;
-  const givenBack = await tx.discount_codes.updateMany({
-    where: { discountCode: couponCode, usedCount: { gte: removed.length } },
-    data: { usedCount: { decrement: removed.length } },
-  });
-  if (Number(givenBack?.count ?? 0) === 0) {
-    const floored = await tx.discount_codes.updateMany({
-      where: { discountCode: couponCode, usedCount: { lt: removed.length } },
-      data: { usedCount: 0 },
+  // The counter comes down on the code row each removed use names, by id - never by the code
+  // text. The text is not an identity: deleting a code releases it, a new row can take it, and a
+  // decrement that went by text takes a use off a code this order never used while the counter it
+  // should have come off stays high. order-cancel.ts:365-370 carries the same reason for the
+  // cancel path; this is the release path applying it rather than inventing a second account.
+  //
+  // Grouped by code row because an order can hold rows for more than one code, and each one's
+  // counter comes down by the uses that row stands for. The floor is unchanged: a counter below
+  // zero stops limiting the code, so a decrement that does not match is floored rather than left
+  // short.
+  const usesByCoupon = new Map<string, number>();
+  for (const row of removed) {
+    usesByCoupon.set(row.couponId, (usesByCoupon.get(row.couponId) ?? 0) + 1);
+  }
+  for (const [couponId, uses] of usesByCoupon) {
+    const givenBack = await tx.discount_codes.updateMany({
+      where: { id: couponId, usedCount: { gte: uses } },
+      data: { usedCount: { decrement: uses } },
     });
-    if (Number(floored?.count ?? 0) === 0) {
-      logger.warning(
-        `Order ${orderId}: ${removed.length} redemption row(s) for coupon ${couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
-      );
+    if (Number(givenBack?.count ?? 0) === 0) {
+      const floored = await tx.discount_codes.updateMany({
+        where: { id: couponId, usedCount: { lt: uses } },
+        data: { usedCount: 0 },
+      });
+      if (Number(floored?.count ?? 0) === 0) {
+        logger.warning(
+          `Order ${orderId}: ${uses} redemption row(s) for coupon ${couponCode} were given back, but the counter on code row ${couponId} matched nothing to floor, so it was already zero or the row is gone.`,
+        );
+      }
     }
   }
   for (const row of removed) {
