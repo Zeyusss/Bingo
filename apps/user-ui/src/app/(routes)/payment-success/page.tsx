@@ -5,9 +5,8 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { useStore } from 'apps/user-ui/src/store';
 import confetti from "canvas-confetti"
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
-import { View, decideView } from './view';
+import { View, decideView, placedOrder, successCopy } from './view';
 import { MAX_LOOKS, nextLookDelayMs, viewAfterFailedLook } from './poll';
-import { isCashOnDelivery } from '@packages/utils/payment-method';
 
 // The settle look is a background read the buyer did not start, and the page's own
 // window is its retry owner: it counts refusals and honours the wait the server
@@ -29,7 +28,9 @@ function PaymentSuccessContent() {
     // redirect_status, not method: the order the server returns decides, in
     // decideView, and the row's own paymentMethod says whether it is a cash order.
     const [view, setView] = useState<View>('checking');
-    const [isCash, setIsCash] = useState(false);
+    // The order row this screen is about - the one that qualified - so the success
+    // sentence is chosen from it rather than from whichever sibling happens to be cash.
+    const [qualified, setQualified] = useState<{ id?: string; status?: string | null; paymentMethod?: string | null } | null>(null);
     // Bumped by the poll and by the "Check again" button; every change looks the
     // order up again.
     const [checks, setChecks] = useState(0);
@@ -53,7 +54,7 @@ function PaymentSuccessContent() {
     // success.
     useEffect(() => {
         setView('checking');
-        setIsCash(false);
+        setQualified(null);
         setOrderId(null);
         setWhatsappUrl(null);
         setChecks(0);
@@ -83,14 +84,16 @@ function PaymentSuccessContent() {
                 // The order of this checkout session, not just the newest one.
                 const mine = all.filter((order: any) => sessionId && order.sessionId === sessionId);
                 if (mine.length > 0) {
-                    setIsCash(
-                        mine.some((order: { paymentMethod?: string | null }) =>
-                            isCashOnDelivery(order.paymentMethod)
-                        )
-                    );
-                    setOrderId(mine[0].id);
+                    const qualifier = placedOrder(mine);
+                    // One id for every control on this screen: Track Order and the
+                    // message to the shop both act on the order that made it a
+                    // success. Reading `mine[0]` here prefilled a message about a
+                    // cancelled sibling's order to that sibling's shop.
+                    const subject = qualifier ?? mine[0];
+                    setQualified(qualifier);
+                    setOrderId(subject.id);
                     try {
-                        const link = await axiosInstance.get(`/order/api/whatsapp-link/${mine[0].id}`);
+                        const link = await axiosInstance.get(`/order/api/whatsapp-link/${subject.id}`);
                         if (!cancelled) setWhatsappUrl(link.data.url || null);
                     } catch {
                         // no link, the page works without it
@@ -169,10 +172,9 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
         },
         success: {
             icon: <CheckCircle className='w-16 h-16 mx-auto text-green-500' />,
-            title: isCash ? 'Order Placed' : 'Payment Successful',
-            text: isCash
-                ? 'Thank you for your order. You will pay in cash when it is delivered.'
-                : 'Thank you for your purchase. Your order has been placed successfully!',
+            // Chosen from the row that qualified, and a cash order that already reads
+            // Paid promises no future payment: that buyer has paid at the door.
+            ...successCopy(qualified),
         },
         processing: {
             // The backoff means the page can sit here for twelve seconds and then

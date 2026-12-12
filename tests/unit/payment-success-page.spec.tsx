@@ -118,7 +118,10 @@ describe("payment-success: the order decides, not the URL", () => {
     ];
     render(<PaymentSuccessPage />);
     await waitFor(() => expect(text()).toContain("Order Placed"));
-    expect(text()).toContain("You will pay in cash");
+    // Neutral about future payment: a Pending cash order may already be remitted, and the
+    // page cannot tell from the buyer's payload.
+    expect(text()).toContain("cash-on-delivery order");
+    expect(text()).not.toContain("You will pay in cash");
   });
 
   it("says it could not confirm a cancelled order instead of failing the payment", async () => {

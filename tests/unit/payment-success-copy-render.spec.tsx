@@ -76,3 +76,71 @@ it("offers the same support path when the order lookup fails instead of claiming
   support();
   expect(clearCart).not.toHaveBeenCalled();
 });
+
+it("does not ask a buyer whose cash order is already paid to pay again on delivery", async () => {
+  get.mockResolvedValue({
+    data: {
+      orders: [
+        { sessionId: "session-1", id: "ord_paid_cash", status: "Paid", paymentMethod: "Cash on Delivery" },
+      ],
+    },
+  });
+  await open();
+  expect(screen.getByText("Order Placed")).toBeTruthy();
+  expect(screen.queryByText(/You will pay in cash when it is delivered/)).toBeNull();
+  expect(screen.getByText(/already paid/)).toBeTruthy();
+  expect(clearCart).toHaveBeenCalled();
+});
+
+it("does not tell a delivered cash order that was already remitted to pay on delivery", async () => {
+  // The courier remitted the money and the status is still Pending (wallet.ts:251-278,
+  // :288-294). The page cannot see that, so it must not promise a future payment.
+  get.mockResolvedValue({
+    data: {
+      orders: [
+        {
+          sessionId: "session-1",
+          id: "ord_remitted_cash",
+          status: "Pending",
+          deliveryStatus: "Delivered",
+          paymentMethod: "Cash on Delivery",
+        },
+      ],
+    },
+  });
+  await open();
+  expect(screen.getByText("Order Placed")).toBeTruthy();
+  expect(screen.queryByText(/pay in cash when it is delivered/)).toBeNull();
+  expect(screen.getByText(/cash-on-delivery order/)).toBeTruthy();
+  // Nor may it swing the other way and call a Pending order paid: the page cannot see
+  // the remittance, so both claims are unearned.
+  expect(screen.queryByText(/already paid/)).toBeNull();
+});
+
+it("takes the success sentence from the row that qualified, not from a cash sibling", async () => {
+  get.mockImplementation(async (url: string) => {
+    if (String(url).includes("whatsapp-link")) {
+      return { data: { url: `https://wa.me/15550000000?text=${String(url).split("/").pop()}` } };
+    }
+    return {
+      data: {
+        orders: [
+          { sessionId: "session-1", id: "ord_cancelled_cash", status: "Cancelled", paymentMethod: "Cash on Delivery" },
+          { sessionId: "session-1", id: "ord_paid_card", status: "Paid", paymentMethod: "Credit Card" },
+        ],
+      },
+    };
+  });
+  await open();
+  expect(screen.getByText("Payment Successful")).toBeTruthy();
+  expect(screen.queryByText(/pay in cash/)).toBeNull();
+
+  // Both actions act on the qualifying row: the message to the shop is about the order
+  // that made this a success, not about the cancelled cash sibling.
+  const shop = screen.getByRole("link", { name: /Send this order to the shop/ });
+  expect(shop.getAttribute("href")).toBe("https://wa.me/15550000000?text=ord_paid_card");
+  expect(shop.getAttribute("href")).not.toContain("ord_cancelled_cash");
+
+  fireEvent.click(screen.getByRole("button", { name: "Track Order" }));
+  expect(push).toHaveBeenCalledWith("/order/ord_paid_card");
+});

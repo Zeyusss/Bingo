@@ -7,7 +7,11 @@
 // view on its own, and ?method=cod, which used to decide whether a Pending order
 // counted as placed. Neither is read any more; the page spec in
 // tests/unit/payment-success-page.spec.tsx holds the rendered half.
-import { decideView } from "../../apps/user-ui/src/app/(routes)/payment-success/view";
+import {
+  decideView,
+  placedOrder,
+  successCopy,
+} from "../../apps/user-ui/src/app/(routes)/payment-success/view";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 
 describe("isCashOnDelivery (the predicate the order service also uses)", () => {
@@ -67,5 +71,67 @@ describe("decideView", () => {
         { status: "Pending", paymentMethod: "Cash on Delivery" },
       ]),
     ).toBe("success");
+  });
+});
+
+describe("the success sentence", () => {
+  it("promises no future payment for a cash order that already reads Paid", () => {
+    const copy = successCopy({ status: "Paid", paymentMethod: "Cash on Delivery" });
+    expect(copy.title).toBe("Order Placed");
+    // The buyer paid at the door; asking them to pay again on delivery is the worst
+    // sentence this page can print.
+    expect(copy.text).not.toMatch(/pay in cash when it is delivered/);
+    expect(copy.text).toMatch(/already paid/);
+  });
+
+  it("promises no future payment on a Pending cash order either, because Pending is not unpaid", () => {
+    // A courier can remit the cash on a delivered order without the status moving
+    // (wallet.ts:251-278 records the money and :288-294 calls that normal before receipt
+    // confirmation), so "you will pay in cash when it is delivered" tells a buyer who has
+    // already handed the money over to hand it over again. Nothing the buyer's payload
+    // carries proves the cash is still due, and the wallet's bookkeeping is not the
+    // buyer's to read, so the stronger sentence cannot be earned - this case pins the
+    // neutral one instead, and says why.
+    const copy = successCopy({ status: "Pending", paymentMethod: "Cash on Delivery" });
+    expect(copy.title).toBe("Order Placed");
+    expect(copy.text).not.toMatch(/pay in cash when it is delivered/);
+    expect(copy.text).toMatch(/cash-on-delivery order/);
+    // Neutral in both directions: the page cannot tell whether the cash is still due, so
+    // it may not say it is due and it may not say it has been paid either.
+    expect(copy.text).not.toMatch(/already paid/);
+  });
+
+  it("keeps the card sentence for a card order", () => {
+    const copy = successCopy({ status: "Paid", paymentMethod: "Credit Card" });
+    expect(copy.title).toBe("Payment Successful");
+    expect(copy.text).not.toMatch(/cash/);
+  });
+
+  it("chooses from the row that qualified, not from a cash sibling", () => {
+    // decideView already says success here; the question this pins is WHICH row the
+    // sentence comes from. The cancelled cash row did not make the screen a success.
+    const orders = [
+      { id: "a", status: "Cancelled", paymentMethod: "Cash on Delivery" },
+      { id: "b", status: "Paid", paymentMethod: "Credit Card" },
+    ];
+    expect(decideView(orders)).toBe("success");
+    const qualifier = placedOrder(orders);
+    expect(qualifier?.id).toBe("b");
+    expect(successCopy(qualifier).title).toBe("Payment Successful");
+    expect(successCopy(qualifier).text).not.toMatch(/cash/);
+  });
+
+  it("chooses the cash sentence when the cash row is the one that qualified", () => {
+    const orders = [
+      { id: "a", status: "pending_payment", paymentMethod: "Credit Card" },
+      { id: "b", status: "Pending", paymentMethod: "Cash on Delivery" },
+    ];
+    expect(placedOrder(orders)?.id).toBe("b");
+    expect(successCopy(placedOrder(orders)).text).toMatch(/cash-on-delivery order/);
+  });
+
+  it("has no qualifier when nothing is placed", () => {
+    expect(placedOrder([{ id: "a", status: "pending_payment", paymentMethod: "Credit Card" }])).toBeNull();
+    expect(placedOrder([])).toBeNull();
   });
 });
