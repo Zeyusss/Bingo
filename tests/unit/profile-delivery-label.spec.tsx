@@ -4,9 +4,11 @@
 // distinct for Packed because the colour function had no arm for it. This renders
 // the page and asserts the word and the colour a buyer actually reads.
 import { render, screen, cleanup, within } from "@testing-library/react";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
-const card = (id: string, deliveryStatus: string | null) => ({
+const card = (id: string, deliveryStatus: string | null, orderNumber?: string) => ({
   id,
+  ...(orderNumber ? { orderNumber } : {}),
   total: 500,
   createdAt: "2026-12-09T10:00:00.000Z",
   deliveryStatus,
@@ -63,7 +65,12 @@ jest.mock("apps/user-ui/src/shared/components/profile/FollowingSection", () => (
 import ProfilePage from "../../apps/user-ui/src/app/(routes)/profile/page";
 
 const cardFor = (id: string) => {
-  const heading = screen.getByText(new RegExp(`Order #${id.slice(-8)}`));
+  // The card names the order the way the screen does, through the shared helper: the short
+  // number when the row carries one, the six-character fragment when it does not. This used
+  // to look for the eight hex characters the card printed, which is the defect the card no
+  // longer has.
+  const order = orders.find((row) => row.id === id)!;
+  const heading = screen.getByText(`Order ${orderReferenceOf(order)}`);
   const card = heading.closest("div.flex.items-center.gap-4")!.parentElement!;
   return within(card as HTMLElement);
 };
@@ -79,6 +86,21 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("the buyer's delivery word and colour", () => {
+  it("names the order by its short number, and never by the hex", () => {
+    // The card beside the orders table printed eight hex characters while the table printed
+    // ORD-1042. One order, one name.
+    withOrders([card("6512a1b2c3d4e5f60718293b", "Packed", "ORD-1042")]);
+    render(<ProfilePage />);
+    expect(screen.getByText("Order ORD-1042")).toBeTruthy();
+    expect(screen.queryByText(/0718293b/)).toBeNull();
+  });
+
+  it("still names a row written before the numbers existed", () => {
+    withOrders([card("6512a1b2c3d4e5f60718293b", "Packed")]);
+    render(<ProfilePage />);
+    // The fallback is the six-character fragment, not a blank heading.
+    expect(screen.getByText("Order #18293B")).toBeTruthy();
+  });
   it("says Packed for a packed order, in its own colour rather than the default grey", () => {
     render(<ProfilePage />);
     const badge = cardFor("order-packed").getByText("Packed");

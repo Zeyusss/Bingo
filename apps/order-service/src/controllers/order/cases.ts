@@ -171,7 +171,11 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
         shopId: order.shopId,
       });
       if (thread) {
-        const label = helpRequestLabel({ orderId: order.id, type: String(type) });
+        const label = helpRequestLabel({
+          orderId: order.id,
+          type: String(type),
+          orderNumber: order.orderNumber,
+        });
         const buyerLine = await writeBuyerAsk(prisma, {
           conversationId: thread.conversation.id,
           buyerId: String(userId),
@@ -356,7 +360,7 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
     const orders = orderIds.length
       ? await prisma.orders.findMany({
           where: { id: { in: orderIds } },
-          select: { id: true, status: true, estimatedDeliveryAt: true },
+          select: { id: true, status: true, estimatedDeliveryAt: true, orderNumber: true },
         })
       : [];
     const orderById = new Map(orders.map((order: any) => [order.id, order]));
@@ -367,7 +371,9 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
         return {
           id: row.id,
           orderId: row.orderId,
-          orderRef: orderRef(row.orderId),
+          // The number the order page shows, so a support agent reading this queue and a
+          // buyer reading their order are naming one order with one word.
+          orderRef: orderRef(row.orderId, order?.orderNumber),
           orderStatus: order?.status ?? null,
           type: row.type,
           message: row.message,

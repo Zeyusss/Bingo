@@ -7,6 +7,7 @@ import {useRouter} from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
 import { refundWordInsteadOfPaid, refundWordsFor } from "apps/user-ui/src/shared/refund-status";
 import { formatDay } from "@packages/utils/date";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
 // The refund words for a row come from the shared module, not from here: the
 // profile card's recent-orders row prints the same words, and two lists deciding
@@ -25,8 +26,11 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
     const columns : ColumnDef<any>[] = [
         {
             accessorKey :"id",
-            header : "Order Id",
-            cell : (info:any) => info.getValue()?.slice(-6),
+            header : "Order",
+            // The short number, or the old six-character fragment for a row written before
+            // the numbers existed: the same helper the order page and the two consoles use,
+            // so one order cannot be named two ways on two screens.
+            cell : (info:any) => orderReferenceOf(info.row.original),
         },{
             accessorKey : "status",
             header : "Status",
@@ -92,7 +96,7 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
             return (
                 <div key={row.id} className='border border-gray-200 rounded-md p-3 flex flex-col gap-1 text-sm'>
                     <div className='flex items-center justify-between'>
-                        <span className='font-semibold text-gray-700'>Order #{order.id?.slice(-6)}</span>
+                        <span className='font-semibold text-gray-700'>Order {orderReferenceOf(order)}</span>
                         <span className='text-xs text-gray-500'>{formatDay(order.createdAt)}</span>
                     </div>
                     <div className='flex items-center justify-between'>

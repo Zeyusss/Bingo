@@ -84,7 +84,7 @@ const SellerPayments = () => {
         header: 'Order ID',
         cell: ({ row }: any) => (
           <span className="text-gray-800 text-sm font-medium">
-            #{shortOrderId(row.original.id)}
+            {shortOrderId(row.original)}
           </span>
         ),
       },

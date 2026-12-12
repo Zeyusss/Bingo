@@ -35,9 +35,20 @@ export const HELP_ANSWERS: readonly HelpAnswer[] = ["accept", "decline"];
 export const isHelpAnswer = (value: unknown): value is HelpAnswer =>
   typeof value === "string" && (HELP_ANSWERS as readonly string[]).includes(value);
 
-/** How an order reads in a sentence: the same six characters the buyer's pages show. */
-export const orderRef = (orderId: string): string =>
-  `#${String(orderId).slice(-6).toUpperCase()}`;
+/**
+ * How an order reads in a sentence: its short number when the caller has it, and the six
+ * characters of the id when it does not.
+ *
+ * The number is what the buyer sees on their order page and what support searches by, so a
+ * sentence a buyer reads should carry it. The fallback is for the callers that hold only an
+ * id - a notice built from an event, or an answer written where the order row was never
+ * read - and it is the same fragment those sentences printed before, so nothing regresses
+ * where the number is not in hand.
+ */
+export const orderRef = (orderId: string, orderNumber?: string | null): string => {
+  const number = String(orderNumber ?? "").trim();
+  return number || `#${String(orderId).slice(-6).toUpperCase()}`;
+};
 
 export const helpAnswerLine = (input: {
   orderId: string;

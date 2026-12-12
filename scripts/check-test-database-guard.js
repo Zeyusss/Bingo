@@ -67,7 +67,14 @@ const CLEARS = [
 // can see it. This reads the same source with comments stripped and strings kept, and looks for
 // the command word inside the call's first object.
 const CLEARS_IN_QUOTED_COMMAND = [/\$runCommandRaw\(\s*\{[^}]*["']?(?:drop|delete)["']?\s*:/];
-const NAMES_A_DATABASE = [/process\.env\.DATABASE_URL\s*=\s*["'`]?\s*mongodb/];
+const NAMES_A_DATABASE = [
+  /process\.env\.DATABASE_URL\s*=\s*["'`]?\s*mongodb/,
+  // A defaulted assignment names a database too: `= process.env.DATABASE_URL ?? "mongodb..."`.
+  // The bare form above matches only a literal on the right, so a suite that starts its own
+  // server and falls back to a literal read as naming none - which is exactly the file this rule
+  // was widened for.
+  /process\.env\.DATABASE_URL\s*=\s*process\.env\.DATABASE_URL\s*\?\?\s*["'`]\s*mongodb/,
+];
 const CALLS_THE_GUARD = /assertTestDatabase\(/;
 
 const walk = (dir) =>

@@ -13,6 +13,7 @@ import { netRevenueOf } from "@packages/utils/order-status";
 import DeliveryProgressCard from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatMoment } from "@packages/utils/date";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
 
 interface OrderItem {
@@ -298,7 +299,10 @@ const Page = () => {
           <ArrowLeft />
           <span className="hidden sm:inline">Back to Orders</span>
         </button>
-        <span className="text-gray-200 font-bold text-lg">Order #{order.id.slice(-6)}</span>
+        {/* The number the buyer reads out, from the one helper the buyer's and the
+            seller's screens use. Falls back to the old fragment for a row written before
+            the numbers existed. */}
+        <span className="text-gray-200 font-bold text-lg">Order {orderReferenceOf(order)}</span>
         <span className="text-xs text-gray-400">{formatMoment(order.createdAt)}</span>
       </div>
 
@@ -550,7 +554,7 @@ const Page = () => {
         <CaseRefundPanel
           key={order.id}
           orderId={order.id}
-          orderRef={`Order #${order.id.slice(-6)}`}
+          orderRef={`Order ${orderReferenceOf(order)}`}
           orderStatus={order.status}
           // The two numbers the refund form prints: what the order took, and what a
           // refund has already committed. Both are on this page's own read of the

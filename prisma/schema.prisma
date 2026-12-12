@@ -503,6 +503,27 @@ model notifications {
 
 model orders {
   id                      String        @id @default(auto()) @map("_id") @db.ObjectId
+  // The number a person reads out loud: ORD-1042. Allocated from the sequence in
+  // `order_number_counter` inside the same transaction that creates this row, so an
+  // order written by the app cannot exist without one.
+  //
+  // It is a LABEL, not an identifier. Nothing loads a page by it: the buyer's order
+  // page takes the 24-character id, validates it as an ObjectId and then checks it
+  // against the caller, so walking the sequence gets a stranger nothing. The number
+  // is matched only in the staff-authenticated searches (the seller's order search
+  // and the seller's payments search). That is deliberate - the sequence is
+  // guessable by design, because a number nobody can guess is a number nobody can
+  // read out on the phone.
+  //
+  // Nullable because every row written before the column existed has no number, and
+  // `scripts/backfill-order-numbers.mjs` fills them in creation order. The unique
+  // index that makes a duplicate impossible is partial (rows that carry a number
+  // only) and Prisma cannot declare one, so it is created by
+  // `scripts/create-order-number-index.mjs` and asserted at boot
+  // (utils/order-number-index.ts). A plain `@unique` here would be worse than
+  // nothing: MongoDB indexes a missing field as null, so it would allow exactly one
+  // order without a number.
+  orderNumber             String?
   // How many events have been recorded against this order, and when the last one
   // was. The counter is the concurrency token every state write claims on: a
   // writer that wants to move the order must match the version it read and
@@ -1990,4 +2011,29 @@ model order_events {
   @@index([orderId, seq])
   @@index([orderId, at])
   @@index([kind, at])
+}
+
+// The sequence behind `orders.orderNumber`, and the only allocator of it.
+//
+// One row, `_id: "order_number"`, whose `seq` is moved with a single `$inc` inside the
+// transaction that creates the order (apps/order-service/src/utils/order-number.ts).
+// A single document updated with `$inc` is atomic, so two checkouts cannot read the same
+// mark; and because the move is in the same transaction as the order row, the two commit
+// together or neither does. An order written by the app therefore cannot exist without a
+// number, and a number cannot be handed out twice.
+//
+// It is seeded by `scripts/create-order-number-index.mjs`, which the deploy runs with the
+// index, and the boot check seeds it too when the index is there and the row is not
+// (utils/order-number-index.ts): it resumes above the highest number already on an order, or at
+// the start of the sequence when no order carries one, so a boot never mints a number that is
+// taken. The checkout itself never creates the row - the allocation runs inside the order's own
+// transaction, where a create racing a create aborts with a duplicate key that is not a write
+// conflict - so a counter missing there fails the checkout with OrderNumberCounterMissingError
+// and no order is written.
+model order_number_counter {
+  id  String @id @map("_id")
+  // The highest number handed out. `ORD-<seq>` is the label; the sequence starts at
+  // 1001 (ORDER_NUMBER_START), not 1, because ORD-3 tells the world the platform has
+  // three orders.
+  seq Int
 }

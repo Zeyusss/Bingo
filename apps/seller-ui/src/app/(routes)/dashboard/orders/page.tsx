@@ -68,7 +68,7 @@ const OrdersTable = () => {
       header: "Order ID",
       cell: ({ row }: any) => (
         <span className="text-gray-900 text-sm truncate">
-          #{shortOrderId(row.original.id)}
+          {shortOrderId(row.original)}
         </span>
       ),
     },

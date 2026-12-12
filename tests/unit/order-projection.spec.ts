@@ -79,6 +79,7 @@ const BUYER_ID = "6512a1b2c3d4e5f60718293b";
 // database happened to hand back.
 const fullOrderRow = () => ({
   id: ORDER_ID,
+  orderNumber: "ORD-1042",
   shopId: "6512a1b2c3d4e5f60718293c",
   userId: BUYER_ID,
   products: ["6512a1b2c3d4e5f60718293d"],
@@ -196,6 +197,10 @@ const BUYER_KEYS = [
   "estimatedDeliverySource",
   "id",
   "items",
+  // The number the buyer reads out, and the one the seller and the admin screens print for the
+  // same order. It is on every audience's line view on purpose - see ORDER_LINE_VIEW - so it
+  // belongs in the shared list rather than in one audience's extras.
+  "orderNumber",
   // Row 1184: the buyer's page has to stop promising that a declined order closes
   // itself once a person is holding it. This boolean is the only thing that tells it:
   // the stamp's name, its timestamp and its reason stay server-side, and nothing the
@@ -915,7 +920,7 @@ describe("the buyer's order list", () => {
     // the list label needs the figure to know which order that is. No other refund
     // figure travels on a list.
     expect(Object.keys(orders[0]).sort()).toEqual(
-      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "refundSweepStopped", "sessionId", "status", "total"].sort(),
+      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "orderNumber", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "refundSweepStopped", "sessionId", "status", "total"].sort(),
     );
   });
 
@@ -1075,6 +1080,9 @@ const LINE_KEYS = [
   "estimatedDeliveryAt",
   "estimatedDeliverySource",
   "id",
+  // The number every list row prints for the order. It is on the line view for every audience,
+  // so it belongs in the shared list.
+  "orderNumber",
   "paymentMethod",
   "refundStatus",
   "status",

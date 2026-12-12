@@ -3873,6 +3873,15 @@ export const getSellerOrders = async (
 // audience that is asking, so the three cannot drift apart again.
 const ORDER_LINE_VIEW = {
   id: true,
+  // The number a person reads out (packages/utils/order-number.ts). It travels with every
+  // order row for every audience, because the buyer, the seller and the admin have to be
+  // able to name the same order with the same word - and because the screens that print it
+  // are three apps reading three endpoints, so a field added to one projection and not the
+  // other is how they come to disagree.
+  //
+  // It is a label and not a key: no route loads an order by it. See the schema comment on
+  // `orders.orderNumber`.
+  orderNumber: true,
   status: true,
   deliveryStatus: true,
   // The date the buyer was promised. Read by the buyer's order page, so the

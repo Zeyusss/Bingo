@@ -145,6 +145,18 @@ jobs:
         run: |
           node scripts/check-shared-payout-references.mjs
           node scripts/create-withdrawal-reference-index.mjs
+      # The order number is the label a buyer reads out and support searches by, and
+      # two orders carrying one number is two people naming different orders with one
+      # word. Prisma cannot declare the partial unique index that makes a duplicate
+      # impossible, and the counter the checkout transaction allocates from has to exist
+      # before the first checkout, so a real deploy runs DEPLOY.md step 9. This runs the
+      # same steps in the same order, then asks the script itself whether the index and
+      # the counter are there - so "the guard is in place" is a fact this run
+      # establishes, not a step a person believes they performed.
+      - name: Create the order number index and counter (the deploy's step 9)
+        run: |
+          node scripts/create-order-number-index.mjs
+          node scripts/create-order-number-index.mjs --verify
 
       # The container above is not enough for a spec that starts its own server:
       # it needs a binary on disk. tests/integration/row384-badge-member-lost.spec.ts

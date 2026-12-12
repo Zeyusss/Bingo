@@ -39,6 +39,7 @@ import { assertLedgerEntryIndex, assertLedgerRefusalIndex, assertWithdrawalIndex
 import { assertChargebackDisputeIndex } from "./utils/chargeback-dispute-index";
 import { assertShopRefundIndex } from "./utils/shop-refund-index";
 import { assertWithdrawalReferenceIndex } from "./utils/withdrawal-reference-index";
+import { assertOrderNumberIndex } from "./utils/order-number-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
 
@@ -174,6 +175,18 @@ const start = async () => {
   // one payment, and nothing that tells them apart.
   const referenceIndex = await assertWithdrawalReferenceIndex(prisma);
   console.log(`withdrawal_requests (shopId, payoutReference) partial unique index in place: ${referenceIndex}`);
+  // The order number is the label a buyer reads out and a support agent searches by, so
+  // two orders carrying one number is two people naming different orders with one word.
+  // The allocator cannot produce a duplicate by construction; the partial unique index is
+  // what makes that a property of the database, and Prisma cannot declare it, so a deploy
+  // that never ran the script serves without the guard. Same refusal as the two above:
+  // the service does not start over a database that can mint a duplicate. The check also
+  // seeds the sequence row, because the allocation runs inside the checkout transaction
+  // and a create racing a create there is not a retryable conflict.
+  const orderNumber = await assertOrderNumberIndex(prisma);
+  console.log(
+    `orders (orderNumber) partial unique index in place: ${orderNumber.index}${orderNumber.seededCounter ? "; order_number_counter seeded" : ""}`,
+  );
   const server = app.listen(port, () => {
     console.log(`Order ServiceListening at http://localhost:${port}/api`);
   });

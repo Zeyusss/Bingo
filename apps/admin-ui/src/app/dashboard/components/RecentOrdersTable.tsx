@@ -20,6 +20,7 @@ import {
 import Link from "next/link";
 import { Button } from "./ui/Button";
 import { formatDay } from "@packages/utils/date";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
 const RecentOrdersTable: React.FC = () => {
   const { data, isLoading, error, refetch } = useRecentOrders();
@@ -161,7 +162,9 @@ const RecentOrdersTable: React.FC = () => {
                     className="border-b border-gray-100 hover:bg-gray-50"
                   >
                     <td className="py-3 px-4 text-sm font-medium text-gray-900">
-                      #{order.id.slice(-8)}
+                      {/* The number, or the fragment for a row written before the numbers
+                          existed: the same helper the order page and the orders list use. */}
+                      {orderReferenceOf(order)}
                     </td>
                     <td className="py-3 px-4 text-sm text-gray-700">
                       <span>{order.user?.name || 'Unknown Customer'}</span>
@@ -214,7 +217,7 @@ const RecentOrdersTable: React.FC = () => {
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium text-gray-900">
-                      #{order.id.slice(-8)}
+                      {orderReferenceOf(order)}
                     </span>
                     <Badge variant={getStatusVariant(order.status)} size="sm">
                       {order.status}

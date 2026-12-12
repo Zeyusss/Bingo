@@ -21,10 +21,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   hasReleaseRefusal,
-  releaseRefusalOrderLabel,
   releaseRefusalOrigin,
   releaseRefusalSentence,
 } from "@packages/utils/release-refusal";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
 const ReleaseRefusalNote = ({ order }: { order: any }) => {
   const box = useRef<HTMLDivElement | null>(null);
@@ -66,9 +66,12 @@ const ReleaseRefusalNote = ({ order }: { order: any }) => {
       className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-4 py-2 text-xs leading-snug"
     >
       {/* Which order this line is about, first: several notes on one screen, and
-          a person whose eye lands on a strip should not have to look up a row. */}
+          a person whose eye lands on a strip should not have to look up a row.
+          The same reference the table's own column prints, from the one helper that
+          decides it: this line printed a hex fragment while the row it hangs under
+          printed ORD-1042, so one order was named two ways on one screen. */}
       <span className="font-mono font-medium text-amber-900">
-        {releaseRefusalOrderLabel(order.id)}
+        {orderReferenceOf(order)}
       </span>
       <span className="font-medium text-amber-900">Money held</span>
       {/* [overflow-wrap:anywhere] rather than break-words: the code on the origin

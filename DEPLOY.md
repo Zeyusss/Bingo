@@ -202,6 +202,18 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
    Rows written before the key column existed carry no key and stay outside the index. They do not block the build, and their count correction is a person's: the duplicate report is `db.coupon_redemptions.aggregate` grouped by `{ orderId, userId, couponId }` over the rows with no `dedupeKey`.
 
+9. The order number, `orders (orderNumber)` unique over the rows that carry a number, and the sequence behind it. `orderNumber` is what a buyer reads out on the phone (ORD-1042), and it is allocated inside the checkout transaction from one counter document. Prisma cannot declare a partial index, and a plain `@@unique` on the column would be wrong the same way the rail's reference was - MongoDB indexes a missing field as null, so every order written before the column existed would collide on one key. So a script creates the index and seeds the counter:
+
+       node scripts/create-order-number-index.mjs            # creates the index and seeds the counter
+       node scripts/create-order-number-index.mjs --verify   # check only; exits 1 naming what is missing
+
+   Then the orders that already exist get numbers, oldest first:
+
+       node scripts/backfill-order-numbers.mjs               # dry run: prints the block it would assign
+       node scripts/backfill-order-numbers.mjs --apply
+
+   The backfill reserves its block from the counter before it assigns anything, so a checkout running at the same time takes numbers above the block and the two cannot collide; it is safe to run on a live database, and safe to run twice. The order service refuses to start without the index and the counter, so a deploy that skips this stops rather than serving without the guard. `--verify` is also what the e2e flows run against their throwaway database.
+
 ## 2a. Backfill legacy defaults
 
 Run this after any schema change that adds a required field with a default (and once for the current schema). A row written before the default existed has the field absent, and Prisma does not match an absent required field in a `where`, so those rows drop out of filters and counters. The script sets the default on rows where the field is absent or null, and leaves every row that already has a value alone:

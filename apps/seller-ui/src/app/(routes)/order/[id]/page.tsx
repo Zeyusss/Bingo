@@ -486,7 +486,7 @@ const Page = () => {
           <span className="hidden sm:inline">Back to Orders</span>
         </button>
         <span className="text-gray-800 font-bold text-lg font-[Poppins]">
-          Order #{shortOrderId(order.id)}
+          Order {shortOrderId(order)}
         </span>
         <span className="text-xs text-gray-600 font-[Work Sans]">
           {formatMoment(order.createdAt)}

@@ -34,6 +34,14 @@ jest.mock("../../apps/order-service/src/utils/resolve-coupon", () => ({
   resolveCouponFromDb: jest.fn().mockResolvedValue(null),
 }));
 
+// The name the boot check found. The classifier compares a duplicate key against it rather than
+// against a constant, because the boot matcher accepts a hand-written index under another name
+// (utils/order-number-index.ts). Here it is the script's own name, as it is in production.
+jest.mock("../../apps/order-service/src/utils/order-number-index", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/order-number-index"),
+  orderNumberIndexName: () => "orders_one_number_per_order",
+}));
+
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
@@ -65,6 +73,17 @@ jest.mock("@packages/libs/prisma", () => ({
       findFirst: jest.fn(),
     },
     products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    // The sequence behind orders.orderNumber: one row moved by one increment inside the same
+    // transaction, answering the number it landed on (utils/order-number.ts). The answer
+    // follows the increment, so a two-shop cart is handed 1001 and 1002 rather than one number
+    // twice. Without this the checkout throws before it writes anything, which is what the
+    // first run of this spec after the order number landed showed: 44 cases red.
+    order_number_counter: {
+      update: jest.fn(async (args: any) => ({
+        seq: 1000 + Number(args?.data?.seq?.increment ?? 1),
+      })),
+      findUnique: jest.fn(async () => ({ seq: 1000 })),
+    },
     // The release gives the units back with one raw conditional write, and asks
     // whether the counter is absent with a raw find.
     $runCommandRaw: jest.fn(),
@@ -143,6 +162,9 @@ beforeEach(() => {
     { id: "shop-b", sellerId: "seller-b", sellers: { stripeId: "acct_b" } },
   ]);
   db.orders.create.mockResolvedValue({ id: "order-1" });
+  db.order_number_counter.update.mockImplementation(async (args: any) => ({
+    seq: 1000 + Number(args?.data?.seq?.increment ?? 1),
+  }));
   db.stock_reservations.count.mockResolvedValue(0);
   db.stock_reservations.findMany.mockResolvedValue([]);
   db.products.updateMany.mockResolvedValue({ count: 1 });
@@ -435,9 +457,10 @@ describe("createPaymentSession", () => {
     const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
 
     expect(res.status).toHaveBeenCalledWith(409);
-    // Three attempts, no more: a conflict that keeps losing is answered, not
-    // retried forever.
-    expect((db as any).coupon_user_usage.updateMany).toHaveBeenCalledTimes(3);
+    // Ten attempts, no more: a conflict that keeps losing is answered, not retried forever.
+    // The budget went from three to ten with the order number, because the counter is one
+    // document every checkout writes (payment.ts).
+    expect((db as any).coupon_user_usage.updateMany).toHaveBeenCalledTimes(10);
     expect((db as any).coupon_claims.upsert).not.toHaveBeenCalled();
   });
 
@@ -788,7 +811,10 @@ describe("createPaymentSession", () => {
     const { res, next } = await call();
 
     expect(next).not.toHaveBeenCalled();
-    expect(db.$transaction).toHaveBeenCalledTimes(3);
+    // Ten attempts, not three: the transaction now moves the order-number counter, which every
+    // checkout in the platform writes, so a collision that says nothing about stock has to be
+    // ridden out (payment.ts, and the measurement in tests/integration/order-number-allocation.spec.ts).
+    expect(db.$transaction).toHaveBeenCalledTimes(10);
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({
       success: false,
@@ -796,6 +822,87 @@ describe("createPaymentSession", () => {
     });
     // No session is stored for a checkout that never placed an order.
     expect(mockedRedis.setex).not.toHaveBeenCalled();
+  });
+
+  it("refuses a duplicate on the order-number index instead of calling it a busy moment", async () => {
+    // Prisma answers a duplicate key with P2002 and names the index in meta.target (measured on
+    // 6.10.1: modelName "orders", target "orders_one_number_per_order"). The allocator cannot
+    // produce a duplicate - one document, one atomic increment, inside this transaction - so
+    // this is the sequence and the orders disagreeing, which no retry clears.
+    const duplicate: any = new Error("Unique constraint failed on the fields: (`orderNumber`)");
+    duplicate.code = "P2002";
+    duplicate.meta = { modelName: "orders", target: "orders_one_number_per_order" };
+    // Raised where the order row is written, which is where the index that refused it is known.
+    db.orders.create.mockRejectedValueOnce(duplicate);
+
+    const { res, next } = await call();
+
+    expect(next).not.toHaveBeenCalled();
+    // One attempt: retrying a fault nine more times would only make the buyer wait for it.
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(409);
+    const sentence = res.json.mock.calls[0][0].message;
+    expect(sentence).toContain("could not be created");
+    expect(sentence).toContain("no order was placed");
+    expect(sentence).toContain("order-number setup");
+    // No timed retry instruction: this does not clear in a moment, it clears when a person
+    // fixes the sequence.
+    expect(sentence).not.toContain("in a moment");
+  });
+
+  it("does not read another collection's identically named index as an order-number fault", async () => {
+    // Prisma reports the index name and the collection. The name alone is not proof: another
+    // collection may carry an index of the same name, and its duplicate is that collection's
+    // problem, not a broken sequence. Both facts are required before the fault sentence is used.
+    const duplicate: any = new Error("Unique constraint failed on the fields: (`orderNumber`)");
+    duplicate.code = "P2002";
+    duplicate.meta = { modelName: "stock_reservations", target: "orders_one_number_per_order" };
+    db.orders.create.mockRejectedValueOnce(duplicate);
+
+    const { res, next } = await call();
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not read a duplicate on another index of orders as an order-number fault", async () => {
+    // The modelName half alone is not the classification: a second unique index on orders would
+    // pass that test, and its duplicate would be answered with "support needs to check the
+    // order-number setup" for a number that is perfectly fine. The name has to be one the boot
+    // matcher accepted, so a target naming anything else is not this fault.
+    const duplicate: any = new Error("Unique constraint failed on the fields: (`paymentIntentId`)");
+    duplicate.code = "P2002";
+    duplicate.meta = { modelName: "orders", target: "orders_payment_intent_key" };
+    db.orders.create.mockRejectedValueOnce(duplicate);
+
+    const { res, next } = await call();
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers an unnamed duplicate once instead of retrying it as contention", async () => {
+    // A duplicate this code cannot name is a defect, not a busy moment: retrying it ten times
+    // and then saying "try again in a moment" describes a broken write as a crowded one. It is
+    // answered once, as an error somebody will read.
+    const duplicate: any = new Error("Unique constraint failed on the fields: (`slug`)");
+    duplicate.code = "P2002";
+    duplicate.meta = { modelName: "shops", target: "shops_slug_key" };
+    db.orders.create.mockRejectedValueOnce(duplicate);
+
+    const { res, next } = await call();
+
+    // Exactly once, and it leaves as an error rather than as a 409: nothing about this
+    // buyer's order number is wrong, so they must not read the order-number sentence, and it
+    // is not their mistake to fix. The shared middleware answers the generic server sentence
+    // (INTERNAL_SERVER_ERROR_MESSAGE) and the request log carries the message above, which is
+    // what somebody reads to find the collection that refused the write.
+    expect(res.status).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0][0]).toBe(duplicate);
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it("closes the orders before releasing, and clears the keys, when the session cannot be stored", async () => {

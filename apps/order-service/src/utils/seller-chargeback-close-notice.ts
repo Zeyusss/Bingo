@@ -24,8 +24,11 @@ const logger = createLogger("seller-chargeback-close-notice");
 export const SELLER_CHARGEBACK_CLOSE_TITLE = "A chargeback closed your order";
 
 /** The sentence, in one place, so the decision and this close cannot say it differently. */
-export const sellerClosedWithoutRefundMessage = (orderId: string): string =>
-  `Order ${orderRef(orderId)} was closed without a refund: the buyer's bank reversed the payment through a chargeback, so the money went back to the buyer and this sale is no longer counted as earnings.`;
+export const sellerClosedWithoutRefundMessage = (
+  orderId: string,
+  orderNumber?: string | null,
+): string =>
+  `Order ${orderRef(orderId, orderNumber)} was closed without a refund: the buyer's bank reversed the payment through a chargeback, so the money went back to the buyer and this sale is no longer counted as earnings.`;
 
 /**
  * Tell the shop's seller that the chargeback closed the order. Returns whether a notice was
@@ -35,6 +38,7 @@ export const sellerClosedWithoutRefundMessage = (orderId: string): string =>
 export const tellSellerChargebackClosedOrder = async (order: {
   id: string;
   shopId?: string | null;
+  orderNumber?: string | null;
 }): Promise<boolean> => {
   if (!order.shopId) return false;
   try {
@@ -49,7 +53,7 @@ export const tellSellerChargebackClosedOrder = async (order: {
     await prisma.notifications.create({
       data: {
         title: SELLER_CHARGEBACK_CLOSE_TITLE,
-        message: sellerClosedWithoutRefundMessage(order.id),
+        message: sellerClosedWithoutRefundMessage(order.id, order.orderNumber),
         creatorId: String(shop.sellerId),
         receiverId: String(shop.sellerId),
         redirect_link: "/dashboard/orders",

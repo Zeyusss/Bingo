@@ -31,6 +31,8 @@ import { currentPlatformFeeRate } from "../../utils/platform-fee-rate";
 
 import Stripe from "stripe";
 import { recordOrderEventOnly, withOrderEvent } from "../../utils/order-events";
+import { allocateOrderNumbers } from "../../utils/order-number";
+import { orderNumberIndexName, orderNumberIndexNames } from "../../utils/order-number-index";
 
 /**
  * Did Stripe itself say the object does not exist?
@@ -57,6 +59,50 @@ export const isStripeResourceMissing = (error: unknown): boolean => {
 // An intent in one of these states has money moving or moved; the webhook owns
 // the order, so it is never closed as a replaced checkout.
 const LIVE_INTENT_STATUSES = new Set(["succeeded", "processing", "requires_capture"]);
+
+/**
+ * What a buyer reads when the order-number sequence itself is the fault.
+ *
+ * The other 409 in this function is contention, and it says so: the checkout is busy, and
+ * trying again in a moment is the right thing to do. This one is not that. A duplicate on the
+ * order-number index means the counter and the orders disagree, which no retry clears, so the
+ * sentence says what happened to the checkout, says no order exists, and sends the buyer to a
+ * person rather than to the button again. No timed retry: "in a moment" would be a lie about
+ * something that stays broken until somebody fixes the sequence.
+ */
+/**
+ * A duplicate key raised by the order-number index: the one duplicate in this transaction that
+ * a retry cannot clear.
+ *
+ * It is recognised where the order row is written, not where the transaction is retried, because
+ * that is the only place the error is provably about the order: Prisma names the collection
+ * (`meta.modelName`) and the index (`meta.target`), and an index name alone is not proof - another
+ * collection may carry an index of the same name, and Mongo answers that collection's duplicate
+ * with that name too. Both facts are required, and the name has to be one the boot matcher
+ * accepted (utils/order-number-index.ts), because that matcher takes a hand-written equivalent
+ * index under a name of its own.
+ */
+class OrderNumberFaultError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "The order-number index refused a duplicate number, which the allocator cannot produce: the counter and the orders disagree.",
+      { cause },
+    );
+    this.name = "OrderNumberFaultError";
+  }
+}
+
+const isOrderNumberDuplicateKey = (error: any): boolean => {
+  if (error?.code !== "P2002") return false;
+  if (String(error?.meta?.modelName ?? "") !== "orders") return false;
+  const target = error?.meta?.target;
+  const names = Array.isArray(target) ? target : [target];
+  const guarded = orderNumberIndexNames();
+  return names.some((name) => guarded.includes(String(name)));
+};
+
+const ORDER_NUMBER_FAULT_SENTENCE =
+  "Your checkout could not be created and no order was placed. Support needs to check the order-number setup before it can go through. Trying again will not clear it.";
 
 // create payment intent
 // A slow address form or a 3-D Secure detour must not expire a live checkout:
@@ -1214,13 +1260,22 @@ export const createPaymentSession = async (
     // the 409. Removing it cannot hand out a second use - the condition still
     // refuses - so the failure direction holds either way; only the shape of the
     // failure changes.
+    // What can be retried, and what cannot.
+    //
+    // A duplicate key used to be retried here as a matter of course. That was true while stock
+    // was the only unique row in this transaction, and it stopped being true when the order
+    // number joined it: a duplicate on that index means the counter and the orders disagree,
+    // which no number of attempts clears. It is now recognised where the row is written
+    // (createOrderRow, above) and arrives here as OrderNumberFaultError.
+    //
+    // The blanket P2002 arm is gone rather than narrowed. An unidentified duplicate is not
+    // evidence of contention - the stock race names itself (stock-reservation.ts throws
+    // ReservationRaceError), real exhaustion is a ValidationError, and the coupon claim answers
+    // its own collisions - so an unnamed one is a defect, and it is answered once as a 500 that
+    // somebody will read instead of ten times as "busy" that nobody will.
     const isWriteConflict = (error: any) =>
       error?.code === "P2034" ||
-      // A duplicate key inside a MongoDB transaction aborts it, so the whole
-      // transaction has to run again rather than the loser reading on. Only a
-      // reservation race raises this, and the retry then finds the row in place.
       error?.name === "ReservationRaceError" ||
-      error?.code === "P2002" ||
       /WriteConflict|TransientTransactionError/i.test(
         String(error?.message ?? error),
       );
@@ -1335,7 +1390,26 @@ export const createPaymentSession = async (
           // per-shop refund or a per-order fee is computed from. Object key order
           // is the cart's insertion order, which nobody could answer a seller's
           // question from.
-          for (const shopId of Object.keys(cartByShop).sort()) {
+          //
+          // The same sorted list decides which order gets which number, so a cart of
+          // two shops hands out ORD-1042 and ORD-1043 in a fixed order rather than in
+          // whatever order the map happened to iterate.
+          const shopIds = Object.keys(cartByShop).sort();
+          // One number per order this checkout creates, moved from the sequence in this
+          // same transaction (utils/order-number.ts). Inside the transaction on purpose: a
+          // checkout that fails after this rolls the move back with it, and the rows below
+          // are written with their numbers in the same insert, so an order cannot commit
+          // without one.
+          //
+          // The cost is that every checkout writes one shared document and they serialize on
+          // it. Measured against a real replica set with eight checkouts at once
+          // (tests/integration/order-number-allocation.spec.ts): three attempts refused one
+          // of them, five refused three in another run, ten refused none. That is why this
+          // path retries ten times rather than the three it used to.
+          const orderNumbers = await allocateOrderNumbers(tx, shopIds.length);
+          let shopIndex = 0;
+
+          for (const shopId of shopIds) {
             const shopItems = cartByShop[shopId];
 
             const orderTotalBeforeDiscount = toPiastres(sumLineAmounts(shopItems));
@@ -1363,10 +1437,16 @@ export const createPaymentSession = async (
               Math.max(0, orderTotalBeforeDiscount - shopDiscount),
             );
 
-            const placed = await tx.orders.create({
+            let placed: any;
+            try {
+              placed = await tx.orders.create({
               data: {
                 userId,
                 shopId,
+                // The number the buyer reads out, written with the row it belongs to. See
+                // prisma/schema.prisma for why it is a label and never a key.
+                orderNumber: orderNumbers[shopIndex],
+
                 total: orderTotal,
                 status: "pending_payment",
                 sessionId,
@@ -1397,11 +1477,18 @@ export const createPaymentSession = async (
                   })),
                 },
               },
-            });
+              });
+            } catch (error) {
+              // The only place the duplicate can be read as the order's: the row, the collection
+              // and the index are all named here. Anything else is rethrown untouched.
+              if (isOrderNumberDuplicateKey(error)) throw new OrderNumberFaultError(error);
+              throw error;
+            }
             // The row is born carrying its first state, written by the create
             // above. The placement event is what makes that state the log's answer
             // too, and it is written in the same transaction, so an order cannot
             // exist in the log as anything other than what was created.
+            shopIndex += 1;
             await recordOrderEventOnly(tx, {
               orderId: placed.id,
               kind: "order_placed",
@@ -1428,10 +1515,38 @@ export const createPaymentSession = async (
             .status(409)
             .json({ success: false, message: error.message });
         }
+        if (error instanceof OrderNumberFaultError) {
+          // A fault, not a busy moment, and the buyer is told which one this was. Nothing was
+          // written: the duplicate aborted the transaction, so the sequence did not move and no
+          // order exists. The log carries the index name, because whoever fixes this needs to
+          // know which index refused and that the counter and the orders disagree.
+          console.error(
+            "Checkout " +
+              sessionId +
+              " could not be created: the order-number index (" +
+              orderNumberIndexName() +
+              ") refused a duplicate number, which the allocator cannot produce. No order was placed and the sequence did not advance. The counter and the orders disagree, so this needs a person.",
+          );
+          return res.status(409).json({
+            success: false,
+            message: ORDER_NUMBER_FAULT_SENTENCE,
+          });
+        }
         if (isWriteConflict(error)) {
-          if (attempt < 2) {
+          // Ten attempts rather than three, because this transaction now writes one more
+          // shared document than it used to: the order-number counter, which every checkout
+          // in the platform moves (utils/order-number.ts). Two checkouts of different carts
+          // that used to have nothing in common can now collide on it, so the retry budget
+          // has to cover a collision that says nothing about stock.
+          //
+          // The number is measured, not guessed: against a real replica set
+          // (tests/integration/order-number-allocation.spec.ts) eight checkouts at once with
+          // three attempts refused one of them, with five refused three in another run, and
+          // with ten refused none - the whole burst settled in about a second. A buyer pays
+          // this only when something collided, and the pauses grow by 25 ms.
+          if (attempt < 9) {
             // A competing transaction holds the document for its whole
-            // length, so three immediate retries can all lose to one long
+            // length, so a few immediate retries can all lose to one long
             // checkout. A short, growing pause gives the other side time to
             // finish instead of handing the buyer a 409 it did not need.
             await new Promise((resolve) =>
@@ -1439,12 +1554,15 @@ export const createPaymentSession = async (
             );
             continue;
           }
-          // Still colliding after three tries: the same items are being
-          // checked out by someone else right now, which the buyer can retry.
+          // Still colliding after ten tries. The buyer is told the truth this
+          // transaction can establish - the checkout is contended right now - rather
+          // than that somebody else is buying the same item: since the counter joined
+          // this transaction, the document that collided may be the number sequence,
+          // which has nothing to do with the item.
           return res.status(409).json({
             success: false,
             message:
-              "Someone else is checking out the same item right now. Please try again in a moment.",
+              "Checkout is busy right now. Please try again in a moment.",
           });
         }
         throw error;

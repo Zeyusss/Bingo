@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
 
@@ -330,7 +331,7 @@ const PaymentsPage = () => {
                   <TableRow key={order.id}>
                     <TableCell className="text-center">
                       <span className="text-gray-900 text-sm">
-                        #{order.id.slice(-6).toUpperCase()}
+                        {orderReferenceOf(order)}
                       </span>
                     </TableCell>
                     <TableCell className="text-center">

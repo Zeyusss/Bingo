@@ -1,4 +1,5 @@
 import { unset } from "@packages/libs/mongo/unset";
+import { orderNumberFromTerm } from "@packages/utils/order-number";
 
 // The seller order list's delivery clause.
 //
@@ -78,6 +79,12 @@ export const stampedOrderWhere = (): Record<string, any> => ({
 // all rather than an arm that matches nothing: the other arms (user name, email,
 // shop name) still run, and "no id arm" is a search that found nothing by id
 // rather than a filter that silently narrowed everything.
+//
+// Since orders carry a short number, a search also takes that: "ORD-1042" or "1042" is
+// what a buyer reads out and what the seller and admin tables print, so it is the term
+// support is most often handed. It is matched whole and exactly - a number is not a
+// prefix - and only in these staff-authenticated searches, never on a public route: the
+// number is a label, and the id is what authorises.
 export const ORDER_ID_SEARCH_MIN_PREFIX = 6;
 
 const bumpHex = (hex: string): string | null => {
@@ -95,13 +102,29 @@ const bumpHex = (hex: string): string | null => {
 };
 
 export const orderIdSearchClause = (term: string): Record<string, any>[] => {
+  const clauses: Record<string, any>[] = [];
+
+  // The number a person reads out. Support is handed "ORD-1042" (or "1042") far more
+  // often than a hex prefix, because it is the identifier the buyer can see and say, and
+  // the seller and admin tables print it now. Matched whole, and case-insensitively: a
+  // number is looked up as itself, unlike the id where a prefix is the only thing that
+  // can be searched.
+  //
+  // This arm and the id arm can both fire for one term, and that is intended: "100042" is
+  // a plausible number AND a plausible hex prefix, and the caller spreads these into an
+  // OR, so the search answers with both candidates rather than guessing which one the
+  // person meant. Each arm is narrow, so the union is still small.
+  const number = orderNumberFromTerm(term);
+  if (number) clauses.push({ orderNumber: number });
+
   const hex = term.trim();
-  if (!/^[0-9a-fA-F]+$/.test(hex)) return [];
-  if (hex.length === 24) return [{ id: hex.toLowerCase() }];
-  if (hex.length < ORDER_ID_SEARCH_MIN_PREFIX || hex.length > 24) return [];
+  if (!/^[0-9a-fA-F]+$/.test(hex)) return clauses;
+  if (hex.length === 24) return [...clauses, { id: hex.toLowerCase() }];
+  if (hex.length < ORDER_ID_SEARCH_MIN_PREFIX || hex.length > 24) return clauses;
   const low = hex.toLowerCase();
   const next = bumpHex(low);
   return [
+    ...clauses,
     next
       ? { id: { gte: low.padEnd(24, "0"), lt: next.padEnd(24, "0") } }
       : { id: { gte: low.padEnd(24, "0") } },

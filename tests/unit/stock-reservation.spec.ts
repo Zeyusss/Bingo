@@ -33,6 +33,8 @@ import {
   commitReservation,
   releaseReservation,
   reserveCartStock,
+  ReservationRaceError,
+  transferHeldRows,
   RESERVATION_MINUTES,
 } from "../../apps/order-service/src/utils/stock-reservation";
 import { ValidationError } from "@packages/error-handler";
@@ -891,5 +893,47 @@ describe("releaseReservation when the counter cannot cover the row", () => {
     // Nothing was handed back, so the counter and the row still agree that the
     // units are reserved.
     expect(rawUpdates()).toHaveLength(1);
+  });
+});
+
+describe("moving a replaced session's holds", () => {
+  const tx = () => ({
+    stock_reservations: {
+      findMany: jest.fn(async () => [{ id: "row-1", quantity: 2 }]),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      count: jest.fn(async () => 0),
+      create: jest.fn(async () => ({ id: "row-2" })),
+    },
+  });
+
+  it("names the marker's duplicate key as a race, so the checkout retries instead of 500ing", async () => {
+    // Two tabs replacing the same old session both find it empty and both write its marker for
+    // the same product; the unique key refuses the second, and inside a MongoDB transaction that
+    // aborts it. It is a race the next attempt wins, not a fault, so it travels as the named error
+    // the retry loop reads - the same one the reservation create throws.
+    const client = tx();
+    const duplicate: any = new Error("Unique constraint failed on the fields: (`sessionId`,`productId`)");
+    duplicate.code = "P2002";
+    client.stock_reservations.create.mockRejectedValueOnce(duplicate);
+
+    await expect(
+      transferHeldRows(client as any, "old-session", "new-session", [
+        { id: "product-a", quantity: 2 },
+      ]),
+    ).rejects.toBeInstanceOf(ReservationRaceError);
+  });
+
+  it("leaves anything that is not a duplicate key alone", async () => {
+    // A missing column or a bad value is a defect, and naming it a race would hide it behind a
+    // retry that cannot help.
+    const client = tx();
+    const fault: any = new Error("Unknown argument `sessionId`");
+    client.stock_reservations.create.mockRejectedValueOnce(fault);
+
+    await expect(
+      transferHeldRows(client as any, "old-session", "new-session", [
+        { id: "product-a", quantity: 2 },
+      ]),
+    ).rejects.toBe(fault);
   });
 });

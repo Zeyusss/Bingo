@@ -123,10 +123,21 @@ export async function transferHeldRows(
       // commits, which is an oversell. A lost row leaves `remaining` as it is,
       // so the reserve below covers it from real stock.
       if (take === row.quantity) {
-        const moved = await tx.stock_reservations.updateMany({
-          where: { id: row.id, state: "held" },
-          data: { sessionId: toSessionId },
-        });
+        // `sessionId` is half of the unique key, so moving a row onto a session that already
+        // holds the same product is a duplicate key, and inside a MongoDB transaction that
+        // aborts the whole thing. The same named error the reservation create throws says the
+        // one thing the caller can act on: run the transaction again.
+        // The result is typed rather than inferred: the client here is `any`, and an inferred
+        // generic comes back `unknown`, so the count below would not compile. Naming the shape
+        // also keeps the count read where it is written, which is what the strict scanner needs
+        // to see it as read.
+        const moved = await asReservationRace<{ count: number }>(
+          tx.stock_reservations.updateMany({
+            where: { id: row.id, state: "held" },
+            data: { sessionId: toSessionId },
+          }),
+          productId,
+        );
         if (moved.count !== 1) continue;
       } else {
         // Part of the row moves: the rest stays with the old session, which
@@ -136,9 +147,12 @@ export async function transferHeldRows(
           data: { quantity: { decrement: take } },
         });
         if (moved.count !== 1) continue;
-        await tx.stock_reservations.create({
-          data: { sessionId: toSessionId, productId, quantity: take, state: "held" },
-        });
+        await asReservationRace(
+          tx.stock_reservations.create({
+            data: { sessionId: toSessionId, productId, quantity: take, state: "held" },
+          }),
+          productId,
+        );
       }
       remaining -= take;
       moved = true;
@@ -154,14 +168,21 @@ export async function transferHeldRows(
       where: { sessionId: fromSessionId },
     });
     if (remainingRows === 0) {
-      await tx.stock_reservations.create({
-        data: {
-          sessionId: fromSessionId,
-          productId: markerProductId,
-          quantity: 0,
-          state: "transferred",
-        },
-      });
+      // The one of these three that a real pair of requests reaches: two tabs replacing the same
+      // old session both count it empty and both write its marker for the same product, and the
+      // unique key refuses the second. That is a race, not a fault - the retry finds the marker
+      // in place - so it is named here rather than left to abort the checkout as a 500.
+      await asReservationRace(
+        tx.stock_reservations.create({
+          data: {
+            sessionId: fromSessionId,
+            productId: markerProductId,
+            quantity: 0,
+            state: "transferred",
+          },
+        }),
+        markerProductId,
+      );
     }
   }
 }
@@ -172,6 +193,24 @@ export async function transferHeldRows(
  * cannot recover here: it has to run the whole transaction again, where the
  * row is already visible.
  */
+/**
+ * A duplicate key from a reservation write, as the error the checkout retries.
+ *
+ * Only P2002 is converted. Anything else is rethrown untouched, which is what keeps a real fault
+ * a fault: a duplicate is a race this transaction can lose and win again, a missing column or a
+ * bad value is not. It wraps the promise rather than the call so the count the write returns is
+ * still read where it is written - a `let` assigned inside a try is a count the guards that scan
+ * this file can no longer see.
+ */
+const asReservationRace = async <T>(write: PromiseLike<T>, productId: string): Promise<T> => {
+  try {
+    return await write;
+  } catch (error) {
+    if ((error as any)?.code === "P2002") throw new ReservationRaceError(productId);
+    throw error;
+  }
+};
+
 export class ReservationRaceError extends Error {
   constructor(productId: string) {
     super(

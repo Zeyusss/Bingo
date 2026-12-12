@@ -7,6 +7,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { refundCaveatOf, refundFailedLine, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
 import {
@@ -67,32 +68,42 @@ const buyerDay = (iso: string) =>
   });
 
 /**
- * The order's id, in the form a person can hand to support.
+ * The order's number, in the form a person can say out loud, with the id behind it.
  *
- * Support's search takes a term and matches a prefix of the id (`orderIdSearchClause`,
- * order-list-filters.ts: a term under 24 characters searches a prefix range, minimum six),
- * and this header printed the LAST six characters alone. The end of a Mongo ObjectId is the
- * discriminating end - the first six hex characters are a timestamp, so every order in a
- * four-minute burst shares them - which is why the suffix is the right thing to say out loud
- * and the wrong thing to search for. A buyer who quoted exactly what the header said gave
- * support a string that found nothing, or found a different order.
+ * The heading used to print the last six characters of the ObjectId with the whole 24
+ * characters under it and a button to copy those. Neither is something anyone keeps in
+ * their head, writes on a slip of paper or reads down a phone, which is what the owner
+ * said when he saw it. Every order now carries a short number - ORD-1042 - and that is
+ * the thing this line offers: the heading prints it and the copy control copies it.
  *
- * So the full id is on screen and one press away, and the six characters stay as the short
- * form above it.
+ * The hex id stays on the page, small and selectable, because it is still the thing
+ * support's systems and the URLs use and a buyer should be able to hand it over when
+ * asked. It is no longer the thing the page puts in their hand.
+ *
+ * The number is a label, not a key: this page still loads and authorises by the id in the
+ * URL, so a number someone guesses reads nothing. `orderReferenceOf` falls back to the six
+ * characters for a row written before the numbers existed, so a legacy order still names
+ * itself instead of printing a blank heading.
  *
  * The copy control has three states rather than two. A refused clipboard is not a quiet
  * success: a button that does nothing and says nothing is the same defect as a badge that
  * reads zero when the read failed. `Copied` clears in two seconds, `Copy failed` in four -
- * long enough to read, short enough not to sit there - and the id stays on screen and
+ * long enough to read, short enough not to sit there - and the number stays on screen and
  * selectable in all three, so the button is never the only way to get it.
  */
-const OrderIdLine = ({ id }: { id: string }) => {
+const OrderIdLine = ({ order }: { order: any }) => {
+  const id = String(order?.id ?? "");
+  // What the buyer is offered: the short number, or the old fragment on a row that has
+  // none. Never blank.
+  const reference = orderReferenceOf(order);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copy = async () => {
     if (resetTimer.current) clearTimeout(resetTimer.current);
     try {
-      await navigator.clipboard.writeText(id);
+      // The number, not the hex: this is the button the buyer reaches for, and the hex
+      // has its own selectable line below for the rare case support asks for it.
+      await navigator.clipboard.writeText(reference);
       setCopyState("copied");
       resetTimer.current = setTimeout(() => setCopyState("idle"), 2000);
     } catch {
@@ -108,26 +119,30 @@ const OrderIdLine = ({ id }: { id: string }) => {
   return (
     <div className="mb-4">
       <div className="flex flex-wrap items-center gap-3">
-        {/* `slice(-6)` is a label, not an identifier: support's search (orderIdSearchClause)
-            matches a PREFIX of the id with a six-character minimum, and the first six characters
-            of an ObjectId are its timestamp bytes, so neither end of this fragment is something
-            a search can resolve. The whole id below is what a person can hand over. Do not
-            simplify this line away. */}
-        <h1 className="text-2xl font-bold text-gray-800">Order #{id.slice(-6)}</h1>
+        {/* The number is the label; the id below is the identifier. `orderReferenceOf` is the
+            one place that decides between them, so this heading, the buyer's order list and
+            the seller's and admin's screens cannot print two different names for one order. */}
+        <h1 data-testid="order-number" className="text-2xl font-bold text-gray-800">
+          Order {reference}
+        </h1>
         <button
           type="button"
           onClick={copy}
           data-testid="copy-order-id"
-          aria-label="Copy the full order id"
+          aria-label="Copy the order number"
           className="px-3 py-1 text-sm rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 transition-colors"
         >
-          {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy full id"}
+          {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy number"}
         </button>
       </div>
-      {/* The whole id, because that is what support's search matches and what the buyer has to
-          send. Selectable and wrapping, so it works even when the clipboard is refused. */}
-      <p data-testid="full-order-id" className="mt-1 text-xs text-gray-500 font-mono break-all">
-        {id}
+      {/* The hex id, kept reachable but not offered: support, the API and the URL all use it,
+          and a buyer asked for "the order id" should still be able to hand it over. Selectable
+          and wrapping, so it works even when the clipboard is refused. */}
+      <p className="mt-1 text-xs text-gray-500">
+        Support reference:{" "}
+        <span data-testid="full-order-id" className="font-mono break-all">
+          {id}
+        </span>
       </p>
     </div>
   );
@@ -710,7 +725,7 @@ const page = () => {
   });
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">
-      <OrderIdLine id={order.id} />
+      <OrderIdLine order={order} />
       {/* One status line, then the sentences the fold's state produces. The five
           step bar that used to stand here mapped one column onto five strings and
           fell back to a stand-in word for anything else, which matched no step, so

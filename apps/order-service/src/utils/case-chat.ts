@@ -75,8 +75,13 @@ export const pairConversationForStrict = async (
  * third person about the person reading it, and "Open the order to reply" is an instruction
  * the row does not need.
  */
-export const helpRequestLabel = (input: { orderId: string; type: string }): string =>
-  `A help request was made on order ${orderRef(input.orderId)} (${problemOf(input.type)}).`;
+export const helpRequestLabel = (input: {
+  orderId: string;
+  type: string;
+  /** The order's short number, when the caller has the row. */
+  orderNumber?: string | null;
+}): string =>
+  `A help request was made on order ${orderRef(input.orderId, input.orderNumber)} (${problemOf(input.type)}).`;
 
 /**
  * The buyer's own words, as their own row: their sender, their message, nothing added.

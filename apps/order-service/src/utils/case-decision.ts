@@ -188,9 +188,13 @@ const tellSellerAboutTheDecision = async (
   outcome: string,
   amountMinor: number,
   refundStatus: string,
+  // The order's short number, when the caller has the row. It is what the seller's own
+  // order page prints, so a notice naming the hex fragment would be the one screen that
+  // names the order differently.
+  orderNumber?: string | null,
 ) => {
   if (!orderCase.shopId) return;
-  const ref = orderRef(orderCase.orderId);
+  const ref = orderRef(orderCase.orderId, orderNumber);
   const amount = (amountMinor / 100).toFixed(2);
   let title: string;
   let message: string;
@@ -2661,6 +2665,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     input.outcome,
     check.refunds && !lostChargeback ? check.amountMinor : 0,
     refundStatus,
+    order.orderNumber,
   );
   return {
     ok: true,

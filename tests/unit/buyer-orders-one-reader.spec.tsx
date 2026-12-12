@@ -119,7 +119,8 @@ describe("the buyer's order list on the profile page", () => {
     fireEvent.click(screen.getByRole("button", { name: /My Orders/i }));
     // The table is mounted now - its own column header is on screen - and it reads
     // the entry the page already filled instead of asking the route again.
-    await waitFor(() => expect(screen.getByText(/Order Id/i)).toBeTruthy());
+    // The column is headed "Order" now that it prints the short number rather than an id.
+    await waitFor(() => expect(screen.getByText(/^Order$/i)).toBeTruthy());
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(asksForOrders(instanceGet)).toHaveLength(1);

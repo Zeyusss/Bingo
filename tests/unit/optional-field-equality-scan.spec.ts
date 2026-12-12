@@ -119,7 +119,9 @@ describe("the schema it reads", () => {
 const EXEMPT: { file: string; line: number; field: string; text: string; reason: string }[] = [
   {
     file: "apps/order-service/src/controllers/order/payment.ts",
-    line: 1625,
+    // Moved again when the checkout began binding its duplicate key to the order insert: the
+    // clause itself is unchanged, and it was re-read at its new line rather than bumped blind.
+    line: 1743,
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
     reason:

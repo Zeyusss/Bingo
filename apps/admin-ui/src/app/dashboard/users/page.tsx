@@ -6,6 +6,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Search, Filter, Edit, Trash2, Eye } from "lucide-react";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "@/utils/format-currency";
 import { Button, Input, Modal, Modal as ConfirmModal, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
@@ -1280,7 +1281,10 @@ const UsersPage = () => {
                   <tbody>
                     {viewDetails.data.orders.slice(0, 5).map((order: any) => (
                       <tr key={order.id} className="border-t">
-                        <td className="p-2">{order.id}</td>
+                        {/* The number a person says, not the 24 characters: this column is
+                            called Order ID, and the full id is what support pastes into a
+                            query, not what a person reads off a screen. */}
+                        <td className="p-2">{orderReferenceOf(order)}</td>
                         <td className="p-2">{formatEgp(order.total)}</td>
                         <td className="p-2">{order.status}</td>
                         <td className="p-2">

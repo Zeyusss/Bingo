@@ -1,6 +1,7 @@
 'use client';
 
 import { unreadCountOf } from "@packages/utils/notification-count";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import  useRequireAuth from 'apps/user-ui/src/hooks/useRequiredAuth';
 import  QuickActionCard  from 'apps/user-ui/src/shared/components/cards/quick-action.card';
@@ -545,7 +546,11 @@ function ProfileContent() {
           <ShoppingBag className="w-6 h-6 text-blue-600" />
         </div>
         <div>
-          <p className="font-semibold text-gray-900">Order #{order.id?.slice(-8)}</p>
+          {/* The short number, or the old fragment for a row written before the numbers
+              existed. This card printed eight hex characters while the table beside it
+              printed ORD-1042, which is two names for one order on one screen - and the
+              hex is the thing this change exists to stop putting in front of a buyer. */}
+          <p className="font-semibold text-gray-900">Order {orderReferenceOf(order)}</p>
           <p className="text-gray-600 text-sm">{formatDay(order.createdAt)}</p>
         </div>
       </div>

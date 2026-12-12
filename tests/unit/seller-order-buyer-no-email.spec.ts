@@ -81,7 +81,7 @@ jest.mock("@packages/libs/prisma", () => {
 // The fields the route's own queries name, declared so the double can refuse the rest.
 const SCHEMA = {
   orders: [
-    "id", "shopId", "userId", "user", "items", "shop", "status", "deliveryStatus",
+    "id", "orderNumber", "shopId", "userId", "user", "items", "shop", "status", "deliveryStatus",
     "estimatedDeliveryAt", "estimatedDeliverySource", "total", "discountAmount",
     "createdAt", "paymentMethod", "refundStatus", "isDeleted", "deletedAt",
     "refundSettledMinor", "needsReconciliationAt", "fundsFrozenAt", "openCaseId",

@@ -6,6 +6,7 @@ import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import { REFUND_WAITING_TIME } from "../../utils/buyer-refund-copy";
 import { refundLineFor } from "@packages/utils/refund-copy";
+import { orderNumberOf } from "@packages/utils/order-number";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
@@ -1359,10 +1360,19 @@ export const completeOrders = async (
     try {
       const adminUser = await adminRecipient(logger);
 
+      // The buyer reads this and then reads it out - to support, to the seller, to
+      // whoever asks which order they mean. The short number is the part they can say;
+      // the hex stays in the redirect, which is what actually loads the page. A row with
+      // no number (written before the column existed, or by a fixture) keeps the old
+      // sentence rather than printing a blank one.
+      const orderNumber = orderNumberOf(orders[0]);
+      const placedSentence = orderNumber
+        ? `Your order has been placed successfully and is being processed. Order ${orderNumber}`
+        : `Your order has been placed successfully and is being processed. Order ID: ${orderId}`;
       await prisma.notifications.create({
         data: {
           title: "Order Placed Successfully",
-          message: `Your order has been placed successfully and is being processed. Order ID: ${orderId}`,
+          message: placedSentence,
           creatorId: adminUser?.id || userId,
           receiverId: userId,
           redirect_link: `/order/${orderId}`,
