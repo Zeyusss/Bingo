@@ -445,20 +445,22 @@ const Page = () => {
                 // have is the same lie as a disabled select reading "Ordered"
                 // (row 1431).
                 <>
-                  <span data-testid="status-cancelled" className="text-sm text-gray-700 font-[Work Sans]">
-                    Nothing on this screen can put it back.
-                  </span>
-                  {/* Row 1431, the half the sentence above leaves out: whose cancellation this
-                      is. A seller reading "cancelled" had no way to tell their own cancellation
-                      from a buyer's or the platform's, so the fact arrived without the one thing
-                      that makes it checkable. The words come from the module that owns the actor
-                      vocabulary, the same one the buyer's page reads. Null - an order cancelled
-                      before the log recorded an actor - says nothing rather than naming nobody. */}
+                  {/* Row 1431, and the order of these two lines is the row. Who cancelled comes
+                      first: a seller reading "cancelled" could not tell their own cancellation
+                      from a buyer's or the platform's, and a constraint printed before its reason
+                      is a dead end followed by its explanation. Cause, then consequence: "The
+                      buyer cancelled this order. Nothing on this screen can put it back." The
+                      words come from the module that owns the actor vocabulary, the same one the
+                      buyer's page reads. Null - a row whose log holds no cancellation-shaped
+                      event - draws no line rather than naming nobody. */}
                   {cancelledByLine ? (
                     <span data-testid="status-cancelled-by" className="text-sm text-gray-700 font-[Work Sans]">
                       {cancelledByLine}
                     </span>
                   ) : null}
+                  <span data-testid="status-cancelled" className="text-sm text-gray-700 font-[Work Sans]">
+                    Nothing on this screen can put it back.
+                  </span>
                 </>
               ) : (
               <>

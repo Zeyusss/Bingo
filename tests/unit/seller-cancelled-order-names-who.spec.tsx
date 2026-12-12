@@ -45,13 +45,20 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-it("says the buyer cancelled it when the buyer did", async () => {
+it("says the buyer cancelled it when the buyer did, and puts the reason before the wall", async () => {
   await renderOrder(order({ cancelledBy: "buyer" }));
-  expect(screen.getByTestId("status-cancelled").textContent).toContain(
-    "Nothing on this screen can put it back",
-  );
-  expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
-    "The buyer cancelled this order.",
+  const who = screen.getByTestId("status-cancelled-by");
+  const wall = screen.getByTestId("status-cancelled");
+  expect(who.textContent).toBe("The buyer cancelled this order.");
+  expect(wall.textContent).toContain("Nothing on this screen can put it back");
+  // The order of the two lines is the row: a constraint printed before its reason is a dead
+  // end followed by its explanation. The cause comes first in the document, and the block
+  // reads "The buyer cancelled this order. Nothing on this screen can put it back."
+  expect(
+    who.compareDocumentPosition(wall) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect((who.parentElement as HTMLElement).textContent).toBe(
+    "The buyer cancelled this order.Nothing on this screen can put it back.",
   );
 });
 
