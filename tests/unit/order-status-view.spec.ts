@@ -286,7 +286,7 @@ describe("the sentence under the status line", () => {
       "The shop is no longer available, so this order was cancelled. Your money is on its way back.",
     );
     expect(sentenceFor(false)).toBe(
-      "The shop is no longer available, so this order was cancelled. The refund has not gone through yet.",
+      "The shop is no longer available, so this order was cancelled. Your refund is with us and has not gone through yet.",
     );
     // No money fact on the event: the sentence says the cancellation and stops.
     expect(sentenceFor(null)).toBe("The shop is no longer available, so this order was cancelled.");

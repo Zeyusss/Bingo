@@ -105,6 +105,23 @@ export const ORDER_CANCELLATION_CAUSES = [
 
 export type OrderCancellationCause = (typeof ORDER_CANCELLATION_CAUSES)[number];
 
+/**
+ * What a reader may conclude from each cause, so the vocabulary does not become a blame field.
+ *
+ * - `session_replaced` is the buyer's own doing: they paid again and the older session's intent
+ *   went back. Nothing to attribute to the shop or to the platform.
+ * - `shop_blocked` is **platform-initiated**: an operator blocked or deleted the shop, and the
+ *   provider then refunded the orders it had taken. A query counting cancellations against a
+ *   seller must exclude this one - the seller did nothing, and the row's `actorType: "provider"`
+ *   names who executed the close, not who caused it. Nothing in the payload separates the party
+ *   that acted from the party the row belongs to, so this line is the only thing that says it.
+ * - `intent_cancelled` is a payment that never completed, on a checkout the buyer abandoned or the
+ *   provider cancelled. No money moved and no party is at fault.
+ *
+ * Anything else - no cause, or a cause this build does not know - may be concluded to say nothing
+ * about who caused it.
+ */
+
 export const isCancellationCause = (value: unknown): value is OrderCancellationCause =>
   typeof value === "string" && (ORDER_CANCELLATION_CAUSES as readonly string[]).includes(value);
 
@@ -1136,7 +1153,7 @@ export const orderStatusView = (
               // is a different sentence, and the seller's line has said so since this cut's first
               // version - the buyer's has to agree with it.
               ctx.cancelledRefunded === false
-              ? "The shop is no longer available, so this order was cancelled. The refund has not gone through yet."
+              ? "The shop is no longer available, so this order was cancelled. Your refund is with us and has not gone through yet."
               : ctx.cancelledRefunded === true
                 ? "The shop is no longer available, so this order was cancelled. Your money is on its way back."
                 : "The shop is no longer available, so this order was cancelled."
