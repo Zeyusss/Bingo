@@ -17,6 +17,15 @@
 //   a line naming the head                      exit 0  - and it says which reviewer and which tree
 //   a line naming the head's tree               exit 0  - the tree is what a verdict usually quotes
 //   a line inside a fenced code block           exit 1  - a quoted example is not a verdict
+//   a line indented four spaces                 exit 1  - an indented block, a list continuation
+//   a line indented as a list continuation      exit 1    and a tab are quotations, and the refusal
+//   a line indented with a tab                  exit 1    names the line instead of ignoring it
+//   a real verdict beside an indented one       exit 0  - the indented one is ignored, not the real one
+//   a line indented by two spaces               exit 0  - the edge the four-column rule does not reach
+//   a line indented by a space and a tab        exit 1  - a tab advances to the next multiple of
+//   a line indented by two spaces and a tab     exit 1    four columns, so both render as code blocks
+//   a verdict after a fence that never closes   exit 1  - the refusal names the fence rather than
+//                                                         reporting silence
 //   no inputs at all                            exit 1  - a check that cannot read its inputs has
 //                                                         not checked anything, so it does not pass
 //   a line naming the cut's patch-id            exit 0  - and it says it matched the patch-id
@@ -181,6 +190,62 @@ try {
     "a real verdict beside a quoted one passes on the real one",
     fencedBesideReal.status === 0 && fencedBesideReal.output.includes("reviewer-b"),
     `exit ${fencedBesideReal.status}: ${fencedBesideReal.output.trim().slice(0, 300)}`
+  );
+
+  const indentedBlock = run({ body: "For example:\n\n    Reviewed-by: reviewer-a, tree " + HEAD_TREE + "\n" });
+  check(
+    "a verdict indented as a code block is refused, and the refusal says the line must not be indented",
+    indentedBlock.status === 1 && /must not be indented/.test(indentedBlock.output) && indentedBlock.output.includes(HEAD_TREE),
+    `exit ${indentedBlock.status}: ${indentedBlock.output.trim().slice(0, 300)}`
+  );
+
+  const listContinuation = run({ body: "- the reviewer wrote:\n    Reviewed-by: reviewer-a, head " + HEAD + "\n" });
+  check(
+    "a verdict indented as a list continuation is refused the same way",
+    listContinuation.status === 1 && /must not be indented/.test(listContinuation.output),
+    `exit ${listContinuation.status}: ${listContinuation.output.trim().slice(0, 300)}`
+  );
+
+  const tabIndented = run({ body: "Quoted:\n\tReviewed-by: reviewer-a, head " + HEAD + "\n" });
+  check(
+    "a verdict indented with a tab is refused",
+    tabIndented.status === 1 && /must not be indented/.test(tabIndented.output),
+    `exit ${tabIndented.status}: ${tabIndented.output.trim().slice(0, 300)}`
+  );
+
+  const indentedBesideReal = run({ body: "    Reviewed-by: reviewer-a, tree " + HEAD_TREE + "\nReviewed-by: reviewer-b, head " + HEAD + "\n" });
+  check(
+    "a real verdict at the left margin passes beside an indented one",
+    indentedBesideReal.status === 0 && indentedBesideReal.output.includes("reviewer-b"),
+    `exit ${indentedBesideReal.status}: ${indentedBesideReal.output.trim().slice(0, 300)}`
+  );
+
+  const spaceThenTab = run({ body: " \tReviewed-by: reviewer-a, head " + HEAD + "\n" });
+  check(
+    "a verdict indented by a space and a tab is refused, because a tab advances to column four",
+    spaceThenTab.status === 1 && /must not be indented/.test(spaceThenTab.output),
+    `exit ${spaceThenTab.status}: ${spaceThenTab.output.trim().slice(0, 300)}`
+  );
+
+  const twoSpacesThenTab = run({ body: "  \tReviewed-by: reviewer-a, head " + HEAD + "\n" });
+  check(
+    "a verdict indented by two spaces and a tab is refused the same way",
+    twoSpacesThenTab.status === 1 && /must not be indented/.test(twoSpacesThenTab.output),
+    `exit ${twoSpacesThenTab.status}: ${twoSpacesThenTab.output.trim().slice(0, 300)}`
+  );
+
+  const unclosedFence = run({ body: "Quoted:\n```\nReviewed-by: reviewer-a, head " + HEAD + "\n" });
+  check(
+    "a verdict after a fence that is never closed is refused, and the refusal names the fence",
+    unclosedFence.status === 1 && /never closed/.test(unclosedFence.output),
+    `exit ${unclosedFence.status}: ${unclosedFence.output.trim().slice(0, 300)}`
+  );
+
+  const twoSpaces = run({ body: "  Reviewed-by: reviewer-a, head " + HEAD + "\n" });
+  check(
+    "a line indented by two spaces still counts, which is the edge the four-space rule does not reach",
+    twoSpaces.status === 0,
+    `exit ${twoSpaces.status}: ${twoSpaces.output.trim().slice(0, 300)}`
   );
 
   const moved = run({ body: `Reviewed-by: reviewer-a, tree ${HEAD}\n`, head: MIDDLE });

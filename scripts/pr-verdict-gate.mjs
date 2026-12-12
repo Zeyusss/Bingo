@@ -43,6 +43,19 @@
 // A patch-id is compared whole. No prefixes, because a shortened patch-id is a number nobody can
 // recompute from the line.
 //
+// The line starts at the left margin. A line indented four columns or more - a code block, a list
+// continuation, a nested quote - is stripped before scanning, and a verdict-shaped line found there
+// is refused by name rather than quietly ignored, because the failure that costs a review is a
+// signature pasted into a list and the failure that costs more is a quoted example counted as one.
+// Until this, only the fence rule knew that: it looked for ``` and ~~~, so a verdict quoted inside an
+// indented block parsed as a real verdict and the protection was the example's content, not the rule.
+// The indent is measured in COLUMNS, the way markdown measures it: a space is one column and a tab
+// advances to the next multiple of four, so " \t" and "  \t" are both a code block on the rendered
+// page. Counting whitespace characters instead let exactly those two shapes through, which a reviewer
+// found by putting the same bytes through a gfm renderer and reading <pre><code> back. The rule does
+// not reach a line indented by one to three columns; that still counts, and it is the edge this
+// leaves. A fence that is never closed is refused by name too, rather than reported as silence.
+//
 // What this gate is NOT, said here so no reader mistakes a green check for more than it is:
 //   - It proves a line exists in a body the pull request author can edit. It cannot show
 //     that a review happened.
@@ -68,8 +81,10 @@
 // parse as a verdict; a sha that is not among the commits this pull request would merge and
 // is not the head's tree; a sha that is an older commit of it, which is a verdict on a tree
 // that has since moved; a patch-id that is not the one the gate computes for this cut, or one it
-// cannot compute at all; and its own inputs being unreadable. A line inside a fenced code
-// block is not a verdict: a quoted example must not satisfy a check with no review behind it.
+// cannot compute at all; a verdict-shaped line indented four columns or more, which is a quotation;
+// a fence that is never closed, which would otherwise swallow the rest of the body as silence;
+// and its own inputs being unreadable. A line inside a fenced code block is not a verdict: a quoted
+// example must not satisfy a check with no review behind it.
 //
 // Inputs, all required, none defaulted:
 //   --body-file <path>      the pull request body, verbatim
@@ -198,7 +213,22 @@ try {
 }
 
 const VERDICT = /^\s*reviewed-by\s*:\s*(.+?)\s*,?\s*(head|tree|patch[- ]?id)\s+([0-9a-fA-F]{7,64})\s*$/i;
+// Four columns is a quotation: an indented code block, a list continuation, a nested quote. Measured
+// in columns the way markdown measures them - a space is one, a tab advances to the next multiple of
+// four - because counting whitespace characters reads " \t" and "  \t" as two and three characters
+// while the page renders both as code. One rule then covers all three shapes, where the fence rule
+// only knew ``` and ~~~.
+const indentColumns = (line) => {
+  let columns = 0;
+  for (const character of line) {
+    if (character === " ") columns += 1;
+    else if (character === "\t") columns += 4 - (columns % 4);
+    else break;
+  }
+  return columns;
+};
 const verdicts = [];
+const indented = [];
 let inFence = false;
 let mentions = 0;
 for (const line of body.split("\n")) {
@@ -211,13 +241,29 @@ for (const line of body.split("\n")) {
   if (inFence) continue;
   if (/reviewed-by/i.test(line)) mentions += 1;
   const match = line.match(VERDICT);
-  if (match) {
-    const spelled = match[2].toLowerCase();
-    verdicts.push({ reviewer: match[1].trim(), field: /^patch/.test(spelled) ? "patch-id" : spelled, sha: match[3].toLowerCase() });
+  if (!match) continue;
+  if (indentColumns(line) >= 4) {
+    indented.push(line.trim());
+    continue;
   }
+  const spelled = match[2].toLowerCase();
+  verdicts.push({ reviewer: match[1].trim(), field: /^patch/.test(spelled) ? "patch-id" : spelled, sha: match[3].toLowerCase() });
 }
 
 if (verdicts.length === 0) {
+  if (inFence) {
+    fail(
+      "a code fence in the pull request body is never closed",
+      "Everything after an unclosed ``` or ~~~ reads as a quotation, so a verdict line below it is not a signature this can see. Close the fence, or move the verdict above it, and this check will read it."
+    );
+  }
+  if (indented.length > 0) {
+    fail(
+      "the verdict line is indented, so it reads as a quotation",
+      indented.map((line) => `Line: ${line}`).join("\n") +
+        "\nA verdict line must not be indented: it starts at the left margin. Four spaces or more is a code block, a list continuation or a nested quote, and this gate cannot tell that from a quoted example - so it does not count as a signature. Move the line to column zero and this check will read it."
+    );
+  }
   fail(
     "no verdict line in the pull request body",
     mentions > 0
