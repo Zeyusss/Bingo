@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { pageToClamp } from "@packages/utils/list-page";
-import { formatTime } from "@packages/utils/date";
+import { formatMoment, formatTime } from "@packages/utils/date";
 
 import { Clock,  AlertCircle, AlertTriangle, CheckCircle, Eye, Search, ChevronLeft, ChevronRight, Activity, Database, Mail, Users } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -357,20 +357,13 @@ export default function CronJobsPage() {
     return `${days}d ${hours % 24}h`;
   };
 
-  const formatDate = (dateString: string | null) => {
-    if (!dateString) return 'Never';
-    
-   
-    const date = new Date(dateString);
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const year = date.getFullYear();
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    const seconds = String(date.getSeconds()).padStart(2, '0');
-    
-    return `${day}/${month}/${year} ${hours}:${minutes}:${seconds}`;
-  };
+  // The day and the clock every other admin surface prints (packages/utils/date), in the
+  // marketplace's zone. This built `${day}/${month}/${year} ${hh}:${mm}:${ss}` from the
+  // reader's own clock: a row read 11/12/2026 could be read as 12 November by anyone used to
+  // month-first, and a run just after local midnight printed the previous day. "Never" stays,
+  // because a job that has never run is not a date this page failed to format.
+  const formatDate = (dateString: string | null) =>
+    dateString ? formatMoment(dateString) : 'Never';
 
   const helpSections: HelpSection[] = [
     {

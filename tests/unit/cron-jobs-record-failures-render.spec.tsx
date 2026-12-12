@@ -426,3 +426,30 @@ it("separates the services with a real middle dot", async () => {
   expect(line.textContent).toContain("\u00b7");
   expect(line.textContent).not.toContain("u00b7");
 });
+
+// The date a row prints. This page built `${day}/${month}/${year} ${hh}:${mm}:${ss}` from the
+// reader's own clock, so 2026-12-10T22:50:24Z printed "10/12/2026 22:50:24" - a day early, in a
+// shape a month-first reader reads as 12 October - while every other admin surface prints the
+// marketplace's day and clock.
+it("prints a run's day and clock the way every other admin surface prints them", async () => {
+  serve([{ ...job, lastRun: "2026-12-10T22:50:24Z" }]);
+
+  render(<CronJobsPage />);
+
+  const row = await screen.findByTestId("cron-job-row");
+  // 22:50 UTC on 10 December is 00:50 on 11 December in Cairo, which is the marketplace's zone.
+  expect(row.textContent).toContain("11 Dec 2026, 00:50");
+  expect(row.textContent).not.toContain("10/12/2026");
+  expect(row.textContent).not.toContain("22:50:24");
+});
+
+it("still says Never for a job that has not run", async () => {
+  // The word is not a formatting failure: it is the answer for a job with no last run, and it
+  // has to survive the formatter change.
+  serve([{ ...job, lastRun: null }]);
+
+  render(<CronJobsPage />);
+
+  const row = await screen.findByTestId("cron-job-row");
+  expect(row.textContent).toContain("Never");
+});
