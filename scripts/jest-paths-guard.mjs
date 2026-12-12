@@ -125,7 +125,12 @@ for (const p of requested) {
 console.log(
   `\n${ranFiles.length} file(s) ran of ${requested.length} requested; ` +
     `${report.numPassedTestSuites} suite(s) passed, ${report.numFailedTestSuites} failed, ` +
-    `${report.numPendingTestSuites} skipped.`
+    `${report.numPendingTestSuites} skipped; ` +
+    // Tests, not only suites: a file with one `it` and one `it.skip` is a suite that passed,
+    // and a closing line that stops at suites reads "0 skipped" while a test never ran. The
+    // counts are the JSON report's own, so they cannot drift from what jest did.
+    `${report.numPassedTests} test(s) passed, ${report.numFailedTests} failed, ` +
+    `${report.numPendingTests} skipped, ${report.numTodoTests} todo.`
 );
 // A missing path is never legitimate: it was given, it exists, this config collects it,
 // and jest did not report it. That always fails.
