@@ -132,6 +132,18 @@ describe("the panel on an undecided case", () => {
     expect(screen.getByText("The admin asked the seller for an answer")).toBeTruthy();
     expect(screen.getByText("Handed to an admin")).toBeTruthy();
   });
+
+  it("names the payment provider on the events it wrote, instead of printing nobody", async () => {
+    // `provider` is in OrderEventActor and was missing from the log's word list, so
+    // every event the payment provider wrote showed a date and a sentence with no one
+    // responsible for it - the one thing an audit log exists to say.
+    await mount(
+      payload({}, [
+        { id: "e1", at: hoursAgo(50), actorType: "provider", kind: "refund_settled", note: null },
+      ])
+    );
+    expect(screen.getByText(/Payment provider/)).toBeTruthy();
+  });
 });
 
 describe("the panel on a decided case", () => {

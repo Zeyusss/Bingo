@@ -6,6 +6,8 @@
 // admin who works both screens has to translate. So the maps live here, and neither
 // screen carries its own copy.
 
+import type { OrderEventActor } from "@packages/utils/order-state";
+
 /**
  * The two states a case that is not decided yet can be in. A case that is decided or
  * closed is not work, and the queue asks the route for exactly these.
@@ -180,14 +182,29 @@ export const eventWords = (kind?: string | null): string => {
   }
 };
 
-/** Who wrote the entry. */
-export const actorWords = (actorType?: string | null): string => {
-  if (actorType === "buyer") return "Buyer";
-  if (actorType === "seller") return "Seller";
-  if (actorType === "admin") return "Admin";
-  if (actorType === "system") return "System";
-  return "";
+/**
+ * Who wrote the entry.
+ *
+ * A record over the closed set of actors rather than a chain of ifs, because the log
+ * has to name every member and the chain did not: `provider` is in `OrderEventActor`
+ * and was not in the chain, so every event the payment provider wrote printed as a
+ * date, a sentence and nobody. An admin reading "A refund was matched to this order"
+ * with no one responsible for it cannot tell the platform's automation from a person,
+ * which is the one thing an audit log is for.
+ *
+ * Typed as a Record so the next actor is a compile error here instead of a blank in
+ * the log.
+ */
+const ACTOR_WORDS: Record<OrderEventActor, string> = {
+  buyer: "Buyer",
+  seller: "Seller",
+  admin: "Admin",
+  system: "System",
+  provider: "Payment provider",
 };
+
+export const actorWords = (actorType?: string | null): string =>
+  actorType && actorType in ACTOR_WORDS ? ACTOR_WORDS[actorType as OrderEventActor] : "";
 
 /** When it happened: a date and a time, because a case's log is read against the clock. */
 export const eventWhen = (at?: string | null): string => {
