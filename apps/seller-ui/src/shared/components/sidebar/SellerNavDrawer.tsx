@@ -75,11 +75,23 @@ export const SellerNavDrawer = ({ children, label = "Seller navigation" }: Selle
   // it, and a scroll under a modal moves the thing the reader is not looking at.
   useEffect(() => {
     if (!open) return;
-    const body = document.body;
-    const before = body.style.overflow;
-    body.style.overflow = "hidden";
+    // Two scrollers, because the dashboard's content is a scrollport of its own: locking the
+    // body alone left the page behind the backdrop still scrolling once the layout started
+    // scrolling itself.
+    // querySelector, so this locks the first match only. That is the dashboard's scrollport
+    // today and there is exactly one; a page that ever renders a second one would leave it
+    // unlocked behind the backdrop. It is a note rather than a querySelectorAll because the
+    // layout owns that element and a second one would be a second scrollport in the frame, which
+    // is a layout decision rather than a drawer one.
+    const scrollers = [document.body, document.querySelector<HTMLElement>("[data-scroll-container]")].filter(
+      (element): element is HTMLElement => Boolean(element)
+    );
+    const before = scrollers.map((element) => element.style.overflow);
+    for (const element of scrollers) element.style.overflow = "hidden";
     return () => {
-      body.style.overflow = before;
+      scrollers.forEach((element, index) => {
+        element.style.overflow = before[index];
+      });
     };
   }, [open]);
 
@@ -135,17 +147,26 @@ export const SellerNavDrawer = ({ children, label = "Seller navigation" }: Selle
 
   return (
     <>
-      <button
-        ref={toggleRef}
-        type="button"
-        aria-label={open ? "Close navigation" : "Open navigation"}
-        aria-expanded={open}
-        aria-controls="seller-nav"
-        onClick={() => (open ? close() : setOpen(true))}
-        className="md:hidden fixed left-3 top-3 z-[60] rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-800 shadow"
-      >
-        {open ? "Close" : "Menu"}
-      </button>
+      {/* The toggle was a pill fixed over the page, and a pill cannot help covering what it
+          sits on: at 390, once the page scrolled, the first characters of the line under it
+          were gone - the balance caveat read "...se figures are what the platform has
+          recorded", fine at scroll 0 and broken after any scroll. This is the same control
+          inside an opaque strip the width of the screen, so text passes under a bar instead of
+          under a button. The strip is the 48px the page and the panel already reserve for it
+          (`h-12 md:hidden` in both), so nothing else moves. */}
+      <div className="md:hidden fixed inset-x-0 top-0 z-[60] flex h-12 items-center border-b border-gray-200 bg-white px-3">
+        <button
+          ref={toggleRef}
+          type="button"
+          aria-label={open ? "Close navigation" : "Open navigation"}
+          aria-expanded={open}
+          aria-controls="seller-nav"
+          onClick={() => (open ? close() : setOpen(true))}
+          className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-800 shadow-sm"
+        >
+          {open ? "Close" : "Menu"}
+        </button>
+      </div>
 
       {open ? (
         <div

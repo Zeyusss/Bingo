@@ -16,7 +16,7 @@
 // After a successful save the caller invalidates the list rather than rendering the 201 body:
 // a create that asks to be the default can be cleared by a concurrent one, so the body is true
 // when it is sent and stale immediately after.
-import React, { useId, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import axiosInstance from "../../../../utils/axiosInstance";
 import { reauthWasDeclined } from "../../../../utils/reauth-prompt";
 import {
@@ -76,6 +76,29 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
   const identifierHintId = useId();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The state is for the button; this is for the handler. Two submits dispatched in the same
+  // tick both read `busy` as false before React re-renders, so a double tap on the sticky row
+  // could post twice with the attribute already there.
+  const inFlight = useRef(false);
+  // Opening this form has to put it in front of the seller. The page above it is taller than
+  // the phone - wallet card, statement, the withdrawals table - so the form rendered below the
+  // fold and a tap on "Add a payout destination" changed nothing visible: measured at 390 the
+  // form's first field opened at top 1303 of an 844 viewport, with nothing scrolling to it.
+  // The scroll lives here rather than in the caller so every screen that renders the form gets
+  // it. `block: "start"` rather than centring: the seller wants the top of the form. The
+  // scroll-mt-12 on the form leaves the 48px the fixed menu strip covers, so the form does not
+  // open under it. `behavior: "auto"` because an instant jump cannot be interrupted by a
+  // second tap mid-animation.
+  const formRef = useRef<HTMLFormElement | null>(null);
+  useEffect(() => {
+    // A guard on the method, not only on the ref: `formRef.current?.scrollIntoView(...)` throws
+    // in any environment that has no scrollIntoView - jsdom does - and this effect runs on every
+    // render of the form, so the optional chain on the ref is not enough. There is nothing to
+    // scroll where nothing is laid out, and the browser case measures the position that matters.
+    const element = formRef.current;
+    if (!element || typeof element.scrollIntoView !== "function") return;
+    element.scrollIntoView({ block: "start", behavior: "auto" });
+  }, []);
 
   const capability = offered.find((entry) => entry.type === type) ?? null;
   const needsBankCode = capability ? NEEDS_BANK_CODE.has(capability.identifier) : false;
@@ -83,6 +106,9 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    // A second submit in the same tick, or a second tap before the button re-renders, is not a
+    // second destination.
+    if (inFlight.current) return;
     // The route's own rule, called before the request rather than after it: a refusal the
     // server would answer with is not worth a round trip, and the sentence is the same one.
     const refusal = destinationRefusal({
@@ -98,6 +124,7 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
       return;
     }
     setError(null);
+    inFlight.current = true;
     setBusy(true);
     try {
       await axiosInstance.post("/order/api/seller/payout-destinations", {
@@ -117,6 +144,7 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
         setError(caught?.response?.data?.message ?? "This destination could not be saved.");
       }
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -130,7 +158,7 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
   }
 
   return (
-    <form className="mt-4 grid gap-4" onSubmit={submit} noValidate>
+    <form ref={formRef} className="mt-4 grid gap-4 scroll-mt-12" onSubmit={submit} noValidate>
       <label className="block">
         <span className="text-sm font-medium text-gray-700">Where the money should go</span>
         <select
@@ -238,7 +266,19 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
         </p>
       ) : null}
 
-      <div className="flex items-center gap-3">
+      {/* The one control that moves money has to be reachable without scrolling the form to
+          its end. At 390 the form is taller than the phone - Save destination sat at top 1045
+          against a 900 viewport - so the actions are sticky at the bottom of the form, which
+          keeps them on screen while any part of the form is, and stops pinning them where the
+          form ends rather than floating over the page beneath it - which is also why the last
+          field stays reachable: scrolling to the end of the form puts the row back at its own
+          place in the flow, with every field above it, rather than holding it over them. A
+          fixed bar would not have that property, and a bar fixed over a field is worse than a
+          button below the fold. The negative margin and the
+          matching padding let the strip reach the panel's sides, and the panel's own background
+          keeps it opaque; the panel's bottom padding stays below it, so no corner is squared
+          off. From sm up nothing changes. */}
+      <div className="sticky bottom-0 z-10 -mx-4 flex items-center gap-3 border-t border-gray-200 bg-gray-50 px-4 py-3 sm:static sm:z-auto sm:mx-0 sm:border-0 sm:bg-transparent sm:px-0 sm:py-0">
         <button
           type="submit"
           disabled={busy}

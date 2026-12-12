@@ -275,10 +275,89 @@ async function main() {
     const box = await field.boundingBox();
     if (!box) throw new Error("the payout form's first field has no box at 390");
     const viewport = await p.evaluate(() => window.innerWidth);
+    const viewportHeight = await p.evaluate(() => window.innerHeight);
     if (viewport > 391) throw new Error(`expected a 390px viewport, measured ${viewport}`);
     const right = Math.round(box.x + box.width);
     if (right > viewport + 1) throw new Error(`the payout form runs past the viewport: its first field ends at ${right} in ${viewport}px`);
     if (box.width < 260) throw new Error(`the payout form's first field is ${Math.round(box.width)}px wide in a ${viewport}px viewport, which is the squeeze this case exists to catch`);
+
+    // Opening the form has to put it in front of the seller, and that is measured rather than
+    // arranged: the case does not scroll before measuring. On the page as built the form opened
+    // at top 1303 of an 844 viewport - below the fold, under a wallet card, a statement and the
+    // withdrawals table - so tapping "Add a payout destination" changed nothing a seller could
+    // see. A case that scrolled first would have measured a state the seller never reaches.
+    const fieldTop = Math.round(box.y);
+    if (fieldTop < 0 || fieldTop + Math.round(box.height) > viewportHeight + 1) {
+      throw new Error(
+        `the payout form opens below the fold: its first field sits at ${fieldTop} in a ${viewportHeight}px viewport, so the tap that opens it shows the seller nothing`
+      );
+    }
+
+    // The one control that moves money has to be on screen without scrolling the form to its
+    // end: the form is taller than the phone, and Save destination sat at top 1045 against a
+    // 900 viewport before the actions were made sticky.
+    const save = p.getByRole("button", { name: /save destination/i });
+    await save.waitFor({ timeout: 20000 });
+    const saveBox = await save.boundingBox();
+    if (!saveBox) throw new Error("Save destination has no box at 390");
+    if (Math.round(saveBox.y + saveBox.height) > viewportHeight + 1) {
+      throw new Error(
+        `Save destination ends at ${Math.round(saveBox.y + saveBox.height)} in a ${viewportHeight}px viewport, so the button that moves the money is below the fold`
+      );
+    }
+
+    // The last field has to be reachable with the actions pinned: scrolling the form to its end
+    // puts the sticky row back at its own place in the flow, with every field above it. A bar
+    // that stayed fixed over the fields would hide the one Save saves.
+    // Scrolled to the end of the form, the sticky row comes back to its own place and the last
+    // field sits above it. That is the position this asserts, not "wherever the row happens to
+    // be": with the row merely in the flow the field is trivially above it, and the assertion
+    // would be green while the Save button itself was off screen - which is what A1 is for, so
+    // this one only means something with A1 green.
+    await save.scrollIntoViewIfNeeded();
+    const lastField = p.getByRole("combobox", { name: /where the money should go/i }).last();
+    const lastBox = await lastField.boundingBox();
+    const saveBox2 = await save.boundingBox();
+    if (!saveBox2) throw new Error("Save destination has no box after scrolling at 390");
+    const viewportBottom = await p.evaluate(() => window.innerHeight);
+    if (Math.round(saveBox2.y + saveBox2.height) > viewportBottom + 1) {
+      throw new Error(
+        `after scrolling the form to its end, the Save row still ends at ${Math.round(saveBox2.y + saveBox2.height)} in a ${viewportBottom}px viewport`
+      );
+    }
+    if (lastBox && lastBox.y + lastBox.height > saveBox2.y + 1) {
+      throw new Error(
+        `the form's last field ends at ${Math.round(lastBox.y + lastBox.height)} under a Save row starting at ${Math.round(saveBox2.y)}, so the field the button saves cannot be seen while the button is`
+      );
+    }
+
+    // The menu control is a bar the width of the screen, not a pill over the page: a pill covers
+    // the first characters of whatever line scrolls under it, which is what the balance caveat
+    // read as "...se figures are what the platform has recorded". Two things make it a bar: it
+    // spans the width, and it is opaque, so what passes under it is hidden rather than half
+    // shown through a floating control.
+    const barBox = await p.locator('button[aria-controls="seller-nav"]').locator("..").boundingBox();
+    if (!barBox) throw new Error("the navigation toggle has no bar around it at 390");
+    if (Math.round(barBox.width) < viewport - 1) {
+      throw new Error(
+        `the navigation control is ${Math.round(barBox.width)}px wide in a ${viewport}px viewport, so it is a control over the page rather than a bar across it`
+      );
+    }
+    const barBackground = await p.evaluate(() => {
+      const toggle = document.querySelector('button[aria-controls="seller-nav"]');
+      const bar = toggle && toggle.parentElement;
+      if (!bar) return { background: "", position: "" };
+      const style = getComputedStyle(bar);
+      return { background: style.backgroundColor, position: style.position };
+    });
+    // A bar that scrolls away with the page is a header, not the control: the whole point is
+    // that it is there when the page has moved.
+    if (barBackground.position !== "fixed") {
+      throw new Error(`the navigation bar's position is "${barBackground.position}", so it scrolls away with the page instead of staying over it`);
+    }
+    if (!barBackground.background || /rgba\(0, 0, 0, 0\)|transparent/.test(barBackground.background)) {
+      throw new Error(`the navigation bar's background is "${barBackground.background}", so the page shows through the control that sits over it`);
+    }
   });
   await mp.close();
   await sp.close();

@@ -117,11 +117,27 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
           scrolls inside its own container instead. */}
       <main className="flex-1 min-w-0">
         <div
-          className="overflow-auto"
+          // The scrollport, named: a sticky child resolves against its nearest scrolling
+          // ancestor, and this div was `overflow-auto` with the height of its content, so its
+          // scrollTop never moved while the window scrolled and a `sticky bottom-0` row behaved
+          // as static - measured on the withdrawals page: the Save row at top 1303 of an 844
+          // viewport, and still 53px past the fold after scrolling the last field into view.
+          // With the height pinned to the screen it scrolls, and the row pins to its bottom.
+          //
+          // One viewport unit, deliberately. This style object carried `minHeight: "100vh"`
+          // from when the div's height was auto, where it only meant "at least a screen". Once
+          // the height is pinned, a min-height in a different unit becomes the constraint: vh is
+          // the large viewport and dvh the visible one, so on a phone with its chrome showing
+          // 100vh is the taller number, min-height wins, the scrollport's bottom sits below the
+          // visible bottom, and a `sticky bottom-0` row pins off screen by exactly the chrome
+          // height. The floor is gone rather than restated, because `height: 100dvh` above is
+          // already the whole statement and a second one in a second unit is how it broke.
+          data-scroll-container=""
+          className="overflow-y-auto overflow-x-hidden"
           style={{
+            height: "100dvh",
             padding: "var(--content-padding)",
             background: "rgba(175,18,57,0.02)",
-            minHeight: "100vh",
             borderRadius: "1.25rem 0 0 1.25rem",
           }}
         >
