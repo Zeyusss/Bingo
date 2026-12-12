@@ -467,6 +467,13 @@ jobs:
       # scripts/guard-manifest.json with the reason it is not. A script that is
       # neither fails this step, which is the point - the check that stops the
       # next guard from being invisible is itself a step, not a spec.
+      # The report's own predicates, over fixtures at stated figures. The database run needs a
+      # live orders collection and happens on the stack; this step is what makes the instrument
+      # itself a gate, so a change to either predicate has to keep a row that is over its total
+      # and not double counted from being flagged by the other.
+      - name: The repair report's predicates hold
+        run: node scripts/repair-refunded-minor-double-count.mjs --self-check
+
       - name: Every check script is wired or declared
         run: node scripts/check-guard-manifest.js
 
