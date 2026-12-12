@@ -51,6 +51,70 @@ const base = () => ({
 });
 const baseSteps = step("Guarded writes read their count", "node scripts/count-guard-check.js") + step(SELF_STEP, "node scripts/check-guard-manifest.js");
 
+// A tree with a real guard-manifest.json, so the pinned-check register is read from the file the
+// way the repo's own run reads it.
+function pinnedTree({ pinnedChecks, e2e }: { pinnedChecks: any; e2e: Record<string, string> }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-manifest-pin-"));
+  fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "tests/e2e"), { recursive: true });
+  for (const name of ["count-guard-check.js", SELF]) fs.writeFileSync(path.join(dir, "scripts", name), "// planted\n");
+  fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), `jobs:\n  unit:\n    steps:\n${baseSteps}`);
+  fs.writeFileSync(path.join(dir, "scripts/guard-manifest.json"), JSON.stringify({ scripts: base(), pinnedChecks }));
+  for (const [name, text] of Object.entries(e2e)) fs.writeFileSync(path.join(dir, "tests/e2e", name), text);
+  return audit({ rootDir: dir });
+}
+
+const PIN_ROW = "the register row for the claim-stage coupon cap";
+const PIN_NAME = "coupon claims: the claim-stage cap admits every claim that lands together";
+const PIN_FILE = "coupon-claim-races.mjs";
+const pinBody = `await check("${PIN_NAME}", async () => { expect(true, "x"); }, { pinned: "${PIN_ROW}" });`;
+const pinEntry = {
+  [PIN_NAME]: {
+    file: `tests/e2e/${PIN_FILE}`,
+    rowAsWritten: PIN_ROW,
+    why: "The cap is read-then-write, so claims that land together are all admitted; the check pins that so guarding the cap flips it.",
+  },
+};
+
+describe("the pinned-check register", () => {
+  it("accepts a pin that is registered, with its file, its row and a reason", () => {
+    const result = pinnedTree({ pinnedChecks: pinEntry, e2e: { [PIN_FILE]: pinBody } });
+    expect(result.findings).toEqual([]);
+    expect(result.pinned).toBe(1);
+  });
+
+  it("fails a pin nobody registered, which is the whole point of the register", () => {
+    const result = pinnedTree({ pinnedChecks: {}, e2e: { [PIN_FILE]: pinBody } });
+    expect(codes(result)).toContain("UNREGISTERED_PIN");
+  });
+
+  it("fails an entry whose check has been renamed or deleted", () => {
+    const result = pinnedTree({ pinnedChecks: pinEntry, e2e: { [PIN_FILE]: "// the check moved\n" } });
+    expect(codes(result)).toContain("MISSING_CHECK");
+  });
+
+  it("fails an entry whose row text no longer matches the call", () => {
+    const moved = { ...pinEntry, [PIN_NAME]: { ...pinEntry[PIN_NAME], rowAsWritten: "a row that is not in the call" } };
+    const result = pinnedTree({ pinnedChecks: moved, e2e: { [PIN_FILE]: pinBody } });
+    expect(codes(result)).toContain("ROW_TEXT_MISMATCH");
+  });
+
+  it("fails an entry with no file, and one with no reason", () => {
+    const noFile = { ...pinEntry, [PIN_NAME]: { ...pinEntry[PIN_NAME], file: undefined } };
+    expect(codes(pinnedTree({ pinnedChecks: noFile, e2e: { [PIN_FILE]: pinBody } }))).toContain("PIN_WITHOUT_FILE");
+    const noWhy = { ...pinEntry, [PIN_NAME]: { ...pinEntry[PIN_NAME], why: "" } };
+    expect(codes(pinnedTree({ pinnedChecks: noWhy, e2e: { [PIN_FILE]: pinBody } }))).toContain("MISSING_REASON");
+  });
+
+  it("holds this repository to exactly one pin, so a second one costs an edit here", () => {
+    // toBe, not toBeGreaterThanOrEqual: a count that can rise without a test changing is a printed
+    // number, not a deliberate one. Adding a pin means editing this line, which a reviewer sees.
+    const result = audit({ rootDir: ROOT });
+    expect(result.pinned).toBe(1);
+  });
+});
+
 describe("the script register", () => {
   it("has no findings on this repository", () => {
     const result = audit({ rootDir: ROOT });

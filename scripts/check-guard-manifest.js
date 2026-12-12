@@ -91,11 +91,30 @@ function ciScriptRuns(text) {
   return runs;
 }
 
+// Every `pinned:` in the e2e runner, as { file, row }. The third state in tests/e2e/flows.mjs is
+// a place to park a check - mark it pinned and the run stays green while the behaviour it
+// describes is unenforced - so each one is registered by name in this manifest, with the row it is
+// pinned to, and this function is how the register and the calls are held together. A narrow
+// regex over the call's own text rather than a parser: it fails closed (an unregistered `pinned:`
+// is a finding) and the shape it reads is the shape the runner documents.
+function e2ePinnedUsages(rootDir) {
+  const dir = path.join(rootDir, "tests/e2e");
+  const usages = [];
+  if (!fs.existsSync(dir)) return usages;
+  for (const name of fs.readdirSync(dir).filter((entry) => entry.endsWith(".mjs")).sort()) {
+    const text = fs.readFileSync(path.join(dir, name), "utf8");
+    for (const match of text.matchAll(/pinned:\s*"([^"]*)"/g)) usages.push({ file: `tests/e2e/${name}`, row: match[1] });
+  }
+  return usages;
+}
+
 function audit({ rootDir = ROOT, manifest, ciText } = {}) {
   const scriptsDir = path.join(rootDir, "scripts");
   const manifestPath = path.join(scriptsDir, "guard-manifest.json");
   const ciPath = path.join(rootDir, ".github/workflows/ci.yml");
-  const entries = manifest ?? JSON.parse(fs.readFileSync(manifestPath, "utf8")).scripts;
+  const manifestBody = manifest ? { scripts: manifest, pinnedChecks: {} } : JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const entries = manifestBody.scripts;
+  const pinnedChecks = manifestBody.pinnedChecks ?? {};
   const ci = ciText ?? fs.readFileSync(ciPath, "utf8");
   const onDisk = scriptFiles(scriptsDir);
   const steps = ciSteps(ci);
@@ -169,10 +188,39 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
     add("SELF_UNWIRED", SELF, `no ci.yml step named "${self.step}" runs it`);
   }
 
+  // The pinned checks. Registered by name, held to the file and the row they name, so a new pin is
+  // a deliberate entry in this file rather than a word added to one call.
+  const usages = e2ePinnedUsages(rootDir);
+  for (const usage of usages) {
+    const registered = Object.values(pinnedChecks).some((entry) => entry.file === usage.file && entry.rowAsWritten === usage.row);
+    if (!registered) add("UNREGISTERED_PIN", usage.file, `a check is pinned to "${usage.row}" and this manifest does not register it`);
+  }
+  for (const [name, entry] of Object.entries(pinnedChecks)) {
+    if (!entry.file) {
+      add("PIN_WITHOUT_FILE", name, "a pinned check names the file it lives in");
+      continue;
+    }
+    const full = path.join(rootDir, entry.file);
+    const text = fs.existsSync(full) ? fs.readFileSync(full, "utf8") : null;
+    if (text === null) {
+      add("PIN_WITHOUT_FILE", name, `${entry.file} does not exist`);
+      continue;
+    }
+    if (!text.includes(name)) add("MISSING_CHECK", name, `${entry.file} has no check by that name any more`);
+    // rowAsWritten is compared to the call's own text, and only to that. It is not a reference to
+    // the register of rows, which lives outside this repository - so this finding means the two
+    // copies drifted, and a reader must not take it as proof the row exists.
+    if (!entry.rowAsWritten || !text.includes(`pinned: "${entry.rowAsWritten}"`)) {
+      add("ROW_TEXT_MISMATCH", name, `${entry.file} no longer pins to "${entry.rowAsWritten ?? ""}" as written here; this compares the call's text, not the register`);
+    }
+    if (!entry.why || entry.why.length < MIN_WHY) add("MISSING_REASON", name, "a pinned check says why it is pinned");
+  }
+
   return {
     scripts: onDisk.length,
     guards: Object.values(entries).filter((entry) => entry.kind === "guard").length,
     manual: Object.values(entries).filter((entry) => entry.kind === "manual").length,
+    pinned: Object.keys(pinnedChecks).length,
     findings,
   };
 }
@@ -183,7 +231,7 @@ function report(result, { json = false } = {}) {
     return result.findings.length === 0 ? 0 : 1;
   }
   console.log(
-    `guard manifest: ${result.scripts} script(s), ${result.guards} wired guard(s), ${result.manual} declared manual`,
+    `guard manifest: ${result.scripts} script(s), ${result.guards} wired guard(s), ${result.manual} declared manual, ${result.pinned ?? 0} pinned check(s)`,
   );
   if (result.findings.length === 0) {
     console.log("ok");
@@ -196,4 +244,4 @@ function report(result, { json = false } = {}) {
 
 if (require.main === module) process.exit(report(audit(), { json: process.argv.includes("--json") }));
 
-module.exports = { audit, report, ciSteps, ciJobs, ciScriptRuns, scriptFiles };
+module.exports = { audit, report, ciSteps, ciJobs, ciScriptRuns, scriptFiles, e2ePinnedUsages };

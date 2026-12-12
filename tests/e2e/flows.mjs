@@ -20,6 +20,7 @@ import { chargeRefundGateChecks } from "./charge-refund-gate.mjs";
 import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
 import { reconcileJobChecks } from "./jobs.mjs";
 import { canonicalJobId } from "./job-id.mjs";
+const { summaryLines } = require("./results-summary.js");
 
 const GATEWAY = process.env.E2E_GATEWAY || "http://localhost:8080";
 const CHATTING_WS = process.env.E2E_CHATTING_WS || GATEWAY.replace("8080", "6006");
@@ -176,16 +177,14 @@ const signStripe = (rawBody) => {
 };
 
 const results = [];
-const check = async (name, fn) => {
-  try {
-    await fn();
-    results.push({ name, ok: true });
-    console.log(`PASS ${name}`);
-  } catch (e) {
-    results.push({ name, ok: false, why: String(e.message || e) });
-    console.log(`FAIL ${name}: ${e.message || e}`);
-  }
-};
+// A check passes, fails, or pins behaviour the product does not enforce. The third state exists
+// because a check that passes while its own name says the behaviour is not enforced is a line in
+// a report claiming coverage it does not have - so a pinned check prints PINNED, says in the
+// table that it is not coverage, and is counted apart from the passes. The runner lives in
+// ./check-runner.js so the throw path can be driven by a spec: a pinned check that throws is an
+// ordinary failure, and that is the only thing that stops the state being a permanent excuse.
+const { runCheck } = require("./check-runner.js");
+const check = (name, fn, options) => runCheck(results, name, fn, options);
 const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
 const expectStatus = (r, ok, label) =>
   expect(ok.includes(r.status), `${label}: got ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`);
@@ -431,7 +430,8 @@ await check("gateway: repeated logins from one address are limited", async () =>
 });
 
   const failedEarly = results.filter((r) => !r.ok);
-  fs.appendFileSync("e2e-results.md", results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`).join("\n") + "\n");
+  // The header comes from whichever phase writes first; the count comes once, from the last.
+  fs.appendFileSync("e2e-results.md", summaryLines(results, { header: true, footer: false }).join("\n") + "\n");
   await prisma.$disconnect();
   redis.disconnect();
   process.exit(failedEarly.length ? 1 : 0);
@@ -3153,13 +3153,14 @@ if (MODE !== "early") {
 
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
-const lines = [
-  ...(fs.existsSync("e2e-results.md") ? [] : ["| Flow | Result |", "| --- | --- |"]),
-  ...results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`),
-];
+// The header is written once, by whichever phase writes first; the footer, which counts passes,
+// pinned checks and failures apart, is written here and once only.
+const lines = summaryLines(results, { header: !fs.existsSync("e2e-results.md") });
 console.log("\n" + lines.join("\n"));
 fs.appendFileSync("e2e-results.md", lines.join("\n") + "\n");
-if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+if (process.env.GITHUB_STEP_SUMMARY) {
+  fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryLines(results, { header: true }).join("\n") + "\n");
+}
 await prisma.$disconnect();
 redis.disconnect();
 process.exit(failed.length ? 1 : 0);

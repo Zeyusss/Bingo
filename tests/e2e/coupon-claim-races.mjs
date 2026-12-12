@@ -51,7 +51,12 @@ export const couponClaimRaceChecks = async ({ check, expect, run }) => {
   // for the losers. This check pins today's behaviour so that guarding the cap
   // flips it on purpose. It waits on the register row for the claim-stage cap;
   // when that row is fixed, this check must assert admitted === 1 and be renamed.
-  await check("coupon claims: KNOWN LOOSE - the claim-stage cap admits every claim that lands together (waiting on the cap row)", async () => {
+  //
+  // It is a pinned check, not a passing one: the harness prints PINNED, the table row says "pinned,
+  // not coverage" and names the row, and the count in the summary keeps it out of the passes. A
+  // green check whose name says the behaviour is unenforced is a report claiming coverage it does
+  // not have, which is why the third state exists rather than a PASS with a caveat in its name.
+  await check("coupon claims: the claim-stage cap admits every claim that lands together", async () => {
     let overAdmitted = 0;
     for (let round = 0; round < 6; round++) {
       const r = await claim("cap", 6, `${run}-cap${round}`);
@@ -63,5 +68,5 @@ export const couponClaimRaceChecks = async ({ check, expect, run }) => {
     // still there, and a run that never over-admits means the cap was guarded and
     // this check is stale.
     expect(overAdmitted > 0, "no round admitted more than the cap: the claim-stage cap now holds, so this check is stale and must assert it instead");
-  });
+  }, { pinned: "the register row for the claim-stage coupon cap" });
 };
