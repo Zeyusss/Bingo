@@ -14,6 +14,7 @@
 // went back, so 200 of a 300 cap is what is still to be sent - and that arm now
 // prints it (row 1271). The case below pins the figure.
 import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
+import { REFUND_UNPRICED_STATES, refundOwedReading } from "@packages/utils/order-status";
 
 describe("the seller's owed figure on an unsent refund", () => {
   it("is what the order still owes, not a cap larger than the order", () => {
@@ -220,5 +221,28 @@ describe("the card's three answers agree with the total's", () => {
     expect(summary.owed).toBeUndefined();
     expect(summary.note).not.toMatch(/waiting for someone to send/);
     expect(summary.note).toMatch(/Check the order before sending anything/);
+  });
+});
+
+describe("the unpriced state list and the reading agree", () => {
+  it("reads every state the list names as unpriced, and keeps the verifying arm out of it", () => {
+    // Two lists that have to stay in step by hand: REFUND_UNPRICED_STATES is what the reading
+    // consults for `unpriced`, and `verifying` is its own answer ahead of both. A state added
+    // to the list that the reading answers with another kind would make the card and the
+    // payments total disagree about one row, which is the defect the classification exists to
+    // prevent - so this case fails if either list moves without the other.
+    for (const status of REFUND_UNPRICED_STATES) {
+      const reading = refundOwedReading({ total: 300, refundStatus: status, refundOwedMinor: null });
+      expect({ status, kind: reading.kind }).toEqual({ status, kind: "unpriced" });
+    }
+    // `unverified` is answered before the list is consulted, so it must not be in it: an entry
+    // there would be dead weight that reads as if the list decided it.
+    expect(REFUND_UNPRICED_STATES).not.toContain("unverified");
+    expect(refundOwedReading({ total: 300, refundStatus: "unverified", refundOwedMinor: null }).kind).toBe(
+      "verifying",
+    );
+    expect(refundOwedReading({ total: 300, refundStatus: "unverified", refundOwedMinor: 45000 }).kind).toBe(
+      "verifying",
+    );
   });
 });
