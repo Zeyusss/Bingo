@@ -19,6 +19,7 @@
  * locally. It is not a second party's confirmation: the assertions are the reviewer's reading of
  * what they check, not an independent run. Read them as the case they would be if executed.
  */
+const { assertTestDatabase } = require("../support/test-database");
 const url = process.env.MONGO_TEST_URL ?? "";
 
 const isolatedUrl = (() => {
@@ -77,6 +78,7 @@ const writeRedemption = (dedupeKey: string | null, createdAt: Date, userId = BUY
   });
 
 beforeAll(async () => {
+  assertTestDatabase(isolatedUrl, "tests/integration/coupon-redemption-index-live.spec.ts");
   if (!/replicaSet|mongodb\+srv/.test(url)) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +

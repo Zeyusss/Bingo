@@ -12,6 +12,11 @@
 // So each check asserts both halves: what the run says, and what the database
 // holds afterwards. A check that only looked for "no alert" would pass for both.
 import { execFileSync, spawn } from "child_process";
+import { createRequire as createEsmRequire } from "node:module";
+const requireFromEsm = createEsmRequire(import.meta.url);
+const { assertTestDatabase } = requireFromEsm("../support/test-database.js");
+// This run deletes rows by query against whatever DATABASE_URL names.
+assertTestDatabase(process.env.DATABASE_URL, "tests/e2e/jobs.mjs");
 import { randomBytes } from "node:crypto";
 
 const BUNDLE = "node_modules/.cache/reconcile-jobs-entry.mjs";

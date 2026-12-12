@@ -29,6 +29,7 @@
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
 import { PrismaClient } from "@prisma/client";
+const { assertTestDatabase } = require("../support/test-database");
 
 // Deliberately not falling back to DATABASE_URL: this file empties the
 // collections it uses.
@@ -159,6 +160,7 @@ const removeValidator = async () => {
 };
 
 beforeAll(async () => {
+  assertTestDatabase(scratchDatabaseUrl(url), "tests/integration/message-content-read.spec.ts");
   if (!/replicaSet|mongodb\+srv/.test(url)) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +

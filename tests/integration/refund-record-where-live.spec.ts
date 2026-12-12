@@ -17,6 +17,7 @@
  * Its own database: it drops the collection it writes to, and dropping orders in the
  * database another spec runs against would be this file breaking that one.
  */
+const { assertTestDatabase } = require("../support/test-database");
 const crypto = require("crypto");
 
 const url = process.env.MONGO_TEST_URL ?? "";
@@ -50,6 +51,7 @@ let prisma: any;
 let refundRecordWhere: any;
 
 beforeAll(async () => {
+  assertTestDatabase(isolatedUrl, "tests/integration/refund-record-where-live.spec.ts");
   if (!hasReplicaSet) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +

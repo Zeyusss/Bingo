@@ -14,6 +14,7 @@
  *
  * Its own database: it drops the collection it writes to.
  */
+const { assertTestDatabase } = require("../support/test-database");
 const url = process.env.MONGO_TEST_URL ?? "";
 const hasReplicaSet = /replicaSet|mongodb\+srv/.test(url);
 
@@ -80,6 +81,7 @@ const countCases = async (): Promise<number> => {
 };
 
 beforeAll(async () => {
+  assertTestDatabase(isolatedUrl, "tests/integration/open-case-index-live.spec.ts");
   if (!hasReplicaSet) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +

@@ -38,7 +38,13 @@ module.exports = {
   // Redis and closed by nobody, so the event loop never drained. A cancelled run
   // is not a green run, so a passing suite could not merge anything. See the file
   // itself for why --forceExit is not the answer and why this runs per file.
-  setupFilesAfterEnv: ["<rootDir>/scripts/jest-integration-close-handles.js"],
+  setupFilesAfterEnv: [
+    "<rootDir>/scripts/jest-integration-close-handles.js",
+    // The database-name guard. A suite that empties collections may only run against a
+    // database whose name carries the word test; this refuses the rest before any test
+    // body runs. tests/support/test-database.ts carries the reason and the marker.
+    "<rootDir>/tests/support/test-database-guard.ts",
+  ],
   // A replica set takes a moment to elect itself, and the first run of the day may
   // wait on the mongod binary.
   testTimeout: 120000,

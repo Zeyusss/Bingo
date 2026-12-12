@@ -333,6 +333,14 @@ jobs:
       # of withdrawal_requests inside the order controllers builds a status set of its own
       # instead of calling unfinishedWithdrawalsWhere, and it fails closed when the walk
       # reads nothing at all.
+      # A suite that empties collections deletes whatever it is pointed at. On 12 December a
+      # full run with MONGO_TEST_URL set to the verifier's stack database emptied fourteen
+      # collections in it, and nothing in the suite looked at the name before it acted. The
+      # guard refuses a database whose name does not carry the word test, and this step holds
+      # every clearing suite to calling it.
+      - name: Suites that clear a database call the name guard
+        run: node scripts/check-test-database-guard.js
+
       - name: Withdrawal reads share the freeze builder
         run: node scripts/check-withdrawal-freeze-read.js
 

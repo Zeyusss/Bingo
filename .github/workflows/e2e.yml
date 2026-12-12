@@ -62,7 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      DATABASE_URL: mongodb://localhost:27017/bingo?replicaSet=rs0&directConnection=true
+      DATABASE_URL: mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true
       REDIS_DATABASE_URL: redis://localhost:6379
       SMTP_HOST: localhost
       SMTP_PORT: "1025"
@@ -233,7 +233,7 @@ jobs:
       - name: Integration specs (need the replica set above)
         id: integration_specs
         env:
-          MONGO_TEST_URL: mongodb://localhost:27017/bingo_integration?replicaSet=rs0&directConnection=true
+          MONGO_TEST_URL: mongodb://localhost:27017/bingo_integration_test?replicaSet=rs0&directConnection=true
           # The live specs gate on REDIS_TEST_URL, not on REDIS_DATABASE_URL that
           # the job already exports, so a spec that needed both was skipping
           # itself here and reporting green for not running. Same redis, under

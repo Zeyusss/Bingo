@@ -1,3 +1,4 @@
+const { assertTestDatabase } = require("../support/test-database");
 // What a batch does when the database is unreachable.
 //
 // Only kafka and the redis badge counter are faked. The Prisma client is the
@@ -57,7 +58,10 @@ beforeAll(async () => {
   // Nothing listens on this port, and the short selection timeout keeps the case
   // to a couple of seconds instead of Prisma's default.
   process.env.DATABASE_URL =
-    "mongodb://127.0.0.1:27099/bingo_db_down?directConnection=true&serverSelectionTimeoutMS=250";
+    "mongodb://127.0.0.1:27099/bingo_test_db_down?directConnection=true&serverSelectionTimeoutMS=250";
+  // A file that names a database itself, rather than taking MONGO_TEST_URL, has to assert the
+  // name too: nothing listens on 27099, and the name carries the test marker anyway.
+  assertTestDatabase(process.env.DATABASE_URL, "tests/integration/chat-consumer-db-down.spec.ts");
   const { startConsumer } = require("../../apps/chatting-service/src/chat-message.consumer");
   await startConsumer();
 });

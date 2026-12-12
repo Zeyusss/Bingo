@@ -19,6 +19,9 @@ import { PrismaClient } from "@prisma/client";
 
 const require = createRequire(import.meta.url);
 const { planImageDedupe } = require("./lib/image-dedupe-plan.js");
+const { assertTestDatabase } = require("../tests/support/test-database.js");
+// This script deletes image rows by id: it may only run against a test database.
+assertTestDatabase(process.env.DATABASE_URL, "scripts/dedupe-image-file-ids.mjs");
 const apply = process.argv.includes("--apply");
 const prisma = new PrismaClient();
 

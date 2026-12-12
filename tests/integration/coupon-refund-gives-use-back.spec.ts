@@ -16,6 +16,7 @@
  *   npm run test:integration:mongo -- tests/integration/coupon-refund-gives-use-back.spec.ts
  */
 import { PrismaClient } from "@prisma/client";
+const { assertTestDatabase } = require("../support/test-database");
 
 const url = process.env.MONGO_TEST_URL ?? "";
 
@@ -26,6 +27,7 @@ const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
 
 beforeAll(async () => {
+  assertTestDatabase(process.env.MONGO_TEST_URL ?? process.env.DATABASE_URL, "tests/integration/coupon-refund-gives-use-back.spec.ts");
   if (!/replicaSet|mongodb\+srv/.test(url)) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set; npm run test:integration:mongo starts one",

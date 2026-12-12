@@ -20,6 +20,7 @@
  * Needs a replica set:
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
+const { assertTestDatabase } = require("../support/test-database");
 const url = process.env.MONGO_TEST_URL ?? "";
 
 const isolatedUrl = (() => {
@@ -70,6 +71,7 @@ const dropCollection = async () => {
 };
 
 beforeAll(async () => {
+  assertTestDatabase(isolatedUrl, "tests/integration/withdrawal-reference-index-live.spec.ts");
   if (!/replicaSet|mongodb\+srv/.test(url)) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +

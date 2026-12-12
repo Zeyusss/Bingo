@@ -21,6 +21,7 @@
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
 import { PrismaClient } from "@prisma/client";
+const { assertTestDatabase } = require("../support/test-database");
 
 // Deliberately not falling back to DATABASE_URL: this suite empties the
 // collections it uses, and a fallback would point it at whatever database the
@@ -105,6 +106,7 @@ const purchaseProductIds = async (userId: string): Promise<string[]> => {
 };
 
 beforeAll(async () => {
+  assertTestDatabase(process.env.MONGO_TEST_URL ?? process.env.DATABASE_URL, "tests/integration/purchase-action-concurrency.spec.ts");
   if (!/replicaSet|mongodb\+srv/.test(url)) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +

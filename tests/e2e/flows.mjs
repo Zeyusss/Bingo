@@ -4,6 +4,10 @@ import { createRequire } from "module";
 import fs from "fs";
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require("@prisma/client");
+const { assertTestDatabase } = require("../support/test-database.js");
+// This run deletes rows by query against whatever DATABASE_URL names, so the name has to
+// say it is a test database before the first fixture is written or removed.
+assertTestDatabase(process.env.DATABASE_URL, "tests/e2e/flows.mjs");
 const bcrypt = require("bcryptjs");
 const Redis = require("ioredis");
 const WebSocket = require("ws");

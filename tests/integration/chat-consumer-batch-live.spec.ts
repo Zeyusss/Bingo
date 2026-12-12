@@ -5,6 +5,7 @@
 // behind both still land. This is what the wrap was for, and the connection case
 // in chat-consumer-db-down.spec.ts must not take it away.
 import { PrismaClient } from "@prisma/client";
+const { assertTestDatabase } = require("../support/test-database");
 
 const url = process.env.MONGO_TEST_URL ?? "";
 
@@ -65,6 +66,7 @@ const batchFor = (messages: any[], startOffset = 7) => ({
 let prisma: PrismaClient;
 
 beforeAll(async () => {
+  assertTestDatabase(scratchDatabaseUrl(url), "tests/integration/chat-consumer-batch-live.spec.ts");
   if (!/replicaSet|mongodb\+srv/.test(url)) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +

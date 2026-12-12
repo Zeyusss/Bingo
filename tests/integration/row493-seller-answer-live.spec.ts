@@ -12,6 +12,7 @@ import { createServer, Server } from "http";
 import { AddressInfo } from "net";
 import { WebSocket } from "ws";
 import * as jwt from "jsonwebtoken";
+const { assertTestDatabase } = require("../support/test-database");
 
 const url = process.env.MONGO_TEST_URL ?? "";
 const redisUrl = process.env.REDIS_TEST_URL ?? "";
@@ -74,6 +75,7 @@ if (!hasStack) {
 
 describeLive("the seller's answer on a live stack", () => {
 beforeAll(async () => {
+  assertTestDatabase(process.env.MONGO_TEST_URL ?? process.env.DATABASE_URL, "tests/integration/row493-seller-answer-live.spec.ts");
 
   process.env.DATABASE_URL = url;
   process.env.REDIS_DATABASE_URL = redisUrl;

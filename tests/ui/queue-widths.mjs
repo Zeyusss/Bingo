@@ -26,6 +26,10 @@ const OUT = "tests/ui/out";
 fs.mkdirSync(OUT, { recursive: true });
 
 const prisma = new PrismaClient();
+const { assertTestDatabase } = require("../support/test-database.js");
+// This script seeds and removes rows on the stack it points at, so the name has to say
+// it is a test database before the first write.
+assertTestDatabase(process.env.DATABASE_URL, "tests/ui/queue-widths.mjs");
 const run = Date.now().toString(36);
 const PASSWORD = "Passw0rdTest1";
 let phoneSeq = 0;

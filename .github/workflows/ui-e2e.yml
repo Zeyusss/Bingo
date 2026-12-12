@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      DATABASE_URL: mongodb://localhost:27017/bingo?replicaSet=rs0&directConnection=true
+      DATABASE_URL: mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true
       REDIS_DATABASE_URL: redis://localhost:6379
       SMTP_HOST: localhost
       SMTP_PORT: "1025"

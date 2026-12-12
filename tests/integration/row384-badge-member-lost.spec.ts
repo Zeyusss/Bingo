@@ -14,6 +14,7 @@ import { AddressInfo } from "net";
 import { spawn, spawnSync, ChildProcess, execSync } from "child_process";
 import { WebSocket } from "ws";
 import * as jwt from "jsonwebtoken";
+const { assertTestDatabase } = require("../support/test-database");
 
 const url = process.env.MONGO_TEST_URL ?? "";
 
@@ -109,6 +110,7 @@ if (!hasStack) {
 
 describeLive("a redis failure at send time", () => {
   beforeAll(async () => {
+  assertTestDatabase(process.env.MONGO_TEST_URL ?? process.env.DATABASE_URL, "tests/integration/row384-badge-member-lost.spec.ts");
     redisBin = findRedis();
     redisPort = 6391 + Math.floor(Math.random() * 40);
     await startRedis();

@@ -10,6 +10,7 @@
  * reported rather than reported as success, the state is re-enterable, and the retry
  * writes exactly one row.
  */
+const { assertTestDatabase } = require("../support/test-database");
 const url = process.env.MONGO_TEST_URL ?? "";
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY ?? "sk_test_probe";
 
@@ -158,6 +159,7 @@ const rowsFor = async (orderId: string) =>
   })) as any[];
 
 beforeAll(async () => {
+  assertTestDatabase(process.env.MONGO_TEST_URL ?? process.env.DATABASE_URL, "tests/integration/cash-remittance-repair.spec.ts");
   if (!/replicaSet|mongodb\+srv/.test(url)) throw new Error("need a replica set in MONGO_TEST_URL");
   process.env.DATABASE_URL = url;
   prisma = require("@packages/libs/prisma").default;

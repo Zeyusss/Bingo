@@ -26,6 +26,12 @@
 // else's rule with this one is a decision, not a deploy step.
 import { PrismaClient } from "@prisma/client";
 import { databaseName } from "./lib/db-name.mjs";
+import { createRequire as createEsmRequire } from "node:module";
+const requireFromEsm = createEsmRequire(import.meta.url);
+const { assertTestDatabase } = requireFromEsm("../tests/support/test-database.js");
+// This script writes a validator and deletes its probe row: it may only run against a
+// database whose name says it is a test database.
+assertTestDatabase(process.env.DATABASE_URL, "scripts/create-message-content-validator.mjs");
 
 const COLLECTION = "message";
 
