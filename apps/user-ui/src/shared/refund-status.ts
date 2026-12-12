@@ -19,6 +19,7 @@ import {
   UNVERIFIED_DISPUTE_STAMP,
   WITH_OUR_TEAM_LABEL,
   noRefundSentence,
+  partialRefundNote,
   refundLabelFor,
   refundLineFor,
   settledReachesTotal,
@@ -354,7 +355,18 @@ export type RefundView =
   | { kind: "refused"; label: string; line: string; caveat: string | null }
   | { kind: "status"; status: RefundStatus; label: string; line: string; caveat: string | null }
   | { kind: "settled"; label: string; line: string }
-  | { kind: "partial"; label: string; amount: number; caveat: string | null }
+  | {
+      kind: "partial";
+      label: string;
+      amount: number;
+      caveat: string | null;
+      /**
+       * The waiting-time line under the sentence, or null when there is no statement to wait
+       * for: a hand payout never shows on one, and promising a window for it is a promise
+       * nobody can keep.
+       */
+      note: string | null;
+    }
   | { kind: "failed"; label: string; line: string };
 
 /**
@@ -383,6 +395,9 @@ const refundMethodOf = (order: OrderRefund): "card" | "cash" =>
  */
 const settledInFull = (order: OrderRefund): boolean =>
   settledReachesTotal(order.refundSettledMinor, order.total);
+
+/** The statuses whose sentence says the money is back. */
+const MONEY_BACK_STATES: readonly RefundStatus[] = ["refunded", "manual_settled"];
 
 /**
  * The states whose sentence says the money has not come back. A settled figure at
@@ -478,6 +493,37 @@ export const refundViewOf = (
       caveat: failureCaveat(order, "disputed"),
     };
   }
+  // A status saying the money came back over a settled figure that is short of the total is a
+  // part, and the sentence has to say how much came back rather than "it has been issued".
+  // The money block labels its figure by the same rule - the settled amount outranks the status
+  // word - so without this arm the block kept "Total Paid 500.00 EGP" under a sentence about the
+  // whole refund: two answers to one question inside one block. The two surfaces share the rule
+  // and not a value: the buyer's figure is what came back, and the admin panel's is what is left
+  // to pay, which are the same number only when nothing was decided. The row is reachable: a
+  // case that settles part of an order writes "refunded" with the payout as the settled marker
+  // (case-decision.ts:1050).
+  if (status !== null && MONEY_BACK_STATES.includes(status) && !inFull) {
+    const settled = Math.round(Number(order.refundSettledMinor ?? 0));
+    const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+    // `!inFull` already excludes a figure at the total, so this asks only whether there is a
+    // figure and a total to be a part of.
+    if (settled > 0 && totalMinor > 0) {
+      return {
+        kind: "partial",
+        label: partialRefundLabel,
+        amount: settled / 100,
+        caveat: failureCaveat(order, null),
+        // The waiting-time line is about a statement. A hand payout - cash in hand, or a
+        // settle by our team rather than through the provider - never shows on one, so it
+        // carries no window. The same guard the whole-order sentences use (refundMethodOf),
+        // applied to the second paragraph.
+        note:
+          status === "manual_settled" || refundMethodOf(order) === "cash"
+            ? null
+            : partialRefundNote,
+      };
+    }
+  }
   if (status) {
     // A row the sweep will not ask again, still reading unverified. The retry sentence is a
     // promise nobody keeps on it, and every existing sentence is false there: "pending"
@@ -548,6 +594,7 @@ export const refundViewOf = (
       label: partialRefundLabel,
       amount: partial,
       caveat: failureCaveat(order, null),
+      note: refundMethodOf(order) === "cash" ? null : partialRefundNote,
     };
   }
   if (order.refundFailed === true) {

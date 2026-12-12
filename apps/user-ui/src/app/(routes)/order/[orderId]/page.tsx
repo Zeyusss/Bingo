@@ -19,7 +19,6 @@ import {
   REFUSAL_FOLLOW_UP_LINK,
   caseCashRefundLineFor,
   orderCashRefundLineFor,
-  partialRefundNote,
   partialRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
@@ -1104,7 +1103,9 @@ const page = () => {
                 {partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))}
               </span>
             </p>
-            <p className="text-xs text-gray-500">{partialRefundNote}</p>
+            {refundView.note ? (
+              <p className="text-xs text-gray-500">{refundView.note}</p>
+            ) : null}
           </>
         ) : null}
         {!stateAlreadySaysTheFailure && refundCaveat && (

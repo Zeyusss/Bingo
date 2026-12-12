@@ -129,13 +129,18 @@ it("keeps the state's own sentence when the order carries a refund status", asyn
   expect(screen.queryByText(PARTIAL)).toBeNull();
 });
 
-it("keeps the whole-order sentence for a fully refunded order", async () => {
+it("says how much came back when the status says refunded over a part", async () => {
+  // Ruled 12 Dec: the sentence and the money block's label read the same figure. A status
+  // saying "refunded" over a settled figure of 150 of 500 used to print the whole-order
+  // sentence beside a block keeping "Total Paid 500.00 EGP", and the buyer could not tell
+  // whether 150 or 500 left the shop. This case pinned that shape as correct; it now pins the
+  // opposite, which is the ruling.
   route({ ...partlyRefunded, refundStatus: "refunded" });
 
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
-  expect(screen.queryByText(PARTIAL)).toBeNull();
+  expect(screen.getByText(PARTIAL)).toBeTruthy();
 });
 
 it("says nothing when no money has moved", async () => {
@@ -184,9 +189,21 @@ it("leaves a refused case's answer as the row's only money line", async () => {
 // has been told two things about one payment by the same shop.
 it("gives the list the same fact, as a label", () => {
   expect(refundWordsFor(partlyRefunded as any)).toBe(partialRefundLabel);
-  // A row the states already describe keeps the states' words.
-  expect(refundWordsFor({ ...partlyRefunded, refundStatus: "refunded" } as any)).toBe("Refund issued");
-  // The states keep their own words, and a paid order with nothing back stays silent.
-  expect(refundWordsFor({ ...partlyRefunded, refundStatus: "refunded" } as any)).not.toBe(partialRefundLabel);
+  // The figure that moved outranks the status, on the list as on the page (ruled 12 Dec): a row
+  // reading "refunded" over a settled figure short of the total is a part, and the list must
+  // not call it a whole refund while the order page says how much came back.
+  expect(refundWordsFor({ ...partlyRefunded, refundStatus: "refunded" } as any)).toBe(partialRefundLabel);
+  // A status saying the money came back over no figure at all keeps the state's word.
+  expect(refundWordsFor({ ...partlyRefunded, refundStatus: "refunded", refundSettledMinor: 0 } as any)).toBe(
+    "Refund issued",
+  );
+  // The list reads the row alone, so a log that recorded the whole refund while the row's
+  // figure lags at a part labels it "Partially refunded" where it used to say "Refund issued".
+  // The page cannot contradict itself here (the partial sentence is suppressed when the log
+  // carries the money fact), so the exposure is the list label, and it is pinned.
+  expect(
+    refundWordsFor({ ...partlyRefunded, refundStatus: "refunded", state: { moneyState: "refunded" } } as any),
+  ).toBe(partialRefundLabel);
+  // A paid order with nothing back stays silent.
   expect(refundWordsFor({ ...partlyRefunded, refundSettledMinor: 0 } as any)).toBeNull();
 });

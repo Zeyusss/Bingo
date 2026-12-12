@@ -22,6 +22,7 @@ import {
   type RefundView,
 } from "../../apps/user-ui/src/shared/refund-status";
 import {
+  partialRefundNote,
   HELD_FOR_YOUR_CASE_LABEL,
   UNVERIFIED_CASE_HOLD,
   UNVERIFIED_DISPUTE_STAMP,
@@ -108,6 +109,8 @@ const ROWS: Row[] = [
       label: partialRefundLabel,
       amount: 150,
       caveat: null,
+      // The waiting-time line, which the view carries so a hand payout can drop it.
+      note: partialRefundNote,
     },
   },
   {

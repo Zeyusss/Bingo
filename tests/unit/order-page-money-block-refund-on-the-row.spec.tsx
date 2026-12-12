@@ -66,6 +66,8 @@ const order = (row: {
   foldRefundedMinor?: number;
   /** The fold's money state, when the log recorded the refund the row has not caught up with. */
   foldMoneyState?: string;
+  /** How the money went back, when the row says. Absent means the card wording. */
+  refundMethod?: "card" | "cash";
 }) => ({
   id: mockOrderId,
   status: "Paid",
@@ -74,6 +76,7 @@ const order = (row: {
   total: 500,
   refundStatus: row.refundStatus,
   refundSettledMinor: row.refundSettledMinor,
+  ...(row.refundMethod ? { refundMethod: row.refundMethod } : {}),
   items: [],
   createdAt: CREATED_AT,
   state: {
@@ -290,4 +293,86 @@ it("says whole when the log recorded the refund and the row lags behind it", asy
     "Refunded 500 EGP",
     DATE_LINE,
   ]);
+});
+
+it("says a part came back when the status says refunded over a settled figure short of the total", async () => {
+  // The row the live drive found after this cut landed: the money block labelled its figure
+  // from the settled amount (a part, so "Total Paid" stayed) while the refund sentence was
+  // chosen from the status alone ("refunded", so it said the refund had been issued). Two
+  // inputs, two answers, one block, and the buyer could not tell whether 150 or 500 left the
+  // shop. The sentence now reads the same figure the label does, so a row is a part in both.
+  route(order({ refundStatus: "refunded", refundSettledMinor: 15000 }));
+
+  render(<OrderPage />);
+  await screen.findByTestId("status-block");
+
+  expect(paragraphs("money-block")).toEqual([
+    "Total Paid 500 EGP",
+    `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
+    partialRefundNote,
+    DATE_LINE,
+  ]);
+});
+
+// A hand payout is not a statement. The waiting-time line under a partial sentence promises a
+// window "in your bank or wallet", and cash in hand - or a settle by our team rather than
+// through the provider - never shows on one. Three times this afternoon a route-blind note
+// produced a false promise, so both routes are pinned here rather than reasoned about.
+describe("a partial that came back by hand carries no statement window", () => {
+  it("manual settle: the amount prints, the bank sentence does not", async () => {
+    route(order({ refundStatus: "manual_settled", refundSettledMinor: 15000 }));
+
+    render(<OrderPage />);
+    await screen.findByTestId("status-block");
+
+    expect(paragraphs("money-block")).toEqual([
+      "Total Paid 500 EGP",
+      `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
+      DATE_LINE,
+    ]);
+  });
+
+  it("cash refund on a card order: the amount prints, the bank sentence does not", async () => {
+    route(order({ refundStatus: "refunded", refundSettledMinor: 15000, refundMethod: "cash" }));
+
+    render(<OrderPage />);
+    await screen.findByTestId("status-block");
+
+    expect(paragraphs("money-block")).toEqual([
+      "Total Paid 500 EGP",
+      `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
+      DATE_LINE,
+    ]);
+  });
+
+  it("carries no note on a cash refund that has no status at all", () => {
+    // The pre-existing no-status arm (partialRefundOf) has its own cash guard, and until this
+    // case nothing red it: eleven specs import the view and not one drove a cash refund through
+    // that arm. It is a copy guard rather than a money one - the failure it prevents is a bank
+    // window promised on cash in hand - which is exactly the kind of line a tidy pass deletes
+    // when nothing holds it.
+    const view = refundViewOf({
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      total: 500,
+      refundStatus: null,
+      refundSettledMinor: 15000,
+      refundMethod: "cash",
+    });
+    expect(view.kind).toBe("partial");
+    expect(view.kind === "partial" && view.note).toBeNull();
+  });
+
+  it("and the view itself carries no note for either route", () => {
+    const manual = refundViewOf({ status: "Paid", paymentMethod: "Credit Card", total: 500, refundStatus: "manual_settled", refundSettledMinor: 15000 });
+    const cash = refundViewOf({ status: "Paid", paymentMethod: "Credit Card", total: 500, refundStatus: "refunded", refundSettledMinor: 15000, refundMethod: "cash" });
+    expect(manual.kind === "partial" && manual.note).toBeNull();
+    expect(cash.kind === "partial" && cash.note).toBeNull();
+    // The card route keeps it, so the guard is the route and not the kind. The kind is pinned
+    // first: `card.kind === "partial" && card.note` alone would read false, not null, if the
+    // row stopped being a partial view at all.
+    const card = refundViewOf({ status: "Paid", paymentMethod: "Credit Card", total: 500, refundStatus: "refunded", refundSettledMinor: 15000 });
+    expect(card.kind).toBe("partial");
+    expect(card.kind === "partial" && card.note).not.toBeNull();
+  });
 });
