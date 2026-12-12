@@ -434,6 +434,16 @@ export const couponUseComesBackOnRefund = (input: {
  * path applies: the rows an order holds and the counter it decrements disagree when a
  * legacy duplicate redemption row exists, and a counter below zero stops limiting the
  * code.
+ *
+ * The code text is not a gate and not an identity. This used to return early when the
+ * order row carried no `couponCode`, and the rows it looks for are keyed by `orderId`:
+ * the text was never what found them, and it is read only to make a log line say which
+ * code a reader is looking at. An order whose text is empty while its rows are not - one
+ * created before the field was written, or one whose text was cleared - kept the rows and
+ * kept the buyer's use spent, on the one path that exists to give it back, and the caller
+ * read the empty answer as "nothing to give back". The reasoning below about the text not
+ * being an identity arrived with #1503; this gate is older than the paragraph that
+ * contradicts it.
  */
 export const releaseOrderRedemptions = async ({
   tx,
@@ -446,7 +456,6 @@ export const releaseOrderRedemptions = async ({
   userId?: string | null;
   couponCode?: string | null;
 }): Promise<{ couponId: string; createdAt: Date }[]> => {
-  if (!couponCode) return [];
   const rows = await tx.coupon_redemptions.findMany({
     where: { orderId, ...(userId ? { userId } : {}) },
     select: { id: true, couponId: true, createdAt: true },
@@ -483,7 +492,9 @@ export const releaseOrderRedemptions = async ({
       });
       if (Number(floored?.count ?? 0) === 0) {
         logger.warning(
-          `Order ${orderId}: ${uses} redemption row(s) for coupon ${couponCode} were given back, but the counter on code row ${couponId} matched nothing to floor, so it was already zero or the row is gone.`,
+          `Order ${orderId}: ${uses} redemption row(s) for code row ${couponId}${
+            couponCode ? ` (code ${couponCode})` : ""
+          } were given back, but its counter matched nothing to floor, so it was already zero or the row is gone.`,
         );
       }
     }
@@ -495,6 +506,15 @@ export const releaseOrderRedemptions = async ({
       userId: userId as string,
       claimRef: orderId,
     });
+  }
+  if (!couponCode && removed.length > 0) {
+    // The order row records no text, so the rows just removed are the only record of
+    // which code the uses came off. Named by code row id: that is the identity the
+    // counter moved on, and the text would not have found it anyway.
+    const codeRows = [...new Set(removed.map((row) => row.couponId))];
+    logger.info(
+      `Order ${orderId}: ${removed.length} coupon use(s) went back on code row(s) ${codeRows.join(", ")} although the order row records no code text; the redemption rows are the record of which code was used.`,
+    );
   }
   return removed;
 };

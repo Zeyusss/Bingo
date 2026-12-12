@@ -188,13 +188,58 @@ describe("handing the redemption rows back", () => {
     expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("DELETED-CODE"));
   });
 
-  it("reads nothing on an order that carried no code", async () => {
+  it("gives the use back on an order whose row records no code text", async () => {
+    // The rows are keyed by orderId; the text never found them. An order whose text is
+    // empty kept its rows and kept the buyer's use spent, and the caller read the empty
+    // answer as "nothing to give back". This is the state that made the early return a
+    // defect rather than a shortcut.
     const tx = makeTx({ rows: [row("r1")], usedCount: 1, allowance: 1 });
 
     const removed = await releaseOrderRedemptions({ tx, orderId: "order-1", userId: "buyer-1", couponCode: null });
 
-    expect(removed).toEqual([]);
-    expect(tx.coupon_redemptions.findMany).not.toHaveBeenCalled();
+    expect(removed).toHaveLength(1);
+    expect(tx.state.rows).toHaveLength(0);
+    expect(tx.state.usedCount).toBe(0);
+    expect(tx.state.allowance).toBe(0);
+    // With no text on the order row, the code row id is the only identity in the log.
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("coupon-1"));
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("records no code text"));
+  });
+
+  it("names the code row in the log only when the order row records no code text", async () => {
+    // The line exists to explain a release that no order text accounts for. On the
+    // ordinary path it would fire on every refund and tell a reader nothing they did not
+    // already have, so it is asserted in both directions rather than only where it fires.
+    const withText = makeTx({ rows: [row("r1")], usedCount: 1, allowance: 1 });
+    await releaseOrderRedemptions({ tx: withText, orderId: "order-1", userId: "buyer-1", couponCode: "SAVE10" });
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(withText.state.usedCount).toBe(0);
+
+    const withoutText = makeTx({ rows: [row("r1")], usedCount: 1, allowance: 1 });
+    await releaseOrderRedemptions({ tx: withoutText, orderId: "order-1", userId: "buyer-1", couponCode: null });
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("coupon-1"));
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("records no code text"));
+  });
+
+  it("hands back nothing the second time on an order with no code text, because the rows are consumed", async () => {
+    // What holds the second call is the delete count, not the counter's floor: the first
+    // call deleted the rows, so the second reads nothing to delete and pushes nothing into
+    // the answer. The floor only matters when a row and its counter disagree, and nothing
+    // here disagrees.
+    const tx = makeTx({ rows: [row("r1")], usedCount: 1, allowance: 1 });
+
+    await releaseOrderRedemptions({ tx, orderId: "order-1", userId: "buyer-1", couponCode: null });
+    const second = await releaseOrderRedemptions({
+      tx,
+      orderId: "order-1",
+      userId: "buyer-1",
+      couponCode: null,
+    });
+
+    expect(second).toEqual([]);
+    expect(tx.state.usedCount).toBe(0);
+    expect(tx.state.allowance).toBe(0);
   });
 
   it("only takes the rows written for this order and this buyer", async () => {
