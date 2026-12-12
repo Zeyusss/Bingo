@@ -42,6 +42,10 @@ type HelpState = {
   // it with the same rule that refuses the case, so the date printed here and the date
   // enforced there are one fact.
   closesAt?: string | null;
+  // The other clock, and the only one on an order with no delivery date to count from: 180
+  // days after placement, the instant the gate refuses a case on. Read from the same server
+  // rule that enforces it.
+  refundLimitAt?: string | null;
 };
 
 // Every date on this page is a day in the buyer's life, not a day in UTC.
@@ -145,11 +149,43 @@ const windowHasPassed = (closesAt: string): boolean => new Date(closesAt).getTim
 // count from". A buyer who has already ordered can open this screen days later, so the
 // closed window is a sentence with the date in it and not an empty space.
 const deadlineLine = (help: HelpState | null): string | null => {
-  if (!help?.closesAt) return null;
-  const date = dateWords(help.closesAt);
-  return windowHasPassed(help.closesAt)
-    ? `The last day to open one was ${date}.`
-    : `The last day to open one is ${date}.`;
+  if (help?.closesAt) {
+    const date = dateWords(help.closesAt);
+    return windowHasPassed(help.closesAt)
+      ? `The last day to open one was ${date}.`
+      : `The last day to open one is ${date}.`;
+  }
+  // No window to count from - an order with no estimate and nothing delivered - so the only
+  // clock is the 180-day limit, and the sentence names it rather than printing nothing. The
+  // date is the server's, from the same function the gate refuses on.
+  if (help?.refundLimitAt) return limitSentence(help.refundLimitAt);
+  return null;
+};
+
+// The windowless sentence, once for both helpers below.
+//
+// It was copied into each of them, identical but for nothing, so an edit to one would have left
+// the other saying something else on the same screen. The wording is the order page's - "after
+// you ordered" - because the reader is the buyer on both screens and "placed" is the platform's
+// word for what the buyer did.
+const limitSentence = (iso: string): string => {
+  const date = dateWords(iso);
+  return windowHasPassed(iso)
+    ? `This order has no delivery date to count a window from. A case could be opened until ${date}, 180 days after you ordered.`
+    : `This order has no delivery date to count a window from. A case can be opened until ${date}, 180 days after you ordered.`;
+};
+
+// The same two clocks, in the words this screen uses before a buyer has asked. Kept apart
+// from `deadlineLine` because the sentence a buyer reads while a case is not yet on the
+// table is a different sentence; the dates underneath are the server's in both.
+const preAskDeadline = (help: HelpState | null): string | null => {
+  if (help?.closesAt) {
+    return windowHasPassed(help.closesAt)
+      ? `A case could be opened until ${dateWords(help.closesAt)}.`
+      : `A case can be opened until ${dateWords(help.closesAt)}.`;
+  }
+  if (help?.refundLimitAt) return limitSentence(help.refundLimitAt);
+  return null;
 };
 
 const page = () => {
@@ -194,6 +230,9 @@ const page = () => {
           unlockAt: res.data?.unlockAt ?? null,
           reasonSentence: res.data?.reasonSentence ?? null,
           closesAt: res.data?.closesAt ?? null,
+          // The other clock, read beside the window and from the same server rule the gate
+          // refuses on. It is what the page prints when there is no window to print.
+          refundLimitAt: res.data?.refundLimitAt ?? null,
         };
         setHelp(state);
         // The case is read only when the request says one exists, and its own
@@ -398,16 +437,13 @@ const page = () => {
         // order page is where an ask starts.
         <div>
           <p className="text-sm text-gray-700">You have not asked the seller about this order.</p>
-          {help?.closesAt ? (
+          {preAskDeadline(help) ? (
             // Before the ask, the deadline is still running: the buyer who has not
             // messaged the seller yet is the one the date matters most to. The tense is
             // the date's, so a buyer who comes back after it has passed is not told a
-            // window is open when it is not.
-            <p className="mt-2 text-sm text-gray-700">
-              {windowHasPassed(help.closesAt)
-                ? `A case could be opened until ${dateWords(help.closesAt)}.`
-                : `A case can be opened until ${dateWords(help.closesAt)}.`}
-            </p>
+            // window is open when it is not - and when there is no window, the hard limit
+            // is the clock that is named instead of nothing.
+            <p className="mt-2 text-sm text-gray-700">{preAskDeadline(help)}</p>
           ) : null}
         </div>
       ) : help.canOpenCase ? (

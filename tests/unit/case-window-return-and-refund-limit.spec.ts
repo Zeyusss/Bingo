@@ -75,3 +75,41 @@ it("the buyer's sentence for the cap says why, not just that it is closed", () =
   expect(BUYER_REASON_SENTENCES.past_refund_limit).toMatch(/180 days/);
   expect(BUYER_REASON_SENTENCES.past_refund_limit).toMatch(/refund can be paid/);
 });
+
+it("with no date to count from, the window never closes and the hard limit is the only clock", () => {
+  // The state a seller who only updates the status leaves behind: placement writes no
+  // estimate, and nothing has been delivered. The window answers null on purpose -
+  // "leaves the window open rather than silently expired" - and the gate is bounded by the
+  // 180-day limit instead, which it refuses on its own before it ever asks about the window.
+  //
+  // Pinned because nothing pinned it: the behaviour is a documented choice, and the case
+  // that keeps it a choice rather than an accident is this one. A `damaged` and a
+  // `not_as_described` request are the types that reach the window check here - a
+  // `not_received` one is refused earlier with `no_estimate`, since the delivery date is
+  // the question that type asks.
+  const order = { estimatedDeliveryAt: null, deliveredAt: null, createdAt: at("2026-01-01T00:00:00Z") };
+  expect(caseWindowClosesAt({ ...order, returnWindowDays: 14, placedAt: order.createdAt })).toBeNull();
+
+  for (const type of ["damaged", "not_as_described"]) {
+    const ask = { createdAt: at("2026-01-03T00:00:00Z"), type, caseOpenedAt: null };
+    const atDay = (now: string) =>
+      caseEligibility({
+        order: { status: "Delivered", refundStatus: null, deliveryStatus: "Ordered", ...order },
+        helpRequest: ask,
+        openCase: null,
+        decidedCase: null,
+        returnWindowDays: 14,
+        now: at(now),
+      });
+    // Open at any age inside the limit, which is what "the window stays open" means.
+    expect(atDay("2026-06-01T00:00:00Z")).toMatchObject({ allowed: true });
+    // And refused on the limit itself, with the reason that has its own sentence.
+    expect(atDay("2026-07-01T00:00:00Z")).toMatchObject({ allowed: false, reason: "past_refund_limit" });
+  }
+
+  // The date the buyer is told when there is no window to tell them: the same instant the
+  // gate refuses on, from one definition.
+  const { refundLimitAtForOrder } = require("../../apps/order-service/src/utils/case-rules");
+  expect(refundLimitAtForOrder(order)?.toISOString()).toBe("2026-06-30T00:00:00.000Z");
+  expect(refundLimitAtForOrder(null)).toBeNull();
+});

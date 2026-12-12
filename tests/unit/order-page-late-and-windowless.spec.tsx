@@ -1,0 +1,156 @@
+/**
+ * @jest-environment jsdom
+ */
+// Two states on the buyer's status card that had no sentence of their own.
+//
+// Late: an order whose promised date has gone by with the parcel not here. The card printed
+// "Estimated delivery: 7 Dec" and a present-tense sentence under it - "the shop is getting
+// the order ready" - and nothing said the date had passed, so the page's own date contradicted
+// its own reassurance.
+//
+// Windowless: an order with no estimate and nothing delivered, which is what a seller who only
+// moves the status leaves behind. The case window answers null there on purpose, and the page
+// printed nothing at all, though the buyer still had one clock: the 180-day limit the gate
+// refuses on. Both sentences are pinned here, each with the case that must stay silent.
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ orderId: "64b7f0f0f0f0f0f0f0f0f0f0" }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+jest.mock("@packages/utils/currency", () => ({
+  toMinorUnits: (value: number) => Math.round(Number(value) * 100),
+  formatEgp: (value: number) => `${value} EGP`,
+}));
+
+const getMock = jest.fn();
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args) },
+}));
+
+import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+
+const DAY = 24 * 60 * 60 * 1000;
+const yesterday = new Date(Date.now() - 4 * DAY).toISOString();
+const tomorrow = new Date(Date.now() + 3 * DAY).toISOString();
+
+const order = (over: Record<string, any> = {}) => ({
+  id: "64b7f0f0f0f0f0f0f0f0f0f0",
+  paymentMethod: "Credit Card",
+  status: "Paid",
+  deliveryStatus: "Ordered",
+  total: 200,
+  items: [],
+  createdAt: new Date(Date.now() - 20 * DAY).toISOString(),
+  ...over,
+});
+
+const answer = (orderRow: Record<string, any>, help: Record<string, any> = {}) => {
+  getMock.mockImplementation((url: string) =>
+    String(url).includes("help-request")
+      ? Promise.resolve({
+          data: { helpRequest: null, openCase: null, canOpenCase: false, closesAt: null, refundLimitAt: null, ...help },
+        })
+      : Promise.resolve({ data: { order: orderRow } }),
+  );
+};
+
+afterEach(cleanup);
+
+describe("an order whose promised date has gone by", () => {
+  it("says the date has passed, and says where the parcel is instead of promising a new one", async () => {
+    answer(order({ estimatedDeliveryAt: yesterday }));
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByTestId("status-late")).toBeTruthy());
+    expect(screen.getByTestId("status-late").textContent).toContain("past the date it was promised");
+    expect(screen.getByTestId("status-late").textContent).toContain("has not shipped it yet");
+    // And the promise itself is in the past tense, because it is.
+    expect(screen.getByText(/Estimated delivery was/)).toBeTruthy();
+  });
+
+  it("says the parcel is with the carrier when it is late and moving", async () => {
+    answer(order({ estimatedDeliveryAt: yesterday, deliveryStatus: "Shipped" }));
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByTestId("status-late")).toBeTruthy());
+    expect(screen.getByTestId("status-late").textContent).toContain("with the carrier");
+  });
+
+  it("says nothing about lateness while the promise still stands", async () => {
+    answer(order({ estimatedDeliveryAt: tomorrow }));
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByText(/Estimated delivery:/)).toBeTruthy());
+    expect(screen.queryByTestId("status-late")).toBeNull();
+  });
+});
+
+describe("the case deadline when there is no window to count", () => {
+  it("names the 180-day limit, because it is the only clock running", async () => {
+    const limit = new Date(Date.now() + 40 * DAY).toISOString();
+    answer(order({ estimatedDeliveryAt: null }), {
+      // The line renders beside an existing ask, which is the state on this page where a
+      // buyer reads the deadline: before that the case screen is where it lives.
+      helpRequest: { id: "h1", createdAt: "2026-12-01T10:00:00Z", caseOpenedAt: null },
+      closesAt: null,
+      refundLimitAt: limit,
+    });
+    render(<OrderPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/no delivery date to count a window from/)).toBeTruthy(),
+    );
+    const sentence = screen.getByText(/no delivery date to count a window from/).textContent ?? "";
+    expect(sentence).toContain("180 days after you ordered");
+    expect(sentence).toContain("A case can be opened until");
+    expect(screen.queryByText(/The last day to open one/)).toBeNull();
+  });
+
+  it("keeps the window's own sentence when the rule found a window", async () => {
+    const closes = new Date(Date.now() + 10 * DAY).toISOString();
+    answer(order({ estimatedDeliveryAt: tomorrow }), {
+      helpRequest: { id: "h1", createdAt: "2026-12-01T10:00:00Z", caseOpenedAt: null },
+      closesAt: closes,
+      refundLimitAt: null,
+    });
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByText(/The last day to open one is/)).toBeTruthy());
+    expect(screen.queryByText(/no delivery date to count a window from/)).toBeNull();
+  });
+});
+
+describe("the day the promise falls on", () => {
+  it("is not late on its own day, at any hour of it", async () => {
+    // The estimate is stored at midday UTC - 14:00 Cairo - and the buyer reads it at 17:00.
+    // Comparing the stored instant said the promise had gone by while the card was printing
+    // that same day: the mistake `caseWindowClosesAt` documents for the case window, made one
+    // screen over. The tense and the amber line both read the end of the printed day now.
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-12T15:00:00Z"));
+    try {
+      answer(order({ estimatedDeliveryAt: "2026-12-12T12:00:00Z" }));
+      render(<OrderPage />);
+      await waitFor(() => expect(screen.getByText(/Estimated delivery:/)).toBeTruthy());
+      expect(screen.queryByTestId("status-late")).toBeNull();
+      // And the promise is still in the present tense, because it has not gone by.
+      expect(screen.queryByText(/Estimated delivery was/)).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

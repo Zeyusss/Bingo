@@ -247,6 +247,18 @@ export type Eligibility = {
  * rule gave with nothing to count from.
  */
 /**
+ * The instant the platform can no longer pay a refund, counted from the transaction.
+ *
+ * Row 221's number, in one place. The window function caps its date with it, the gate refuses
+ * on it, and the buyer's screens are told it so that a buyer with no estimate is told which
+ * clock is actually running - three readers of one instant rather than three sums of the same
+ * constant. Null when the order has no placement date to count from, which is the same absence
+ * the gate treats as "no limit to apply" rather than "no limit".
+ */
+export const refundLimitAtForOrder = (order?: { createdAt?: Date | null } | null): Date | null =>
+  order?.createdAt ? new Date(order.createdAt.getTime() + REFUND_LIMIT_DAYS * DAY) : null;
+
+/**
  * The last moment of the day the window runs out on, in Cairo.
  *
  * The stored dates are midday UTC, so the arithmetic lands at 14:00 Cairo on the day the
@@ -283,10 +295,8 @@ export const caseWindowClosesAt = (input: {
   // end: it is a money rule about when a refund can still be paid, not part of the window,
   // and the route refuses on it separately. When it binds, the buyer is refused there
   // whatever this says, so the honest answer is the earlier of the two.
-  const limitAt = input.placedAt
-    ? input.placedAt.getTime() + REFUND_LIMIT_DAYS * DAY
-    : null;
-  return limitAt === null ? closesAt : new Date(Math.min(closesAt.getTime(), limitAt));
+  const limitAt = refundLimitAtForOrder({ createdAt: input.placedAt ?? null });
+  return limitAt === null ? closesAt : new Date(Math.min(closesAt.getTime(), limitAt.getTime()));
 };
 
 /**
@@ -446,9 +456,9 @@ export const caseEligibility = (input: {
 
   // Row 221. The hard limit first: past 180 days from the transaction no refund can be
   // paid, so a case that could only be refused at the end is refused on the day.
-  if (order?.createdAt) {
-    const limitAt = order.createdAt.getTime() + REFUND_LIMIT_DAYS * DAY;
-    if (now.getTime() > limitAt) return { allowed: false, reason: "past_refund_limit" };
+  const limitAt = refundLimitAtForOrder(order);
+  if (limitAt && now.getTime() > limitAt.getTime()) {
+    return { allowed: false, reason: "past_refund_limit" };
   }
   // Then the window, which is the later of the two clocks and already carries the cap.
   const closesAt = caseWindowClosesAtForOrder(order, input.returnWindowDays ?? null);
