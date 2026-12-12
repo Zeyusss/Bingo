@@ -97,8 +97,13 @@ it("types the buyer's figure in, and the other audiences' fields out", () => {
   const disputed: true = orderDetailSelect("buyer").deliveryDisputedAt;
   expect(settled).toBe(true);
   expect(disputed).toBe(true);
-  // @ts-expect-error - the seller's select carries no deliveryDisputedAt, in the type as in the payload
-  expect(orderDetailSelect("seller").deliveryDisputedAt).toBeUndefined();
+  // The seller's select carries the dispute stamp now, in the type as in the select: the cash
+  // door's answer is computed from it, so the seller's screen cannot offer a door the route
+  // would refuse. It is still absent from the seller's PAYLOAD - the answer travels as
+  // `uncollectedCodClose` and the column does not go with it - and the projection spec pins that
+  // half, so the two facts are asserted where each one lives.
+  const sellerDisputed: true = orderDetailSelect("seller").deliveryDisputedAt;
+  expect(sellerDisputed).toBe(true);
   // The admin carries it in the type as in the payload, because its card prices from it.
   const adminSettled: true = orderDetailSelect("admin").refundSettledMinor;
   expect(adminSettled).toBe(true);

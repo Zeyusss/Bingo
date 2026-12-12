@@ -15,7 +15,7 @@ import {
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
-import { formatDay } from "@packages/utils/date";
+import { uncollectedCodCloseAnswer, uncollectedCodCloseRefusal } from "../../utils/uncollected-cod-close";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import {
   isCancellationCause,
@@ -3871,6 +3871,12 @@ const ORDER_ITEM_VIEW = {
 
 // Read to decide the answer, never sent: the two ids the access checks compare,
 // and the two fields the handler resolves into the address and the coupon.
+// The two columns the seller's and admin's pages need to answer "can this order be closed as
+// cash that never came", and which no other audience reads: whether the buyer disputed the
+// delivery, and whether the courier's cash was already recorded. Select-only, like the internal
+// fields below: the answer travels as `uncollectedCodClose`, and neither column is sent.
+const ORDER_STAFF_CLOSE_COD_VIEW = { deliveryDisputedAt: true, cashRemittedAt: true } as const;
+
 const ORDER_INTERNAL_FIELDS = {
   shopId: true,
   userId: true,
@@ -3945,6 +3951,24 @@ type RefundFor<A extends OrderAudience> = ByAudience<
 >[A];
 
 type DetailLineFor<A extends OrderAudience> = LineFor<A> & RefundFor<A>;
+
+/**
+ * The two columns the cash door's answer is computed from, typed per audience.
+ *
+ * The spread below has to be cast to this: a conditional spread over a generic `A` types the
+ * property as optional (`true | undefined`) even on the arms where the key is always there, and
+ * an optional key is a weaker claim than the one this object makes - it says "may be present"
+ * about a read the code always performs. Named here so the type says exactly what the select
+ * does: absent for the buyer, both keys present for the staff.
+ */
+type CloseCodFor<A extends OrderAudience> = ByAudience<
+  // `Record<never, never>` rather than `{}`: the lint rule refuses the empty-object type because
+  // it admits `0` and `""` as well as objects, and this arm means "no extra columns", which the
+  // never-keyed record says exactly. The cast below is unchanged.
+  Record<never, never>,
+  typeof ORDER_STAFF_CLOSE_COD_VIEW,
+  typeof ORDER_STAFF_CLOSE_COD_VIEW
+>[A];
 
 
 /**
@@ -4134,6 +4158,8 @@ export const orderDetailSelect = <A extends OrderAudience>(audience: A) => ({
   // shop is read for the admin arm alone: it is not the buyer's or the seller's payload,
   // and the seller is the shop.
   ...(audience === "admin" ? { shop: { select: ORDER_ADMIN_SHOP_VIEW } } : {}),
+  // Staff-only: the buyer's page offers no door, so it is not handed the columns behind one.
+  ...((audience === "buyer" ? {} : ORDER_STAFF_CLOSE_COD_VIEW) as CloseCodFor<A>),
   // One definition of the item fields for the query and the response, so the
   // two cannot drift: the seller's screens show the personalisation, the
   // buyer's and the admin's do not.
@@ -4477,6 +4503,10 @@ export const getOrderDetails = async (
         // The cause, for the two pages that choose a sentence from it: the seller's line and the
         // buyer's status sentence. The admin reads the order's state and its case log instead.
         ...(audience === "buyer" || audience === "seller" ? { cancelledCause } : {}),
+        // Whether this order can be closed as cash that never came, and why not when it cannot.
+        // The seller's screen draws the button from it and the admin's reads the same answer; the
+        // buyer has no door, so the field stays off that payload rather than inviting one.
+        ...(audience === "buyer" ? {} : { uncollectedCodClose: uncollectedCodCloseAnswer(order) }),
         shippingAddress: finalShippingAddress,
         couponCode: coupon
           ? pickFields(coupon, audience === "admin" ? ORDER_ADMIN_COUPON_VIEW : ORDER_COUPON_VIEW)
@@ -7547,70 +7577,14 @@ export const closeUncollectedCodOrder = async (
       return res.status(403).json({ message: "Forbidden" });
     }
 
-    if (!isCashOnDeliveryOrder(order.paymentMethod)) {
-      return next(
-        new ValidationError(
-          "Only a cash on delivery order can be closed for cash that was never collected. A paid order is cancelled or refunded, not closed here."
-        )
-      );
-    }
-    if (order.deliveryStatus !== "Delivered") {
-      return next(
-        new ValidationError(
-          "This order's parcel has not been delivered, so there is no cash to have been missed. Cancel the order instead."
-        )
-      );
-    }
-    // The shape this route exists for, and the answer to a second call: an order that is not
-    // waiting on the cash has already been closed, refunded or confirmed, and none of those is a
-    // thing this route may overwrite.
-    if (order.status !== "Pending") {
-      return sendApiError(
-        res,
-        409,
-        "This order is not waiting on a cash payment any more, so there is nothing to close here."
-      );
-    }
-    if (order.refundStatus) {
-      return sendApiError(
-        res,
-        409,
-        "This order already has a refund state on it, so it is not an uncollected cash order."
-      );
-    }
-    // The buyer's own remedy runs first. A dispute the buyer opened says the parcel is contested,
-    // and closing the order would take the decision away from the path that owns it; a case
-    // holding the money is the same rule from the other direction. Both are refusals rather than
-    // conditions the claim alone carries, because a person needs to be told why.
-    if (order.deliveryDisputedAt) {
-      return sendApiError(
-        res,
-        409,
-        "The buyer has reported a problem with this delivery. That is the dispute path's decision, not this one."
-      );
-    }
-    if (order.fundsFrozenAt || order.openCaseId) {
-      return sendApiError(
-        res,
-        409,
-        "A case is holding this order's money, so it cannot be closed here. The case's decision owns the order."
-      );
-    }
-    // The cash may already be recorded. `recordCashRemittance` (wallet.ts:272-277) writes the stamp
-    // and leaves the status alone - its own comment says a remittance normally lands on an order
-    // that is still Pending, and the day-7 confirm is what moves it - so a remitted order sits at
-    // Pending + Delivered + no refund state for up to a week. That is this route's shape exactly,
-    // and closing it would tell a buyer who handed cash over that nothing was charged.
-    if (order.cashRemittedAt) {
-      // The day is the marketplace's, not UTC's. `toISOString().slice(0, 10)` printed the UTC day,
-      // so cash recorded at 00:30 in Cairo was dated the day before on a seller's money record.
-      // `formatDay` reads the instant in MARKETPLACE_TIME_ZONE, the clock every money surface uses.
-      const recordedOn = formatDay(order.cashRemittedAt);
-      return sendApiError(
-        res,
-        409,
-        `The courier's cash for this order was recorded on ${recordedOn}, so it is waiting on the confirmation, not on the cash. It confirms itself when the window closes.`
-      );
+    // Every refusal this door makes, in one place: the seller's screen is handed the same
+    // answer, so the button and the route cannot disagree about which rows are open.
+    // `uncollected-cod-close.ts` owns the order of the checks and the sentences.
+    const refusal = uncollectedCodCloseRefusal(order);
+    if (refusal) {
+      return refusal.status === 400
+        ? next(new ValidationError(refusal.message))
+        : sendApiError(res, 409, refusal.message);
     }
 
     const closed = await withOrderEvent(

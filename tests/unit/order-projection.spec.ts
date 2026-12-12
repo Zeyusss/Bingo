@@ -306,6 +306,17 @@ const ADMIN_REFUND_KEYS = ["chargebackLostAt", "refundedMinor"];
  */
 const ADMIN_RECEIPT_KEYS = ["deliveryConfirmReminderSentAt", "deliveryConfirmReminderAttemptedAt"];
 
+/**
+ * The one field the seller's and admin's details carry off the close door's rule.
+ *
+ * The door for a delivered cash order whose cash never came was a route with no button, so the
+ * seller could not reach it. The answer - open, shut and why, or not this shape - is computed on
+ * the server from the same rule the route enforces, so the page cannot offer a door that answers
+ * 409 or hide one that would have worked. Both staff audiences read it; the buyer has no door, so
+ * it stays off that payload.
+ */
+const STAFF_CLOSE_COD_KEYS = ["uncollectedCodClose"];
+
 const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
 beforeEach(() => {
   jest.clearAllMocks();
@@ -644,7 +655,7 @@ describe("the order a seller gets", () => {
     const order = await runDetail("seller");
 
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...SELLER_REFUND_KEYS, ...SELLER_CANCELLATION_KEYS].sort(),
+      [...STAFF_KEYS, ...SELLER_REFUND_KEYS, ...SELLER_CANCELLATION_KEYS, ...STAFF_CLOSE_COD_KEYS].sort(),
     );
     // The row's own values, not the row: the page must read what the writer
     // recorded, not a projection that happened to include a default.
@@ -683,6 +694,39 @@ describe("the order a seller gets", () => {
     expect(admin.refundedMinor).toBe(0);
   });
 
+  it("answers whether the cash door is open, and hands the buyer no door at all", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      ...fullOrderRow(),
+      status: "Pending",
+      deliveryStatus: "Delivered",
+      paymentMethod: "COD",
+      refundStatus: null,
+      cashRemittedAt: null,
+    });
+    const open = await runDetail("seller");
+    // A pattern, not one canonical label: this row says "COD" and the door still takes it.
+    expect(open.uncollectedCodClose).toEqual({ kind: "available" });
+
+    db.orders.findUnique.mockResolvedValue({
+      ...fullOrderRow(),
+      status: "Pending",
+      deliveryStatus: "Delivered",
+      paymentMethod: "Cash on Delivery",
+      refundStatus: null,
+      cashRemittedAt: new Date("2026-12-09T22:30:00Z"),
+    });
+    const shut = await runDetail("seller");
+    expect(shut.uncollectedCodClose.kind).toBe("blocked");
+    expect(shut.uncollectedCodClose.message).toContain("recorded on 10 Dec 2026");
+    // The answer travels; the two columns behind it do not.
+    expect(shut).not.toHaveProperty("cashRemittedAt");
+    expect(shut).not.toHaveProperty("deliveryDisputedAt");
+
+    // The buyer has no door, and is not told one exists.
+    const buyer = await runDetail("user");
+    expect(buyer).not.toHaveProperty("uncollectedCodClose");
+  });
+
   it("carries the personalisation the seller has to make", async () => {
     const order = await runDetail("seller");
 
@@ -710,7 +754,7 @@ describe("the order an admin gets", () => {
     //   said the refund could not be priced. Admin only: it is the operator's view of a case
     //   that the buyer's own page describes in its own words.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
@@ -933,11 +977,17 @@ describe("the projection itself", () => {
     // checks compare), so the difference is the buyer's own checkout reference.
     // The buyer's own fields: the checkout reference and whether a delivery case
     // is open, which is what decides if the page still offers the report button.
+    // The buyer's own field is the checkout reference. `deliveryDisputedAt` used to be here and
+    // is read for the staff detail now, because the close door's answer depends on it: read for
+    // both audiences, sent to the buyer's response as itself, and turned into
+    // `uncollectedCodClose` for staff, so the column travels one way to each.
+    expect(Object.keys(buyer)).not.toContain("cashRemittedAt");
+    expect(Object.keys(seller)).toEqual(expect.arrayContaining(["deliveryDisputedAt", "cashRemittedAt"]));
     expect(Object.keys(buyer).filter((key) => !(key in seller)).sort()).toEqual([
-      "deliveryDisputedAt",
       // Row 1184 added no column here: the stamp is read for every audience and
       // the buyer's response derives `underReview` from it, so the queries differ
-      // only where they already did.
+      // only where they already did. `deliveryDisputedAt` left this list with the close
+      // door: it is read for the staff detail too, because the door's answer depends on it.
       "sessionId",
     ]);
     // The admin's detail reads the shop's name as well, which is the admin's own field:

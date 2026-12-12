@@ -13,6 +13,9 @@ import { sellerCancelledByLine, type DerivedOrderState, type OrderCancellationCa
 import DeliveryProgress from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatMoment } from "@packages/utils/date";
+import UncollectedCodCloseCard, {
+  type UncollectedCodCloseAnswer,
+} from "apps/seller-ui/src/shared/components/uncollected-cod-close";
 
 interface OrderItem {
   productId: string;
@@ -54,6 +57,10 @@ interface Order {
   // compiling against a shape nothing produces.
   state?: DerivedOrderState | null;
   stateKnown?: boolean;
+  // Whether this order can be closed as cash that never came, answered by the order service from
+  // the same rule the close route enforces: `available` draws the button, `blocked` prints the
+  // route's sentence, and `not_this_shape` draws nothing. Absent on an older server.
+  uncollectedCodClose?: UncollectedCodCloseAnswer;
   total: number;
   discountAmount: number;
   couponCode?: CouponCode;
@@ -226,6 +233,7 @@ const Page = () => {
   // "the order loaded, so there is no case".
   const [caseRead, setCaseRead] = useState<CaseRead | null>(null);
   const [answeringCase, setAnsweringCase] = useState(false);
+  const [closingUncollected, setClosingUncollected] = useState(false);
   const router = useRouter();
 
   const fetchOrder = async () => {
@@ -266,6 +274,36 @@ const Page = () => {
       setToast({ message: updateStatusMessage(err), type: "error" });
     } finally {
       setUpdating(false);
+    }
+  };
+
+  /**
+   * Close a delivered cash order whose cash never came.
+   *
+   * The reason travels with it because it is the only record of what happened to the cash: the
+   * route refuses an empty one, and the button stays shut until there is something to send. The
+   * order is re-read afterwards rather than patched in place, because the close writes an event
+   * the page's state line is folded from, and a page that guessed the new state would be showing
+   * its own arithmetic beside a server answer.
+   */
+  const closeUncollectedCod = async (reason: string) => {
+    if (!order?.id) return;
+    setClosingUncollected(true);
+    try {
+      await axiosInstance.post(`/order/api/seller/close-uncollected-cod/${order.id}`, { reason });
+      await fetchOrder();
+      setToast({ message: "The order is closed. Nothing was charged for it.", type: "success" });
+    } catch (err: any) {
+      // The route's refusal is a sentence about this order (a dispute, a case, a remittance that
+      // arrived in another tab), so it is shown as it was written. A request that never answered
+      // keeps a plain sentence rather than telling the seller the server said something it did not.
+      setToast({
+        message:
+          err?.response?.data?.message || "Could not close the order. Try again in a moment.",
+        type: "error",
+      });
+    } finally {
+      setClosingUncollected(false);
     }
   };
 
@@ -608,6 +646,20 @@ const Page = () => {
             ) : null}
           </div>
         </section>
+
+        {/* The door for a delivered cash order whose cash never came. It draws itself from the
+            server's answer: the button and its required reason when the route would take it, the
+            route's own sentence when it would not, and nothing at all for an order that is not
+            this shape. */}
+        {order.uncollectedCodClose && order.uncollectedCodClose.kind !== "not_this_shape" ? (
+          <section className="mb-10">
+            <UncollectedCodCloseCard
+              answer={order.uncollectedCodClose}
+              busy={closingUncollected}
+              onClose={closeUncollectedCod}
+            />
+          </section>
+        ) : null}
 
         {/* Order Summary Card */}
         <section className="mb-10">

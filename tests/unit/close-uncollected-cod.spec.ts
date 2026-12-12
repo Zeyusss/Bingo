@@ -91,6 +91,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { cancelOrder, closeUncollectedCodOrder } from "../../apps/order-service/src/controllers/order";
+import { uncollectedCodCloseAnswer } from "../../apps/order-service/src/utils/uncollected-cod-close";
 
 const db = prisma as any;
 const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
@@ -229,6 +230,27 @@ describe("closing a delivered cash order whose cash never came", () => {
     expect(said).toMatch(/recorded on 10 Dec 2026/);
     expect(said).toMatch(/waiting on the confirmation, not on the cash/);
     expect(UPDATES).toHaveLength(0);
+    expect(EVENTS).toHaveLength(0);
+  });
+
+  it("refuses with the same sentence the seller's screen is handed", async () => {
+    // One rule, two readers: the route and the button the page draws. Two implementations would
+    // drift in both directions - a button on a row this route answers 409 for, and no button on a
+    // row it would have accepted - so the page is handed this function's answer, and this case is
+    // what makes the two the same sentence rather than two similar ones.
+    for (const over of [
+      { refundStatus: "pending" },
+      { deliveryDisputedAt: new Date("2026-12-11T09:00:00Z") },
+      { fundsFrozenAt: new Date("2026-12-11T09:00:00Z") },
+      { openCaseId: "case-1" },
+      { cashRemittedAt: new Date("2026-12-09T22:30:00Z") },
+    ]) {
+      const { res } = await close("seller", over);
+      const doorSaid = String(res.json.mock.calls[0][0]?.message ?? "");
+      const answer = uncollectedCodCloseAnswer(deliveredCod(over));
+      expect(answer.kind).toBe("blocked");
+      expect(answer.kind === "blocked" ? answer.message : "").toBe(doorSaid);
+    }
     expect(EVENTS).toHaveLength(0);
   });
 
