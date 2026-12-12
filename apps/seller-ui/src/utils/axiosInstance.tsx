@@ -289,16 +289,21 @@ axiosInstance.interceptors.response.use(
         // the request may have committed and the answer been lost. So a write is told what the
         // status proves - nothing was confirmed - and to check before sending it again. The
         // buyer's instance already refuses retry advice on a gateway timeout for the same
-        // reason, and the withdrawal route refuses it on a 429. "Check" on its own is not an
-        // instruction a seller can act on; the clause names the test they can run - the row is
-        // in the list or it is not.
+        // reason, and the withdrawal route refuses it on a 429.
+        //
+        // The line names no way to check, the same as the buyer's and the admin's. It used to
+        // end "if it is in the list, it went through", which is true of a list action and false
+        // of the writes this app makes through the same interceptor: a product edit, a price
+        // change, an image upload. The interceptor cannot tell which one failed, so the clause
+        // is gone rather than keyed on a route list that would drift. All three apps say the
+        // same sentence now.
         const writeRequest = ["post", "put", "patch", "delete"].includes(
           String(originalRequest?.method ?? "").toLowerCase(),
         );
         showToast(
           refusal ??
             (writeRequest
-              ? 'The server had a problem with that request. Nothing was confirmed, so check before sending it again - if it is in the list, it went through.'
+              ? 'The server had a problem with that request. Nothing was confirmed, so check before sending it again.'
               : 'The server had a problem with that request. Try again in a moment.'),
           'error',
         );

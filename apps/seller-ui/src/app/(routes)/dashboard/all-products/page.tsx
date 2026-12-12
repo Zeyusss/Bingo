@@ -10,6 +10,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Button } from "packages/ui";
 
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { errorToastText } from "apps/seller-ui/src/utils/error-toast";
 
 import Pagination from "apps/seller-ui/src/shared/components/pagination/Pagination";
 import FilterControls from "apps/seller-ui/src/shared/components/filters/FilterControls";
@@ -119,7 +120,12 @@ const AllProducts = () => {
       setSelectedProduct(null);
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Could not delete the product");
+      // One failure says one thing. The interceptor already toasts a 5xx (and a 429) for this
+      // app and marks the answer it toasted, so this page asks the shared reader whether the
+      // sentence has been said before adding its own. Before that, a failed edit stacked
+      // "Could not update the product" under the interceptor's sentence on the same answer.
+      const sentence = errorToastText(error, "Could not delete the product");
+      if (sentence) toast.error(sentence);
     },
   });
 
@@ -131,7 +137,12 @@ const AllProducts = () => {
       setSelectedProduct(null);
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Could not restore the product");
+      // One failure says one thing. The interceptor already toasts a 5xx (and a 429) for this
+      // app and marks the answer it toasted, so this page asks the shared reader whether the
+      // sentence has been said before adding its own. Before that, a failed edit stacked
+      // "Could not update the product" under the interceptor's sentence on the same answer.
+      const sentence = errorToastText(error, "Could not restore the product");
+      if (sentence) toast.error(sentence);
     },
   });
 
@@ -149,7 +160,12 @@ const AllProducts = () => {
       setSelectedProduct(null);
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Could not update the product");
+      // One failure says one thing. The interceptor already toasts a 5xx (and a 429) for this
+      // app and marks the answer it toasted, so this page asks the shared reader whether the
+      // sentence has been said before adding its own. Before that, a failed edit stacked
+      // "Could not update the product" under the interceptor's sentence on the same answer.
+      const sentence = errorToastText(error, "Could not update the product");
+      if (sentence) toast.error(sentence);
     },
   });
 
@@ -200,17 +216,25 @@ const AllProducts = () => {
   };
 
   const handleEditSave = async (formData: any) => {
-    if (selectedProduct) {
+    if (!selectedProduct) return;
+    try {
       await updateMutation.mutateAsync({
         productId: selectedProduct.id,
         formData,
       });
+    } catch {
+      // The mutation's onError has already said what there is to say. Awaiting a rejected
+      // mutateAsync without catching leaves an unhandled rejection in the console on every
+      // failed save, which reads like a second, unrelated fault.
     }
   };
 
   const handleEditModalClose = () => {
     setShowEditModal(false);
     setSelectedProduct(null);
+    // A refusal belongs to the attempt that met it: the next time this dialog opens it is a
+    // fresh edit, and "Your changes were not saved" from the last one would be about nothing.
+    updateMutation.reset();
   };
 
   const columns = useMemo(
@@ -481,6 +505,7 @@ const AllProducts = () => {
       {/* Edit Product Modal */}
       {showEditModal && selectedProduct && (
         <EditProductModal
+          saveFailed={updateMutation.isError}
           product={selectedProduct}
           isOpen={showEditModal}
           onClose={handleEditModalClose}

@@ -16,6 +16,10 @@ interface EditProductModalProps {
   // formData is null when only the images changed, images is null when they did not
   onSave: (change: { formData: any | null; images: { fileId: string; file_url: string }[] | null }) => void;
   isSaving: boolean;
+  // True when the last save was refused. The dialog stays open on a failure, so the sentence
+  // belongs here, where the seller can still see the form it is about - not in a toast that
+  // has expired by the time they close it and find the row unchanged.
+  saveFailed?: boolean;
 }
 
 const EditProductModal: React.FC<EditProductModalProps> = ({
@@ -23,7 +27,8 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
   isOpen,
   onClose,
   onSave,
-  isSaving
+  isSaving,
+  saveFailed = false,
 }) => {
   const [editFormData, setEditFormData] = useState({
     title: '',
@@ -506,6 +511,13 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
 
         {/* Footer Actions */}
         <div className="flex justify-end space-x-3 px-6 py-4 bg-gray-50 border-t border-gray-200">
+          {saveFailed && (
+            // In place, in the object it is about, and no second toast: the interceptor has
+            // already said why the request failed, and this says what that means for the form.
+            <p role="status" className="mr-auto self-center text-sm font-medium text-red-600">
+              Your changes were not saved.
+            </p>
+          )}
           <Button
             variant="outline"
             onClick={handleClose}

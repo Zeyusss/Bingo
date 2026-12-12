@@ -130,8 +130,12 @@ describe("the seller's 5xx toast", () => {
   });
 
   // A 500 does not prove a write did not land, so the write arms must not carry retry advice.
+  // The same sentence the buyer's and the admin's interceptors show: the clause that used to
+  // follow ("if it is in the list, it went through") is true of a list action and false of the
+  // writes this interceptor also sees - a product edit, a price change, an image upload - and
+  // the interceptor cannot tell which one failed.
   const WRITE_LINE =
-    "The server had a problem with that request. Nothing was confirmed, so check before sending it again - if it is in the list, it went through.";
+    "The server had a problem with that request. Nothing was confirmed, so check before sending it again.";
 
   for (const method of ["post", "put", "patch", "delete"]) {
     it(`tells a failed ${method.toUpperCase()} that nothing was confirmed, not to send it again`, async () => {
