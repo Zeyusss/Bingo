@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Checks the pull-request verdict gate itself: that it refuses the three ways a verdict can
-// be absent or wrong, and passes the one way it can be right.
+// Checks the pull-request verdict gate itself: that it refuses the ways a verdict can be absent
+// or wrong, and passes the ways it can be right.
 //
 // Why this exists: the gate's value is its exit code, and an exit code is the easiest thing
 // in a file to disarm without anything else noticing. Change every process.exit(1) to
@@ -10,19 +10,36 @@
 // directory, the real gate spawned, the exit code asserted.
 //
 // The cases, and what each proves:
-//   no verdict line at all            exit 1  - the gate fails closed on silence
-//   a line naming an older commit     exit 1  - a verdict on a tree that moved is stale
-//   a line this cannot parse          exit 1  - a verdict we cannot read is not a verdict
-//   a line naming a sha from nowhere  exit 1  - it is not in this pull request
-//   a line naming the head            exit 0  - and it says which reviewer and which tree
-//   a line naming the head's tree      exit 0  - the tree is what a verdict usually quotes
-//   a line inside a fenced code block  exit 1  - a quoted example is not a verdict
-//   no inputs at all                  exit 1  - a check that cannot read its inputs has not
-//                                              checked anything, so it does not pass
+//   no verdict line at all                      exit 1  - the gate fails closed on silence
+//   a line naming an older commit               exit 1  - a verdict on a tree that moved is stale
+//   a line this cannot parse                    exit 1  - a verdict we cannot read is not a verdict
+//   a line naming a sha from nowhere            exit 1  - it is not in this pull request
+//   a line naming the head                      exit 0  - and it says which reviewer and which tree
+//   a line naming the head's tree               exit 0  - the tree is what a verdict usually quotes
+//   a line inside a fenced code block           exit 1  - a quoted example is not a verdict
+//   no inputs at all                            exit 1  - a check that cannot read its inputs has
+//                                                         not checked anything, so it does not pass
+//   a line naming the cut's patch-id            exit 0  - and it says it matched the patch-id
+//   that cut, replayed onto a moved base        exit 0  - the diff is the one that was read, so the
+//                                                         verdict carries; the tree verdict on the
+//                                                         same replay is refused, which is the cost
+//                                                         this field exists to remove
+//   a replay whose diff changed                 exit 1  - different content, so the verdict is stale
+//   a patch-id with no base to recompute it     exit 1  - the gate does not pass a number it cannot
+//                                                         compute itself
+//   a patch-id computed two-dot over a base     exit 1  - that diff shows the base's own newer
+//     the cut does not contain                             commits as reversions and reads exactly
+//                                                         like a clean diff
+//   a prefix of the cut's patch-id              exit 1  - a patch-id is compared whole, never by
+//                                                         prefix
+//
+// The patch-id cases drive a real repository. A patch-id is git's own arithmetic over a diff, so a
+// fixture of invented shas can prove an exit code and nothing about the number; these build a base,
+// a cut, a moved base and a replay, and hand the gate the shas git itself reports.
 //
 // Run with: npm run test:pr-verdict
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,21 +56,66 @@ const HEAD = "3333333333333333333333333333333333333333";
 // what a reviewer quoting a tree is naming.
 const HEAD_TREE = "5555555555555555555555555555555555555555";
 
-const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEAD_TREE }) => {
+const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEAD_TREE, base, cwd = work }) => {
   const bodyFile = join(work, "body.txt");
   const commitsFile = join(work, "commits.txt");
   writeFileSync(bodyFile, body);
   writeFileSync(commitsFile, commits.join("\n"));
+  const argv = [gate, "--body-file", bodyFile, "--head", head, "--commits-file", commitsFile, "--head-tree", headTree];
+  if (base) argv.push("--base", base);
   try {
-    const stdout = execFileSync(process.execPath, [gate, "--body-file", bodyFile, "--head", head, "--commits-file", commitsFile, "--head-tree", headTree], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const stdout = execFileSync(process.execPath, argv, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     return { status: 0, output: stdout };
   } catch (error) {
     return { status: typeof error.status === "number" ? error.status : 1, output: `${error.stdout ?? ""}${error.stderr ?? ""}` };
   }
 };
+
+// The real repository the patch-id cases are measured against.
+const repo = join(work, "repo");
+const git = (argv, input) =>
+  execFileSync("git", argv, {
+    cwd: repo,
+    encoding: "utf8",
+    input,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+  }).trim();
+const commitAll = (message) => {
+  git(["add", "-A"]);
+  git(["commit", "-qm", message]);
+  return git(["rev-parse", "HEAD"]);
+};
+const patchIdOf = (from, to) => git(["patch-id", "--stable"], git(["diff", "--no-color", from, to])).split(/\s+/)[0];
+
+mkdirSync(repo, { recursive: true });
+git(["init", "-q", "."]);
+git(["config", "user.email", "gate@example.test"]);
+git(["config", "user.name", "gate fixture"]);
+writeFileSync(join(repo, "f.txt"), "one\ntwo\nthree\n");
+const CUT_BASE = commitAll("the base");
+writeFileSync(join(repo, "f.txt"), "one\nTWO\nthree\n");
+const CUT_HEAD = commitAll("the cut");
+const CUT_TREE = git(["rev-parse", "HEAD^{tree}"]);
+const CUT_PATCH_ID = patchIdOf(CUT_BASE, CUT_HEAD);
+// The base moves: a commit off the base that touches nothing the cut touches, so the cut is not in
+// its history - which is the shape of a queued cut whose branch was cut before this landed.
+git(["checkout", "-q", "-B", "moved", CUT_BASE]);
+writeFileSync(join(repo, "other.txt"), "somebody else's work\n");
+const MOVED_BASE = commitAll("the base moves");
+// The replay: the cut's own change, applied on the moved base. New commit, new tree, same diff.
+git(["checkout", "-q", "-B", "replay", MOVED_BASE]);
+git(["checkout", CUT_HEAD, "--", "f.txt"]);
+const REPLAY_HEAD = commitAll("the cut, replayed");
+const REPLAY_TREE = git(["rev-parse", "HEAD^{tree}"]);
+const REPLAY_PATCH_ID = patchIdOf(MOVED_BASE, REPLAY_HEAD);
+// A replay whose content really did change: one more line.
+git(["checkout", "-q", "-B", "changed", MOVED_BASE]);
+writeFileSync(join(repo, "f.txt"), "one\nTWO\nthree\nfour\n");
+const CHANGED_HEAD = commitAll("the cut, replayed with an extra line");
+const CHANGED_PATCH_ID = patchIdOf(MOVED_BASE, CHANGED_HEAD);
+// The same cut measured the wrong way: two-dot against a base the cut does not contain.
+const TWO_DOT_PATCH_ID = patchIdOf(MOVED_BASE, CUT_HEAD);
 
 const failures = [];
 const check = (name, ok, detail) => {
@@ -76,7 +138,7 @@ try {
   check("a line that mentions Reviewed-by but does not parse is refused", unreadable.status === 1 && /none reads/.test(unreadable.output), `exit ${unreadable.status}: ${unreadable.output.trim().slice(0, 300)}`);
 
   const foreign = run({ body: "Reviewed-by: reviewer-a, tree 4444444444444444444444444444444444444444\n" });
-  check("a verdict naming a sha outside the pull request is refused", foreign.status === 1 && /neither the head nor its tree/.test(foreign.output), `exit ${foreign.status}: ${foreign.output.trim().slice(0, 300)}`);
+  check("a verdict naming a sha outside the pull request is refused", foreign.status === 1 && /neither the head/.test(foreign.output), `exit ${foreign.status}: ${foreign.output.trim().slice(0, 300)}`);
 
   const good = run({ body: `Some body text.\n\nReviewed-by: reviewer-a, tree ${HEAD}\n` });
   check("a verdict naming the head passes, and says who reviewed which tree", good.status === 0 && good.output.includes(HEAD) && good.output.includes("reviewer-a"), `exit ${good.status}: ${good.output.trim().slice(0, 300)}`);
@@ -123,6 +185,111 @@ try {
 
   const moved = run({ body: `Reviewed-by: reviewer-a, tree ${HEAD}\n`, head: MIDDLE });
   check("the same verdict is refused once the head has moved back", moved.status === 1, `exit ${moved.status}: ${moved.output.trim().slice(0, 300)}`);
+
+  // The fixture's own premise, checked rather than assumed: the replay is a different commit and a
+  // different tree carrying the same diff. If this is not so, every case below measures nothing.
+  check(
+    "the fixture's replay is a new commit and a new tree with the same patch-id",
+    REPLAY_HEAD !== CUT_HEAD && REPLAY_TREE !== CUT_TREE && REPLAY_PATCH_ID === CUT_PATCH_ID && CHANGED_PATCH_ID !== CUT_PATCH_ID,
+    `cut ${CUT_HEAD}/${CUT_TREE}/${CUT_PATCH_ID}, replay ${REPLAY_HEAD}/${REPLAY_TREE}/${REPLAY_PATCH_ID}, changed ${CHANGED_HEAD}/${CHANGED_PATCH_ID}`
+  );
+
+  const byPatchId = run({
+    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    base: CUT_BASE,
+    cwd: repo,
+  });
+  check(
+    "a verdict naming the cut's patch-id passes, and says it matched the patch-id",
+    byPatchId.status === 0 && byPatchId.output.includes("reviewed patch-id") && byPatchId.output.includes(CUT_PATCH_ID),
+    `exit ${byPatchId.status}: ${byPatchId.output.trim().slice(0, 400)}`
+  );
+
+  const replayedByPatchId = run({
+    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
+    head: REPLAY_HEAD,
+    commits: [MOVED_BASE, REPLAY_HEAD],
+    headTree: REPLAY_TREE,
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "the same verdict passes on a replay that changed only the base and the tree",
+    replayedByPatchId.status === 0 && replayedByPatchId.output.includes(CUT_PATCH_ID),
+    `exit ${replayedByPatchId.status}: ${replayedByPatchId.output.trim().slice(0, 400)}`
+  );
+
+  const replayedByTree = run({
+    body: `Reviewed-by: reviewer-a, tree ${CUT_TREE}\n`,
+    head: REPLAY_HEAD,
+    commits: [MOVED_BASE, REPLAY_HEAD],
+    headTree: REPLAY_TREE,
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "and the tree verdict on that same replay is refused, which is the cost the patch-id removes",
+    replayedByTree.status === 1,
+    `exit ${replayedByTree.status}: ${replayedByTree.output.trim().slice(0, 300)}`
+  );
+
+  const changed = run({
+    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
+    head: CHANGED_HEAD,
+    commits: [MOVED_BASE, CHANGED_HEAD],
+    headTree: git(["rev-parse", `${CHANGED_HEAD}^{tree}`]),
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "a patch-id verdict is refused when the diff has changed, and the refusal prints the id it computed",
+    changed.status === 1 && changed.output.includes(CHANGED_PATCH_ID) && /stale/.test(changed.output),
+    `exit ${changed.status}: ${changed.output.trim().slice(0, 400)}`
+  );
+
+  const noBase = run({
+    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    cwd: repo,
+  });
+  check(
+    "a patch-id the gate cannot recompute is refused, not waved through",
+    noBase.status === 1 && /could not be recomputed/.test(noBase.output),
+    `exit ${noBase.status}: ${noBase.output.trim().slice(0, 400)}`
+  );
+
+  const twoDot = run({
+    body: `Reviewed-by: reviewer-a, patch-id ${TWO_DOT_PATCH_ID}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "a patch-id computed two-dot over a base the cut does not contain is refused",
+    TWO_DOT_PATCH_ID !== CUT_PATCH_ID && twoDot.status === 1 && twoDot.output.includes(CUT_PATCH_ID),
+    `two-dot ${TWO_DOT_PATCH_ID}, merge-base ${CUT_PATCH_ID}, exit ${twoDot.status}: ${twoDot.output.trim().slice(0, 400)}`
+  );
+
+  const prefix = run({
+    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID.slice(0, 7)}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    base: CUT_BASE,
+    cwd: repo,
+  });
+  check(
+    "a prefix of the cut's patch-id is refused, because a patch-id is compared whole",
+    prefix.status === 1 && /whole/.test(prefix.output),
+    `exit ${prefix.status}: ${prefix.output.trim().slice(0, 400)}`
+  );
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

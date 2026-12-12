@@ -15,6 +15,14 @@
 # re-check. So a green check is evidence that someone wrote a verdict on a pushed tree, not
 # proof about the tree that merges.
 #
+# A replay is not a change. Every landing moves the base, and every replay of a queued cut moves its
+# head and its tree without touching the diff its reviewers read. So a verdict may also name the
+# cut's patch-id - "Reviewed-by: <name>, patch-id <40 hex>" - and this step passes it. The gate
+# resolves the merge base of the base ref and the head itself and reads the id out of
+# `git patch-id --stable`; it never takes a patch-id from the body, it refuses one it cannot
+# recompute, and it compares the id whole. A replayed cut is then a zero-signature move, and the
+# re-review is kept for the case that deserves it: a diff that actually changed.
+#
 # Until this job is a required status check on the branch, it reports rather than blocks.
 # It is the mechanical half; the other half is marking it required - and that happens only
 # after this has been seen to pass on a good body and fail on a bad one on real pull
@@ -58,8 +66,14 @@ jobs:
           printf '%s' "$PR_BODY" > /tmp/pr-body.txt
           git rev-parse refs/remotes/origin/pr-head > /tmp/pr-head.txt
           git rev-parse "refs/remotes/origin/pr-head^{tree}" > /tmp/pr-head-tree.txt
+          git rev-parse refs/remotes/origin/pr-base > /tmp/pr-base.txt
           git rev-list refs/remotes/origin/pr-base..refs/remotes/origin/pr-head > /tmp/pr-commits.txt
-          echo "head being merged: $(cat /tmp/pr-head.txt) (tree $(cat /tmp/pr-head-tree.txt))"
+          head="$(cat /tmp/pr-head.txt)"
+          base="$(cat /tmp/pr-base.txt)"
+          echo "head being merged: ${head} (tree $(cat /tmp/pr-head-tree.txt))"
+          echo "base: ${base}"
+          echo "merge base: $(git merge-base "${base}" "${head}")"
+          echo "patch-id of the diff from that merge base: $(git diff --no-color "$(git merge-base "${base}" "${head}")" "${head}" | git patch-id --stable | cut -d' ' -f1)"
           echo "commits in this pull request: $(wc -l < /tmp/pr-commits.txt)"
       - name: The verdict must name the head being merged
         run: |
@@ -68,4 +82,5 @@ jobs:
             --body-file /tmp/pr-body.txt \
             --head "$(cat /tmp/pr-head.txt)" \
             --head-tree "$(cat /tmp/pr-head-tree.txt)" \
+            --base "$(cat /tmp/pr-base.txt)" \
             --commits-file /tmp/pr-commits.txt
