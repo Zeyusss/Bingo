@@ -75,7 +75,7 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
-  const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, unrecordedFeePayments: 0, atRiskTotal: 0, owedTotal: 0 }
+  const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, unrecordedFeePayments: 0, atRiskTotal: 0, owedTotal: 0, owedUnknownCount: 0, owedVerifyingCount: 0 }
 
   const columns = useMemo(
     () => [
@@ -228,10 +228,20 @@ const SellerPayments = () => {
               </span>
             </div>
           )}
-          {(summary.owedTotal || 0) > 0 && (
+          {((summary.owedTotal || 0) > 0 || (summary.owedUnknownCount || 0) > 0 || (summary.owedVerifyingCount || 0) > 0) && (
             <div className="bg-amber-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-amber-200 shadow-sm">
               <span className="text-sm text-amber-800 font-[Work Sans]">
-                Refunds still to send: {formatEgp(summary.owedTotal)} (back to buyers)
+                {(summary.owedTotal || 0) > 0
+                  ? `Refunds still to send: ${formatEgp(summary.owedTotal)} (back to buyers)`
+                  : "Refunds still to send: none we can price"}
+                {[
+                  (summary.owedUnknownCount || 0) > 0
+                    ? ` - ${summary.owedUnknownCount} order${summary.owedUnknownCount === 1 ? "" : "s"} we could not price`
+                    : "",
+                  (summary.owedVerifyingCount || 0) > 0
+                    ? ` - ${summary.owedVerifyingCount} order${summary.owedVerifyingCount === 1 ? "" : "s"} whose refund the provider has not confirmed`
+                    : "",
+                ].join("")}
               </span>
             </div>
           )}

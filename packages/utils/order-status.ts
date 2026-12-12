@@ -393,6 +393,67 @@ export const owedAgainstRecordedCapMinor = (order: {
  * reservation can stay on the row - the case may yet close as a refund - but it
  * is not a debt to put in front of the seller as one to send.
  */
+/**
+ * The refund statuses whose amount this system cannot price, when no cap is recorded.
+ *
+ * The first three are the states the admin queue holds: a refund is waiting for a person or
+ * a retry. `failed` joins them because a failed attempt left the money with the shop, so the
+ * work is real and its amount is absent. `unverified` is **not** here: it is `verifying`,
+ * ahead of both, because a provider that has not answered may already have put the money
+ * back (`settle-pending-refund.ts:738-747`) and nothing may be settled by hand until it
+ * does. With no cap these states would otherwise fall to `total - settled` and sit in
+ * "Refunds still to send" at the whole order's value.
+ */
+export const REFUND_UNPRICED_STATES: readonly string[] = [
+  "manual",
+  "manual_pending",
+  "pending",
+  "failed",
+];
+
+/**
+ * What a row's refund obligation can be said to be, in four answers rather than a number,
+ * in this precedence: `verifying`, `priced`, `unpriced`, `none`.
+ *
+ * `verifying` says the provider has not been read, so no figure and no payment task can be
+ * stood behind - it outranks `priced` even when a cap is recorded, because that cap was
+ * written before the provider stopped answering. `priced` carries a figure the system stands
+ * behind; `unpriced` says a refund is outstanding and its amount is not recorded, which is a
+ * different statement from zero; `none` says there is nothing owed. Every screen that prints
+ * or sums a refund reads this, so a missing amount cannot become a zero in one place and a
+ * whole order in another.
+ */
+export type RefundOwedReading =
+  | { kind: "verifying" }
+  | { kind: "priced"; owedMinor: number }
+  | { kind: "unpriced" }
+  | { kind: "none" };
+
+export const refundOwedReading = (order: {
+  total?: number | null;
+  refundStatus?: string | null;
+  refundOwedMinor?: number | null;
+  refundSettledMinor?: number | null;
+  refundSettledBaseMinor?: number | null;
+}): RefundOwedReading => {
+  const status = String(order.refundStatus ?? "");
+  // Verification outranks price. `unverified` means the provider could not be read, and
+  // `settle-pending-refund.ts:738-747` says nothing may be settled by hand until it can:
+  // the money may already have gone back. So a capped unverified row is not a payable
+  // figure either - the cap was written before the provider stopped answering, and the
+  // pending -> unverified transition leaves it untouched (:759-776) - and the card must not
+  // describe it as money somebody is waiting to send.
+  if (status === "unverified") return { kind: "verifying" };
+  if (status === "refunded" || status === "disputed") return { kind: "none" };
+  const cap = Math.round(Number(order.refundOwedMinor ?? 0));
+  if (Number.isFinite(cap) && cap > 0) {
+    const owedMinor = owedAgainstRecordedCapMinor(order);
+    return owedMinor > 0 ? { kind: "priced", owedMinor } : { kind: "none" };
+  }
+  if (REFUND_UNPRICED_STATES.includes(status)) return { kind: "unpriced" };
+  return { kind: "none" };
+};
+
 export const refundStillOwedMinor = (order: {
   total?: number | null;
   refundStatus?: string | null;

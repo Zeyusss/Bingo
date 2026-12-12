@@ -69,3 +69,156 @@ describe("the seller's owed figure on an unsent refund", () => {
     expect(summary.statusText).toBe("Cancelled, refund pending");
   });
 });
+
+describe("a held refund whose amount nobody recorded", () => {
+  it("names no figure and says the row records no amount", () => {
+    // `refundOwedOf` is `refundStillOwedMinor / 100`, so on this shape it answers the whole
+    // order (measured: 300 here), not zero. The card names nothing because it reads the
+    // classification rather than that reader - and a figure there would read as priced work,
+    // the same mistake the admin queue avoids by returning null
+    // (refundOutstanding, apps/admin-ui/src/utils/refund-queue.ts:201-220).
+    const summary = orderPaymentSummary(
+      { status: "Paid", total: 300, refundStatus: "manual", refundOwedMinor: null },
+      false,
+    );
+    expect(summary.owed).toBeUndefined();
+    expect(summary.statusText).toBe("Paid, refund needs a person");
+    expect(summary.note).toMatch(/records no amount/);
+    expect(summary.note).not.toMatch(/0\.00/);
+  });
+});
+
+describe("the card's three answers agree with the total's", () => {
+  // A settled partial beside a second refund nobody priced. The early return used to say
+  // "another refund outstanding", which states a payment obligation the fields do not prove:
+  // the released-reservation writer floors `refundedMinor` at the marker and clears cap, base
+  // and note while leaving the order status (`case-decision.ts:705-714`), so this shape can
+  // arrive with nothing left to send. These three cases pin what each status actually proves.
+  const partialWithSecondRefund = (refundStatus: string) =>
+    orderPaymentSummary(
+      {
+        status: "Paid",
+        total: 300,
+        refundStatus,
+        refundOwedMinor: null,
+        refundedMinor: 10000,
+        refundSettledMinor: 10000,
+      },
+      false,
+    );
+
+  it("keeps the settled figure and says the second refund needs checking, not that it is outstanding", () => {
+    const summary = partialWithSecondRefund("manual");
+    expect(summary.statusText).toBe("Paid, partly refunded, another refund to check");
+    expect(summary.statusText).not.toMatch(/outstanding/);
+    expect(summary.tone).toBe("attention");
+    expect(summary.owed).toBeUndefined();
+    // The settled money stays on the card: it is money that went back.
+    expect(summary.refunded).toBe(100);
+    // The caveat the plain manual branch carries travels with the early return.
+    expect(summary.note).toBe(
+      "This row records no amount for this order's refund, so this card does not name one. Check the order before sending anything: the refund may already have gone back.",
+    );
+  });
+
+  it("says a pending second refund needs checking too, because the release matches pending", () => {
+    // `pending` is not proof the queue still owns the refund: the release matches
+    // `reservationHoldingStatusClause`, which includes `pending` (`case-release.ts:68-73,
+    // 96-101`), and it clears the cap without changing the status (`case-decision.ts:705-714`).
+    const summary = partialWithSecondRefund("pending");
+    expect(summary.statusText).toBe("Paid, partly refunded, another refund to check");
+    expect(summary.note).toBe(
+      "This row records no amount for this order's refund, so this card does not name one. " +
+        "Check the order before sending anything: the refund may already have gone back.",
+    );
+    expect(summary.note).not.toMatch(/queued/);
+  });
+
+  it("keeps the failed fact on a second refund but sends the seller to check as well", () => {
+    const summary = partialWithSecondRefund("failed");
+    expect(summary.statusText).toBe("Paid, partly refunded, another refund to check");
+    expect(summary.note).toBe(
+      "This refund could not be sent automatically, and this row records no amount for it, so this card does not name one. " +
+        "Check the order before sending anything: the refund may already have gone back.",
+    );
+    expect(summary.note).not.toMatch(/waiting for someone to send it/);
+  });
+
+  it("says nothing outstanding on a cap that is already covered", () => {
+    // A positive cap with the money settled is a refund that is over, not a row waiting for
+    // a person: the unpriced note would be false here, and so would "needs a person".
+    const summary = orderPaymentSummary(
+      {
+        status: "Paid",
+        total: 300,
+        refundStatus: "manual",
+        refundOwedMinor: 15000,
+        // The base is where the marker stood when the cap was written: the whole cap settled
+        // after it, so nothing is still owed.
+        refundSettledBaseMinor: 0,
+        refundSettledMinor: 15000,
+      },
+      false,
+    );
+    expect(summary.owed).toBeUndefined();
+    expect(summary.statusText).not.toMatch(/needs a person/);
+    expect(summary.note ?? "").not.toMatch(/records no amount/);
+  });
+
+  // Verification outranks price. Both of these assert the sentence the seller is actually
+  // told, not only that no figure was invented: a card can refuse to name a number and still
+  // describe the row as a payment task, which is the wrong instruction for money that may
+  // already have gone back (settle-pending-refund.ts:738-747).
+  const VERIFY_NOTE =
+    "This order's refund could not be checked with the payment provider, so this card does not say whether it went back. Nothing is waiting to be sent by hand until that check answers.";
+
+  it("tells the seller the provider has not confirmed a capped unverified refund, and names no figure", () => {
+    // The cap survives the pending -> unverified transition untouched (:759-776), so it is a
+    // number written before the provider stopped answering, not money to send.
+    const summary = orderPaymentSummary(
+      { status: "Paid", total: 300, refundStatus: "unverified", refundOwedMinor: 45000 },
+      false,
+    );
+    expect(summary.owed).toBeUndefined();
+    expect(summary.statusText).toBe("Paid, refund not confirmed");
+    expect(summary.note).toBe(VERIFY_NOTE);
+  });
+
+  it("says the same on an unverified row with no cap, and never says someone is waiting to send it", () => {
+    const summary = orderPaymentSummary(
+      { status: "Paid", total: 300, refundStatus: "unverified", refundOwedMinor: null },
+      false,
+    );
+    expect(summary.owed).toBeUndefined();
+    expect(summary.note).toBe(VERIFY_NOTE);
+    expect(summary.note).not.toMatch(/waiting for someone to send/);
+    expect(summary.note).not.toMatch(/records no amount/);
+  });
+
+  it("keeps the send-it sentence on a failed refund, where the attempt really did not go through", () => {
+    // `failed` is the one unpriced state where "could not be sent automatically" is true and a
+    // person can act, so it keeps the sentence the manual arm must not use.
+    const summary = orderPaymentSummary(
+      { status: "Paid", total: 300, refundStatus: "failed", refundOwedMinor: null },
+      false,
+    );
+    expect(summary.owed).toBeUndefined();
+    expect(summary.note).toBe(
+      "This refund could not be sent automatically, and this row records no amount for it, so this card does not name one. " +
+        "Check the order before sending anything: the refund may already have gone back.",
+    );
+    expect(summary.note).not.toMatch(/waiting for someone to send it/);
+  });
+
+  it("does not promise a payment task on a plain unpriced manual refund either", () => {
+    // No cap and no provider read: the card knows only that no amount is recorded, and the
+    // obligation may already have been released, so it sends the seller to the order.
+    const summary = orderPaymentSummary(
+      { status: "Paid", total: 300, refundStatus: "manual", refundOwedMinor: null },
+      false,
+    );
+    expect(summary.owed).toBeUndefined();
+    expect(summary.note).not.toMatch(/waiting for someone to send/);
+    expect(summary.note).toMatch(/Check the order before sending anything/);
+  });
+});

@@ -243,7 +243,11 @@ it("says a cancelled order still has a refund it has not sent", async () => {
 
   const label = screen.getByText("Cancelled, refund pending");
   expect(label.className).toContain("text-yellow-600");
-  expect(screen.getByText(/queued and has not been sent yet/)).toBeTruthy();
+  // No cap on the row, so nothing proves the queue still owns this refund - the release
+  // matches `pending` too (`case-release.ts:68-73,96-101`) - and the card sends the seller
+  // to the order instead of promising a send.
+  expect(screen.getByText(/Check the order before sending anything/)).toBeTruthy();
+  expect(screen.queryByText(/queued and has not been sent yet/)).toBeNull();
   expect(screen.queryByText("Refunded:")).toBeNull();
 });
 
@@ -405,20 +409,24 @@ it("names a dispute on a row whose refund amount was never attributed", async ()
   expect(screen.queryByText("At risk:")).toBeNull();
 });
 
-it("names a refund nobody could send automatically as needing a person", async () => {
-  // The same arm as manual_pending, one status over: both mean "a person has to
-  // send this", and both are reachable from the refund writers.
+// `manual` and `manual_pending` record no amount and prove no obligation: the released-
+// reservation writer leaves exactly this status behind after clearing the cap
+// (`case-decision.ts:705-714`), so the card sends the seller to the order to check rather
+// than promising a payment someone is waiting to send.
+it("sends the seller to the order on a manual refund instead of promising a payment", async () => {
   await renderWith(order({ refundStatus: "manual" }));
 
   expect(screen.getByText("Paid, refund needs a person")).toBeTruthy();
-  expect(screen.getByText(/waiting for someone to send it/)).toBeTruthy();
+  expect(screen.getByText(/Check the order before sending anything/)).toBeTruthy();
+  expect(screen.queryByText(/waiting for someone to send it/)).toBeNull();
 });
 
-it("names a refund the provider would not send as needing a person", async () => {
+it("says the same on a manual_pending refund, one status over", async () => {
   await renderWith(order({ status: "Cancelled", refundStatus: "manual_pending" }));
 
   expect(screen.getByText("Cancelled, refund needs a person")).toBeTruthy();
-  expect(screen.getByText(/waiting for someone to send it/)).toBeTruthy();
+  expect(screen.getByText(/Check the order before sending anything/)).toBeTruthy();
+  expect(screen.queryByText(/waiting for someone to send it/)).toBeNull();
 });
 
 it("leaves a paid order with no refund alone", async () => {  await renderWith(order());

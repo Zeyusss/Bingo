@@ -96,6 +96,22 @@ describe("getSellerPayments summary", () => {
     expect(res.body.summary.totalRevenue).not.toBe(10000);
   });
 
+  it("counts an unverified refund in its own count, never in the total", async () => {
+    // Verification outranks price: the provider has not been read, so a capped unverified row
+    // is neither a figure to send nor a row missing a price. It gets a count that names itself
+    // so the page can say which of the three things it is looking at.
+    db.orders.findMany.mockResolvedValue([
+      { ...pageOrder("o1", 300), refundStatus: "unverified", refundOwedMinor: 45000 },
+      { ...pageOrder("o2", 100), refundStatus: "manual", refundOwedMinor: null },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.body.summary.owedTotal).toBe(0);
+    expect(res.body.summary.owedVerifyingCount).toBe(1);
+    expect(res.body.summary.owedUnknownCount).toBe(1);
+  });
+
   it("reports nothing owed on the three healthy orders that used to add up to 2,700.00", async () => {
     // The tile read the sum of every paid order's total, because a healthy order carries
     // no refundStatus and the reader priced a null status as a cap of the whole order.
@@ -519,5 +535,93 @@ describe("the fee is the one recorded on the order, not the current rate", () =>
     const summaryRead = db.orders.findMany.mock.calls.at(-1)?.[0];
     expect(summaryRead?.select?.platformFeeMinor).toBe(true);
     expect(summaryRead?.select?.total).toBe(true);
+  });
+});
+
+describe("a held refund nobody priced", () => {
+  it("is counted beside the owed total instead of adding a silent zero to it", async () => {
+    // One row the queue priced (150.00) and one it could not (no cap, status manual):
+    // `refundOwedOf` answers the whole order for the second (measured, not zero), so without
+    // the classification the total counts a refund nobody priced at the order's full value -
+    // the inversion this row is about.
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-1" });
+    db.orders.findMany.mockResolvedValue([
+      {
+        _id: "o1",
+        total: 300,
+        status: "Paid",
+        refundStatus: "manual",
+        refundOwedMinor: 15000,
+        refundedMinor: 0,
+        refundSettledMinor: 0,
+        refundUnattributedAt: null,
+        paymentMethod: "Credit Card",
+        platformFeeMinor: 1000,
+        sellerEarningMinor: 29000,
+        createdAt: new Date("2026-12-01T10:00:00Z"),
+      },
+      {
+        _id: "o2",
+        total: 200,
+        status: "Paid",
+        refundStatus: "manual",
+        refundOwedMinor: null,
+        refundedMinor: 0,
+        refundSettledMinor: 0,
+        refundUnattributedAt: null,
+        paymentMethod: "Credit Card",
+        platformFeeMinor: 1000,
+        sellerEarningMinor: 19000,
+        createdAt: new Date("2026-12-01T11:00:00Z"),
+      },
+    ]);
+    db.orders.count.mockResolvedValue(2);
+
+    const res = makeRes();
+    await getSellerPayments({ seller: { _id: "seller-1" } } as any, res, { query: {} } as any);
+
+    const summary = res.body.summary ?? res.body.data?.summary;
+    expect(summary.owedTotal).toBe(150);
+    expect(summary.owedUnknownCount).toBe(1);
+  });
+});
+
+describe("the same row before and after it is priced", () => {
+  const row = (over: Record<string, any> = {}) => ({
+    _id: "o1",
+    total: 300,
+    status: "Paid",
+    refundStatus: "manual",
+    refundOwedMinor: null,
+    refundedMinor: 0,
+    refundSettledMinor: 0,
+    refundUnattributedAt: null,
+    paymentMethod: "Credit Card",
+    platformFeeMinor: 1000,
+    sellerEarningMinor: 29000,
+    createdAt: new Date("2026-12-01T10:00:00Z"),
+    ...over,
+  });
+
+  it("moves a row from the count into the total when a cap is recorded", async () => {
+    // The count is not a permanent stain on the shop: once the queue records what it owes,
+    // the same row is priced and the count falls. This is the case that proves the count
+    // responds to a later price rather than only to the fixture's shape.
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-1" });
+    db.orders.count.mockResolvedValue(1);
+
+    db.orders.findMany.mockResolvedValue([row()]);
+    const unpriced = makeRes();
+    await getSellerPayments({ seller: { _id: "seller-1" } } as any, unpriced, { query: {} } as any);
+    const before = unpriced.body.summary ?? unpriced.body.data?.summary;
+    expect(before.owedTotal).toBe(0);
+    expect(before.owedUnknownCount).toBe(1);
+
+    db.orders.findMany.mockResolvedValue([row({ refundOwedMinor: 15000 })]);
+    const priced = makeRes();
+    await getSellerPayments({ seller: { _id: "seller-1" } } as any, priced, { query: {} } as any);
+    const after = priced.body.summary ?? priced.body.data?.summary;
+    expect(after.owedTotal).toBe(150);
+    expect(after.owedUnknownCount).toBe(0);
   });
 });

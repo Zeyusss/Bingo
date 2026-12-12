@@ -22,13 +22,27 @@ describe("the payments page names money at risk and money owed", () => {
     expect(PAGE).toMatch(/At risk: \{formatEgp\(summary\.atRiskTotal\)\} \(open chargeback\)/);
   });
 
-  it("shows the refund pill only above zero, and says the money goes back to buyers", () => {
+  it("shows the refund pill for a priced total, an unpriced count, or both", () => {
     // Not "Owed": this figure is money the shop still has to send back to buyers, and it
     // sits beside "Your earnings (after refunds)", where "Owed" reads as money the
     // platform is holding for the seller. The direction is in the pill, not a footnote.
-    expect(PAGE).toMatch(/\(summary\.owedTotal \|\| 0\) > 0 && \(/);
-    expect(PAGE).toMatch(/Refunds still to send: \{formatEgp\(summary\.owedTotal\)\} \(back to buyers\)/);
+    //
+    // The pill is shown on either fact: a total above zero, or a count of rows whose
+    // refund nobody priced. A pill that vanished when the only refunds on the shop were
+    // unpriced was the defect - it disappeared on the one shape where the seller most
+    // needs to see that something is waiting.
+    expect(PAGE).toMatch(
+      /\(\(summary\.owedTotal \|\| 0\) > 0 \|\| \(summary\.owedUnknownCount \|\| 0\) > 0 \|\| \(summary\.owedVerifyingCount \|\| 0\) > 0\)/,
+    );
+    // Mixed: the priced total, then the count.
+    expect(PAGE).toMatch(/Refunds still to send: \$\{formatEgp\(summary\.owedTotal\)\} \(back to buyers\)/);
+    expect(PAGE).toMatch(/we could not price/);
+    // Unknown only: no figure is invented, and the pill still says something true.
+    expect(PAGE).toMatch(/Refunds still to send: none we can price/);
     expect(PAGE).not.toMatch(/Owed, not sent/);
+    // A refund the provider has not confirmed gets its own line, because it is neither a
+    // figure to send nor a row missing a price.
+    expect(PAGE).toMatch(/whose refund the provider has not confirmed/);
   });
 
   it("falls back to zero for both, so an older server response cannot print NaN", () => {
@@ -36,5 +50,7 @@ describe("the payments page names money at risk and money owed", () => {
     expect(fallback).not.toBeNull();
     expect(fallback![1]).toContain("atRiskTotal: 0");
     expect(fallback![1]).toContain("owedTotal: 0");
+    expect(fallback![1]).toContain("owedUnknownCount: 0");
+    expect(fallback![1]).toContain("owedVerifyingCount: 0");
   });
 });

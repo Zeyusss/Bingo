@@ -27,7 +27,7 @@
 // The words are the payments page's words ("Refunded", "Net after refund",
 // "Refunds still to send", "At risk"), because a seller who reads 150.00 EGP owed on
 // the payments page should not meet a different name for it on the order.
-import { netRevenueOf, orderStatusLabel, refundStillOwedMinor } from "@packages/utils/order-status";
+import { netRevenueOf, orderStatusLabel, refundOwedReading } from "@packages/utils/order-status";
 import { ORDER_HEADLINE_LABEL, type DerivedOrderState } from "@packages/utils/order-state";
 import { formatEgp } from "@packages/utils/currency";
 
@@ -109,6 +109,15 @@ export type OrderPaymentRow = {
   refundedMinor?: number | null;
   refundSettledMinor?: number | null;
   refundOwedMinor?: number | null;
+  /**
+   * The money already returned when the cap was recorded. `refundOwedReading` reads it
+   * through `owedAgainstRecordedCapMinor`: without it a cap written after a partial settle
+   * cannot tell that the cap is partly covered, and the answer becomes the whole cap. A
+   * public type that omits a field the arithmetic depends on lets a caller pass a row that
+   * answers differently from the one the tests built - the same defect #1582 fixed for
+   * `refundSettledMinor`. Optional because the column is nullable and older rows carry null.
+   */
+  refundSettledBaseMinor?: number | null;
   refundUnattributedAt?: Date | string | null;
   /**
    * When the bank decided a chargeback against this order, if it has. The status stays
@@ -116,6 +125,34 @@ export type OrderPaymentRow = {
    * open dispute from a lost one.
    */
   chargebackLostAt?: Date | string | null;
+};
+
+/**
+ * What the card says about a refund whose amount is not recorded, in the row's own terms.
+ *
+ * One function because two arms print it: the settled-partial arm and the plain unpriced arm.
+ * Two arms of one card must not disagree about one fact, and the fact is narrower than "a
+ * refund is waiting": `failed` proves an attempt that did not go through, and every other
+ * state in this arm proves only that no amount is recorded - the obligation may already have
+ * been released, which the released-reservation writer does by flooring `refundedMinor` at
+ * the marker and clearing cap, base and note while leaving the order status
+ * (`case-decision.ts:705-714`). So they send the seller to the order instead of promising a
+ * payment task.
+ */
+const unpricedRefundSentence = (status: string | null | undefined): string => {
+  // The only ownership fact this row carries is the cap the queue writes when it queues a
+  // refund, and this arm is the one with no cap - so nothing here separates a row the queue
+  // still owns from one whose reservation was released. `pending` is not the separation
+  // either: the release matches `reservationHoldingStatusClause`, which includes `pending`
+  // (`case-release.ts:68-73,96-101`), and it clears cap, base and note without changing the
+  // status (`case-decision.ts:705-714`). So every state in this arm gets the check, and
+  // `failed` keeps the one fact it does prove - the attempt did not go through.
+  const check =
+    "Check the order before sending anything: the refund may already have gone back.";
+  if (status === "failed") {
+    return `This refund could not be sent automatically, and this row records no amount for it, so this card does not name one. ${check}`;
+  }
+  return `This row records no amount for this order's refund, so this card does not name one. ${check}`;
 };
 
 /** EGP to the piastre, so a subtraction cannot leave 349.99999999 on the page. */
@@ -288,11 +325,55 @@ export const orderPaymentSummary = (
   // number. The colour follows the tone table at the top of this file - a refund
   // requested and not sent is "attention", and "closed" is for a refund that is
   // over.
-  const recordedCap = Number(order.refundOwedMinor ?? 0);
-  const owed = recordedCap > 0 ? toEgp(refundStillOwedMinor(order) / 100) : 0;
+  // One classification for the whole card: priced carries a figure the system stands
+  // behind, unpriced says a refund is outstanding with no amount recorded, none says there
+  // is nothing owed. The total on the payments page reads the same reading, so the two
+  // screens cannot put a missing amount in two different places.
+  const owedReading = refundOwedReading(order);
+  const owed = owedReading.kind === "priced" ? toEgp(owedReading.owedMinor / 100) : 0;
   const anotherRefundWaiting = owed > 0;
+  const owedUnpriced = owedReading.kind === "unpriced";
+  const owedVerifying = owedReading.kind === "verifying";
+
+  // Verification outranks price, so this arm sits above the priced and unpriced ones. An
+  // `unverified` row means the provider could not be read, and nothing may be settled by hand
+  // until it can (settle-pending-refund.ts:738-747): the money may already have gone back. A
+  // cap written before the provider stopped answering survives the pending -> unverified
+  // transition untouched (:759-776), so the cap is not a figure this card can stand behind
+  // either - with a cap or without one, the row gets no amount and no "someone will send it".
+  if (owedVerifying) {
+    return {
+      statusText: `${status}, refund not confirmed`,
+      tone: "attention",
+      totalLabel: "Total Paid:",
+      ...(refunded > 0 ? { refunded } : {}),
+      ...(refunded > 0 ? { net } : {}),
+      note: "This order's refund could not be checked with the payment provider, so this card does not say whether it went back. Nothing is waiting to be sent by hand until that check answers.",
+    };
+  }
 
   if (refunded > 0) {
+    if (owedUnpriced) {
+      // A partial that settled and a second refund nobody priced: the arm below would say
+      // the refund is over, and this one says what is missing instead.
+      //
+      // It says what the fields prove, which is less than "another refund outstanding".
+      // Without a cap nothing on the row says a queue still owns the second refund: the
+      // released-reservation writer produces exactly this shape beside a settled partial
+      // (`case-decision.ts:705-714`), and it matches `pending` too (`case-release.ts:68-73,
+      // 96-101`), so no status in this arm separates a queued refund from a released one.
+      // The settled figure stays either way - it is money that went back - and the second
+      // refund gets the same sentence the plain arm prints, so the caveat cannot be lost by
+      // taking this early return.
+      return {
+        statusText: `${status}, partly refunded, another refund to check`,
+        tone: "attention",
+        totalLabel: "Total Paid:",
+        refunded,
+        net,
+        note: unpricedRefundSentence(refundStatus),
+      };
+    }
     return {
       statusText:
         net <= 0
@@ -348,19 +429,26 @@ export const orderPaymentSummary = (
   // cancellation path writes status Cancelled with refundStatus pending and no
   // refundOwedMinor (refund-obligations.ts:253), so without this the page read
   // "Cancelled" as though nothing had happened at all.
-  if (
-    refundStatus === "pending" ||
-    refundStatus === "manual" ||
-    refundStatus === "manual_pending"
-  ) {
+  if (owedUnpriced) {
     const queued = refundStatus === "pending";
     return {
       statusText: queued ? `${status}, refund pending` : `${status}, refund needs a person`,
       tone: "attention",
       totalLabel: "Total Paid:",
-      note: queued
-        ? "A refund on this order is queued and has not been sent yet."
-        : "This refund could not be sent automatically, so it is waiting for someone to send it.",
+      // No figure here, and the note says why in the row's own terms: this row records no
+      // amount for the refund, so the card cannot name one - and a zero would read as
+      // settled, which is the mistake the admin queue avoids by answering null
+      // (`refundOutstanding`, apps/admin-ui/src/utils/refund-queue.ts:201-220).
+      //
+      // The sentence says what the row actually knows. `failed` knows the attempt did not go
+      // through, so "could not be sent automatically" is true - but it does not follow that
+      // someone is waiting to send it, so even `failed` ends in the same check. Every other
+      // state here knows only that no amount is recorded: the obligation may already have
+      // been released, and `pending` is no exception because the release matches it too
+      // (`case-release.ts:68-73,96-101`). `unverified` never reaches this arm - it
+      // is `verifying`, above - because a provider that has not answered may already have
+      // put the money back.
+      note: unpricedRefundSentence(refundStatus),
     };
   }
 

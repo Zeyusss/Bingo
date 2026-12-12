@@ -4,7 +4,7 @@ import { NotFoundError } from "@packages/error-handler";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
-import { NET_MONEY_SELECT, atRiskOf, refundOwedOf, reportedRevenueOf } from "@packages/utils/order-status";
+import { NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf } from "@packages/utils/order-status";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { orderMoneyOf } from "@packages/utils/order-money";
 
@@ -198,6 +198,8 @@ export const getSellerPayments = async (
     // back - but it answers "what do I still owe", which the page used to answer
     // by quietly subtracting it from revenue.
     let owedTotal = 0;
+    let owedUnknownCount = 0;
+    let owedVerifyingCount = 0;
     // Orders whose fee was never recorded, so the fee and the earning are not
     // known for them. They are counted, not summed: printing 0.00 for one would
     // claim the platform took nothing, and folding it into the total silently
@@ -218,7 +220,23 @@ export const getSellerPayments = async (
       if (order.refundStatus === "disputed" && !chargebackLossRecorded(order)) {
         atRiskTotal += atRiskOf(order);
       }
-      owedTotal += refundOwedOf(order);
+      // A held refund whose amount nobody recorded is NOT added to the total. It used to
+      // be: with no cap the reader falls back to `total - settled`, so the row was counted
+      // at the whole order's value - a figure with no basis on the row - while the seller's
+      // order card named no figure at all. Two surfaces, opposite errors, one row. The
+      // total now sums only what it can price, and the count beside it says how many rows
+      // it could not. Same shape as `unrecordedFeePayments` below, for the same reason.
+      const owedReading = refundOwedReading(order);
+      if (owedReading.kind === "priced") {
+        owedTotal += owedReading.owedMinor / 100;
+      } else if (owedReading.kind === "verifying") {
+        // Its own count: the provider has not confirmed, so this is not a figure to send and
+        // not a row missing a price either. Summing it anywhere would put a number the system
+        // cannot stand behind on a money line.
+        owedVerifyingCount += 1;
+      } else if (owedReading.kind === "unpriced") {
+        owedUnknownCount += 1;
+      }
       if (money.platformFee === null || money.sellerEarning === null) {
         unrecordedFeePayments += 1;
         continue;
@@ -264,6 +282,11 @@ export const getSellerPayments = async (
         // money that may not come back, owed is money that has not left yet.
         atRiskTotal: round2(atRiskTotal),
         owedTotal: round2(owedTotal),
+        // How many of the rows above hold a refund whose amount nobody recorded. They
+        // add nothing to `owedTotal`, so the page prints this beside the figure: a
+        // partial total read as a whole one is the defect this count exists to stop.
+        owedUnknownCount,
+        owedVerifyingCount,
         platformFeeTotal: round2(platformFeeTotal),
         sellerEarnings: round2(sellerEarnings),
         totalPayments: total,
