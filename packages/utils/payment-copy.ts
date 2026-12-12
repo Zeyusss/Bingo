@@ -14,6 +14,68 @@
 import type { MoneyOutcome } from "./money-outcome";
 import { formatEgp, toMinorUnits } from "./currency";
 import type { DerivedOrderState } from "./order-state";
+import { settledReachesTotal } from "./refund-copy";
+
+/**
+ * The refund state the buyer's page has already resolved, as much of it as this block reads.
+ *
+ * Structural rather than imported: the resolver (`refundViewOf`) lives in the buyer app, and a
+ * package that reached back into an app for a type would be the layering this repo keeps
+ * one-way. The block needs only which of the answers it was given, so that is what it names.
+ */
+export type PaymentRefundView =
+  | { kind: "settled" }
+  | { kind: "partial"; amount: number }
+  | { kind: "status"; status: string }
+  | { kind: "silent" | "refused" | "failed" };
+
+/**
+ * The refund statuses whose own sentence says the money has come back. `manual_settled` is the
+ * hand payout: the cash was handed over, and no statement will ever show it.
+ */
+const REFUND_STATUS_MONEY_BACK: readonly string[] = ["refunded", "manual_settled"];
+
+/**
+ * Whether the refund state and the settled figure together say the buyer's whole payment came
+ * back.
+ *
+ * This is the half of the money question the log cannot answer. A refund settled on the row -
+ * a provider refund, a hand payout, a figure a case recorded - never enters the order's event
+ * log, so the fold still reads `paid` with nothing refunded while the sentence under the
+ * figures says the money has been issued. The block read the fold alone and printed
+ * "Total Paid 500.00 EGP" directly over that sentence.
+ *
+ * One predicate, called by the sentence and by the figures, because they used to judge the same
+ * input separately: the sentence layer silenced the paid line on the refund status alone while
+ * the figure layer arbitrated with the settled amount, so a row whose status still said the
+ * whole refund settled over a part could lose its sentence and keep its "Total Paid" - the
+ * two-voices shape this file exists to remove, one layer apart.
+ *
+ * The arithmetic is `settledReachesTotal`, the one copy, in refund-copy.ts, and the buyer's
+ * refund resolver imports it too. The two callers still differ either side of it: the block
+ * passes the larger of the fold's figure and the row's, and answers "whole" when no figure was
+ * sent, where the resolver reads the row's figure alone and answers "not whole". So they agree
+ * wherever a figure and a total are both present, which is the case this block is about, and
+ * they differ deliberately where one is missing.
+ *
+ * A part that came back is not this: the buyer did pay the rest, the block's total is true of
+ * it, and the partial sentence under the figures already carries the arithmetic.
+ */
+const refundCameBackInFull = (
+  view: PaymentRefundView | null | undefined,
+  settledMinor: number | null | undefined,
+  totalMajor: number | string | null | undefined
+): boolean => {
+  if (!view) return false;
+  const saysWhole =
+    view.kind === "settled" ||
+    (view.kind === "status" && REFUND_STATUS_MONEY_BACK.includes(String(view.status)));
+  if (!saysWhole) return false;
+  // No figure, or no total to be a whole of: the status is the only evidence, so it decides.
+  const figure = Math.max(0, Math.round(Number(settledMinor ?? 0)));
+  if (toMinorUnits(totalMajor) === null || figure <= 0) return true;
+  return settledReachesTotal(figure, totalMajor);
+};
 
 export const PAYMENT_LINE = {
   /** No payment event at all, and the order is still waiting for one. */
@@ -52,6 +114,19 @@ export const paymentLineOf = (
      * takes the card's one answer like the stage line and the figures do.
      */
     moneyOutcome?: MoneyOutcome;
+    /**
+     * The refund state the page resolved. Every sentence below says the shop has the payment,
+     * which is the opposite of a row whose money has come back, so on that row the block says
+     * nothing and leaves the refund line under it as the answer.
+     */
+    refundView?: PaymentRefundView | null;
+    /**
+     * The row's settled figure and the order's total, so this layer arbitrates a whole refund
+     * with the same predicate the figures use. The fold's own figure is not read here: a fold
+     * that carries a money fact has already answered above this point.
+     */
+    settledMinor?: number | null;
+    totalMajor?: number | string | null;
   } = {}
 ): string | null => {
   if (!state) return null;
@@ -62,6 +137,12 @@ export const paymentLineOf = (
   // nothing here, which is its own rule for a state another line already answers - the
   // refund sentence on the card says where the payment went.
   if (opts.moneyOutcome?.kind === "taken_back_by_bank") return null;
+
+  // The refund state says the money came back. This is the shape the log cannot see: a refund
+  // settled on the row leaves the fold reading `paid`, so the paid sentence was printed
+  // directly above "The refund has been issued to your payment method" - one screen, two
+  // answers about the same money, and the false one read like a receipt.
+  if (refundCameBackInFull(opts.refundView, opts.settledMinor, opts.totalMajor)) return null;
 
   // Checked first, because `closed_unpaid` can carry a paid money state: the fold
   // sets the status to abandoned on a payment that abandoned *after* it settled, and
@@ -196,6 +277,7 @@ export const paymentFiguresOf = ({
   cashOnDelivery,
   moneyOutcome,
   chargebackLostMinor,
+  refundView,
 }: {
   state: Pick<DerivedOrderState, "moneyState" | "refundedMinor"> | null | undefined;
   /**
@@ -203,6 +285,12 @@ export const paymentFiguresOf = ({
    * outstanding figure is what the bank has, not what the platform has not confirmed.
    */
   moneyOutcome?: MoneyOutcome;
+  /**
+   * The refund state the page resolved, from the same resolver that chose the sentence under
+   * these figures. The fold cannot see a refund recorded on the row, and the figures printed
+   * "Total Paid" over one while the sentence beside it said the money had come back.
+   */
+  refundView?: PaymentRefundView | null;
   /**
    * What the bank actually took, when the payload carries it. The buyer's payload does
    * not: it sends the sweep's stop token instead, because the bank's figure is not a
@@ -239,15 +327,30 @@ export const paymentFiguresOf = ({
     },
   ];
 
-  // What came back, when the log says any of it did. The row's own settled figure is not
-  // enough to relabel the total or to print a second figure beside it: without a log the
-  // block keeps the column's shape, which the partial-refund page pins ("the total is what
-  // they paid, not what is left"), and the refund sentence under it already carries the
-  // arithmetic. What the block adds on that path is the outstanding figure, when a state or
-  // a status says money is owed and not back.
-  if (state && settled > 0) {
+  // What the refund state says came back in full, and the row's own settled figure for it.
+  // `refundSettledMinor` is money that actually moved, not a decision's commitment, so it is
+  // the same figure the refund sentence above these lines is quoting; the fold has nothing at
+  // all for a refund recorded on the row.
+  const backInFull = refundCameBackInFull(refundView, null, null);
+  const rowSettled = Math.max(0, Math.round(Number(settledMinor ?? 0)));
+  // The log's figure still wins where the fold has one: `settled` is non-zero only when the
+  // fold recorded a refund, and the two cannot disagree about a refund both of them saw.
+  const settledBack = Math.max(settled, backInFull ? rowSettled : 0);
+
+  // The same predicate the sentence layer calls: the figure arbitrates where there is one, so
+  // a status still saying the whole refund settled over a part cannot take the buyer's "Total
+  // Paid" away from an order they paid the rest of.
+  const cameBackInFull = refundCameBackInFull(refundView, settledBack, totalMajor);
+
+  // The cost stops being "Total Paid" the moment the money came back, from the log or from the
+  // row. What came back, when a figure says it did: no figure is invented for a row whose
+  // settled amount nobody sent, and the sentence under the figures already says it.
+  const relabel = Boolean(state && settled > 0) || cameBackInFull;
+  if (relabel) {
     figures[0] = { label: PAYMENT_FIGURE_LABEL.orderTotal, value: formatEgp(totalMajor) };
-    figures.push({ label: PAYMENT_FIGURE_LABEL.refunded, value: formatEgp(settled / 100) });
+    if (settledBack > 0) {
+      figures.push({ label: PAYMENT_FIGURE_LABEL.refunded, value: formatEgp(settledBack / 100) });
+    }
   }
 
   // The outcome outranks the state's own label: on a loss row the money-state map has
@@ -275,7 +378,7 @@ export const paymentFiguresOf = ({
         : null
       : totalMinor === null
         ? null
-        : totalMinor - settled;
+        : totalMinor - settledBack;
   if (outstandingLabel && outstandingMinor !== null && outstandingMinor > 0) {
     figures.push({ label: outstandingLabel, value: formatEgp(outstandingMinor / 100) });
   }

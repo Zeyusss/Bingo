@@ -21,6 +21,7 @@ import {
   noRefundSentence,
   refundLabelFor,
   refundLineFor,
+  settledReachesTotal,
   type RefundState,
 } from "@packages/utils/refund-copy";
 import { refundSweepStopNamed } from "@packages/utils/refund-sweep";
@@ -370,16 +371,18 @@ export type RefundView =
 const refundMethodOf = (order: OrderRefund): "card" | "cash" =>
   order.refundMethod === "cash" ? "cash" : "card";
 
-/** Whether the settled figure reaches the order's total, i.e. all of it came back. */
-const settledInFull = (order: OrderRefund): boolean => {
-  const settled = Number(order.refundSettledMinor ?? 0);
-  if (!Number.isFinite(settled) || settled <= 0) return false;
-  const total = Number(order.total ?? 0);
-  // A total that is missing or zero cannot say what "all of it" is, and a sentence
-  // built on it would claim a whole that was never stated.
-  if (!Number.isFinite(total) || total <= 0) return false;
-  return settled >= Math.round(total * 100);
-};
+/**
+ * Whether the settled figure reaches the order's total, i.e. all of it came back.
+ *
+ * The arithmetic lives in the package (`settledReachesTotal`), because the order page's money
+ * block asks the same question and a second copy here is how the two came to answer it
+ * differently. What is not shared is the input: this reader is given the row's settled figure
+ * alone, while the block is given the larger of the fold's figure and the row's, and the block
+ * also answers "whole" when there is no figure or no total to compare, where this rule refuses
+ * to claim a whole nobody stated. This wrapper only names the order's two fields.
+ */
+const settledInFull = (order: OrderRefund): boolean =>
+  settledReachesTotal(order.refundSettledMinor, order.total);
 
 /**
  * The states whose sentence says the money has not come back. A settled figure at

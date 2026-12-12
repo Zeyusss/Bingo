@@ -405,3 +405,23 @@ export const partialRefundSentence = (settled: string, total: string): string =>
  * a second amount here would compete with the two the sentence above carries.
  */
 export const partialRefundNote = `It can take ${REFUND_WAITING_TIME} to appear in your bank or wallet, depending on your provider.`;
+
+/**
+ * Whether a settled figure is the whole of an order's total.
+ *
+ * One rule, in the package, because two modules need it and a second copy is how the two drift:
+ * the buyer's refund resolver decides a whole refund with it (`settledInFull`), and the order
+ * page's money block decides whether the cost may still be called "Total Paid" with it. A
+ * figure at the total is a whole; a missing figure or a missing total is not, because neither
+ * can say what the whole is.
+ */
+export const settledReachesTotal = (
+  settledMinor: number | null | undefined,
+  totalMajor: number | string | null | undefined
+): boolean => {
+  const settled = Number(settledMinor ?? 0);
+  if (!Number.isFinite(settled) || settled <= 0) return false;
+  const total = Number(totalMajor ?? 0);
+  if (!Number.isFinite(total) || total <= 0) return false;
+  return settled >= Math.round(total * 100);
+};

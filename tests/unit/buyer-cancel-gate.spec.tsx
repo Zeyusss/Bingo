@@ -111,7 +111,12 @@ it.each(REFUND_STATES)("hides the button on a row whose refund status is %s", as
 
   route(row({ refundStatus: status }));
   render(<OrderPage />);
-  await waitFor(() => expect(screen.getByText(/Total Paid/)).toBeTruthy());
+  // The page has to have rendered before "no button" means anything, and this used to wait on
+  // "Total Paid" - the sentence a refunded row no longer carries. A locator that names the text a
+  // change exists to correct is a hidden coupling: these two cases were green while the page told
+  // a buyer they had paid money that had come back. The heading is structural, so it survives any
+  // rewording of the block. The subject of the case, the hidden button, is unchanged.
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
   expect(button()).toBeNull();
 });
 

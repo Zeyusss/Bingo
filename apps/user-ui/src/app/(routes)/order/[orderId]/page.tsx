@@ -554,7 +554,16 @@ const page = () => {
   // when the state has no sentence for it - the status headline and the refund line
   // have already answered in those states. Without a log it keeps the column, which
   // is the only truth an order without a history has.
-  const paymentLine = order?.state ? paymentLineOf(order.state, { moneyOutcome }) : null;
+  const paymentLine = order?.state
+    ? paymentLineOf(order.state, {
+        moneyOutcome,
+        refundView,
+        // The same two figures the block's own arithmetic is given, so the sentence and the
+        // figures judge "the whole refund came back" with one rule rather than two.
+        settledMinor: order?.refundSettledMinor ?? 0,
+        totalMajor: order?.total,
+      })
+    : null;
   // Money arrived at some point in every money state except unpaid, so the figure is
   // labelled from the log rather than from the column's `status === "Paid"`.
   const moneyArrived = order?.state
@@ -579,6 +588,11 @@ const page = () => {
   // back to.
   const paymentFigures = paymentFiguresOf({
     moneyOutcome,
+    // The block reads the refund state as well as the fold: a refund settled on the row never
+    // enters the log, and the figures printed "Total Paid" over a refund sentence that had
+    // already given the money back. Same resolver the refund line below uses, so the two
+    // cannot describe one payment differently.
+    refundView,
     state: order?.state,
     totalMajor: order?.total,
     moneyArrived,

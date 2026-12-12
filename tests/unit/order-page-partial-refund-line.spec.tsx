@@ -109,7 +109,12 @@ it("says nothing when the settled figure is the whole order", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  // The "X of Y has been refunded" sentence is what this row does not get: the whole order is
+  // not part of itself. The label moved from "Total Paid" to "Order total" on 12 Dec, because
+  // the refund line under it already says the money came back - the block cannot print a
+  // receipt for it on the same screen. The figure is unchanged.
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(screen.getByText("Refunded")).toBeTruthy();
   expect(screen.queryByText(/has been refunded/)).toBeNull();
 });
 
