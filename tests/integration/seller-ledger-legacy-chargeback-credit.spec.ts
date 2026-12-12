@@ -237,10 +237,18 @@ describe("a chargeback debit keyed per order", () => {
     expect(credits[0].entryType).toBe("chargeback_won");
     expect(credits[0].amountMinor).toBe(45000);
 
+    const secondLogs = captureLogs();
     const second = await repairSellerLedger();
+    secondLogs.restore();
     // Not a repair the second time: the credit is read, and the writer is not asked.
     expect(second.chargebackCreditsWritten).toBe(0);
-    expect(second.legacyChargebackDebits).toBe(0);
+    // `legacyChargebackDebits` is an aggregate over every order in the database, so a `toBe(0)`
+    // here is a statement about the other specs' rows as much as this one's. On the shared test
+    // database it read 1 the moment another spec had left a legacy debit behind (e2e run
+    // 48929810716, 2026-12-12) and this case went red for a row it never created. The warning
+    // carries this order's id, so its absence is the statement about this order - the same rule
+    // the cases below use on the same counter.
+    expect(secondLogs.text()).not.toContain(`order ${orderId} carries a chargeback debit keyed per order`);
     const after = await chargebackRows(orderId);
     expect(creditsOf(after)).toHaveLength(1);
     expect(debitsOf(after)).toHaveLength(1);
