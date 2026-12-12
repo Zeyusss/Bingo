@@ -1,6 +1,8 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { requestManager, RequestOptions } from './requestManager';
 import { refreshRecoveryMessage, refreshWasRefused } from '@packages/utils/http/refresh-outcome';
+import { canRetryMethod } from '@packages/utils/http/retry-policy';
+import { routeSentenceOf } from '@packages/error-handler/generic-messages';
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
 
 declare module 'axios' {
@@ -226,7 +228,21 @@ axiosInstance.interceptors.response.use(
 
 
     if (error.response?.status >= 500 && showToast && !quiet) {
-      showToast('The server had a problem with that request. Try again in a moment.', 'error');
+      // The route's own sentence wins; the error handler's catch-alls ("Internal Server Error")
+      // are not one and fall through to this line. The line is advice about a read: on a write a
+      // 500 says the server failed, not that the write did not land, so a write is told nothing
+      // was confirmed and to check before sending it again, as canRetryMethod decides everywhere
+      // else in this console. The line names no way to check, the same as the buyer's: this
+      // interceptor sees every write the console makes and cannot tell which one failed, and an
+      // admin is often mid-form on a slider, a category or a user record, so a reload would both
+      // discard unsaved work and, on a write the console still applied locally, mislead.
+      showToast(
+        routeSentenceOf(error) ??
+          (canRetryMethod(originalRequest)
+            ? 'The server had a problem with that request. Try again in a moment.'
+            : 'The server had a problem with that request. Nothing was confirmed, so check before sending it again.'),
+        'error',
+      );
     }
 
     return Promise.reject(error);

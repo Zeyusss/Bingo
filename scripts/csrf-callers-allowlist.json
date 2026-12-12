@@ -19,13 +19,13 @@
   },
   {
     "file": "apps/user-ui/src/utils/axiosInstance.ts",
-    "line": 58,
+    "line": 59,
     "call": "config",
     "reason": "the shared client replaying a queued request config it already took through its own request interceptor, which is where the token is attached"
   },
   {
     "file": "apps/user-ui/src/utils/axiosInstance.ts",
-    "line": 114,
+    "line": 115,
     "call": "config",
     "reason": "the same client's concurrency-limited replay of a config that already passed its request interceptor"
   }

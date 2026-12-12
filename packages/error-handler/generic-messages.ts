@@ -28,3 +28,16 @@ const GENERIC_MESSAGES: ReadonlySet<string> = new Set([
 // one day swallow a real sentence that happens to contain one of them.
 export const isGenericServerMessage = (message: unknown): boolean =>
   typeof message === "string" && GENERIC_MESSAGES.has(message.trim());
+
+// The sentence a failed answer carries for the person, or null when it carries none: a body
+// message that is a non-blank string and is not one of the package's own catch-alls. A client
+// that toasts a 5xx shows this when it is there and its own line when it is not. Only a string
+// counts, so a body whose message is an object, a number or absent falls back rather than
+// printing "[object Object]".
+export const routeSentenceOf = (error: unknown): string | null => {
+  const message = (error as { response?: { data?: { message?: unknown } } } | null | undefined)
+    ?.response?.data?.message;
+  if (typeof message !== "string") return null;
+  const trimmed = message.trim();
+  return trimmed && !isGenericServerMessage(trimmed) ? trimmed : null;
+};

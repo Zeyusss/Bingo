@@ -2,6 +2,7 @@ import axios from "axios";
 import { runRedirectToLogin } from "./redirect";
 import { toast as hotToast } from "react-hot-toast";
 import { canRetryMethod } from "@packages/utils/http/retry-policy";
+import { routeSentenceOf } from "@packages/error-handler/generic-messages";
 import { refreshRecoveryMessage, refreshWasRefused } from "@packages/utils/http/refresh-outcome";
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from "@packages/libs/auth/csrf-client";
 import { useStore } from "../store";
@@ -451,10 +452,26 @@ axiosInstance.interceptors.response.use(
       // that is the Try again button. The words used to promise a retry that
       // never happened.
       if (!originalRequest?.quiet) {
-        toast.error("The server had a problem with that request. Try again in a moment.", {
-          id: "server-maintenance-toast",
-          duration: 4000,
-        });
+        // What the route wrote for the buyer wins, so a real sentence is not replaced by a
+        // line that says nothing. The error handler's own catch-alls ("Internal Server
+        // Error") are not that, and fall through to this app's line. That line is advice about
+        // a read: on a write a 500 says the server failed, not that the write did not land, so
+        // a write is told nothing was confirmed and to check before sending it again - the
+        // same rule canRetryMethod applies to the retries above. The line names no way to
+        // check on purpose: this interceptor sees every write the app makes and cannot tell
+        // which one failed, so any pointer it gave would be false for some of them. A reload
+        // would be one: add-to-cart that fails on a 5xx still writes the line into the cart,
+        // so a buyer who reloaded would see the item and conclude it had saved.
+        toast.error(
+          routeSentenceOf(error) ??
+            (canRetryMethod(originalRequest)
+              ? "The server had a problem with that request. Try again in a moment."
+              : "The server had a problem with that request. Nothing was confirmed, so check before sending it again."),
+          {
+            id: "server-maintenance-toast",
+            duration: 4000,
+          },
+        );
       }
     } else if (
       status >= 400 &&
