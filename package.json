@@ -14,7 +14,7 @@
     "user-ui": "npx nx run-many --target=dev --all --projects=user-ui",
     "seller-ui": "npx nx run-many --target=dev --all --projects=seller-ui",
     "admin-ui": "npx nx run-many --target=dev --all --projects=admin-ui",
-    "test:unit": "node scripts/check-node-version.js && node scripts/check-spec-parse-gate.mjs && node scripts/check-jest-paths-guard.mjs && node scripts/check-pr-verdict-gate.mjs && node scripts/check-settled-marker-one-way.js --strict && jest -c jest.unit.config.js",
+    "test:unit": "node scripts/check-node-version.js && node scripts/check-spec-parse-gate.mjs && node scripts/check-jest-paths-guard.mjs && node scripts/check-collected-specs.mjs && node scripts/check-pr-verdict-gate.mjs && node scripts/check-settled-marker-one-way.js --strict && jest -c jest.unit.config.js",
     "test:unit:paths": "node scripts/jest-paths-guard.mjs",
     "test:paths-guard": "node scripts/check-jest-paths-guard.mjs",
     "pr-verdict": "node scripts/pr-verdict-gate.mjs",
@@ -24,7 +24,8 @@
     "test:integration": "jest -c jest.integration.config.js",
     "test:integration:mongo": "node scripts/integration-with-mongo.js",
     "typecheck": "node scripts/typecheck.js",
-    "postinstall": "node scripts/postinstall.js"
+    "postinstall": "node scripts/postinstall.js",
+    "test:collected": "node scripts/check-collected-specs.mjs"
   },
   "private": true,
   "dependencies": {
