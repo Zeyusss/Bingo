@@ -70,13 +70,16 @@ const paidParcel = (kind: "ordered" | "packed" | "shipped", estimatedDeliveryAt:
 };
 
 const answer = (orderRow: Record<string, any>, help: Record<string, any> = {}) => {
-  getMock.mockImplementation((url: string) =>
-    String(url).includes("help-request")
-      ? Promise.resolve({
-          data: { helpRequest: null, openCase: null, canOpenCase: false, closesAt: null, refundLimitAt: null, ...help },
-        })
-      : Promise.resolve({ data: { order: orderRow } }),
-  );
+  getMock.mockImplementation(async (url: string) => {
+    if (url.includes("help-request")) throw Object.assign(new Error("Case bucket limited"), { response: { status: 429 } });
+    const action = help.openCase || help.helpRequest?.caseOpenedAt ? "view_case" : help.helpRequest ? "view_request"
+      : ["Shipped", "Out for Delivery", "Delivered"].includes(orderRow.deliveryStatus) ? "report" : "none";
+    return { data: { order: { ...orderRow, orderSupport: {
+      action, closesAt: help.closesAt ?? null, refundLimitAt: help.refundLimitAt ?? null,
+      sellerNotifiedAt: help.helpRequest?.sellerNotifiedAt ?? null,
+      caseUnlockedAt: help.helpRequest?.caseUnlockedAt ?? null,
+    } } } };
+  });
 };
 
 afterEach(cleanup);
@@ -201,5 +204,30 @@ describe("the deadline before the buyer has asked", () => {
     fireEvent.click(screen.getByRole("button", { name: /there's a problem/i }));
     await waitFor(() => expect(screen.getByLabelText(/what went wrong/i)).toBeTruthy());
     expect(screen.getAllByText(/The last day to open one is/)).toHaveLength(1);
+  });
+});
+
+describe("a late order that also has a case", () => {
+  it("keeps the late headline and the case control, one below the other", async () => {
+    // #1597's sentence answers where the parcel is; the support summary answers what is
+    // happening about the problem the buyer raised. A late, unshipped order with a case is
+    // both facts at once, so neither may replace the other: the headline stays exactly as
+    // it landed, and the case control is drawn as its own element below it.
+    answer(paidParcel("ordered", yesterday), { helpRequest: { caseOpenedAt: "2026-12-05T10:00:00Z" } });
+    render(<OrderPage />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("order-headline-sentence").textContent).toBe(
+        "This order is past its estimated delivery date and has not shipped yet.",
+      )
+    );
+    const link = await screen.findByRole("link", { name: "See your case" });
+    // Below the headline in the document, not in place of it.
+    const headline = screen.getByTestId("order-headline-sentence");
+    expect(headline.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // And the support element does not say where the parcel is.
+    expect(link.parentElement?.parentElement?.textContent ?? "").not.toMatch(/has not shipped yet|estimated delivery date/i);
+    // No second invitation over the case that already exists.
+    expect(screen.queryByRole("button", { name: /there's a problem|it hasn't arrived/i })).toBeNull();
   });
 });

@@ -51,6 +51,7 @@ const deliveredCodOrder = () => ({
   paymentMethod: "Cash on Delivery",
   deliveryStatus: "Delivered",
   total: 80,
+  orderSupport: { action: "report" },
   items: [],
   createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
 });
@@ -183,25 +184,9 @@ it("opens with no type chosen, and will not submit one the buyer did not pick", 
 });
 
 it("tells the buyer the seller was told, and when a case can open", async () => {
-  getMock.mockImplementation((url: string) =>
-    String(url).includes(HELP_PATH)
-      ? Promise.resolve({
-          data: {
-            helpRequest: {
-              id: "h1",
-              createdAt: "2026-12-01T10:00:00Z",
-              sellerNotifiedAt: "2026-12-01T10:00:05Z",
-              caseUnlockedAt: "2026-12-20T10:00:00Z",
-            },
-            openCase: null,
-            canOpenCase: false,
-            reason: "locked",
-            unlockAt: "2026-12-03T10:00:00Z",
-            reasonSentence: null,
-          },
-        })
-      : Promise.resolve({ data: { order: deliveredCodOrder() } })
-  );
+  serveHelp(helpPayload({ helpRequest: {
+    sellerNotifiedAt: "2026-12-01T10:00:05Z", caseUnlockedAt: "2026-12-20T10:00:00Z",
+  } }));
 
   render(<OrderPage />);
 
@@ -241,12 +226,17 @@ const helpPayload = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const serveHelp = (payload: Record<string, unknown>) =>
-  getMock.mockImplementation((url: string) =>
-    String(url).includes(HELP_PATH)
-      ? Promise.resolve({ data: payload })
-      : Promise.resolve({ data: { order: deliveredCodOrder() } })
-  );
+const serveHelp = (payload: { helpRequest?: { caseOpenedAt?: string; sellerNotifiedAt?: string; caseUnlockedAt?: string }; closesAt?: string }) =>
+  getMock.mockImplementation(async (url: string) => {
+    if (url.includes(CASE_PATH)) return { data: { case: null } };
+    if (url.includes(HELP_PATH)) throw Object.assign(new Error("Case bucket limited"), { response: { status: 429 } });
+    return { data: { order: { ...deliveredCodOrder(), orderSupport: {
+      action: payload.helpRequest?.caseOpenedAt ? "view_case" : "view_request",
+      closesAt: payload.helpRequest?.caseOpenedAt ? null : payload.closesAt ?? null,
+      sellerNotifiedAt: payload.helpRequest?.caseOpenedAt ? null : payload.helpRequest?.sellerNotifiedAt,
+      caseUnlockedAt: payload.helpRequest?.caseOpenedAt ? null : payload.helpRequest?.caseUnlockedAt,
+    } } } };
+  });
 
 it("names the buyer's day, not the UTC day, when the unlock straddles midnight", async () => {
   // caseUnlockedAt is the ask's own hour plus the seller's 48, so it is not day-normalized:
@@ -314,7 +304,7 @@ it("prints no deadline on an order whose case is already decided", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(/The seller has been told\./)).toBeTruthy());
+  await screen.findByRole("link", { name: "See your case" });
   expect(screen.queryByText(/last day to open/i)).toBeNull();
 });
 
@@ -328,25 +318,9 @@ it("prints no deadline when the rule has none to give", async () => {
 });
 
 it("does not promise an unlock date that has already passed", async () => {
-  getMock.mockImplementation((url: string) =>
-    String(url).includes(HELP_PATH)
-      ? Promise.resolve({
-          data: {
-            helpRequest: {
-              id: "h1",
-              createdAt: "2026-12-01T10:00:00Z",
-              sellerNotifiedAt: "2026-12-01T10:00:05Z",
-              caseUnlockedAt: "2026-12-03T10:00:00Z",
-            },
-            openCase: null,
-            canOpenCase: false,
-            reason: "in_transit",
-            unlockAt: null,
-            reasonSentence: "The carrier still has this parcel, so a case cannot open yet.",
-          },
-        })
-      : Promise.resolve({ data: { order: deliveredCodOrder() } })
-  );
+  serveHelp(helpPayload({ helpRequest: {
+    sellerNotifiedAt: "2026-12-01T10:00:05Z", caseUnlockedAt: "2026-12-03T10:00:00Z",
+  } }));
 
   render(<OrderPage />);
 

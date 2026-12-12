@@ -29,6 +29,7 @@ jest.mock("@packages/libs/prisma", () => ({
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     ledger_entries: { findFirst: jest.fn(), findMany: jest.fn() },
     order_cases: { findFirst: jest.fn(), findMany: jest.fn() },
+    help_requests: { findFirst: jest.fn() },
   },
 }));
 
@@ -150,13 +151,13 @@ const makeRes = () => {
   return res;
 };
 
-const runDetail = async (role: "user" | "seller" | "admin") => {
+const runDetail = async (role: "user" | "seller" | "admin", user = { id: BUYER_ID, isDeleted: false }) => {
   const res = makeRes();
   const next = jest.fn();
   await getOrderDetails(
     {
       role,
-      user: { id: BUYER_ID },
+      user,
       seller: { id: "seller-1" },
       params: { id: ORDER_ID },
     } as any,
@@ -228,6 +229,7 @@ const BUYER_KEYS = [
 // BUYER_KEYS and the admin's detail deliberately does not carry it.
 const BUYER_REFUND_KEYS = ["refundSettledMinor"];
 const HEADLINE_KEY = ["orderHeadline"];
+const BUYER_SUPPORT_KEY = ["orderSupport"];
 
 const STAFF_KEYS = BUYER_KEYS.filter(
   (key) =>
@@ -326,6 +328,7 @@ beforeEach(() => {
   db.ledger_entries.findFirst.mockResolvedValue(null);
   db.ledger_entries.findMany.mockResolvedValue([]);
   db.order_cases.findFirst.mockResolvedValue(null);
+  db.help_requests.findFirst.mockResolvedValue(null);
   db.order_cases.findMany.mockResolvedValue([]);
   db.orders.findMany.mockResolvedValue([fullOrderRow()]);
   db.shops.findUnique.mockResolvedValue({ id: "6512a1b2c3d4e5f60718293c" });
@@ -360,7 +363,7 @@ describe("the order a buyer gets", () => {
   it("is exactly the fields the buyer's page renders", async () => {
     const order = await runDetail("user");
 
-    expect(Object.keys(order).sort()).toEqual([...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...HEADLINE_KEY].sort());
+    expect(Object.keys(order).sort()).toEqual([...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...HEADLINE_KEY, ...BUYER_SUPPORT_KEY].sort());
   });
 
   it("selects the columns the refund-sweep stop is computed from, on the detail and the list", () => {
@@ -1519,5 +1522,115 @@ describe("one order headline for the buyer detail and seller list", () => {
       expect(read).toHaveBeenCalledTimes(1);
       expect(read.mock.calls[0][0].where.orderId).toEqual({ in: [ORDER_ID, otherId] });
     }
+  });
+});
+
+describe("the buyer order support summary", () => {
+  const paid = (extra = {}) => ({
+    ...fullOrderRow(), status: "Paid", deliveryStatus: "Delivered", refundStatus: null,
+    needsReconciliationAt: null, openCaseId: null, fundsFrozenAt: null,
+    createdAt: new Date("2026-01-01T09:17:01Z"), deliveredAt: null, estimatedDeliveryAt: null,
+    ...extra,
+  });
+
+  it("uses actual arrival plus the widest product window when that beats the estimate", async () => {
+    const base = fullOrderRow();
+    const first = base.items[0];
+    const second = { ...first, productId: "6512a1b2c3d4e5f607182941" };
+    db.orders.findUnique.mockResolvedValue(paid({
+      estimatedDeliveryAt: new Date("2026-01-05T12:00:00Z"), deliveredAt: new Date("2026-02-05T12:00:00Z"),
+      items: [first, second],
+    }));
+    db.products.findMany.mockResolvedValue([
+      { id: first.productId, title: "Mug", images: [], returnWindowDays: 7 },
+      { id: second.productId, title: "Plate", images: [], returnWindowDays: 21 },
+    ]);
+    const order = await runDetail("user");
+    expect(order.orderSupport).toMatchObject({ action: "report", closesAt: "2026-02-26T21:59:59.999Z" });
+    expect(order.items[1].product).toEqual({ id: second.productId, title: "Plate", images: [] });
+    expect(order).not.toHaveProperty("deliveredAt");
+    expect(order).not.toHaveProperty("reconciliationReason");
+  });
+
+  it("keeps a null window and the exact hard cap when neither delivery date exists", async () => {
+    db.orders.findUnique.mockResolvedValue(paid());
+    expect((await runDetail("user")).orderSupport).toMatchObject({
+      action: "report", closesAt: null, refundLimitAt: "2026-06-30T09:17:01.000Z",
+    });
+    db.orders.findUnique.mockResolvedValue(paid({ deliveredAt: new Date("2026-06-29T12:00:00Z") }));
+    expect((await runDetail("user")).orderSupport.closesAt).toBe("2026-06-30T09:17:01.000Z");
+  });
+
+  it("says unknown on failure, and keeps closed accounts and deleted orders out of the support read", async () => {
+    db.orders.findUnique.mockResolvedValue(paid());
+    db.help_requests.findFirst.mockRejectedValueOnce(new Error("support query unavailable"));
+    expect((await runDetail("user")).orderSupport.action).toBe("unknown");
+    db.help_requests.findFirst.mockClear();
+    expect((await runDetail("user", { id: BUYER_ID, isDeleted: true })).orderSupport.action).toBe("none");
+    db.orders.findUnique.mockResolvedValue(paid({ isDeleted: true }));
+    expect((await runDetail("user")).orderSupport.action).toBe("none");
+    expect(db.help_requests.findFirst).not.toHaveBeenCalled();
+    expect(await runDetail("seller")).not.toHaveProperty("orderSupport");
+  });
+
+  it("does not advertise a form the existing write gate refuses", async () => {
+    db.orders.findUnique.mockResolvedValue(paid({ needsReconciliationAt: new Date(), reconciliationKind: "dispute" }));
+    expect((await runDetail("user")).orderSupport.action).toBe("none");
+  });
+
+  it("offers the case link only where the case screen can resolve the case", async () => {
+    db.orders.findUnique.mockResolvedValue(paid());
+    db.order_cases.findFirst.mockResolvedValue({ id: "open-case", status: "open", openedAt: new Date("2026-01-05T10:00:00Z") });
+    expect((await runDetail("user")).orderSupport).toMatchObject({
+      action: "view_case", closesAt: null, caseState: "open", reportedAt: "2026-01-05T10:00:00.000Z",
+    });
+    // A decided case with no marker on any request is a row the case screen cannot read:
+    // it fetches the case from the request's caseOpenedAt or its own openCase, so a link
+    // there would open a page with nothing on it. Nothing is offered, and no deadline
+    // either, because the window that case used is spent.
+    db.order_cases.findFirst.mockResolvedValue({ id: "old-case", status: "decided", openedAt: new Date("2026-01-02T10:00:00Z") });
+    expect((await runDetail("user")).orderSupport).toMatchObject({
+      action: "none", closesAt: null, refundLimitAt: null,
+    });
+    db.order_cases.findFirst.mockResolvedValue(null);
+  });
+
+  it("offers the case link from the request's own marker, and no deadline beside it", async () => {
+    db.orders.findUnique.mockResolvedValue(paid());
+    db.help_requests.findFirst.mockResolvedValue({
+      createdAt: new Date("2026-01-01T10:00:00Z"), type: "damaged",
+      caseOpenedAt: new Date("2026-01-05T10:00:00Z"), sellerNotifiedAt: new Date("2026-01-01T10:00:05Z"),
+    });
+    // The state and the day the buyer reported it, so the card can say what is happening
+    // instead of only naming a link they already knew about.
+    expect((await runDetail("user")).orderSupport).toEqual({
+      action: "view_case", closesAt: null, refundLimitAt: null, sellerNotifiedAt: null,
+      caseUnlockedAt: null, caseState: "open", reportedAt: "2026-01-01T10:00:00.000Z",
+    });
+    // And the same request without a case is the request link, with the seller's notice
+    // and the unlock date the help route would answer with.
+    db.help_requests.findFirst.mockResolvedValue({
+      createdAt: new Date("2026-01-01T10:00:00Z"), type: "damaged",
+      caseOpenedAt: null, sellerNotifiedAt: new Date("2026-01-01T10:00:05Z"),
+      caseUnlockedAt: new Date("2026-01-03T10:00:00Z"),
+    });
+    // No unlock date on an ask whose 48 hours are long gone: the case route answers null
+    // for every reason that is not "locked", because a stored date in the past would
+    // promise an unlock that already went. This read says what that route says.
+    expect((await runDetail("user")).orderSupport).toMatchObject({
+      action: "view_request", sellerNotifiedAt: "2026-01-01T10:00:05.000Z", caseUnlockedAt: null,
+    });
+    // A fresh ask is the locked state, and there the date the help route answers with is
+    // the one this payload carries: the stored moment, not a second sum.
+    const justAsked = new Date(Date.now() - 60_000);
+    const unlocks = new Date(justAsked.getTime() + 48 * 60 * 60 * 1000);
+    db.help_requests.findFirst.mockResolvedValue({
+      createdAt: justAsked, type: "damaged", caseOpenedAt: null,
+      sellerNotifiedAt: justAsked, caseUnlockedAt: unlocks,
+    });
+    expect((await runDetail("user")).orderSupport).toMatchObject({
+      action: "view_request", caseUnlockedAt: unlocks.toISOString(),
+    });
+    db.help_requests.findFirst.mockResolvedValue(null);
   });
 });

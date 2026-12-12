@@ -55,13 +55,16 @@ const order = (over: Record<string, any> = {}) => ({
 });
 
 const answer = (orderRow: Record<string, any>, help: Record<string, any> = {}) => {
-  getMock.mockImplementation((url: string) =>
-    String(url).includes("help-request")
-      ? Promise.resolve({
-          data: { helpRequest: null, openCase: null, canOpenCase: false, closesAt: null, refundLimitAt: null, ...help },
-        })
-      : Promise.resolve({ data: { order: orderRow } }),
-  );
+  getMock.mockImplementation(async (url: string) => {
+    if (url.includes("help-request")) throw Object.assign(new Error("Case bucket limited"), { response: { status: 429 } });
+    const action = help.openCase || help.helpRequest?.caseOpenedAt ? "view_case" : help.helpRequest ? "view_request"
+      : ["Shipped", "Out for Delivery", "Delivered"].includes(orderRow.deliveryStatus) ? "report" : "none";
+    return { data: { order: { ...orderRow, orderSupport: {
+      action, closesAt: help.closesAt ?? null, refundLimitAt: help.refundLimitAt ?? null,
+      sellerNotifiedAt: help.helpRequest?.sellerNotifiedAt ?? null,
+      caseUnlockedAt: help.helpRequest?.caseUnlockedAt ?? null,
+    } } } };
+  });
 };
 
 afterEach(cleanup);
@@ -163,5 +166,61 @@ describe("a parcel that has shipped", () => {
 
     await waitFor(() => expect(cancelButton()).toBeTruthy());
     expect(problemButton()).toBeNull();
+  });
+});
+
+it.each([
+  ["view_request", "See your request"], ["view_case", "See your case"],
+] as const)("keeps %s without calling the rate-limited help GET", async (action, label) => {
+  getMock.mockImplementation(async (url: string) => {
+    if (url.includes("help-request")) throw Object.assign(new Error("Case bucket limited"), { response: { status: 429 } });
+    return { data: { order: order({ orderSupport: { action } }) } };
+  });
+  render(<OrderPage />);
+  expect(await screen.findByRole("link", { name: label })).toBeTruthy();
+  expect(problemButton()).toBeNull();
+  expect(getMock.mock.calls.some(([url]) => url.includes("help-request"))).toBe(false);
+});
+
+it("shows a neutral retry, never a second report, when support could not be read", async () => {
+  getMock.mockImplementation(async (url: string) => {
+    if (url.includes("help-request")) throw Object.assign(new Error("Case bucket limited"), { response: { status: 429 } });
+    return { data: { order: order({ orderSupport: { action: "unknown" } }) } };
+  });
+  render(<OrderPage />);
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(problemButton()).toBeNull();
+  expect(screen.queryByRole("link", { name: /see your/i })).toBeNull();
+});
+
+describe("the sentence a buyer reads above the case link", () => {
+  const withCase = (caseState: string, reportedAt: string | null = "2026-12-08T10:00:00Z") => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url.includes("help-request")) throw Object.assign(new Error("Case bucket limited"), { response: { status: 429 } });
+      return { data: { order: order({ orderSupport: { action: "view_case", caseState, reportedAt } }) } };
+    });
+  };
+
+  it.each([
+    ["open", "Our team is looking at it."],
+    ["awaiting_seller", "The shop is looking at it."],
+    ["decided", "A decision has been made."],
+    ["closed", "A decision has been made."],
+  ] as const)("says what is happening while the case is %s", async (caseState, sentence) => {
+    withCase(caseState);
+    render(<OrderPage />);
+    expect(await screen.findByText(`You reported a problem on 8 Dec 2026. ${sentence}`)).toBeTruthy();
+    // The sentence is above the link, and it says nothing about the parcel, no deadline,
+    // and no promise: the case screen is where the outcome is written.
+    const link = screen.getByRole("link", { name: "See your case" });
+    const said = screen.getByText(/^You reported a problem/);
+    expect(said.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(said.textContent).not.toMatch(/last day|deadline|delivered|parcel|carrier|refund/i);
+  });
+
+  it("still names the report when the server has no date for it", async () => {
+    withCase("awaiting_seller", null);
+    render(<OrderPage />);
+    expect(await screen.findByText("You reported a problem. The shop is looking at it.")).toBeTruthy();
   });
 });

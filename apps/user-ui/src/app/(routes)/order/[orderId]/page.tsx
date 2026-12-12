@@ -1,4 +1,5 @@
 "use client";
+import { EMPTY_BUYER_SUPPORT, type BuyerCaseState, type BuyerOrderSupport } from "@packages/utils/order-support";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { Loader2, XCircle } from "lucide-react";
 import Link from "next/link";
@@ -7,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
-import { refundCaveatOf, refundFailedLine, refundStatusOf, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
+import { refundCaveatOf, refundFailedLine, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
 import {
   MONEY_STATES_THAT_SAY_THE_FAILURE,
   stateCarriesMoneyFact,
@@ -146,18 +147,8 @@ const page = () => {
   const [cancelling, setCancelling] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [disputing, setDisputing] = useState(false);
-  // The ask the buyer sends the seller, and what the server says about it. The
-  // request is the record of asking; the case, if one opens, comes later.
-  const [helpRequest, setHelpRequest] = useState<any>(null);
-  // The last day the case window is open, from the help route. It is a fact about the
-  // order rather than about the ask, so the route answers it even before one exists.
-  const [caseClosesAt, setCaseClosesAt] = useState<string | null>(null);
-  // The other clock, and the only one that runs on an order with no delivery date at all:
-  // 180 days from placement, the instant the gate refuses a case on. The route computes it
-  // from the same function the gate reads, so the date printed here and the date enforced
-  // there are one fact.
-  const [refundLimitAt, setRefundLimitAt] = useState<string | null>(null);
-  const [caseOpen, setCaseOpen] = useState<any>(null);
+  // A saved ask changes the control immediately, before the next order read.
+  const [savedAsk, setSavedAsk] = useState<{ orderId: string; summary: BuyerOrderSupport } | null>(null);
   // A cash order's money is described on its case row when there is one, and on the
   // order's own row when there is not: refundStatusOf answers null for a cash order
   // on purpose, and the cancel and dispute paths write "manual" only for cash that
@@ -166,25 +157,27 @@ const page = () => {
   const [orderCase, setOrderCase] = useState<any>(null);
   const [helpForm, setHelpForm] = useState<null | { type: string; message: string }>(null);
 
-  // A failed read leaves the button as it was rather than inventing a state: the
-  // form is still the honest thing to show when this page does not know whether
-  // an ask already exists, and the server refuses a second one on an open case.
-  useEffect(() => {
-    let cancelled = false;
-    axiosInstance
-      .get(`/order/api/help-request/${orderId}`)
-      .then((res) => {
-        if (cancelled) return;
-        setHelpRequest(res.data?.helpRequest ?? null);
-        setCaseOpen(res.data?.openCase ?? null);
-        setCaseClosesAt(res.data?.closesAt ?? null);
-        setRefundLimitAt(res.data?.refundLimitAt ?? null);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [orderId, reloadKey]);
+  useEffect(() => { setHelpForm(null); setSavedAsk(null); }, [orderId]);
+
+  const support: BuyerOrderSupport = (savedAsk?.orderId === orderId ? savedAsk.summary : null) ??
+    (order?.id === orderId ? order.orderSupport : null) ?? { action: "unknown", ...EMPTY_BUYER_SUPPORT };
+  const { action: supportAction, closesAt: caseClosesAt, refundLimitAt } = support;
+  const hasSupportLink = supportAction === "view_case" || supportAction === "view_request";
+  // One sentence per state the case model already has, in the buyer's terms. No deadline and
+  // no promise: the case screen is where the decision and anything next are written, and a
+  // second sentence here saying them again would be a second voice for one fact.
+  const CASE_STATE_SENTENCE: Record<BuyerCaseState, string> = {
+    open: "Our team is looking at it.",
+    awaiting_seller: "The shop is looking at it.",
+    decided: "A decision has been made.",
+    closed: "A decision has been made.",
+  };
+  // What a buyer who reported a problem three days ago came to the page to find out. The
+  // link alone told them what they already knew.
+  const caseStateSentence =
+    supportAction === "view_case" && support.caseState
+      ? `You reported a problem${support.reportedAt ? ` on ${buyerDay(support.reportedAt)}` : ""}. ${CASE_STATE_SENTENCE[support.caseState]}`
+      : null;
 
   const cashOrder = order ? isCashOnDelivery(order.paymentMethod) : false;
   // Where the buyer's money is, decided once. The card's stage line, its refund sentence and
@@ -226,13 +219,7 @@ const page = () => {
 
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
-  // The order's own row, read for one thing only: whether this page is already telling
-  // the buyer something about the money. The report button's gate reads it, and this
-  // cut changes no control on the page.
-  const refundState = order
-    ? refundStatusOf({ ...order, state: order.state ?? null })
-    : null;
-  // The case row's state in the cash voice, for the order refundStatusOf
+  // The case row's state in the cash voice, for the order the refund reader
   // deliberately says nothing about. Read through the copy module's map so this
   // page and the case page cannot describe the same money two ways.
   const cashRefundLine = cashOrder
@@ -290,30 +277,7 @@ const page = () => {
   // One figure and the reason it can be smaller than the coupon's face value.
   // The applied amount is printed with the currency; this is the note beside it.
   const discountNote = order ? discountReason(order.discountAmount, order.couponCode) : null;
-  // A delivered order can carry a problem report whether or not it is cash on
-  // delivery. The ask is the seller's to answer, and a card buyer with a damaged
-  // or missing parcel had no route to it at all. Cancelled, refunded and already
-  // reported orders are left out: there is nothing on them left to report.
-  // Once an ask exists the case screen is the one control on this page: a second
-  // report button beside the link to it would be a live button over an ask that
-  // has already been made.
-  //
-  // From shipment, not only from delivery. Cancel exists before the parcel moves and
-  // the problem flow existed only after it arrived, which left the one state a buyer
-  // actually loses a parcel in - shipped, never arriving - with no control at all.
-  // The ask this opens is a message to the seller; the case behind it is still the
-  // gate's to allow, and a not-received case is refused while the carrier has the
-  // parcel. The three states are the whole of "the buyer is waiting on a parcel".
-  const reportableStates = ["Shipped", "Out for Delivery", "Delivered"];
-  const canReportProblem =
-    Boolean(order) &&
-    reportableStates.includes((order?.state?.deliveryStatus ?? order?.deliveryStatus) ?? "") &&
-    !order?.state?.problemOpen &&
-    !order?.deliveryDisputedAt &&
-    order?.status !== "Cancelled" &&
-    !refundState &&
-    !helpRequest &&
-    !caseOpen;
+  const canReportProblem = supportAction === "report";
   // Whether the buyer has the goods to describe. Read from the same field the button
   // reads, so the reason list and the button cannot disagree about the state.
   const goodsInHand =
@@ -369,7 +333,13 @@ const page = () => {
         type: helpForm?.type,
         message,
       });
-      setHelpRequest(res.data?.helpRequest ?? null);
+      const ask = res.data?.helpRequest;
+      setSavedAsk({ orderId, summary: {
+        ...support,
+        action: "view_request",
+        sellerNotifiedAt: ask?.sellerNotifiedAt ?? null,
+        caseUnlockedAt: ask?.caseUnlockedAt ?? null,
+      } });
       setHelpForm(null);
       // The stamp's route refuses anything that is not a pending cash-on-delivery
       // order (orders.ts:3285), and auto-receive only exists for those, so on a
@@ -479,7 +449,12 @@ const page = () => {
           `/order/api/get-order-details/${orderId}`
         );
         if (stale) return;
-        setOrder(res.data.order);
+        const nextOrder = res.data.order;
+        setOrder(nextOrder);
+        // Once the new read knows the request or a case exists, use the server view.
+        if (["view_request", "view_case", "none"].includes(nextOrder?.orderSupport?.action)) {
+          setSavedAsk((current) => current?.orderId === orderId ? null : current);
+        }
         setLoadError(null);
       } catch (error: any) {
         if (stale) return;
@@ -661,35 +636,17 @@ const page = () => {
   const headlineSentence = lateUnshippedHeadline
     ? "This order is past its estimated delivery date and has not shipped yet."
     : orderHeadline.sentence;
-  // The half of the case window this page was missing: the day it shuts. It is the case
-  // page's own sentence, read from the same closesAt the help route answers with, so the
-  // two screens cannot name different days - and it shows before the buyer has asked,
-  // because the window is already running then.
-  //
-  // Not printed once the buyer has used the window: the case screen is the one that speaks
-  // from there, and an invitation to open a case that the route would refuse is worse than
-  // no sentence at all.
-  //
-  // Two flags rather than one, because they answer different questions and the route's
-  // openCase only knows the first. openCase is the case running now; caseOpenedAt is
-  // written on the request when it opens a case and nothing clears it, so it is the honest
-  // answer to "has this buyer ever opened one" - which is what a decided order is. Without
-  // it the line survived a decision, under a link that had already fallen back to "See your
-  // request".
-  // Two clocks, and the buyer is told whichever one is running. The window is the later of
-  // the estimate and the delivery, and it is null on an order with neither - the state a
-  // seller who only moves the status leaves behind - so printing nothing there left the
-  // buyer with no deadline at all when they still had one: the 180-day limit the gate
-  // refuses on. Naming it is the honest sentence, and it is not a new promise: it is the
-  // day the app will actually stop taking the case.
+  // The two dates the window gives, and the 180-day limit when it gives none: the server
+  // answers them from the same rule the case route refuses on, so this page cannot name a
+  // day the app would not honour, and it omits them for a used window or an unknown read.
   const caseDeadlineLine =
-    !caseOpen && !helpRequest?.caseOpenedAt && caseClosesAt ? (
+    caseClosesAt ? (
       <p className="mt-2 text-sm text-gray-700">
         {new Date(caseClosesAt).getTime() < Date.now()
           ? `The last day to open one was ${buyerDay(caseClosesAt)}.`
           : `The last day to open one is ${buyerDay(caseClosesAt)}.`}
       </p>
-    ) : !caseOpen && !helpRequest?.caseOpenedAt && refundLimitAt ? (
+    ) : refundLimitAt ? (
       <p className="mt-2 text-sm text-gray-700">
         {new Date(refundLimitAt).getTime() < Date.now()
           ? `This order has no delivery date to count a window from. A case could be opened until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`
@@ -857,8 +814,9 @@ const page = () => {
               date - delivered, nothing asked, nothing open - the sentence was computed
               and printed nowhere. It is the pre-ask copy only: the block below draws it
               once a request exists, and the form draws its own while it is open, so the
-              buyer reads one date and never two. */}
-          {!helpForm && !caseOpen && !helpRequest && caseDeadlineLine}
+              buyer reads one date and never two. Never on an unknown read: the date the
+              server could not send is not a date this page may invent. */}
+          {!helpForm && !hasSupportLink && supportAction !== "unknown" && caseDeadlineLine}
         </div>
       )}
       {order?.deliveryDisputedAt && isPendingCod && (
@@ -869,17 +827,20 @@ const page = () => {
       )}
       {order && (
         <div className="mb-4">
-          {caseOpen || helpRequest ? (
+          {hasSupportLink ? (
             // The case screen reads the same order, so the link only appears once
             // there is something there: an ask, or a case opened from it.
             <div>
+              {caseStateSentence && (
+                <p className="text-sm text-gray-700">{caseStateSentence}</p>
+              )}
               <Link
                 href={`/order/${orderId}/case`}
                 className="inline-flex items-center gap-2 px-4 py-2 bg-gray-50 text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-100 transition-colors text-sm font-medium"
               >
-                {caseOpen ? "See your case" : "See your request"}
+                {supportAction === "view_case" ? "See your case" : "See your request"}
               </Link>
-              {helpRequest?.sellerNotifiedAt ? (
+              {support.sellerNotifiedAt ? (
                 // Both halves are on the request row and both are true: the notice
                 // was written, and the unlock date is the one the case route reads.
                 <p className="mt-2 text-sm text-gray-700">
@@ -887,20 +848,27 @@ const page = () => {
                   {/* The date is printed only while it is still ahead: a stored
                       date in the past would promise an unlock that already went,
                       and the case page says why the case cannot open instead. */}
-                  {helpRequest.caseUnlockedAt &&
-                  new Date(helpRequest.caseUnlockedAt).getTime() > Date.now()
+                  {support.caseUnlockedAt &&
+                  new Date(support.caseUnlockedAt).getTime() > Date.now()
                     // In the buyer's zone, because this instant is not day-normalized: it
                     // is the ask's own hour plus the seller's 48, so an ask at 22:30Z unlocks
                     // at 22:30Z two days later, which is the next calendar day in Cairo. Read
                     // in UTC this line named a day the buyer could not act on, and it named a
                     // different day from the case page for the same instant.
-                    ? ` A case can open on ${buyerDay(helpRequest.caseUnlockedAt)}.`
+                    ? ` A case can open on ${buyerDay(support.caseUnlockedAt)}.`
                     : ""}
                 </p>
               ) : null}
               {caseDeadlineLine}
             </div>
-          ) : helpForm ? (
+          ) : supportAction === "unknown" && !helpForm ? (
+            <p className="text-sm text-gray-700">
+              We could not check support for this order.{" "}
+              <button type="button" onClick={() => setReloadKey((key) => key + 1)} className="underline">
+                Try again
+              </button>
+            </p>
+          ) : helpForm && canReportProblem ? (
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
               <label className="block text-sm font-medium text-gray-700 mb-2" htmlFor="help-type">
                 What went wrong?

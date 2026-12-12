@@ -33,6 +33,8 @@ import {
   readHeadlineForOrder,
   storedHeadlineEvent,
 } from "../../utils/order-headline";
+import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order-support";
+import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/order-support";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -4351,7 +4353,10 @@ export const getOrderDetails = async (
       // The state snapshot is read for every audience and never sent: `orderResponse`
       // builds the payload from the audience's own field list, so a wider query cannot
       // widen a response.
-      select: { ...orderDetailSelect(audience), stateProjection: true, stateVersion: true },
+      select: {
+        ...orderDetailSelect(audience), stateProjection: true, stateVersion: true,
+        ...(audience === "buyer" ? { deliveredAt: true, isDeleted: true, reconciliationKind: true, reconciliationReason: true } : {}),
+      },
     });
     if (!order) {
       return next(new NotFoundError("Order not found with this id!"));
@@ -4467,18 +4472,21 @@ export const getOrderDetails = async (
     const finalShippingAddress =
       pickAddress(shippingAddress) || pickAddress(order.shippingAddressSnapshot);
 
-    const productIds = order.items.map((item: any) => item.productId);
+    const mayReadSupport = audience === "buyer" && !req.user?.isDeleted && !order.isDeleted;
+    const productIds = Array.from(new Set(order.items.map((item: any) => item.productId).filter(Boolean)));
     const products =
       productIds.length > 0
         ? await prisma.products.findMany({
             where: { id: { in: productIds } },
-            select: { id: true, title: true, images: true },
+            select: { id: true, title: true, images: true, ...(mayReadSupport ? { returnWindowDays: true } : {}) },
           })
         : [];
     const productMap = new Map(products.map((p: any) => [p.id, p]));
     const items = order.items.map((item: any) => ({
       ...pickFields(item, orderDetailItemView(audience)),
-      product: productMap.get(item.productId) || null,
+      product: productMap.has(item.productId)
+        ? pickFields(productMap.get(item.productId), { id: true, title: true, images: true })
+        : null,
     }));
 
     const orderEventRows = await prisma.order_events.findMany({
@@ -4489,6 +4497,14 @@ export const getOrderDetails = async (
     const events = orderEventRows.map(storedHeadlineEvent);
     const state = orderStateForScreen(order.stateProjection, order.stateVersion, events);
     const { cancelledBy, cancelledRefunded, cancelledCause } = cancellationForHeadline(events);
+    const orderSupport: BuyerOrderSupport = mayReadSupport
+      ? await readBuyerOrderSupport(
+          order, state, widestReturnWindowDays(productIds.length, products), refundCase?.decisionOutcome === "no_refund",
+        ).catch((err: unknown): BuyerOrderSupport => {
+          logger.warning(`buyer order support read failed for order ${orderId}: ${err instanceof Error ? err.message : String(err)}`);
+          return { action: "unknown", ...EMPTY_BUYER_SUPPORT };
+        })
+      : { action: "none", ...EMPTY_BUYER_SUPPORT };
 
     // Built from the audience's fields rather than spread from the row: the
     // query above is wider than the response on purpose, and a spread would put
@@ -4505,7 +4521,7 @@ export const getOrderDetails = async (
         state,
         stateKnown: Boolean(state),
         ...(audience === "buyer"
-          ? { orderHeadline: readHeadlineForOrder(order, state, refundCase, Boolean(refundLedgerRow), { cancelledBy, cancelledRefunded, cancelledCause }) }
+          ? { orderSupport, orderHeadline: readHeadlineForOrder(order, state, refundCase, Boolean(refundLedgerRow), { cancelledBy, cancelledRefunded, cancelledCause }) }
           : {}),
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field

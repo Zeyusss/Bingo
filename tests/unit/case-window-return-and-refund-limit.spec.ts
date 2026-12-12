@@ -90,7 +90,7 @@ it("with no date to count from, the window never closes and the hard limit is th
   const order = { estimatedDeliveryAt: null, deliveredAt: null, createdAt: at("2026-01-01T00:00:00Z") };
   expect(caseWindowClosesAt({ ...order, returnWindowDays: 14, placedAt: order.createdAt })).toBeNull();
 
-  for (const type of ["damaged", "not_as_described"]) {
+  for (const type of ["damaged", "not_as_described", "other"]) {
     const ask = { createdAt: at("2026-01-03T00:00:00Z"), type, caseOpenedAt: null };
     const atDay = (now: string) =>
       caseEligibility({
@@ -106,6 +106,9 @@ it("with no date to count from, the window never closes and the hard limit is th
     // And refused on the limit itself, with the reason that has its own sentence.
     expect(atDay("2026-07-01T00:00:00Z")).toMatchObject({ allowed: false, reason: "past_refund_limit" });
   }
+
+  expect(caseEligibility({ order: { ...order, status: "Paid" }, helpRequest,
+    returnWindowDays: 14, now: at("2026-01-10T00:00:00Z") })).toMatchObject({ allowed: false, reason: "no_estimate" });
 
   // The date the buyer is told when there is no window to tell them: the same instant the
   // gate refuses on, from one definition.
