@@ -79,6 +79,29 @@ describe("cancelOrderClaim", () => {
     expect(write).toHaveProperty("refundSettledBaseMinor", 0);
   });
 
+  // The file's own sentence, applied: a cancelled order must not burn the buyer's
+  // one-time code. The rows are keyed by the order, so an order whose coupon text is
+  // empty still has uses to give back - the text was never what found them, and skipping
+  // the release on it left the buyer's use spent on the one path that returns it.
+  it("releases the redemption for an order that records no coupon text", async () => {
+    const { tx, calls } = fakeTx({ redemptions: [{ id: "r1", couponId: "c1", createdAt: new Date() }] });
+    const order = { id: "o1", status: "Paid", stateVersion: 1, couponCode: null, userId: "u1", total: 450, refundSettledMinor: null };
+
+    const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: false });
+
+    expect(result).not.toBe(false);
+    expect(calls.find((c) => c.model === "coupon_redemptions" && c.op === "findMany")).toBeTruthy();
+    expect(calls.find((c) => c.model === "coupon_redemptions" && c.op === "deleteMany")).toBeTruthy();
+    // The counter comes off the row the redemption names, by id, never by the text.
+    expect(calls.find((c) => c.model === "discount_codes" && c.op === "updateMany")!.args).toMatchObject({
+      where: { id: "c1", usedCount: { gte: 1 } },
+      data: { usedCount: { decrement: 1 } },
+    });
+    // And the undo has the rows it needs to put back.
+    expect((result as any).releasedRedemptions).toHaveLength(1);
+    expect((result as any).releasedRedemptions[0]).toMatchObject({ id: "r1", couponId: "c1" });
+  });
+
   it("restocks nothing and touches no redemption for an order that never completed", async () => {
     const { tx, calls } = fakeTx({ redemptions: [{ id: "r1", couponId: "c1", createdAt: new Date() }] });
     const order = { id: "o1", status: "pending_payment", stateVersion: 1, couponCode: "CODE", userId: "u1", total: 450, refundSettledMinor: null };

@@ -338,7 +338,15 @@ export const cancelOrderClaim = async (
     createdAt: Date;
     dedupeKey: string | null;
   }[] = [];
-  if (!unitsAlreadyReturned && couponCode) {
+  // The code text is not a gate and not an identity. This used to skip the whole
+  // release when the order row carried no `couponCode`, and the rows it looks for are
+  // keyed by `orderId`: the text was never what found them, and it is read only to make
+  // a log line say which code a reader is looking at. An order whose text is empty while
+  // its rows are not - one created before the field was written, or one whose text was
+  // cleared - kept the rows and kept the buyer's use spent, on the path whose own comment
+  // above says a cancelled order must not burn the buyer's one-time code. The refund path
+  // was fixed the same way in #1520; this is the same gate, one file over.
+  if (!unitsAlreadyReturned) {
   const rows = await tx.coupon_redemptions.findMany({
     // The route has always matched on the order and the code, not the buyer: a row written for this
     // order is this order's to give back whatever the order row says about who placed it. The buyer is
@@ -381,7 +389,9 @@ export const cancelOrderClaim = async (
         });
         if (floored.count === 0) {
           logger.warning(
-            `Cancelling order ${order.id}: redemption row ${row.id} for coupon ${couponCode} (${row.couponId}) was given back, but its counter matched nothing to floor, so it was already zero or the code row is gone.`,
+            `Cancelling order ${order.id}: redemption row ${row.id} for code row ${row.couponId}${
+              couponCode ? ` (code ${couponCode})` : ""
+            } was given back, but its counter matched nothing to floor, so it was already zero or the code row is gone.`,
           );
         }
       }
@@ -398,6 +408,15 @@ export const cancelOrderClaim = async (
       });
     }
     releasedRedemptions.push(...removedRows);
+    if (!couponCode) {
+      // The order row records no text, so the rows just removed are the only record of
+      // which code the uses came off. Named by code row id: that is the identity the
+      // counter moved on, and the text would not have found it anyway.
+      const codeRows = [...new Set(removedRows.map((row) => row.couponId))];
+      logger.info(
+        `Cancelling order ${order.id}: ${removedRows.length} coupon use(s) went back on code row(s) ${codeRows.join(", ")} although the order row records no code text; the redemption rows are the record of which code was used.`,
+      );
+    }
   }
   }
   return { salesRestored, releasedRedemptions };
