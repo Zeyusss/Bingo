@@ -3021,6 +3021,13 @@ await check("the home page slider list respects each slider's schedule window", 
 });
 
 if (MODE === "main") {
+  // SCRATCH: a deliberate flow failure, so the naming step can be seen naming a flow when the
+  // flows step fails - and saying nothing at all about jest when the integration step passed.
+  // This branch never lands.
+  await check("scratch: a deliberate flow failure for the naming proof", async () => {
+    throw new Error("deliberate: this branch exists only to fail the flows step");
+  });
+
 await check("backfill-legacy-defaults: absent and null hidden/usedCount become defaults, set values stay", async () => {
   // Real mongod. productReviews has a unique (userId, productsId), so each row gets its own user id.
   const { execFileSync } = await import("child_process");
