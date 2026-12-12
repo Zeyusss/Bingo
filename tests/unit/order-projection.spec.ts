@@ -498,6 +498,44 @@ describe("the order a buyer gets", () => {
   });
 });
 
+describe("who cancelled", () => {
+  // The detail read took the actor off the last event whose kind is "cancelled", and the fold
+  // cancels on four other shapes. The one that reaches a seller is the dispute resolution: it
+  // sets status and deliveryStatus to Cancelled and writes only a `dispute_resolved`, so the
+  // seller's page drew a cancelled order and named nobody (1431, second half).
+  const eventRow = (kind: string, actorType: string, data: Record<string, any> = {}) => ({
+    seq: 1,
+    kind,
+    actorType,
+    at: new Date("2026-12-02T10:00:00Z"),
+    data,
+  });
+
+  it("names the operator who cancelled through a dispute resolution", async () => {
+    db.order_events.findMany.mockResolvedValue([
+      eventRow("order_placed", "buyer"),
+      eventRow("payment_settled", "system"),
+      eventRow("dispute_resolved", "admin", { outcome: "cancelled" }),
+    ]);
+    const order = await runDetail("seller");
+    expect(order.cancelledBy).toBe("admin");
+  });
+
+  it("still names the buyer for the plain cancellation", async () => {
+    db.order_events.findMany.mockResolvedValue([eventRow("cancelled", "buyer")]);
+    const order = await runDetail("seller");
+    expect(order.cancelledBy).toBe("buyer");
+  });
+
+  it("answers nobody when the dispute was resolved the other way", async () => {
+    db.order_events.findMany.mockResolvedValue([
+      eventRow("dispute_resolved", "admin", { outcome: "delivered" }),
+    ]);
+    const order = await runDetail("seller");
+    expect(order.cancelledBy).toBeNull();
+  });
+});
+
 describe("the order a seller gets", () => {
   it("is the buyer's shape without the buyer's own references, plus the refund figures its page prints", async () => {
     const order = await runDetail("seller");
