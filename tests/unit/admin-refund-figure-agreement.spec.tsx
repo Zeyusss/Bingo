@@ -132,7 +132,11 @@ describe("the refund figure, read on both admin surfaces", () => {
   it("prints the committed figure on the order detail, and only when there is one", async () => {
     for (const testCase of CASES) {
       await mountDetail(testCase.refundedMinor);
-      expect(figurePrinted()).toBe(testCase.figure === null ? null : formatEgp(testCase.figure));
+      // The row names the figure as the commitment it is, and says nothing has settled on these
+      // rows: the comparison is on the amount, the qualifier is the row's own words.
+      expect(figurePrinted()).toBe(
+        testCase.figure === null ? null : `${formatEgp(testCase.figure)} committed, nothing settled`,
+      );
       cleanup();
     }
   });
@@ -159,7 +163,9 @@ describe("the refund figure, read on both admin surfaces", () => {
       cleanup();
 
       expect(figure !== null).toBe(queue === "in part" || queue === "in full");
-      if (queue === "in full") expect(figure).toBe(formatEgp(TOTAL_EGP));
+      if (queue === "in full") {
+        expect(figure).toBe(`${formatEgp(TOTAL_EGP)} committed, nothing settled`);
+      }
     }
   });
 });

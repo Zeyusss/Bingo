@@ -72,7 +72,8 @@ it("names both refund facts when the order carries a status and the money", asyn
   expect(screen.queryByText("Total Paid:")).toBeNull();
   expect(screen.getByText("Refund:")).toBeTruthy();
   expect(screen.getByText("Refunded:")).toBeTruthy();
-  expect(screen.getByText("80.00 EGP")).toBeTruthy();
+  // A commitment with nothing settled says so: the figure alone would claim 80.00 came back.
+  expect(screen.getByText("80.00 EGP committed, nothing settled")).toBeTruthy();
 });
 
 it("still draws the refund row when the money is on the order and the status is not", async () => {
@@ -84,7 +85,7 @@ it("still draws the refund row when the money is on the order and the status is 
   // The order records the money and not the state word, so the row says which of the two is
   // missing rather than calling the whole record absent.
   expect(screen.getByText("state not recorded")).toBeTruthy();
-  expect(screen.getByText("80.00 EGP")).toBeTruthy();
+  expect(screen.getByText("80.00 EGP committed, nothing settled")).toBeTruthy();
 });
 
 it("says no money is recorded when the order carries a status and no figure", async () => {

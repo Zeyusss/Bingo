@@ -136,7 +136,9 @@ const amountRow = () => {
 describe("the admin order detail prints what a refund committed", () => {
   it("prints the committed figure, in the card's own money format", async () => {
     await mountWith({ refundStatus: "refunded", refundedMinor: 25000 });
-    expect(amountRow()!.amount.textContent).toBe(formatEgp(250));
+    // The figure and what it is: `refundedMinor` is the commitment, and nothing here has
+    // settled, so the row says that rather than reading as 250.00 that came back.
+    expect(amountRow()!.amount.textContent).toBe(`${formatEgp(250)} committed, nothing settled`);
   });
 
   it("tells a half refund from a full one on the same gross total", async () => {
@@ -149,12 +151,12 @@ describe("the admin order detail prints what a refund committed", () => {
     await mountWith({ refundStatus: "refunded", refundedMinor: 50000 });
     const full = amountRow()!.amount.textContent;
     expect(half).not.toBe(full);
-    expect(full).toBe(formatEgp(500));
+    expect(full).toBe(`${formatEgp(500)} committed, nothing settled`);
   });
 
   it("prints the committed figure and not the order total when the two differ", async () => {
     await mountWith({ refundStatus: "refunded", total: 900, refundedMinor: 25000 });
-    expect(amountRow()!.amount.textContent).toBe(formatEgp(250));
+    expect(amountRow()!.amount.textContent).toBe(`${formatEgp(250)} committed, nothing settled`);
   });
 
   it("says no amount is recorded when nothing has come back yet", async () => {
