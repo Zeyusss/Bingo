@@ -3536,3 +3536,26 @@ describe("a lost chargeback's reservation release", () => {
     expect(JSON.stringify(release.where)).toContain("refundSettledMinor");
   });
 });
+
+describe("the effects after the decision is committed", () => {
+  it("answers with the committed decision when the decided marker times out", async () => {
+    // The shape that lied to an admin twice on the running stack: the decision commits, then
+    // the Redis marker past its command timeout throws "Command timed out" and the whole call
+    // failed at the caller, who was told the operation did not work while every row said it
+    // did. The marker is a breadcrumb - nothing reads it, the facts are in Mongo - so it is
+    // the response that has to survive, not the write.
+    redis.set.mockImplementation(async (key: string, ...rest: any[]) => {
+      if (key === "case-decision:case-1" && rest[0] === "decided") throw new Error("Command timed out");
+      return "OK";
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // The decision, as the route returns it to the admin.
+    expect(result).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 80_00, refundStatus: "refunded" });
+    // And the rows it wrote are on the record, so the answer and the state agree.
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalled();
+    expect(prisma.__tx.case_events.create).toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
+  });
+});

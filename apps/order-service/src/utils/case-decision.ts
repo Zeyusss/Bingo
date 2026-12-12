@@ -2479,7 +2479,32 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     await completeTheOrderTheCaseKept({ orderId: existing.orderId, caseId: input.caseId, now });
   }
 
-  await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
+  // The decision is committed above this line. Four effects follow the commit - the order
+  // completion above, this marker, and the two notices below - and none of them may fail the
+  // caller: the caller would be told the decision failed while the case, the order and the
+  // ledger row already say it happened, and the honest answer to "did it work" is yes. A Redis
+  // command past `commandTimeout` (packages/libs/redis:9) throws exactly "Command timed out",
+  // which is what this line did to two calls on the running stack.
+  //
+  // Three of the four are already guarded. The order completion catches into its own
+  // `record(...)`, which guards each of its writes. The two notices are best effort in their
+  // own functions - each has a try/catch around its `prisma.notifications.create` and logs,
+  // deliberately, "so a notice that cannot be written must not turn a recorded decision into
+  // an error an admin would retry" (the seller's, above; the buyer's at :152). This marker was
+  // the one effect with no guard at all, so the guard sits here, and a reader can see all four
+  // accounted for rather than three guarded and one assumed.
+  //
+  // What is lost when it fails is a breadcrumb: nothing reads the "decided" value of this key -
+  // the only read of `case-decision:<id>` is the claim lease's SET NX (:1415) - and the facts
+  // are the case row, the order and the ledger row, all in Mongo. Nothing a person has to
+  // repair, against a false failure on a money screen.
+  try {
+    await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
+  } catch (markerError: any) {
+    logger.error(
+      `Case ${input.caseId} was decided and recorded, but the decided marker could not be written: ${markerError?.message || markerError}. Nothing needs repairing: the case, the order and the ledger row carry the decision.`,
+    );
+  }
   await tellBuyerAboutTheDecision(
     existing,
     input.outcome,
