@@ -158,7 +158,7 @@ export function sellerCancelledByLine(
       if (cancelledRefunded === false) {
         return "The payment provider cancelled this order, and the refund has not gone through.";
       }
-      return "The payment didn't go through, so this order was cancelled.";
+      return "The buyer's payment didn't go through, so this order was cancelled.";
     case null:
     case undefined:
       return null;

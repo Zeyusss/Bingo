@@ -16,7 +16,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { orderMoneyOf } from "@packages/utils/order-money";
-import { isCancellationEvent, orderStateForScreen } from "@packages/utils/order-state";
+import { isCancellationEvent, orderStateForScreen, type StoredOrderEvent } from "@packages/utils/order-state";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -4359,6 +4359,26 @@ export const getOrderDetails = async (
     // two projected columns: one definition of what a sequence of facts means
     // (packages/utils/order-state.ts), and the same one the nightly replay checks
     // against those columns. One query on a route that already runs five.
+    // Prisma hands back `data` as JsonValue; the fold and the cancellation rule both read it as
+    // a record. Narrowing it once here, with a runtime check, is what keeps the cast out of the
+    // two call sites - and a row whose payload is not an object is read as no payload at all
+    // rather than as a record that happens to be a string.
+    const storedOrderEvent = (event: {
+      seq: number;
+      kind: string;
+      actorType: string | null;
+      at: Date;
+      data: unknown;
+    }): StoredOrderEvent => ({
+      seq: event.seq,
+      kind: event.kind,
+      actorType: event.actorType,
+      at: event.at,
+      data:
+        event.data !== null && typeof event.data === "object" && !Array.isArray(event.data)
+          ? (event.data as Record<string, unknown>)
+          : null,
+    });
     const orderEventRows = await prisma.order_events.findMany({
       where: { orderId },
       orderBy: { seq: "asc" },
@@ -4373,13 +4393,7 @@ export const getOrderDetails = async (
     const state = orderStateForScreen(
       order.stateProjection,
       order.stateVersion,
-      orderEventRows.map((event) => ({
-        seq: event.seq,
-        kind: event.kind,
-        actorType: event.actorType,
-        at: event.at,
-        data: (event.data ?? null) as Record<string, any> | null,
-      })),
+      orderEventRows.map(storedOrderEvent),
     );
     // Who cancelled is on the event row and not in the fold yet, so it is read
     // here, off the rows this request already holds. It goes into the fold when
@@ -4392,7 +4406,7 @@ export const getOrderDetails = async (
     // rule, beside the fold, so this read and the state the page draws cannot
     // disagree about whether the order was cancelled at all.
     const cancellationEvent =
-      [...orderEventRows].reverse().find((event) => isCancellationEvent(event)) ?? null;
+      [...orderEventRows].reverse().map(storedOrderEvent).find((event) => isCancellationEvent(event)) ?? null;
     const cancelledBy = cancellationEvent?.actorType ?? null;
     // What the cancellation recorded about the money, when it recorded anything: `refunded` is
     // true on the three provider writes that refunded the payment and false on a refund that did

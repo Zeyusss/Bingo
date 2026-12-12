@@ -86,9 +86,24 @@ it("says the payment never completed when Stripe cancelled an unpaid intent", as
     order({ status: "Cancelled", deliveryStatus: "Ordered", cancelledBy: "provider", cancelledRefunded: null }),
   );
   expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
-    "The payment didn't go through, so this order was cancelled.",
+    "The buyer's payment didn't go through, so this order was cancelled.",
   );
   expect(screen.queryByText("This order was cancelled.")).toBeNull();
+});
+
+it("centres both lines, so a wrapped cause lines up with the wall under it", async () => {
+  // jsdom has no layout, so this pins the mechanism and not the pixels: the cause is the one
+  // sentence in this block that wraps at 390, and a wrapped span whose lines start at the left
+  // edge under a centred single line reads as a mistake. Both lines carry text-center, so the
+  // wrapped one is centred as text the way the single lines are centred as boxes. The render at
+  // 390 is the UI lane's check; this is the line that fails if the class is dropped.
+  await renderOrder(
+    order({ status: "Cancelled", deliveryStatus: "Ordered", cancelledBy: "provider", cancelledRefunded: true }),
+  );
+  for (const id of ["status-cancelled-by", "status-cancelled"]) {
+    const classes = Array.from(screen.getByTestId(id).classList);
+    expect({ id, centred: classes.includes("text-center") }).toEqual({ id, centred: true });
+  }
 });
 
 it("says the buyer was refunded when the provider cancelled a paid order", async () => {
@@ -101,7 +116,7 @@ it("says the buyer was refunded when the provider cancelled a paid order", async
   expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
     "The payment provider cancelled this order, and the buyer was refunded.",
   );
-  expect(screen.queryByText("The payment didn't go through, so this order was cancelled.")).toBeNull();
+  expect(screen.queryByText("The buyer's payment didn't go through, so this order was cancelled.")).toBeNull();
 });
 
 it("says the refund has not gone through when the provider's refund failed", async () => {

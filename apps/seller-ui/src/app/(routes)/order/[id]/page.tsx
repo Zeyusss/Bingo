@@ -460,11 +460,15 @@ const Page = () => {
                       buyer's page reads. Null - a row whose log holds no cancellation-shaped
                       event - draws no line rather than naming nobody. */}
                   {cancelledByLine ? (
-                    <span data-testid="status-cancelled-by" className="text-sm text-gray-700 font-[Work Sans]">
+                    <span data-testid="status-cancelled-by" className="text-center text-sm text-gray-700 font-[Work Sans]">
                       {cancelledByLine}
                     </span>
                   ) : null}
-                  <span data-testid="status-cancelled" className="text-sm text-gray-700 font-[Work Sans]">
+                  {/* Both lines are centred as text, not only as boxes. At 390 the cause is the one
+                      sentence in this block that wraps, and a wrapped span whose lines start at the
+                      left edge under a centred single line reads as a mistake rather than as a
+                      difference in what is being said. The difference belongs in the words. */}
+                  <span data-testid="status-cancelled" className="text-center text-sm text-gray-700 font-[Work Sans]">
                     Nothing on this screen can put it back.
                   </span>
                 </>
