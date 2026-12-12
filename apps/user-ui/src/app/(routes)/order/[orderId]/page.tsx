@@ -3,7 +3,7 @@ import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { Loader2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
@@ -64,6 +64,73 @@ const buyerDay = (iso: string) =>
     month: "short",
     year: "numeric",
   });
+
+/**
+ * The order's id, in the form a person can hand to support.
+ *
+ * Support's search takes a term and matches a prefix of the id (`orderIdSearchClause`,
+ * order-list-filters.ts: a term under 24 characters searches a prefix range, minimum six),
+ * and this header printed the LAST six characters alone. The end of a Mongo ObjectId is the
+ * discriminating end - the first six hex characters are a timestamp, so every order in a
+ * four-minute burst shares them - which is why the suffix is the right thing to say out loud
+ * and the wrong thing to search for. A buyer who quoted exactly what the header said gave
+ * support a string that found nothing, or found a different order.
+ *
+ * So the full id is on screen and one press away, and the six characters stay as the short
+ * form above it.
+ *
+ * The copy control has three states rather than two. A refused clipboard is not a quiet
+ * success: a button that does nothing and says nothing is the same defect as a badge that
+ * reads zero when the read failed. `Copied` clears in two seconds, `Copy failed` in four -
+ * long enough to read, short enough not to sit there - and the id stays on screen and
+ * selectable in all three, so the button is never the only way to get it.
+ */
+const OrderIdLine = ({ id }: { id: string }) => {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copy = async () => {
+    if (resetTimer.current) clearTimeout(resetTimer.current);
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopyState("copied");
+      resetTimer.current = setTimeout(() => setCopyState("idle"), 2000);
+    } catch {
+      // The clipboard refused - a page without permission, or not a secure context. Say so
+      // rather than leaving a button that looks like it worked; the id is selectable below.
+      setCopyState("failed");
+      resetTimer.current = setTimeout(() => setCopyState("idle"), 4000);
+    }
+  };
+  useEffect(() => () => {
+    if (resetTimer.current) clearTimeout(resetTimer.current);
+  }, []);
+  return (
+    <div className="mb-4">
+      <div className="flex flex-wrap items-center gap-3">
+        {/* `slice(-6)` is a label, not an identifier: support's search (orderIdSearchClause)
+            matches a PREFIX of the id with a six-character minimum, and the first six characters
+            of an ObjectId are its timestamp bytes, so neither end of this fragment is something
+            a search can resolve. The whole id below is what a person can hand over. Do not
+            simplify this line away. */}
+        <h1 className="text-2xl font-bold text-gray-800">Order #{id.slice(-6)}</h1>
+        <button
+          type="button"
+          onClick={copy}
+          data-testid="copy-order-id"
+          aria-label="Copy the full order id"
+          className="px-3 py-1 text-sm rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 transition-colors"
+        >
+          {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy full id"}
+        </button>
+      </div>
+      {/* The whole id, because that is what support's search matches and what the buyer has to
+          send. Selectable and wrapping, so it works even when the clipboard is refused. */}
+      <p data-testid="full-order-id" className="mt-1 text-xs text-gray-500 font-mono break-all">
+        {id}
+      </p>
+    </div>
+  );
+};
 
 const page = () => {
   const params = useParams();
@@ -649,9 +716,7 @@ const page = () => {
   });
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">
-      <h1 className="text-2xl font-bold text-gray-800 mb-4">
-        Order #{order.id.slice(-6)}
-      </h1>
+      <OrderIdLine id={order.id} />
       {/* One status line, then the sentences the fold's state produces. The five
           step bar that used to stand here mapped one column onto five strings and
           fell back to a stand-in word for anything else, which matched no step, so
