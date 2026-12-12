@@ -34,9 +34,10 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 // The ledger writer, stubbed the way the other sync sites are: the case here is
 // that the route reaches it with the event id that makes a retry settle instead
 // of writing a second reversal.
-const mockSyncLedger = jest.fn();
+const mockSyncLedger = jest.fn(async (..._args: unknown[]) => ({ dropped: null }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
-  syncSellerLedgerQuietly: (...a: any[]) => mockSyncLedger(...a),
+  syncSellerLedgerQuietly: jest.fn(),
+  syncSellerLedgerInTransaction: (...a: any[]) => mockSyncLedger(...a),
 }));
 
 const mockProcessRefund = jest.fn();
@@ -366,7 +367,7 @@ describe("a card order cancelled for the buyer", () => {
   it("hands the settled refund to the wallet's writer, so the seller's earning comes back out", async () => {
     await run("cancel-refund", card);
 
-    expect(mockSyncLedger).toHaveBeenCalledWith("o1", expect.anything(), {
+    expect(mockSyncLedger).toHaveBeenCalledWith("o1", db, {
       refundEventId: "delivery-dispute",
     });
   });

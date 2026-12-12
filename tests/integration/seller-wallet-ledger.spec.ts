@@ -1323,6 +1323,126 @@ describe("a partial refund on an order that is not marked refunded", () => {
     expect(balance.reversedMinor).toBe(45000);
   });
 
+  it("keeps the refund reservation when Mongo refuses the delivery-dispute reversal", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId });
+    await setOrder(orderId, {
+      paymentIntentId: "pi_dispute_atomic",
+      deliveryDisputedAt: new Date(),
+    });
+    await syncSellerLedgerForOrder(orderId);
+
+    // Refuse this one ledger insert at the real database, without changing the
+    // provider answer or any other ledger write.
+    const validator = await prisma.$runCommandRaw({
+      collMod: "ledger_entries",
+      validator: { idempotencyKey: { $ne: `order:${orderId}:reversal:delivery-dispute` } },
+      validationLevel: "strict",
+      validationAction: "error",
+    });
+    expect(validator.ok).toBe(1);
+    const provider = require("../../apps/order-service/src/utils/processRefund");
+    const beforeCalls = provider.processRefund.mock.calls.length;
+    const { resolveDeliveryDispute } = require("../../apps/order-service/src/controllers/order/orders");
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    const next = jest.fn();
+    try {
+      await resolveDeliveryDispute(
+        { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } },
+        res,
+        next,
+      );
+    } finally {
+      await prisma.$runCommandRaw({ collMod: "ledger_entries", validator: {} });
+    }
+
+    expect(provider.processRefund.mock.calls.length - beforeCalls).toBe(1);
+    expect(next).not.toHaveBeenCalled();
+    expect(await prisma.orders.findUnique({ where: { id: orderId } })).toMatchObject({
+      status: "Cancelled",
+      refundStatus: "pending",
+    });
+    expect(res.json.mock.calls[0][0]).not.toHaveProperty("refundStatus");
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+    const { reservedRefundHoldMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    const refundReservedMinor = await reservedRefundHoldMinorForShop(fresh.shopId);
+    expect(refundReservedMinor).toBe(45000);
+    expect(walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      refundReservedMinor,
+    }).availableMinor).toBe(0);
+  });
+
+  it("keeps the reservation when the reversal writer returns a dropped movement", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId });
+    await setOrder(orderId, {
+      paymentIntentId: `pi_${orderId}`,
+      deliveryDisputedAt: new Date(),
+    });
+    await syncSellerLedgerForOrder(orderId);
+
+    // Model a retry whose ledger key already covered only the first EGP 100 of
+    // the seller's earning. The full refund still needs the other EGP 350.
+    const movementKey = `order:${orderId}:reversal:delivery-dispute`;
+    await prisma.ledger_entries.create({ data: {
+      orderId, shopId: fresh.shopId, account: "seller", entryType: "sale_reversal",
+      direction: "debit", amountMinor: 10000, idempotencyKey: movementKey,
+    } });
+    // The writer normally gets this outcome from a duplicate insert and retries
+    // its read. Mongo aborts a transaction on a real duplicate. Intercept only
+    // that insert on the actual transaction client so the writer can return its
+    // non-throwing refusal; all reads, the refusal and the rollback are real.
+    const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
+    const dropped = jest.spyOn(writer, "syncSellerLedgerInTransaction");
+    const transaction = prisma.$transaction.bind(prisma);
+    const transact = jest.spyOn(prisma, "$transaction").mockImplementation((fn: any, options: any) =>
+      transaction((tx: any) => fn(new Proxy(tx, {
+        get(target, key) {
+          if (key !== "ledger_entries") return Reflect.get(target, key);
+          const ledger = target.ledger_entries;
+          return new Proxy(ledger, { get(model, method) {
+            if (method !== "create") return Reflect.get(model, method);
+            return async (args: any) => {
+              if (args.data.idempotencyKey === movementKey) {
+                throw Object.assign(new Error("key already written"), { code: "P2002" });
+              }
+              return model.create(args);
+            };
+          } });
+        },
+      })), options),
+    );
+    const { resolveDeliveryDispute } = require("../../apps/order-service/src/controllers/order/orders");
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    const next = jest.fn();
+    try {
+      await resolveDeliveryDispute(
+        { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } },
+        res, next,
+      );
+      expect(dropped).toHaveBeenCalledTimes(1);
+      await expect(dropped.mock.results[0].value).resolves.toMatchObject({
+        dropped: expect.stringContaining("35000"),
+        refusals: [expect.objectContaining({ reason: "reversal-unwritable", amountMinor: 35000 })],
+      });
+    } finally {
+      transact.mockRestore();
+      dropped.mockRestore();
+    }
+
+    expect(next).not.toHaveBeenCalled();
+    expect(await prisma.orders.findUnique({ where: { id: orderId } })).toMatchObject({
+      status: "Cancelled", refundStatus: "pending",
+    });
+    expect(res.json.mock.calls[0][0]).not.toHaveProperty("refundStatus");
+    expect(await prisma.ledger_refusals.count({ where: { orderId, reason: "reversal-unwritable" } })).toBe(0);
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toEqual([
+      expect.objectContaining({ amountMinor: 10000, idempotencyKey: movementKey }),
+    ]);
+    expect(await writer.reservedRefundHoldMinorForShop(fresh.shopId)).toBe(35000);
+  });
+
   it("reverses the earning of a delivered order refunded through the dispute route, once", async () => {
     // What the delivery-dispute route does to a delivered order: it writes
     // refundStatus "refunded" and refundedMinor as the total, then hands the order

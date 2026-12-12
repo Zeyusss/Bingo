@@ -5265,7 +5265,7 @@ export const resolveDeliveryDispute = async (
       // order.
       if (refundOutcome !== "pending") {
         try {
-          const recorded = await recordRefundOnOrder(
+          const write = (client?: Pick<typeof prisma, "orders">) => recordRefundOnOrder(
             orderId,
             { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
             ({ refundedMinor, refundSettledMinor }) => ({
@@ -5287,7 +5287,20 @@ export const resolveDeliveryDispute = async (
               // the refund call is in flight (row 1597).
               refundSettledBaseMinor: refundOutcome === "refunded" ? null : refundSettledMinor,
             }),
+            client,
           );
+          // Keep the reservation until the debit replacing it commits. A local
+          // failure after provider settlement leaves the order pending for reconciliation.
+          const recorded = refundOutcome === "refunded"
+            ? await prisma.$transaction(async (tx) => {
+                const result = await write(tx);
+                if (result === "recorded") {
+                  const ledger = await syncSellerLedgerInTransaction(orderId, tx, { refundEventId: "delivery-dispute" });
+                  if (ledger.dropped) throw new Error(ledger.dropped);
+                }
+                return result;
+              })
+            : await write();
           if (recorded === "settled-elsewhere") {
             refundRecorded = false;
             logger.error(
@@ -5314,22 +5327,6 @@ export const resolveDeliveryDispute = async (
       }
       if (!refundRecorded) {
         await alertAdminsRefundNotRecorded(order, refundOutcome);
-      }
-      // The seller's side of this refund. The order is written "refunded" above, so
-      // the writer's ordinary gate takes the money back out of the wallet: a
-      // delivered order earned there at delivery, and this is the route a delivered
-      // order reaches, because the buyer's cancel route refuses anything already
-      // Packed, Shipped, Out for Delivery or Delivered and sends them here.
-      //
-      // The event id is the route's own, so a retry or a re-entered request answers
-      // already-settled instead of writing a second reversal. A reversal applied
-      // twice would make the balance low, and nobody looks for that direction.
-      //
-      // Only when the order could say the refund happened: the writer derives the
-      // reversal from the order's own status, and a record write that failed leaves
-      // it unwritten rather than guessed. That failure already alerts an admin.
-      if (refundOutcome === "refunded" && refundRecorded) {
-        await syncSellerLedgerQuietly(orderId, logger, { refundEventId: "delivery-dispute" });
       }
     }
 
@@ -6079,8 +6076,9 @@ const recordRefundOnOrder = async (
   orderId: string,
   carried: { refundedMinor?: number | null; refundSettledMinor?: number | null },
   data: (figures: { refundedMinor: number; refundSettledMinor: number }) => Record<string, unknown>,
+  client: Pick<typeof prisma, "orders"> = prisma,
 ): Promise<"recorded" | "settled-elsewhere" | "moved"> => {
-  const asRead = await prisma.orders
+  const asRead = await client.orders
     .findUnique({
       where: { id: orderId },
       select: { refundStatus: true, refundedMinor: true, refundSettledMinor: true },
@@ -6100,7 +6098,7 @@ const recordRefundOnOrder = async (
   // them, so a row that moved still refuses it.
   const refundedAsRead = asRead ? (asRead.refundedMinor ?? null) : (carried.refundedMinor ?? null);
   const baseAsRead = asRead ? (asRead.refundSettledMinor ?? null) : (carried.refundSettledMinor ?? null);
-  const written = await prisma.orders.updateMany({
+  const written = await client.orders.updateMany({
     // The where is exported from order-refund-record.ts so its shape can be asserted
     // without a database: the status as it was read, bound even when the row has none,
     // and the two figures the record below is priced from.
