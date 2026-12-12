@@ -25,7 +25,7 @@
 const fs = require("fs");
 const path = require("path");
 const { stripComments } = require("./lib/strip-comments");
-const { TEST_DATABASE_MARKER, databaseNameOf } = require("../tests/support/test-database");
+const { TEST_DATABASE_MARKER, databaseNameOf, databaseUrlsIn } = require("../tests/support/test-database");
 
 const root = path.resolve(__dirname, "..");
 
@@ -58,9 +58,15 @@ const codeOf = (source) => {
 const CLEARS = [
   /\$runCommandRaw\(\{\s*drop\s*:/,
   /\$runCommandRaw\(\{\s*delete\s*:/,
-  /\.deleteMany\(/,
+  // deleteMany followed by a newline before its paren is the same call, and it was missed.
+  /\.deleteMany\s*\(/,
   /dropDatabase/,
 ];
+// A $runCommandRaw can carry its command as a quoted key, and blanking string contents turns
+// `{ "drop": "orders" }` into `{      :        }`, so the word is gone before the match above
+// can see it. This reads the same source with comments stripped and strings kept, and looks for
+// the command word inside the call's first object.
+const CLEARS_IN_QUOTED_COMMAND = [/\$runCommandRaw\(\s*\{[^}]*["']?(?:drop|delete)["']?\s*:/];
 const NAMES_A_DATABASE = [/process\.env\.DATABASE_URL\s*=\s*["'`]?\s*mongodb/];
 const CALLS_THE_GUARD = /assertTestDatabase\(/;
 
@@ -94,7 +100,9 @@ for (const file of files) {
   // because the URL is the string.
   const code = codeOf(source);
   const withoutComments = stripComments(source);
-  const clears = CLEARS.some((pattern) => pattern.test(code));
+  const clears =
+    CLEARS.some((pattern) => pattern.test(code)) ||
+    CLEARS_IN_QUOTED_COMMAND.some((pattern) => pattern.test(withoutComments));
   const namesOne = NAMES_A_DATABASE.some((pattern) => pattern.test(withoutComments));
   if (clears || namesOne) {
     if (exemptFromUnitSuite(file)) {
@@ -115,10 +123,16 @@ const workflowDatabases = () => {
   const found = [];
   for (const entry of fs.readdirSync(dir)) {
     if (!/\.ya?ml$/.test(entry)) continue;
-    const source = fs.readFileSync(path.join(dir, entry), "utf8");
-    for (const match of source.matchAll(/(?:DATABASE_URL|MONGO_TEST_URL)\s*:\s*["']?(mongodb[^\s"']+)/g)) {
-      found.push({ file: path.join(".github", "workflows", entry), url: match[1] });
+    const file = path.join(".github", "workflows", entry);
+    let source;
+    try {
+      source = fs.readFileSync(path.join(dir, entry), "utf8");
+    } catch (error) {
+      // A workflow this cannot read is a database name it cannot check, which is not a pass.
+      found.push({ file, url: "", unreadable: error && error.message ? error.message : String(error) });
+      continue;
     }
+    for (const url of databaseUrlsIn(source)) found.push({ file, url });
   }
   return found;
 };
@@ -133,6 +147,7 @@ const harnessDatabase = () => {
 
 const workflowNames = workflowDatabases();
 const refusedWorkflow = workflowNames.filter((entry) => {
+  if (entry.unreadable) return true;
   const name = databaseNameOf(entry.url);
   return !name || !TEST_DATABASE_MARKER.test(name);
 });
@@ -161,7 +176,10 @@ if (clearing.length === 0) {
 }
 if (refusedWorkflow.length > 0) {
   for (const entry of refusedWorkflow) {
-    console.error(`test database guard: ${entry.file} sets a database the guard refuses: ${entry.url}`);
+    const what = entry.unreadable
+      ? `cannot be read (${entry.unreadable}), so its database names cannot be checked`
+      : `sets a database the guard refuses: ${entry.url}`;
+    console.error(`test database guard: ${entry.file} ${what}`);
   }
   console.error("test database guard: rename the database in the workflow so its name says it is a test database; do not widen the marker");
   process.exit(1);

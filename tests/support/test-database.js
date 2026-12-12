@@ -31,6 +31,14 @@ const databaseNameOf = (url) => {
  * `what` names the caller so the message says which suite or script refused, and the message
  * carries the name it refused so the person reading it knows which URL they set.
  */
+// Every database URL in a block of text, whatever carries it: a `KEY: url` line, an inline
+// assignment in a run step, a folded scalar that puts the URL on the line under its key, or a
+// key this repository has not heard of yet. The key shape is what drifted, and the URL is what
+// the stack actually opens, so the walk reads the URLs.
+const DATABASE_URL_PATTERN = /mongodb(?:\+srv)?:\/\/[^\s"'`]+/g;
+
+const databaseUrlsIn = (text) => [...String(text).matchAll(DATABASE_URL_PATTERN)].map((match) => match[0]);
+
 const assertTestDatabase = (url, what) => {
   const name = databaseNameOf(url);
   if (!name) {
@@ -46,4 +54,4 @@ const assertTestDatabase = (url, what) => {
   return name;
 };
 
-module.exports = { TEST_DATABASE_MARKER, databaseNameOf, assertTestDatabase };
+module.exports = { TEST_DATABASE_MARKER, databaseNameOf, databaseUrlsIn, assertTestDatabase };
