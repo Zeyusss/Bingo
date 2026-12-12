@@ -135,7 +135,13 @@ beforeEach(() => {
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest });
   tx.help_requests.updateMany.mockResolvedValue({ count: 1 });
   tx.orders.updateMany.mockResolvedValue({ count: 1 });
-  tx.order_cases.create.mockResolvedValue({ id: "case-1", unlockReason: "seller_window_elapsed" });
+  // The row the create hands back carries the column the 201 must not send: without it on the
+  // fixture, an assertion that the body lacks refundCloseReason passes with the strip deleted too.
+  tx.order_cases.create.mockResolvedValue({
+    id: "case-1",
+    unlockReason: "seller_window_elapsed",
+    refundCloseReason: "chargeback_closed_without_payout",
+  });
   tx.case_events.create.mockResolvedValue({ id: "event-1" });
   prisma.$transaction.mockImplementation(async (fn: any) => fn(tx));
 });
@@ -146,6 +152,13 @@ it("opens the case and claims the request with it", async () => {
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(201);
+  // Row 2299: the created case is a whole row off the same table, so the column has to be
+  // stripped here as it is on the other three returns. MUTATION: delete
+  // `case: withoutCloseReason(created)` back to `case: created` in
+  // apps/order-service/src/controllers/order/cases.ts (the 201 return, `:1134` at the head this
+  // was filed against) and this assertion must fail; it fails only because the fixture above
+  // carries the field.
+  expect(res.json.mock.calls[0][0].case).not.toHaveProperty("refundCloseReason");
   // The claim and the case row both go through the transaction client.
   expect(tx.help_requests.updateMany).toHaveBeenCalledTimes(1);
   expect(tx.order_cases.create).toHaveBeenCalledTimes(1);

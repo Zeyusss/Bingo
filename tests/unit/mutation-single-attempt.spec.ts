@@ -45,9 +45,30 @@ describe.each(apps)("%s app: a write is not repeated after a 5xx", (_name, build
     expect(write).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a retry for reads, so the fix is scoped to writes", () => {
+  it("keeps a retry for reads, so the fix is scoped to writes", async () => {
     const client = build();
-    const queries = client.getDefaultOptions().queries ?? {};
-    expect(typeof queries.retry === "function" || typeof queries.retry === "number" || queries.retry === true).toBe(true);
+    const read = jest.fn().mockImplementation(async () => {
+      throw serverError();
+    });
+
+    // Row 2297: count the attempts rather than read the configured value. The old assertion
+    // accepted any number, so `retry: 0` passed it; and two of the three apps install a
+    // function rather than a number, so a pinned value would prove the admin app alone.
+    // MUTATION: set the app's queries.retry to 0 (or delete it) and this must fail, because
+    // the failing read is then attempted once.
+    const query = client.getQueryCache().build(client, {
+      queryKey: ["mutation-single-attempt", _name],
+      queryFn: read,
+      retry: client.getDefaultOptions().queries?.retry,
+      retryDelay: 0,
+      // No cache retention: the built Query's gc timer keeps jest's event loop alive after the
+      // assertions, on the failing path as well as the passing one, and jest.unit.config.js sets
+      // no forceExit. The assertion below counts attempts inside fetch, so it does not need the
+      // entry to survive.
+      gcTime: 0,
+    } as any);
+
+    await expect(query.fetch()).rejects.toThrow("Internal Server Error");
+    expect(read.mock.calls.length).toBeGreaterThan(1);
   });
 });
