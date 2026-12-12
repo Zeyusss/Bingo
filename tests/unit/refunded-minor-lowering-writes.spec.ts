@@ -537,7 +537,7 @@ describe("every lowering write of refundedMinor this scan can see compares the s
       "apps/order-service/src/utils/case-decision.ts:1077",
       "apps/order-service/src/utils/case-decision.ts:1863",
       "apps/order-service/src/utils/case-decision.ts:714",
-      "apps/order-service/src/utils/order-refund-record.ts:548",
+      "apps/order-service/src/utils/order-refund-record.ts:634",
     ]);
     expect(lowering.map((site) => site.file)).toEqual(
       expect.arrayContaining([

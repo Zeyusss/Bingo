@@ -301,6 +301,72 @@ export const settledMinorOf = (order: {
 };
 
 /**
+ * The committed column's floor, expressed once.
+ *
+ * Money that moved is never taken back off this column, and a reservation never leaves the
+ * column below it either: the settled marker is what really went back, and a committed figure
+ * under it prices a non-refunded row as if that money were still here. `releaseRefundedMinor`
+ * and `reservationDelta` are the two movements that meet this floor, from opposite sides.
+ */
+const atLeastMoved = (candidateMinor: number, movedMinor: number): number =>
+  Math.max(Math.round(candidateMinor), Math.round(movedMinor));
+
+/**
+ * How much a reservation adds to `refundedMinor`.
+ *
+ * A reservation is the amount a decision is about to pay, recorded before anything leaves. The
+ * column already counts money that arrived, so adding the whole reservation counts again
+ * whatever the marker already carries: a provider refund can settle before the decision that
+ * reserves it (row 2071), and the order then reads more refunded than ever moved, the shop's
+ * revenue subtracts the larger figure, and the cap a later decision reads is short by the same
+ * amount.
+ *
+ * What the marker carries and the column already counts is `min(moved, recorded)`. Everything
+ * else in the marker is money the column has not caught up with, and the floor below lifts the
+ * column to it rather than leaving it short.
+ */
+export const reservationDelta = (input: {
+  amountMinor: number;
+  recordedMinor: number;
+  movedMinor: number;
+  /**
+   * The settled figure the row recorded when this decision took its base. Money that settled
+   * after it arrived toward this commitment; money that settled before it is prior money the
+   * column already counts.
+   *
+   * Absent is a population rather than an edge, and it means nothing to price against - not
+   * nothing known. A row whose refund completed clears the base with the cap in the same write
+   * (orders.ts:5293, on `refundOutcome === "refunded"`, and the completions at :2534, :6317 and
+   * :6482), so the next reservation on that row has no base; the cap writers write base and cap
+   * together (orders.ts:2655, :5077, :7404, and the rest of the tree does the same), so a
+   * reservation that follows a cap always has one. On those rows the whole amount is added,
+   * because absorbing money on a row that cannot say which side it arrived on would
+   * under-record what the buyer is owed.
+   */
+  settledBaseMinor?: number | null;
+}): number => {
+  const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
+  const recorded = Math.max(0, Math.round(Number(input.recordedMinor ?? 0)));
+  const moved = Math.max(0, Math.round(Number(input.movedMinor ?? 0)));
+  if (input.settledBaseMinor === null || input.settledBaseMinor === undefined) {
+    return atLeastMoved(recorded + amount, moved) - recorded;
+  }
+  const base = Math.max(0, Math.round(Number(input.settledBaseMinor)));
+  // Only money that arrived since the base is inside this commitment; the rest was already
+  // counted when it landed, and adding the whole reservation counts it a second time.
+  //
+  // The `min` is what keeps the delta non-negative, and it is not decoration. The delta is
+  // `max(recorded + amount - inside, moved) - recorded`; with `inside <= amount` the first term
+  // is never below `recorded`, and where the floor wins, `moved > recorded` is the condition
+  // that made it win, so the difference is positive there too. Both branches are therefore at
+  // or above zero, and the no-base branch is the same expression with `inside = 0`. A
+  // reservation of 10,000 cannot absorb 30,000 of prior arrival: without the `min` this wrote a
+  // negative increment and took an earlier decision's outstanding money off the column.
+  const insideCommitment = Math.min(amount, Math.max(0, moved - base));
+  return atLeastMoved(recorded + amount - insideCommitment, moved) - recorded;
+};
+
+/**
  * How much of the money that really moved belongs on `refundedMinor`.
  *
  * The column carries two kinds of figure and only one of them is money that has moved:
@@ -421,6 +487,11 @@ export const recordRefundedMinor = async (input: {
   // Money that arrived against a commitment the row already carries is already in
   // `refundedMinor`. Only what falls outside it is added; the settled marker below still
   // rises by everything that moved, because all of it moved.
+  // Destructured on purpose, and the reason is the guard rather than taste: the lowering-write
+  // scan reads this write's value and cannot follow a destructured call, so the site is named
+  // in its completeness list instead of being silently judged a raiser. What proves the figure
+  // non-negative is the `min` inside reservationDelta and the case that walks it, not this
+  // expression.
   const { committedMinor } = input.moneyMoved
     ? committedRefundDelta({
         movedMinor: input.amountMinor,
@@ -428,7 +499,16 @@ export const recordRefundedMinor = async (input: {
         settledBaseMinor: fresh?.refundSettledBaseMinor ?? null,
         settledBeforeMinor: fresh?.refundSettledMinor ?? null,
       })
-    : { committedMinor: Math.max(0, Math.round(Number(input.amountMinor ?? 0))) };
+    : {
+        // A reservation adds only what the marker does not already carry: the whole amount
+        // was the double count row 2071 names.
+        committedMinor: reservationDelta({
+          amountMinor: input.amountMinor,
+          recordedMinor: alreadyRefunded,
+          movedMinor: fresh?.refundSettledMinor ?? null,
+          settledBaseMinor: fresh?.refundSettledBaseMinor ?? null,
+        }),
+      };
   const overTotal = alreadyRefunded + committedMinor > input.orderTotalMinor;
 
   // A clear that adds nothing is only unmarking the order: an increment of zero is
@@ -528,6 +608,12 @@ export const releaseRefundedMinor = async (input: {
   if (recorded < input.amountMinor) return { ok: false, reason: "nothing_to_release" };
   // What the release may not go below: money that moved is not releasable.
   const movedMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+  // The same floor a reservation meets, from the other side: money that moved is not
+  // releasable. It is written inline here rather than through `atLeastMoved` because the
+  // lowering-write guard reads this expression and cannot follow a helper call
+  // (refunded-minor-lowering-writes.spec.ts), and a floor the guard cannot read is a floor
+  // nobody checks. The two expressions are the same rule; teaching the guard to follow the
+  // helper is its own cut.
   const nextTotal = Math.max(recorded - input.amountMinor, movedMinor);
   // Row 2035: the same status clause the two inline releases in case-decision.ts carry, so
   // the helper cannot be the way around it. Both of its callers release a reservation on a

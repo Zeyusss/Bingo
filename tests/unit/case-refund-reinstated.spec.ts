@@ -213,7 +213,11 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
 
     expect(result.repriced).toEqual([{ orderId: "o1", caseId: "case-1", amountMinor: 10000 }]);
     expect(order.refundOwedMinor).toBe(10000);
-    expect(order.refundedMinor).toBe(14000);
+    // Ruled 12 Dec: the column carries what the order has committed, and 40.00 of this
+    // decision's 100.00 arrived after its base, so the reservation adds 60.00 and the row reads
+    // 100.00 - the figure the buyer will actually end at. It read 140.00 while the reservation
+    // branch added the whole amount over money the column already counted.
+    expect(order.refundedMinor).toBe(10000);
     // The base is the recorded one, which is the base the price above used: the row records a
     // decision base of 0.00 and 40.00 settled since, so the settle route prices 60.00 - the
     // figure the price at the top of this arm computed. Stamping the marker (40.00) instead
