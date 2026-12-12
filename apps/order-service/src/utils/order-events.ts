@@ -178,7 +178,13 @@ const foldLogFields = async (db: any, orderId: string): Promise<OrderStateFields
     select: { seq: true, kind: true, actorType: true, at: true, data: true },
   });
   if (!events || events.length === 0) return null;
-  return events.reduce(applyOrderEvent, EMPTY_ORDER_STATE);
+  // The lambda's parameters are annotated because `db` is `any`, so `events` is too: without
+  // the annotations the reducer's arguments are implicitly `any` and the typecheck refuses it.
+  return events.reduce(
+    (state: OrderStateFields, event: Parameters<typeof applyOrderEvent>[1]) =>
+      applyOrderEvent(state, event),
+    EMPTY_ORDER_STATE,
+  );
 };
 
 const alreadyRecorded = async (db: any, key: string) => {

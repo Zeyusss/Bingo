@@ -58,7 +58,7 @@ const main = async (): Promise<number> => {
         ".",
     );
   } else {
-    console.log(`${findings.length} disagreement(s) across ${orders} order(s):\n`);
+    console.log(`${findings.length} finding(s) across ${orders} order(s):\n`);
     for (const finding of findings) {
       const event = finding.lastEvent
         ? ` [last event seq ${finding.lastEvent.seq} ${finding.lastEvent.kind} ${finding.lastEvent.at ?? "no time"} by ${finding.lastEvent.actorType ?? "unknown"}]`
@@ -66,7 +66,7 @@ const main = async (): Promise<number> => {
       console.log(`  ${finding.orderId}  ${finding.kind}: ${finding.detail}${event}`);
     }
     console.log(
-      "\nNothing was changed. Each row above is a column a screen and a money path read, and the log beside it disagrees.",
+      "\nNothing was changed. Each row above is a column a screen and a money path read. A `status` or `deliveryStatus` row is the log disagreeing with it; a `log-silent` row is a column no event in that order's log has ever named, which is a write that recorded nothing rather than a fold that answered wrongly.",
     );
   }
 

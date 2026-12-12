@@ -121,4 +121,63 @@ describe("the replay check", () => {
     expect(result.findings[0].kind).toBe("events-without-version");
     expect(result.findings[0].column).toBe("4");
   });
+
+  // The third answer, and the reason the check asks the fold what it decided.
+  //
+  // A column that carries a value while no event in the log has ever named the field is not
+  // two accounts disagreeing - it is one account and one column, and the log is silent. Read
+  // as a contradiction, as this check read it until row 2176, it reports "the log says null"
+  // about a log that says nothing, and every row written before the chain existed becomes a
+  // defect in the fold.
+  it("calls a column the log never named log-silent, not a contradiction", async () => {
+    const result = await findProjectionDrift(
+      db(
+        [row({ status: "Paid", deliveryStatus: "Delivered" })],
+        [event(ORDER, 1, "packed"), event(ORDER, 2, "shipped"), event(ORDER, 3, "delivered")],
+      ),
+    );
+
+    expect(result.findings).toHaveLength(1);
+    const finding = result.findings[0];
+    expect(finding.kind).toBe("log-silent");
+    expect(finding.column).toBe("Paid");
+    expect(finding.derived).toBeNull();
+    expect(finding.detail).toBe(
+      'orders.status is "Paid" and no event in this order\'s log has ever named its status',
+    );
+    // The newest fact still travels with it: the reader has to know where the log stops.
+    expect(finding.lastEvent).toEqual({
+      seq: 3,
+      kind: "delivered",
+      at: "2026-12-01T10:00:00.000Z",
+      actorType: "system",
+    });
+  });
+
+  it("tells a silence from a contradiction on the same row", async () => {
+    // The status column has a value no event has ever named; the delivery column has a value
+    // the log contradicts. One row, two different findings.
+    const result = await findProjectionDrift(
+      db(
+        [row({ status: "Paid", deliveryStatus: "Packed" })],
+        [event(ORDER, 1, "packed"), event(ORDER, 2, "shipped"), event(ORDER, 3, "delivered")],
+      ),
+    );
+
+    expect(result.findings.map((finding) => finding.kind)).toEqual(["log-silent", "deliveryStatus"]);
+  });
+
+  it("keeps a log that names the field a contradiction, however far back the fact is", async () => {
+    // payment_settled at seq 2 is what makes the status a thing the log says. A column that
+    // then reads "pending_payment" is the fold's own answer disagreeing with the write, not a
+    // silence, and it stays the kind it always was.
+    const result = await findProjectionDrift(
+      db(
+        [row({ status: "pending_payment", deliveryStatus: "Shipped" })],
+        [event(ORDER, 1, "order_placed"), event(ORDER, 2, "payment_settled"), event(ORDER, 3, "shipped")],
+      ),
+    );
+
+    expect(result.findings.map((finding) => finding.kind)).toEqual(["status"]);
+  });
 });

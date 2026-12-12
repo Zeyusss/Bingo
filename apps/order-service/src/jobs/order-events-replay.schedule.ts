@@ -48,7 +48,15 @@ export const orderEventsReplayJob = scheduleJob(
         return;
       }
       const named = findings.slice(0, NAMED_IN_LOG).map((finding) => `${finding.orderId}:${finding.kind}`);
-      const summary = `${findings.length} order(s) disagree with their log: ${named.join(", ")}${
+      // Two counts, because they are two facts. A contradiction is the log and the column
+      // disagreeing about what happened. A `log-silent` row is a column no event in that
+      // order's log has ever named - a row written before the chain existed, or a write that
+      // recorded nothing - and calling it a disagreement asserts one the log cannot have.
+      const contradicting = findings.filter(
+        (finding) => finding.kind === "status" || finding.kind === "deliveryStatus",
+      ).length;
+      const silent = findings.filter((finding) => finding.kind === "log-silent").length;
+      const summary = `${findings.length} order(s) do not match their log: ${contradicting} contradicting it, ${silent} whose log never named the column, ${findings.length - contradicting - silent} structural - ${named.join(", ")}${
         findings.length > NAMED_IN_LOG ? `, and ${findings.length - NAMED_IN_LOG} more` : ""
       }`;
       // Logged with the ids first, then recorded as a failed run: the log line is

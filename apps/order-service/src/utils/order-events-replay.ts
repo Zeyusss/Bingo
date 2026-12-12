@@ -9,11 +9,20 @@
 // or refuses a refund that is owed.
 //
 // This folds each order's log with the one definition of the projection
-// (packages/utils/order-state.ts, `deriveOrderState`) and compares the answer to
-// the columns. It is read-only and it is used twice: by the nightly job
+// (packages/utils/order-state.ts, `deriveOrderStateWithDetermined`) and compares the answer
+// to the columns. It is read-only and it is used twice: by the nightly job
 // (jobs/order-events-replay.schedule.ts), which records the outcome where a
 // person sees it, and by scripts/order-events-replay.ts, which prints it for a
 // person asking about one order.
+//
+// Three answers, not two, and the third is why the fold reports what it decided. A column
+// that disagrees with a log that named the field is a contradiction (`status`,
+// `deliveryStatus`). A column that carries a value while no event in the log has ever named
+// the field is `log-silent`: the log never spoke, so nothing disagrees, and the row is the
+// one shape that can point at a write that recorded no event. Reading the second as the
+// first, as this check did until row 2176, reports "the log says null" about a log that says
+// nothing at all, and a stack full of rows written before the chain existed reads as a
+// defect in the fold.
 //
 // What it can and cannot see: it compares only the two columns the projection
 // owns today (`status`, `deliveryStatus`). `refundStatus` is still written by
@@ -22,13 +31,14 @@
 // claim it. The structural checks below cover the log itself - a hole in `seq`, a
 // seq past `stateVersion`, a stateVersion with no events behind it - because a
 // fold over a log with a hole in it answers confidently and wrongly.
-import { deriveOrderState, readOrderStateProjection } from "@packages/utils/order-state";
+import { deriveOrderStateWithDetermined, readOrderStateProjection } from "@packages/utils/order-state";
 
 export type ProjectionDrift = {
   orderId: string;
   kind:
     | "status"
     | "deliveryStatus"
+    | "log-silent"
     | "seq-gap"
     | "seq-past-version"
     | "events-without-version"
@@ -91,7 +101,11 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
 
   for (const order of orders) {
     const log = byOrder.get(order.id) ?? [];
-    const derived = deriveOrderState(log as any);
+    // The fold, plus which fields it actually decided. A state alone cannot tell a column
+    // that disagrees with the log from a column the log has never mentioned: both arrive as
+    // a null on one side, and the two are different findings.
+    const folded = deriveOrderStateWithDetermined(log as any);
+    const derived = folded ? folded.state : null;
     const newest = log.length ? log[log.length - 1] : null;
     const lastEvent = newest
       ? {
@@ -110,16 +124,32 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
       for (const field of ["status", "deliveryStatus"] as const) {
         const column = order[field] ?? null;
         const fromLog = derived[field] ?? null;
-        if (column !== fromLog) {
+        if (column === fromLog) continue;
+        // A column that carries a value while no event in this order's log has ever named
+        // the field is not a disagreement: the log never spoke. Reported as its own kind,
+        // because it is the one shape that can point at a write that recorded no event - a
+        // row seeded straight into the collection, or a path that moved the column without
+        // the chain. Calling it a contradiction, as this check did, asserts that the log
+        // says something it does not say, and reads as a defect in the fold.
+        if (column !== null && folded?.determined[field] !== true) {
           findings.push({
             orderId: order.id,
-            kind: field,
+            kind: "log-silent",
             column,
-            derived: fromLog,
-            detail: `orders.${field} is ${JSON.stringify(column)} and the log says ${JSON.stringify(fromLog)}`,
+            derived: null,
+            detail: `orders.${field} is ${JSON.stringify(column)} and no event in this order's log has ever named its ${field}`,
             lastEvent,
           });
+          continue;
         }
+        findings.push({
+          orderId: order.id,
+          kind: field,
+          column,
+          derived: fromLog,
+          detail: `orders.${field} is ${JSON.stringify(column)} and the log says ${JSON.stringify(fromLog)}`,
+          lastEvent,
+        });
       }
 
       // The snapshot the screens may read instead of folding. It is the same fold cached

@@ -488,19 +488,72 @@ export const KNOWN_ORDER_EVENT_KINDS = [
 ] as const;
 
 /**
+ * The fields one arm decided, as opposed to the ones it left as they were.
+ *
+ * `status` and `deliveryStatus` start null in `EMPTY_ORDER_STATE` and no arm ever writes
+ * null, so a state alone cannot answer the question the replay check has to ask: did the
+ * log say this, or did it never speak? Both arrive as null. This record is the answer - a
+ * field is here when an arm handed a value for it, and absent when every event in the log
+ * left it alone.
+ *
+ * Monotonic on purpose: a field an earlier arm decided stays decided, because no arm can
+ * un-say a fact. A field is therefore absent only when no event in the whole log named it.
+ */
+export type DeterminedOrderStateFields = Partial<Record<keyof OrderStateFields, true>>;
+
+/**
  * One event, folded into the state before it.
  *
  * Pure, and a function of exactly its two arguments: it cannot see the rest of the log,
  * the row, or the clock. That is the property the fold-equals-reduce test holds it to,
  * and the reason the projection can be written one event at a time later without the log
- * length mattering.
+ * length mattering. The third argument is a record to fill and never an input: the state
+ * this returns is the same whether one is handed over or not.
  */
 export const applyOrderEvent = (
   state: OrderStateFields,
   event: FoldableOrderEvent,
+  /**
+   * Where the arm says which fields it decided, when the caller wants to know.
+   *
+   * An out-parameter rather than a field on the state, because the state is what writers
+   * store and what every screen reads: a field carrying "which fields are real" would
+   * change the shape of every stored snapshot and every expectation written against it, to
+   * answer a question only the replay check asks. The fold's answer is unchanged whether or
+   * not a record is handed over.
+   *
+   * Checked rather than trusted, because this function is also a reducer: `reduce` hands its
+   * index here as a third argument, so `events.reduce(applyOrderEvent, EMPTY_ORDER_STATE)`
+   * would record into a number and lose the answer without a word. A caller that wants the
+   * record says so in a lambda - `(state, event) => applyOrderEvent(state, event, record)` -
+   * and the shape a bare `reduce` produces is refused.
+   */
+  determined?: DeterminedOrderStateFields,
 ): OrderStateFields => {
+  if (
+    determined !== undefined &&
+    (determined === null || typeof determined !== "object" || Array.isArray(determined))
+  ) {
+    throw new Error(
+      `applyOrderEvent takes a record to fill as its third argument, and got ${Array.isArray(determined) ? "an array" : typeof determined}. Array.reduce passes its index here: name the record in a lambda, (state, event) => applyOrderEvent(state, event, record), so the fold's answer is kept rather than dropped.`,
+    );
+  }
   const data = (event.data ?? {}) as Record<string, any>;
-  const next = (over: Partial<OrderStateFields>): OrderStateFields => ({ ...state, ...over });
+  const next = (over: Partial<OrderStateFields>): OrderStateFields => {
+    if (determined) {
+      for (const [field, value] of Object.entries(over)) {
+        // A null is the absence of a fact, not a fact: an arm that hands back null has said
+        // nothing about the field, which is the same thing as not naming it.
+        //
+        // No arm in this switch hands an explicit null today, so no case in the fold specs
+        // exercises this branch: it is defensive, and it is here so that an arm added later
+        // cannot record a null as a decision.
+        if (value === null || value === undefined) continue;
+        determined[field as keyof OrderStateFields] = true;
+      }
+    }
+    return { ...state, ...over };
+  };
   switch (event.kind) {
     case "order_placed":
       return next({ status: "pending_payment", deliveryStatus: "Ordered", paymentTerms: "prepaid" });
@@ -524,13 +577,21 @@ export const applyOrderEvent = (
       return next({ status: CANCELLED });
     case "cancelled":
       return next({ status: CANCELLED, deliveryStatus: CANCELLED });
-    case "cancellation_reverted":
+    case "cancellation_reverted": {
       // The undo restores the pair the cancellation replaced, which is the one
       // fact whose payload is a state: it has nothing else to say.
-      return next({
-        status: data.status ?? state.status,
-        deliveryStatus: data.deliveryStatus ?? state.deliveryStatus,
-      });
+      //
+      // Only the half the payload carries is handed over, rather than the value read back
+      // out of the state. On the states this fold can reach the two are the same answer - a
+      // field the payload omits keeps what it had either way - so this is not a behaviour
+      // change and no case can show one. It matters only to a caller that hands
+      // `applyOrderEvent` a pre-seeded state and asks which fields this arm decided: passing
+      // `state.status` through would report a decision the event did not make.
+      const restored: Partial<OrderStateFields> = {};
+      if (data.status != null) restored.status = data.status;
+      if (data.deliveryStatus != null) restored.deliveryStatus = data.deliveryStatus;
+      return next(restored);
+    }
     case "ordered":
       return next({ deliveryStatus: "Ordered" });
     case "packed":
@@ -623,7 +684,41 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
   if (!events || events.length === 0) return null;
 
   const ordered = [...events].sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0));
-  return derivedOf(ordered.reduce(applyOrderEvent, EMPTY_ORDER_STATE));
+  return derivedOf(ordered.reduce((state, event) => applyOrderEvent(state, event), EMPTY_ORDER_STATE));
+};
+
+/**
+ * The same state, with the record of which fields the log actually decided.
+ *
+ * The answer is the fold's own, field for field: this is `deriveOrderState` plus the one
+ * fact a state cannot carry - whether a null in it means "the log said null" or "no event
+ * in this log ever spoke about this field". Nothing an arm sets differently, and nothing
+ * a writer stores.
+ *
+ * One reader today: the replay check (utils/order-events-replay.ts), which compares the
+ * columns to the log and has to tell a disagreement from a silence. A row whose log is
+ * `packed, shipped, delivered` and whose status column says "Cancelled" is two accounts of
+ * what happened; a row whose log is the same three events and whose status column says
+ * "Paid" is one account and one column that no event has ever mentioned, and those are not
+ * the same finding.
+ */
+export type DeterminedOrderState = {
+  state: DerivedOrderState;
+  determined: DeterminedOrderStateFields;
+};
+
+export const deriveOrderStateWithDetermined = (
+  events: StoredOrderEvent[],
+): DeterminedOrderState | null => {
+  if (!events || events.length === 0) return null;
+
+  const determined: DeterminedOrderStateFields = {};
+  const ordered = [...events].sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0));
+  const fields = ordered.reduce(
+    (state, event) => applyOrderEvent(state, event, determined),
+    EMPTY_ORDER_STATE,
+  );
+  return { state: derivedOf(fields), determined };
 };
 
 /**

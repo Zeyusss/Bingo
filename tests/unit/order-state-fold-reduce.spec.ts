@@ -31,6 +31,7 @@ import path from "path";
 import {
   applyOrderEvent,
   deriveOrderState,
+  deriveOrderStateWithDetermined,
   EMPTY_ORDER_STATE,
   KNOWN_ORDER_EVENT_KINDS,
   type OrderStateFields,
@@ -46,7 +47,7 @@ const event = (kind: string, seq: number, data: Record<string, any> = {}): Store
 const reduceOf = (events: StoredOrderEvent[]): OrderStateFields =>
   [...events]
     .sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0))
-    .reduce(applyOrderEvent, EMPTY_ORDER_STATE);
+    .reduce((state, event) => applyOrderEvent(state, event), EMPTY_ORDER_STATE);
 
 const log = (kinds: readonly string[]): StoredOrderEvent[] =>
   kinds.map((kind, index) => event(kind, index + 1));
@@ -85,6 +86,19 @@ describe("the fold's own shape, which no arm can break", () => {
 
     expect(deriveOrderState(shuffled)).toEqual(deriveOrderState(ordered));
     expect(reduceOf(shuffled)).toEqual(reduceOf(ordered));
+  });
+
+  it("refuses a bare reduce, because reduce hands its index where the record goes", () => {
+    // The out-parameter is safe only because of this guard: `reduce(applyOrderEvent, ...)`
+    // passes its index as the third argument, so without the refusal the fold would record
+    // into a number, lose every field it decided, and say nothing. Deleting the guard leaves
+    // every other case in this file green, which is why the case is here.
+    expect(() =>
+      ([event("order_placed", 1), event("packed", 2)] as any).reduce(
+        applyOrderEvent as any,
+        EMPTY_ORDER_STATE,
+      ),
+    ).toThrow(/third argument/);
   });
 
   it("keeps 'no log' and 'a log that says nothing' apart", () => {
@@ -297,5 +311,92 @@ describe("what each kind means, written down rather than compared to itself", ()
     expect(once).toEqual({ ...PAID, unknownKinds: ["something_new"] });
     // Twice is still once: a redelivered unknown does not grow the list.
     expect(applyOrderEvent(once, event("something_new", 2))).toEqual(once);
+  });
+});
+
+// The fold's second answer: which fields the log actually decided (row 2176).
+//
+// A state cannot say it. `status` and `deliveryStatus` start null and no arm writes null, so
+// "the log said null" and "no event in this log ever named the field" are the same value, and
+// the replay check needs them apart to tell a contradiction from a silence.
+//
+// Two properties, and the first is the one that makes this cut safe: tracking changes nothing
+// the fold says. The table above pins every arm's output against a written-down expectation;
+// this block pins the tracked fold against that same output, for every kind and for a corpus
+// of real logs, so a field added to the record can never move a state.
+describe("what the log actually decided", () => {
+  const CORPUS: readonly (readonly string[])[] = [
+    ["order_placed"],
+    ["order_placed", "payment_settled"],
+    ["cod_placed"],
+    ["order_placed", "packed", "shipped", "out_for_delivery", "delivered"],
+    ["order_placed", "delivered", "receipt_confirmed"],
+    ["order_placed", "cancelled"],
+    ["order_placed", "cancelled", "cancellation_reverted"],
+    ["order_placed", "order_closed"],
+    ["order_placed", "problem_reported", "dispute_resolved"],
+    ["order_placed", "refund_committed", "refund_settled"],
+    ["order_placed", "payment_settled", "chargeback_opened", "chargeback_lost"],
+    ["order_placed", "payment_settled", "chargeback_won"],
+    ["order_placed", "case_opened", "case_decided", "case_closed"],
+    [...KINDS],
+  ];
+
+  it("answers the state the fold answers, for every kind and for a corpus", () => {
+    for (const kind of KINDS) {
+      const events = log([kind]);
+      expect([kind, deriveOrderStateWithDetermined(events)!.state]).toEqual([kind, deriveOrderState(events)]);
+    }
+    for (const kinds of CORPUS) {
+      const events = log(kinds);
+      expect([kinds.join(","), deriveOrderStateWithDetermined(events)!.state]).toEqual([
+        kinds.join(","),
+        deriveOrderState(events),
+      ]);
+    }
+  });
+
+  it("says which of the two columns the log has named", () => {
+    const determinedOf = (kinds: readonly string[]) => deriveOrderStateWithDetermined(log(kinds))!.determined;
+
+    // A log that only moves the parcel has never said what the order's status is. This is the
+    // shape the replay used to report as "the log says null".
+    expect(determinedOf(["packed", "shipped", "delivered"])).not.toHaveProperty("status");
+    expect(determinedOf(["packed", "shipped", "delivered"])).toHaveProperty("deliveryStatus");
+
+    // Placement names both, so a row from the checkout path can never be silent about either.
+    expect(determinedOf(["order_placed"])).toHaveProperty("status");
+    expect(determinedOf(["order_placed"])).toHaveProperty("deliveryStatus");
+
+    // A money fact alone names neither column.
+    expect(determinedOf(["refund_settled"])).not.toHaveProperty("status");
+    expect(determinedOf(["refund_settled"])).not.toHaveProperty("deliveryStatus");
+  });
+
+  it("counts an undo as deciding only the half its payload carries", () => {
+    const bare = deriveOrderStateWithDetermined(log(["cancellation_reverted"]))!;
+    expect(bare.determined).toEqual({});
+
+    const named = deriveOrderStateWithDetermined([
+      event("cancellation_reverted", 1, { status: "Paid", deliveryStatus: "Shipped" }),
+    ])!;
+    expect(named.determined).toHaveProperty("status");
+    expect(named.determined).toHaveProperty("deliveryStatus");
+    expect(named.state.status).toBe("Paid");
+    expect(named.state.deliveryStatus).toBe("Shipped");
+  });
+
+  it("never un-decides a field a later event leaves alone", () => {
+    const decided = deriveOrderStateWithDetermined(log(["order_placed", "packed", "problem_reported"]))!;
+    expect(decided.determined).toHaveProperty("status");
+    expect(decided.determined).toHaveProperty("deliveryStatus");
+  });
+
+  it("hands a record back only when one is asked for", () => {
+    // The fold's own answer, unchanged: the tracking is an out-parameter, so a caller that
+    // does not ask cannot be affected by it.
+    const events = log(["order_placed", "payment_settled"]);
+    expect(applyOrderEvent(EMPTY_ORDER_STATE, event("order_placed", 1))).not.toHaveProperty("determined");
+    expect(deriveOrderState(events)).not.toHaveProperty("determined");
   });
 });
