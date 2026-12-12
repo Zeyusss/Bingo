@@ -24,7 +24,10 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import { caseHandRefundPrice } from "@packages/utils/order-status";
-import { repriceCaseRefundForReinstatedLoss } from "../../apps/order-service/src/utils/case-refund-reinstated";
+import {
+  repriceCaseRefundForReinstatedLoss,
+  REPRICE_REFUSALS_A_PERSON_SEES,
+} from "../../apps/order-service/src/utils/case-refund-reinstated";
 
 type OrderRow = {
   id: string;
@@ -489,6 +492,39 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(result.skipped[0].why).toContain("case_gone");
     expect(result.skipped[0].why).toContain("no longer exists");
     expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  // The token, next to the sentence. The sentence is what a person reads in the log; the token
+  // is what the caller turns into a queued record, so a refusal that reads right and carries no
+  // token is a refusal nobody is told about. Each of the six refusals is pinned here against the
+  // set the caller records on, so a token that drifts (or a new one that arrives without a
+  // decision about who sees it) fails on the set rather than silently going quiet.
+  it("carries the refusal's own token, and only the three that leave the money owed reach a person", async () => {
+    const gone = makeDb({ caseRow: decidedCase(), thenCase: null });
+    mockPrisma.db = gone.db;
+    const goneResult = await repriceCaseRefundForReinstatedLoss(gone.db, {
+      orderIds: ["o1"],
+      disputeId: "dp_1",
+    });
+    expect(goneResult.skipped[0].reason).toBe("case_gone");
+    expect(REPRICE_REFUSALS_A_PERSON_SEES.has(goneResult.skipped[0].reason!)).toBe(true);
+
+    const moved = makeDb({ caseRow: decidedCase(), claimRow: { refundStatus: "manual_settled" } });
+    mockPrisma.db = moved.db;
+    const movedResult = await repriceCaseRefundForReinstatedLoss(moved.db, {
+      orderIds: ["o1"],
+      disputeId: "dp_1",
+    });
+    expect(movedResult.skipped[0].reason).toBe("case_moved_on");
+    expect(REPRICE_REFUSALS_A_PERSON_SEES.has(movedResult.skipped[0].reason!)).toBe(false);
+
+    // The boundary the record set draws, stated once: the three that are a gap, the three that
+    // are an answer somebody made on purpose.
+    expect([...REPRICE_REFUSALS_A_PERSON_SEES].sort()).toEqual([
+      "amount_above_total",
+      "case_gone",
+      "conflict",
+    ]);
   });
 
   // The writer's own refusals arrive with no message, so the arm has to describe them from

@@ -79,6 +79,11 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 // reinstatement arm reaches it, with the payment's orders rather than the cleared ones: on
 // this shape the cleared list is empty, so a call wired to it would never run.
 jest.mock("../../apps/order-service/src/utils/case-refund-reinstated", () => ({
+  // The real module, with only the arm doubled: the set that decides which refusals are
+  // queued for a person is a decision this spec asserts on, and a factory that answered
+  // with the arm alone left it undefined, so every refusal was dropped by a caught
+  // TypeError that read in the log as the queue being down.
+  ...jest.requireActual("../../apps/order-service/src/utils/case-refund-reinstated"),
   repriceCaseRefundForReinstatedLoss: jest.fn(async () => ({ repriced: [], skipped: [] })),
 }));
 
@@ -746,6 +751,41 @@ describe("the bank returns the money from a dispute", () => {
     const skipLine = lines.find((line) => line.includes("left order o1 alone"));
     expect(skipLine).toBeDefined();
     expect(skipLine).toContain("records no total");
+  });
+
+  it("queues a refusal that leaves the reservation owed, and only that refusal", async () => {
+    // The log line is read once; a record waits for a person and repeats daily until the payment
+    // is settled. A case deleted under the reservation is a gap nothing in the tree fills, so it
+    // is queued under its own key - the event AND the order, because one payment can carry
+    // several orders and keyed on the event alone the second refusal would replace the first. A
+    // case somebody moved on is the answer itself, and queuing it would ask a person to undo a
+    // deliberate move.
+    (repriceCaseRefundForReinstatedLoss as jest.Mock).mockResolvedValueOnce({
+      repriced: [],
+      skipped: [
+        {
+          orderId: "o1",
+          why: "the reservation was not recorded (case_gone): the case this reservation was priced from no longer exists",
+          reason: "case_gone",
+        },
+        {
+          orderId: "o2",
+          why: "the reservation was not recorded (case_moved_on): the case's refund is now \"manual_settled\"",
+          reason: "case_moved_on",
+        },
+      ],
+    });
+
+    await reinstated();
+
+    const refused = (cache.hset as jest.Mock).mock.calls.filter((call) =>
+      String(call[1]).includes("case-refund-refused"),
+    );
+    expect(refused.map((call) => String(call[1]))).toEqual(["evt_d1:case-refund-refused:o1"]);
+    const queued = JSON.parse(refused[0][2]);
+    expect(queued.kind).toBe("case-refund-reprice-refused");
+    expect(queued.reason).toBe("case_gone");
+    expect(queued.orderIds).toEqual(["o1"]);
   });
 
   it("records a re-price miss under its own key, so the reopen's record is not overwritten", async () => {
