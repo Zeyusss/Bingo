@@ -37,11 +37,51 @@ export const startStripeStub = async (port = 12111) => {
   // Declines are counted per intent, not globally: a check that creates a refund
   // on another intent must not steal a decline meant for this one.
   const declinesByIntent = new Map();
+  // The disputes each payment intent carries. Keyed by intent because that is how
+  // the question is asked: the dispute-stamp sweep reads a payment's disputes, not
+  // a charge's, and one payment can cover several orders.
+  const disputesByIntent = new Map();
   let refundSeq = 0;
   let intentSeq = 0;
+  let disputeSeq = 0;
 
   const intentFor = (id) =>
     intents.get(id) ?? { id, object: "payment_intent", status: "succeeded", transfer_data: null, application_fee_amount: null };
+
+  /**
+   * Put disputes on an intent, the way the provider reports them.
+   *
+   * Each entry is `{ status, amount, reason?, created? }` and gets the rest of the shape
+   * a dispute carries. The statuses the sweep reads as a win are `won`, `warning_closed`
+   * and `prevented`; every other status keeps blocking, which is the handler's own
+   * default. An entry that carries a full object overrides any field it names.
+   */
+  const seedDisputes = (intentId, list = []) => {
+    const rows = list.map((entry, index) => {
+      disputeSeq += 1;
+      return {
+        object: "dispute",
+        amount: Number(entry.amount ?? 0),
+        currency: entry.currency ?? "egp",
+        charge: `ch_stub_${intentId}`,
+        created: Number(entry.created ?? Math.floor(Date.now() / 1000) + index),
+        reason: entry.reason ?? "fraudulent",
+        status: entry.status ?? "needs_response",
+        balance_transactions: [],
+        is_charge_refundable: false,
+        livemode: false,
+        metadata: {},
+        payment_method_details: null,
+        evidence: {},
+        evidence_details: { due_by: null, has_evidence: false, past_due: false, submission_count: 0 },
+        ...entry,
+        id: entry.id ?? `dp_stub_${disputeSeq}`,
+        payment_intent: intentId,
+      };
+    });
+    disputesByIntent.set(intentId, rows);
+    return rows;
+  };
 
   // Routes that should never answer, for the check that a slow provider cannot
   // hold a request open. Keyed "METHOD /path", counted down per hit.
@@ -229,6 +269,42 @@ export const startStripeStub = async (port = 12111) => {
         return json(res, 200, { object: "list", data, has_more: false, url: "/v1/refunds" });
       }
 
+      // Whether the bank took a payment back. The dispute-stamp sweep asks this once
+      // per payment intent and reads two fields off each row: `id` and `status`. The
+      // rest is the shape the provider answers with, so a check that reads a status is
+      // reading a dispute that looks like the provider's rather than a two-field
+      // invention: a dispute names the charge and the intent it belongs to, the amount
+      // the bank took, a reason, a created time that orders it, and an evidence block
+      // with its own due date.
+      //
+      // A payment with no dispute is an empty list, which is what the provider answers
+      // and is not the same as a route that cannot be asked. The sweep counts an ask
+      // that succeeded and found nothing differently from an ask that failed, and a
+      // stub that 404s here makes every payment on the page unreadable.
+      if (req.method === "GET" && url.pathname === "/v1/disputes") {
+        const intentId = url.searchParams.get("payment_intent");
+        const listed = intentId ? disputesByIntent.get(intentId) ?? [] : [];
+        // Newest first, which is the order the provider lists in and the order the
+        // sweep reads: the first dispute it does not report as won is the one stamped.
+        const data = [...listed].sort((a, b) => Number(b.created ?? 0) - Number(a.created ?? 0));
+        return json(res, 200, { object: "list", data, has_more: false, url: "/v1/disputes" });
+      }
+
+      // The same seeding a run can do in process, over HTTP, for a check that starts
+      // this stub as its own process and therefore holds no reference to the map.
+      if (req.method === "POST" && url.pathname === "/__seed/disputes") {
+        let body = {};
+        try {
+          body = raw ? JSON.parse(raw) : {};
+        } catch {
+          return json(res, 400, { error: { message: "stripe stub: seed body is not JSON" } });
+        }
+        const intentId = String(body.payment_intent ?? "");
+        if (!intentId) return json(res, 400, { error: { message: "stripe stub: seed needs payment_intent" } });
+        seedDisputes(intentId, Array.isArray(body.disputes) ? body.disputes : []);
+        return json(res, 200, { seeded: disputesByIntent.get(intentId).length });
+      }
+
       // What the stub has been asked for. The workflow reads this after the
       // browser run: a stub that answers a probe proves it is listening, not
       // that the services were pointed at it, and a misspelt STRIPE_API_HOST
@@ -237,7 +313,16 @@ export const startStripeStub = async (port = 12111) => {
         // The parameters come back too: a route alone cannot tell a probe from a
         // service, and the point of this log is what the services sent.
         return json(res, 200, {
-          calls: calls.map((c) => ({ method: c.method, path: c.path, params: c.params, status: c.status ?? null, failed: c.failed === true })),
+          calls: calls.map((c) => ({
+          method: c.method,
+          path: c.path,
+          // A read sends its arguments in the query and a write in the body, so both are
+          // reported: a check on a GET route cannot see what was asked for otherwise.
+          query: c.query,
+          params: c.params,
+          status: c.status ?? null,
+          failed: c.failed === true,
+        })),
         });
       }
 
@@ -254,6 +339,8 @@ export const startStripeStub = async (port = 12111) => {
     calls,
     /** Give an intent a destination and an application fee, the way checkout does. */
     setIntent: (id, shape) => intents.set(id, { id, object: "payment_intent", status: "succeeded", ...shape }),
+    /** Put disputes on an intent, for the check that reads them back. */
+    setDisputes: seedDisputes,
     /** Put a refund that already exists on an intent, for the recovery path. */
     seedRefund: (intentId, refund) => {
       const list = refundsByIntent.get(intentId) ?? [];
