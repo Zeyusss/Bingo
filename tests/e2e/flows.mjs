@@ -21,6 +21,7 @@ import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
 import { reconcileJobChecks } from "./jobs.mjs";
 import { canonicalJobId } from "./job-id.mjs";
 const { summaryLines } = require("./results-summary.js");
+const { waitUntil, NOTIFY_MARKER_DEADLINE_MS, MAIL_DEADLINE_MS } = require("./wait-until.js");
 
 const GATEWAY = process.env.E2E_GATEWAY || "http://localhost:8080";
 const CHATTING_WS = process.env.E2E_CHATTING_WS || GATEWAY.replace("8080", "6006");
@@ -155,15 +156,35 @@ const mailNaming = async (to, subject, orderId) => {
 // The confirmation is owed by the claim and sent by the notifications job, not
 // by the webhook, so it arrives on the job's schedule rather than at once.
 // Waiting for it is what proves the marker really does get swept.
-const waitForMailNaming = async (to, subject, orderId, atLeast, timeoutMs = 180000) => {
-  const deadline = Date.now() + timeoutMs;
-  let count = await mailNaming(to, subject, orderId);
-  while (count < atLeast && Date.now() < deadline) {
-    await sleep(5000);
-    count = await mailNaming(to, subject, orderId);
-  }
-  return count;
-};
+//
+// The deadline is longer than one sweep interval plus a batch, not just longer
+// than the interval: the resend waits for the next tick, and the tick starts the
+// whole batch before it reaches this order. 180s left 60s of slack on a box where
+// a batch can take that long, which is a case that fails on the machine's mood.
+const waitForMailNaming = async (to, subject, orderId, atLeast, timeoutMs = MAIL_DEADLINE_MS) =>
+  waitUntil({
+    read: () => mailNaming(to, subject, orderId),
+    ok: (count) => count >= atLeast,
+    deadlineMs: timeoutMs,
+  });
+
+// The sweep marks the order AFTER it mails it, and after it writes the seller's and
+// the admin's notifications (order-notifications.job.ts: `sendEmail` at :188, then
+// the notification writes, then `stampNotified` at :442). So "the mail is in the
+// catcher" and "the order reads notified" are milliseconds apart on an idle box and
+// seconds apart under load, and reading the second one once, straight after the
+// first, is a coin flip whose odds are that window over the 5s poll.
+//
+// The deadline is deliberately shorter than the sweep interval: an order whose stamp
+// failed is mailed again on the next tick and stamped then, so a deadline longer than
+// one interval would let the second mail satisfy this and hide the failure the case
+// exists to catch. The unit spec pins that relationship against the job's own cron.
+const waitForNotified = async (orderId, timeoutMs = NOTIFY_MARKER_DEADLINE_MS) =>
+  waitUntil({
+    read: () => prisma.orders.findUnique({ where: { id: orderId } }),
+    ok: (row) => row?.notifiedAt != null,
+    deadlineMs: timeoutMs,
+  });
 
 // Stripe signs `${timestamp}.${rawBody}` with the webhook secret; the service
 // verifies exactly that, so the flow has to sign the bytes it sends.
@@ -1144,8 +1165,13 @@ await check("an admin resend sends the confirmation of a given-up order", async 
   // writes with matches a real order on Mongo.
   const mailed = await waitForMailNaming(user.email, "Order Confirmation", order.id, 1);
   expect(mailed === 1, `${mailed} confirmation emails name order ${order.id} after the resend; the catcher holds ${JSON.stringify(await mailSample(user.email))}`);
-  const sent = await prisma.orders.findUnique({ where: { id: order.id } });
-  expect(sent.notifiedAt != null, "the sweep mailed the resent order but did not mark it notified");
+  // Waited for, not read once: the marker is written after the send, so the mail
+  // being in the catcher says nothing yet about whether this order was stamped.
+  const sent = await waitForNotified(order.id);
+  expect(
+    sent.notifiedAt != null,
+    `the sweep mailed the resent order but did not mark it notified within ${NOTIFY_MARKER_DEADLINE_MS / 1000}s of the mail; notifiedAt is ${sent.notifiedAt}`,
+  );
 });
 
 await check("a stale give-up cannot re-abandon an order an admin just resent", async () => {
