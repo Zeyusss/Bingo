@@ -537,3 +537,81 @@ describe("what the scheduled run records (row 669)", () => {
     expect(recordJobRun).not.toHaveBeenCalled();
   });
 });
+
+// Row 669's sibling. The mail has gone by the time the stamp is written, so a stamp that
+// fails is not a failed group: it used to fall into the group's catch, which incremented
+// the attempts and cleared the lease, and the next run mailed the same buyer the same
+// confirmation. The comment above the send accepts that a crash between the send and the
+// mark duplicates once; this is the same duplicate reached without a crash.
+describe("a stamp that does not land after the mail went", () => {
+  const stampArgs = (args: any) => Boolean(args?.data?.notifiedAt);
+
+  it("retries the stamp once instead of counting the group as failed", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+    const updateMany = db.orders.updateMany as jest.Mock;
+    const writes = updateMany.getMockImplementation()!;
+    let stampAttempts = 0;
+    updateMany.mockImplementation((args: any) => {
+      if (stampArgs(args) && stampAttempts++ === 0) {
+        return Promise.reject(new Error("write conflict"));
+      }
+      return writes(args);
+    });
+
+    const result = await runOrderNotifications(deps);
+
+    // The group is sent, not failed: the buyer has their confirmation.
+    expect(result).toEqual({ groups: 1, sent: 1, failed: 0, exhausted: 0, skipped: 0 });
+    expect(stampAttempts).toBe(2);
+    // And nothing wrote a failed attempt on the row, which is what cleared the lease.
+    expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ notifyAttempts: { increment: 1 } }) }),
+    );
+    expect(loggedText(deps)).toContain("retrying once");
+  });
+
+  // A pin, not a regression guard. The old implementation also counted this group as
+  // sent and its log line also carried the order id, so this case is green under either
+  // one: it holds the behaviour in place and proves nothing about the fix. The case above
+  // is the one that reds when the bare stamp is restored. Counted as coverage it would be
+  // a case that cannot fail for the reason it claims.
+  it("still counts the group sent when the stamp lands short, and names the orders", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+    const updateMany = db.orders.updateMany as jest.Mock;
+    const writes = updateMany.getMockImplementation()!;
+    updateMany.mockImplementation((args: any) =>
+      stampArgs(args) ? Promise.resolve({ count: 0 }) : writes(args),
+    );
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result).toEqual({ groups: 1, sent: 1, failed: 0, exhausted: 0, skipped: 0 });
+    expect(loggedText(deps)).toContain("were not marked notified");
+    expect(loggedText(deps)).toContain("o1");
+  });
+
+  // The case the retry exists for. Both stamp writes throw, so nothing on the row records
+  // that this buyer was already sent the mail: the group must still count as sent, not
+  // failed, and the line that says the orders stay queued must name them. Under a bare
+  // stamp this reds, because the throw lands in the group's catch and counts it failed.
+  it("counts the group sent when the stamp throws twice, and names the orders that stay queued", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+    const updateMany = db.orders.updateMany as jest.Mock;
+    const writes = updateMany.getMockImplementation()!;
+    let stampAttempts = 0;
+    updateMany.mockImplementation((args: any) => {
+      if (stampArgs(args)) {
+        stampAttempts += 1;
+        return Promise.reject(new Error("write conflict"));
+      }
+      return writes(args);
+    });
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result).toEqual({ groups: 1, sent: 1, failed: 0, exhausted: 0, skipped: 0 });
+    expect(stampAttempts).toBe(2);
+    expect(loggedText(deps)).toContain("could not be marked notified after a retry");
+    expect(loggedText(deps)).toContain("o1");
+  });
+});

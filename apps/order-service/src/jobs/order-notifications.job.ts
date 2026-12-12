@@ -253,6 +253,45 @@ const notifyGroup = async (deps: NotifyDeps, group: OrderRow[]): Promise<boolean
 // The retries are gone. A buyer who paid is owed a confirmation that will never
 // be sent on its own, so it becomes something a person can see and finish
 // rather than one more log line nobody reads.
+// Mark the orders whose confirmation has just gone out.
+//
+// One retry, because the failure this exists for is a write that did not land: the mail
+// has already been sent by the time this runs, so giving up on the first error is what
+// turns a transient write failure into a second email to the buyer. A second failure is
+// returned as a count rather than thrown, so the caller counts the group as sent and names
+// the ids for a person instead of clearing the lease and re-mailing them.
+const stampNotified = async (
+  deps: NotifyDeps,
+  ids: string[],
+): Promise<{ count: number }> => {
+  const write = () =>
+    deps.prisma.orders.updateMany({
+      where: { id: { in: ids } },
+      data: { notifiedAt: new Date(), lastNotifyError: null, notifyLeaseUntil: null },
+    });
+  try {
+    const first = await write();
+    if (first.count === ids.length) return first;
+    // Short without throwing: the ids are the whole claim, so this is a row that moved
+    // or an id that appears twice in the group rather than a partial write. Retrying
+    // costs one query and cannot make the count worse.
+    const second = await write();
+    return second.count > first.count ? second : first;
+  } catch (firstError) {
+    deps.logger.error(
+      `[order-notify] Order ${ids[0]}: the confirmation was sent, but marking it notified failed (${firstError}); retrying once.`,
+    );
+    try {
+      return await write();
+    } catch (secondError) {
+      deps.logger.error(
+        `[order-notify] Order ${ids[0]}: the confirmation was sent and could not be marked notified after a retry (${secondError}). Orders ${ids.join(", ")} stay queued and will be mailed again; nothing else can record that this buyer was already sent the mail.`,
+      );
+      return { count: 0 };
+    }
+  }
+};
+
 const giveUp = async (
   deps: NotifyDeps,
   group: OrderRow[],
@@ -393,18 +432,22 @@ export const runOrderNotifications = async (deps: NotifyDeps) => {
     try {
       const ok = await notifyGroup(deps, group);
       if (ok) {
-        const stamped = await deps.prisma.orders.updateMany({
-          where: { id: { in: ids } },
-          data: { notifiedAt: new Date(), lastNotifyError: null, notifyLeaseUntil: null },
-        });
+        // The mail has gone, so this group is sent whatever the stamp does. The stamp
+        // used to be a bare write inside this try: when it threw, the catch below
+        // counted the group as failed, incremented the attempts and cleared the lease,
+        // and the next run mailed the same buyer the same confirmation. The comment
+        // above the send accepts that a crash between the send and the mark duplicates
+        // once; a failed write after the send is the same duplicate reached without a
+        // crash, and it is not a trade this job has to make (row 669's sibling).
+        const stamped = await stampNotified(deps, ids);
         sent += 1;
-        // The buyer has their confirmation. Whether the record says so is a
-        // second question, and the count is the only answer to it: an order that
-        // was not stamped stays queued, so once its lease runs out the sweep
-        // sends the same confirmation to the same buyer again.
+        // The buyer has their confirmation. Whether the record says so is a second
+        // question, and the count is the only answer to it: an order that was not
+        // stamped stays queued, so once its lease runs out the sweep sends the same
+        // confirmation to the same buyer again.
         if (stamped.count !== ids.length) {
           deps.logger.error(
-            `[order-notify] Order ${orderIdOf(group)}: the confirmation was sent, but ${ids.length - stamped.count} of ${ids.length} orders were not marked notified. Those stay queued and are mailed again when their lease expires.`,
+            `[order-notify] Order ${orderIdOf(group)}: the confirmation was sent, but ${ids.length - stamped.count} of ${ids.length} orders were not marked notified. Those stay queued and are mailed again when their lease expires. Orders: ${ids.join(", ")}.`,
           );
         }
       } else {
