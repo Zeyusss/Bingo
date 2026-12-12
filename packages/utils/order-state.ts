@@ -180,9 +180,12 @@ export const isCancellationEvent = (event: {
  * `orderStatusView`) and this module turns it into a sentence, so the two screens cannot describe
  * one cancellation in two ways.
  *
- * `seller` is the one actor in the type that nothing writes - the only cancel route requires the
- * order's owner unless it acts as an admin, and the seller's status control cannot reach Cancelled
- * - so it falls to the generic sentence, as does an actor this file has never seen.
+ * `seller` used to be the one actor in the type that nothing wrote: the cancel route requires the
+ * order's owner unless it acts as an admin, and the seller's status control cannot reach Cancelled.
+ * The uncollected-cash close (#1545) is the first writer, and it is the one shape where the seller
+ * is the reader who knows what happened: the parcel arrived, the cash never did, and a person
+ * ended the order. The cause decides that sentence, and an actor this file has never seen, or a
+ * seller close with no cause on it, still falls to the generic one.
  *
  * `provider` needs more than the actor, because the provider's cancellations are not one story.
  * Four `order_closed` writes carry `actorType: "provider"`: the replaced-session claim and its
@@ -205,7 +208,22 @@ export function sellerCancelledByLine(
   switch (cancelledBy) {
     case "buyer":
       return "The buyer cancelled this order.";
+    case "seller":
+      // The uncollected-cash close, and the only writer of this actor. Its gate is what these
+      // words may say: the parcel is at Delivered and the route refuses to move it, no payment
+      // was ever taken (a cash order still Pending, with no refund state and no remittance
+      // recorded), and the buyer was told the same thing. So the sentence states the three
+      // facts the close wrote rather than the generic "cancelled", which on a delivered parcel
+      // reads as though the delivery failed.
+      return cancelledCause === "cod_uncollected"
+        ? "You closed this order because the cash was never collected. The parcel was delivered, and nothing was charged."
+        : "This order was cancelled.";
     case "admin":
+      // An operator closing the same shape gets the same facts, in the third person the platform
+      // speaks in everywhere else on this page.
+      return cancelledCause === "cod_uncollected"
+        ? "The platform closed this order because the cash was never collected. The parcel was delivered, and nothing was charged."
+        : "The platform cancelled this order.";
     case "system":
       return "The platform cancelled this order.";
     case "provider": {
@@ -1173,7 +1191,15 @@ export const orderStatusView = (
               ? "A newer checkout replaced this order, so it was cancelled."
               : ctx.cancelledCause === "intent_cancelled"
                 ? "The payment didn't go through, so this order was cancelled. Nothing was charged."
-                : "This order was cancelled.";
+                : ctx.cancelledCause === "cod_uncollected"
+                  ? // The close #1545 writes: the parcel came, the cash did not, and a person ended
+                    // the order. The buyer's own notification already says "Nothing was charged for
+                    // it", and the sentence that brought them to this page must not be quieter
+                    // than the message. It names the cash rather than the parcel because the line
+                    // under it - "Your parcel arrived." - is the delivery fact, pushed from the
+                    // fold's own `wasDelivered`.
+                    "The cash for this order was never collected, so it was closed. Nothing was charged."
+                  : "This order was cancelled.";
       break;
     case "closed_unpaid":
       sentence = "This order closed without payment. Nothing was charged.";

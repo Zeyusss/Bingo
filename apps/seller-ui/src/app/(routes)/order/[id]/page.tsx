@@ -9,7 +9,7 @@ import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-stat
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
-import { sellerCancelledByLine, type DerivedOrderState } from "@packages/utils/order-state";
+import { sellerCancelledByLine, type DerivedOrderState, type OrderCancellationCause } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatMoment } from "@packages/utils/date";
@@ -79,8 +79,11 @@ interface Order {
   // provider closes refunded orders and unpaid ones, and they are not the same story.
   cancelledRefunded?: boolean | null;
   // Why it was cancelled, when the writer recorded a cause (row 2222): a newer checkout replaced
-  // the order, an operator closed the shop, or the payment never completed.
-  cancelledCause?: "session_replaced" | "shop_blocked" | "intent_cancelled" | null;
+  // the order, an operator closed the shop, the payment never completed, or the cash on a
+  // delivered order was never collected. Typed as the module's own vocabulary rather than as a
+  // copy of it: the copy was written when there were three causes, and a cause the page cannot
+  // name is a cause it cannot pass on to the sentence that would say it.
+  cancelledCause?: OrderCancellationCause | null;
   // The date promised to the buyer when this order shipped. The server fills it
   // from the seller's input, or seven days from the moment of shipping when the
   // seller left it empty.
