@@ -1,0 +1,21 @@
+PASS tests/integration/seller-wallet-ledger.spec.ts (5.2 s)
+  ● Console
+
+    console.log
+      [2026-12-12T03:58:50.294Z] order-service [INFO] repair pass: {"examined":36}
+
+    console.log
+      ● this line is text a test printed, not a case that failed
+
+PASS tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts
+  ● Console
+
+    console.log
+      MEASURED per-user: counter=1 redemptions=0
+
+PASS tests/integration/cash-remittance-repair.spec.ts
+
+Test Suites: 30 passed, 30 total
+Tests:       203 passed, 203 total
+Snapshots:   0 total
+Time:        35.412 s

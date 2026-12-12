@@ -231,6 +231,7 @@ jobs:
       # handle, throws, and asserts nothing landed. It is allowed to fail the job on
       # purpose, and it fails if MONGO_TEST_URL is missing rather than skipping.
       - name: Integration specs (need the replica set above)
+        id: integration_specs
         env:
           MONGO_TEST_URL: mongodb://localhost:27017/bingo_integration?replicaSet=rs0&directConnection=true
           # The live specs gate on REDIS_TEST_URL, not on REDIS_DATABASE_URL that
@@ -243,7 +244,13 @@ jobs:
         # one spec's cleanup empties another's fixture mid-test, which fails as a
         # missing row rather than as a race - and which victim loses depends on
         # scheduling, so the red test changes between runs. Serialise the workers.
-        run: npm run test:integration -- --runInBand
+        run: |
+          # Captured as well as printed. A failed step's summary on the run page is one
+          # line, and the cases it failed live in output hundreds of lines long, so the
+          # step below turns this file into one annotation per failing case.
+          mkdir -p /tmp/ci-logs
+          set -o pipefail
+          npm run test:integration -- --runInBand 2>&1 | tee /tmp/ci-logs/integration.log
 
       - name: Build services
         run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
@@ -292,21 +299,49 @@ jobs:
           echo "all ten service ports up after ${waited}s"
 
       - name: Run flows
+        id: run_flows
         # This step restarts auth-service, so it starts a service too and needs
         # the same NODE_ENV: without it the fresh process refuses the stub host
         # override, dies at boot, and every route through the gateway answers 500.
         env:
           NODE_ENV: test
         run: |
+          mkdir -p /tmp/ci-logs
+          set -o pipefail
           rm -f e2e-results.md
-          early=0; node tests/e2e/flows.mjs early || early=$?
+          early=0; node tests/e2e/flows.mjs early 2>&1 | tee /tmp/ci-logs/flows.log || early=$?
           # the early checks may use up the login limiter, so start auth-service fresh
           kill $(lsof -ti tcp:6001) || true
           sleep 1
           /tmp/e2e/start.sh auth-service 6001
           for i in $(seq 1 30); do curl -sf -o /dev/null localhost:6001/ -H "x-internal-service-token: $INTERNAL_SERVICE_TOKEN" && break; sleep 1; done
-          main=0; node tests/e2e/flows.mjs main || main=$?
+          main=0; node tests/e2e/flows.mjs main 2>&1 | tee -a /tmp/ci-logs/flows.log || main=$?
           [ $early -eq 0 ] && [ $main -eq 0 ]
+
+      # A red job has to say what failed. The steps above run 203 integration cases and the
+      # flows, and GitHub's summary of a failed step is "Process completed with exit code 1":
+      # the case name is in a log hundreds of lines long, so the board reads as "something is
+      # red" and a person has to open the log to learn what. This prints one annotation per
+      # failing case, and says plainly when a step failed before any case ran - which is the
+      # difference between a broken harness and a broken product.
+      #
+      # Each script is gated on its own step's outcome, not on `failure()` alone. With one gate
+      # for both, a flows-only failure fed the integration log - a run that passed 203 of 203 -
+      # to the jest flavour, which printed "Tests: 203 passed" as an error and then "the jest
+      # step failed and named no failing case": two false statements about a step that was
+      # green, on the commonest red this job has. The outcome is read from the step, not
+      # inferred from the text.
+      #
+      # Not a gate: it changes no exit status, and the step that failed stays failed.
+      - name: Name the failing cases
+        if: failure()
+        run: |
+          if [ "${{ steps.integration_specs.outcome }}" = "failure" ]; then
+            node scripts/name-failing-cases.js --log /tmp/ci-logs/integration.log --flavour jest
+          fi
+          if [ "${{ steps.run_flows.outcome }}" = "failure" ]; then
+            node scripts/name-failing-cases.js --log /tmp/ci-logs/flows.log --flavour flows
+          fi
 
       - name: Service logs
         if: always()
@@ -320,4 +355,5 @@ jobs:
           name: e2e-logs
           path: |
             /tmp/e2e/*.log
+            /tmp/ci-logs/*.log
             e2e-results.md

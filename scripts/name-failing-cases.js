@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+/**
+ * Turn a failed CI step's captured output into one annotation per failing case.
+ *
+ * The e2e workflow runs 203 integration cases and the flows suite, and GitHub's summary of a
+ * failed step is "Process completed with exit code 1". The case name is in the step's log,
+ * hundreds of lines long, so the run page reads as "something is red" until a person opens the
+ * log and searches it. Run 48925834644 (2026-12-12) is the case that made this worth writing:
+ * eight cases failed in one spec's beforeAll and the run page named none of them.
+ *
+ * This reads the log the step captured and prints one `::error::` line per failing case, which
+ * GitHub shows on the run and on the pull request.
+ *
+ * It decides nothing: it changes no exit status, and the step that failed stays failed with or
+ * without it. A log that is not there is a notice rather than a failure, because the step that
+ * writes it may have been skipped by an earlier failure - and that distinction is the point: a
+ * harness that never got to run reads differently from a suite that ran and named its cases.
+ *
+ *   node scripts/name-failing-cases.js --log /tmp/ci-logs/integration.log --flavour jest
+ *   node scripts/name-failing-cases.js --log /tmp/ci-logs/flows.log --flavour flows
+ */
+const fs = require("node:fs");
+
+/** More than this and the annotation list is a second wall of text; the artifact has the rest. */
+const MAX_ANNOTATIONS = 25;
+
+/**
+ * The failing cases in one captured log.
+ *
+ * jest prints `FAIL <spec path>` once per failing file, then a `● <case>` block for every case
+ * that failed, and repeats the whole list in its closing summary - so the same case arrives
+ * twice and is deduplicated here rather than printed twice. `● Console` is jest printing a
+ * captured console block, not a case.
+ *
+ * The flows runner prints `FAIL <flow name>: <why>` as it goes, once per flow.
+ */
+function annotationsFor(text, flavour) {
+  const lines = String(text).split(/\r?\n/);
+  const found = [];
+  const seen = new Set();
+
+  if (flavour === "jest") {
+    let file = "";
+    for (const line of lines) {
+      const failedFile = /^FAIL\s+(\S+\.spec\.[cm]?tsx?)\s*$/.exec(line.trim());
+      if (failedFile) {
+        file = failedFile[1];
+        continue;
+      }
+      // A failure header is indented exactly two spaces. Deeper than that is inside a captured
+      // console block, where a logged line that happens to begin with "● " is text a test
+      // printed rather than a case - and naming it would put a case that did not fail on the
+      // run page. The block's own header is `● Console` with nothing after it, so the filter is
+      // equality rather than a prefix: a case legitimately called "Console output is escaped"
+      // still gets named.
+      const header = /^ {2}● (.+?)\s*$/.exec(line);
+      if (!header) continue;
+      const name = header[1];
+      if (name === "Console") continue;
+      const key = `${file}::${name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      found.push({ kind: "case", file, name });
+    }
+    const summary = /^Tests:\s+(.+)$/m.exec(String(text));
+    if (summary) {
+      const counts = summary[1].trim();
+      // Only a summary that reports a failure is an annotation. `Tests: 203 passed, 203 total`
+      // printed as `::error::` would put a false failure on the run page for a step that passed.
+      const failed = /(\d+)\s+failed/.exec(counts);
+      found.push({ kind: "summary", name: `Tests: ${counts}`, failed: failed ? Number(failed[1]) : 0 });
+    }
+    return found;
+  }
+
+  if (flavour === "flows") {
+    for (const line of lines) {
+      const failedFlow = /^FAIL\s+(.+?):\s*(.*)$/.exec(line);
+      if (!failedFlow) continue;
+      const name = failedFlow[1].trim();
+      if (seen.has(name)) continue;
+      seen.add(name);
+      found.push({ kind: "case", name, why: failedFlow[2].trim() });
+    }
+    return found;
+  }
+
+  throw new Error(`unknown flavour "${flavour}": use jest or flows`);
+}
+
+/** The `::error::` lines for what `annotationsFor` found, and how many cases they name. */
+function render(found) {
+  const lines = [];
+  let cases = 0;
+  for (const item of found) {
+    if (item.kind !== "case") continue;
+    cases += 1;
+    if (cases > MAX_ANNOTATIONS) continue;
+    const detail = item.why ? `${item.name}: ${item.why}` : item.name;
+    // GitHub reads %, \r and \n in an annotation body as escapes.
+    const body = detail.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+    lines.push(item.file ? `::error file=${item.file}::${body}` : `::error::${body}`);
+  }
+  if (cases > MAX_ANNOTATIONS) {
+    lines.push(
+      `::error::${cases - MAX_ANNOTATIONS} more failing case(s) than the ${MAX_ANNOTATIONS} named here; the whole log is in the step and in the e2e-logs artifact.`,
+    );
+  }
+  const summary = found.find((item) => item.kind === "summary");
+  if (summary && summary.failed > 0) lines.push(`::error::${summary.name}`);
+  return { lines, cases };
+}
+
+function main(argv) {
+  const value = (flag) => {
+    const at = argv.indexOf(flag);
+    return at >= 0 ? argv[at + 1] : undefined;
+  };
+  const log = value("--log");
+  const flavour = value("--flavour") || "jest";
+  if (!log) {
+    console.log("::warning::name-failing-cases: no --log path given, so nothing was read");
+    return 0;
+  }
+  if (!fs.existsSync(log)) {
+    console.log(
+      `::warning::no captured output at ${log}: the step that writes it did not run, so this failure is in an earlier step - a harness failure, not a named case.`,
+    );
+    return 0;
+  }
+  const found = annotationsFor(fs.readFileSync(log, "utf8"), flavour);
+  const { lines, cases } = render(found);
+  for (const line of lines) console.log(line);
+  if (cases > 0) return 0;
+  // No case named. Either the log shows a run that passed - then there is nothing to say, and
+  // claiming "the step failed" would be a false statement about a green step - or it shows
+  // nothing at all, which is the harness failure this exists to make legible.
+  const summary = found.find((item) => item.kind === "summary");
+  if (summary && summary.failed === 0) {
+    console.log(
+      `::warning::${log} shows no failing case (${summary.name}); nothing to name. A warning rather than an error because the log says the suite passed.`,
+    );
+    return 0;
+  }
+  console.log(
+    `::error::the ${flavour} step failed and its output named no failing case; read it as a harness failure rather than a test failure.`,
+  );
+  return 0;
+}
+
+if (require.main === module) process.exit(main(process.argv.slice(2)));
+
+module.exports = { annotationsFor, render, main };

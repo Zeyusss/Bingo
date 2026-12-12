@@ -1,0 +1,3 @@
+FAIL seed the shop and its products: GET /api/get-shop-details answered 500
+FAIL refund reconcile: the marker moved but the ledger row did not
+FAIL charge.refunded: the signed event was accepted and nothing was written: 0 rows

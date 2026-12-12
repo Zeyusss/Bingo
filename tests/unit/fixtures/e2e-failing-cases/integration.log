@@ -1,0 +1,36 @@
+FAIL tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts
+  ● a chargeback debit keyed per order › credits it once its order has one won dispute, and a second pass writes nothing
+
+    PrismaClientKnownRequestError: 
+    Invalid `prisma.$runCommandRaw()` invocation:
+
+    Raw query failed. Code: `unknown`. Message: `Kind: Command failed: Error code 85 (IndexOptionsConflict): Index already exists with a different name: ledger_entries_idempotencyKey_key, labels: {}`
+
+      at Object.<anonymous> (tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts:161:3)
+
+  ● a chargeback debit keyed per order › writes nothing while its dispute is still open, and keeps the row counted
+
+    expect(received).toBe(expected)
+
+      at Object.<anonymous> (tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts:214:3)
+
+  ● Console
+
+    console.log
+      MEASURED per-user: rejection="CouponCapReachedError" order="pending_payment" counter=1
+
+PASS tests/integration/wallet-lock-race.spec.ts
+  ● Console
+
+    console.log
+      a passing spec's console block is not a case either
+
+FAIL tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts
+  ● a chargeback debit keyed per order › credits it once its order has one won dispute, and a second pass writes nothing
+
+  ● a chargeback debit keyed per order › writes nothing while its dispute is still open, and keeps the row counted
+
+Test Suites: 1 failed, 29 passed, 30 total
+Tests:       8 failed, 195 passed, 203 total
+Snapshots:   0 total
+Time:        19.062 s
