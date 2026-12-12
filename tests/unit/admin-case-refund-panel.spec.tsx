@@ -371,8 +371,15 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.getByText("cannot be read")).toBeTruthy();
   });
 
-  it("unprovable on an order that reads refunded offers a close without a figure, and posts it", async () => {
-    getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: "refunded" }));
+  it("unprovable on an order that reads refunded with no marker behind it offers a close without a figure, and posts it", async () => {
+    // This case used to run on a 250-on-300 row and pass, because the panel priced it from
+    // the CASE's status (manual_pending, never "refunded"), so the completed-refund arm could
+    // not fire and every no-base row fell to the refusal. Priced from the ORDER's status, 250
+    // against 300 is 50.00 still owed - a payout, not a row nobody can price. The shape that
+    // really is unprovable on a refunded order is the one the guard at order-status.ts:430
+    // names: the status says the refund completed and the marker is absent, so nothing on the
+    // row says how much money moved.
+    getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: "refunded", refundSettledMinor: 0 }));
     postMock.mockResolvedValue({ data: { settled: true, closedWithoutPayout: "provider_refund" } });
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
@@ -484,5 +491,108 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.getByText("no refund agreed")).toBeTruthy();
     expect(screen.queryByText("0.00 EGP")).toBeNull();
     expect(screen.queryByText("I paid this by hand")).toBeNull();
+  });
+});
+
+// The panel priced every row from the CASE's status. A hand-payout case is `manual_pending`
+// and never `refunded`, so the arm that prices a completed refund (`status === "refunded" &&
+// !baseRecorded`, order-status.ts:454) could not fire on this screen at all: every no-base
+// row fell to the refusal below it. The price function was right the whole time - the settle
+// route hands it the order - and this panel handed it the case. Measured on a 200-on-300 row
+// the function answers owed 10000, while the screen said the money was already back and
+// offered a button that closes the case without a figure.
+describe("a completed refund on a hand-payout case", () => {
+  const completedRefund = (markerMinor: number, decisionMinor: number) =>
+    panelBody(handCase({ decisionAmountMinor: decisionMinor, refundOwedMinor: decisionMinor }), {
+      orderRefundStatus: "refunded",
+      refundSettledMinor: markerMinor,
+      refundSettledBaseMinor: null,
+      refundSettledAt: "2026-12-10T09:00:00.000Z",
+    });
+
+  it("prices the 100.00 still owed on a 200-on-300 row instead of calling it unprovable", async () => {
+    // The figure carries the money: 100.00 EGP is owed by hand, and this row used to read
+    // "Unprovable" under a sentence saying the money was already back with the buyer.
+    getMock.mockResolvedValue(completedRefund(20000, 30000));
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+
+    expect(screen.getByText("Amount to pay the buyer")).toBeTruthy();
+    expect(screen.getByText("100.00 EGP")).toBeTruthy();
+    expect(screen.queryByText("Unprovable")).toBeNull();
+    expect(screen.queryByText("cannot be priced")).toBeNull();
+    expect(screen.queryByText(/money is already back with the buyer/)).toBeNull();
+  });
+
+  it("does not offer to close the case without a figure on a row where a figure is owed", async () => {
+    // The other half of the same defect: the close is the exit for a row with nothing to pay,
+    // and on this row it would have closed a case over 100.00 EGP the buyer was owed.
+    getMock.mockResolvedValue(completedRefund(20000, 30000));
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
+
+    expect(screen.queryByText("Close without a hand payout")).toBeNull();
+    expect(screen.queryByText(/can be closed from here without a hand payout/)).toBeNull();
+  });
+
+  it("describes an over-refund by its own figure instead of the whole of the decision", async () => {
+    // 450 returned against a 300 decision: nothing is owed, and the row is covered. The
+    // sentence said "the whole of this decision", which is true and hides the 150.00 the
+    // buyer got beyond it - a person reading it cannot see that the money went back over.
+    getMock.mockResolvedValue(completedRefund(45000, 30000));
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+
+    expect(screen.getByText(/has returned 450\.00 EGP to the buyer against a 300\.00 EGP decision/)).toBeTruthy();
+    expect(screen.getByText(/150\.00 EGP more than was awarded/)).toBeTruthy();
+    expect(screen.queryByText(/already returned the whole of this decision/)).toBeNull();
+    expect(screen.getByText("No hand payout")).toBeTruthy();
+    expect(screen.getByText("returned by the payment provider")).toBeTruthy();
+    // The close is still offered here, and rightly: nothing is left to pay, the order reads
+    // refunded, and closing without a payout is the only exit the row has (row 1326). The
+    // guard this case does not touch is the one on a row that still owes money, above.
+  });
+
+  it("prefers the order's word for the refund when the case's word differs", async () => {
+    // The sentence says "the order's refund reads X", so X has to be the order's. The case
+    // row and the order disagree here on purpose: the case reads `partially_refunded` and
+    // the order reads `refunded`. A sentence built from the case's word says "partially
+    // refunded" over a refund the order says is finished - the wrong-source defect this cut
+    // removes, in the one place the fix reads a fallback.
+    getMock.mockResolvedValue(
+      panelBody(
+        handCase({ refundStatus: "partially_refunded", decisionAmountMinor: 30000, decisionOutcome: "partial_refund" }),
+        {
+          orderRefundStatus: "refunded",
+          refundSettledMinor: 30000,
+          refundSettledBaseMinor: 0,
+          refundSettledAt: "2026-12-10T09:00:00.000Z",
+        },
+      ),
+    );
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText(/the order's refund reads/)).toBeTruthy());
+
+    expect(screen.getByText(/the order's refund reads "paid"/)).toBeTruthy();
+    expect(screen.queryByText(/the order's refund reads "partially refunded"/)).toBeNull();
+  });
+
+  it("falls back to the case's own word when the server sends no order status", async () => {
+    // The fallback's only shape: an older server whose payload carries no
+    // `orderRefundStatus`, on a case row that does carry a status. Without the fallback the
+    // sentence reads "no refund" - `stateWords(null)` - which is a false fact about a row
+    // that has one. The row is `partially_refunded` rather than `manual_pending` because
+    // `manual_pending` is the waiting branch (:410) and never reaches this sentence.
+    getMock.mockResolvedValue(
+      panelBody(
+        handCase({ refundStatus: "partially_refunded", decisionAmountMinor: 30000, decisionOutcome: "partial_refund" }),
+        { refundSettledMinor: 10000, refundSettledBaseMinor: 0, refundSettledAt: "2026-12-10T09:00:00.000Z" },
+      ),
+    );
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText(/the order's refund reads/)).toBeTruthy());
+
+    expect(screen.getByText(/the order's refund reads "partially refunded"/)).toBeTruthy();
+    expect(screen.queryByText(/the order's refund reads "no refund"/)).toBeNull();
   });
 });

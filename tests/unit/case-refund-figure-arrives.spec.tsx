@@ -174,3 +174,64 @@ it("keeps Unprovable for a row no later read can price, and stops asking at once
   expect(reads).toBe(2);
   expect(screen.queryByText(/has not confirmed the figure/)).toBeNull();
 });
+
+// The hand-payout shape of the same question, and the one this panel got wrong in a way no
+// other case could see: the CASE on a hand payout reads `manual_pending` and never
+// `refunded`, so a panel that prices from the case's word cannot reach the arm that prices a
+// completed refund. The order is the row the money lives on, and the settle route prices from
+// it; the panel now reads the same field.
+const handCaseOrderRefunded = (markerMinor: number) => ({
+  case: {
+    id: "case-1",
+    status: "decided",
+    refundStatus: "manual_pending",
+    decisionAmountMinor: 30000,
+    decidedAt: DECIDED_AT,
+  },
+  refundSettledMinor: markerMinor,
+  refundSettledBaseMinor: null,
+  refundSettledAt: SETTLED_AT,
+  orderRefundStatus: "refunded",
+});
+
+it("prices a hand-payout case from the order's refund, so the part still owed is a figure", async () => {
+  // 200.00 returned on a refunded order against a 300.00 decision with no base recorded:
+  // 100.00 is still owed by hand. Priced from the case's `manual_pending` this row reads
+  // Unprovable, which is how the panel came to tell a person nothing was owed.
+  let reads = 0;
+  getMock.mockImplementation(() => {
+    reads += 1;
+    if (reads === 1) return Promise.resolve({ data: { case: openCase(), refundSettledMinor: null, refundSettledBaseMinor: null } });
+    return Promise.resolve({ data: handCaseOrderRefunded(20000) });
+  });
+  postMock.mockResolvedValue({ data: { ok: true } });
+
+  await recordFullRefund();
+
+  await waitFor(() => expect(moneyCell()?.textContent).toBe("100.00 EGP"), { timeout: 4000 });
+  // Priced on the first re-read, so the panel has nothing to wait for. The beat is longer
+  // than the panel's own re-ask interval: without it the count below would be taken while
+  // the panel was still asleep and would read the same on a panel that kept asking.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(reads).toBe(2);
+});
+
+it("stops at once on a hand-payout case whose order reads refunded with no marker behind it", async () => {
+  // The other side of the same field: nothing says how much money moved, so no later read
+  // can price it. Classified from the case's word this shape looked transient, and the panel
+  // asked five times and then said the figure was not in yet.
+  let reads = 0;
+  getMock.mockImplementation(() => {
+    reads += 1;
+    if (reads === 1) return Promise.resolve({ data: { case: openCase(), refundSettledMinor: null, refundSettledBaseMinor: null } });
+    return Promise.resolve({ data: handCaseOrderRefunded(0) });
+  });
+  postMock.mockResolvedValue({ data: { ok: true } });
+
+  await recordFullRefund();
+
+  await waitFor(() => expect(moneyCell()?.textContent).toBe("Unprovable"), { timeout: 4000 });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(reads).toBe(2);
+  expect(screen.queryByText(/has not confirmed the figure/)).toBeNull();
+});

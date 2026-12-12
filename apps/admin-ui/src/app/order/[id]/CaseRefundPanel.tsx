@@ -109,6 +109,20 @@ const closeExit = (closeOnly: boolean, cannotRead = false): string =>
       ? "The order does not read as refunded, so this case cannot be closed from here yet, and this screen cannot tell whether the money came back."
       : "The order does not read as refunded, so this case cannot be closed from here yet: nothing on it says the money came back.";
 
+// What the panel says when the payment provider has already covered the decision. The
+// sentence is the same one that shipped, and it gains a figure only when the money that
+// came back is more than the decision: "the whole of this decision" is true there and
+// understates it, because the buyer received more than was awarded and nothing on the
+// screen said so. A person reading this is checking the refund at the provider, so the
+// figure they are checking is named.
+const coveredSentence = (returnedMinor: number | null, decisionMinor: number): string => {
+  if (returnedMinor !== null && returnedMinor > decisionMinor) {
+    const over = returnedMinor - decisionMinor;
+    return `The payment provider has returned ${formatEgp(returnedMinor / 100)} to the buyer against a ${formatEgp(decisionMinor / 100)} decision, which is ${formatEgp(over / 100)} more than was awarded, so there is nothing to pay by hand. Check the refund at the provider. `;
+  }
+  return "The payment provider has already returned the whole of this decision to the buyer since it was made, so there is nothing to pay by hand. Check the refund at the provider. ";
+};
+
 // A number, null for "the read says there is none", or undefined for a response that
 // did not carry the field at all - an older server. The difference is the whole point:
 // null prices the decision in full, undefined names no amount at all.
@@ -383,7 +397,14 @@ export default function CaseRefundPanel({
     settledMinor === undefined
       ? null
       : caseHandRefundPrice({
-          status: row.refundStatus,
+          // The ORDER's refund status, not the case's. The case on a hand payout is
+          // `manual_pending` and never `refunded`, so handing the function the case's word
+          // kept its completed-refund arm (status refunded and no base recorded) from ever
+          // firing here: every no-base row fell to the refusal below it, and a row that owed
+          // 100.00 EGP read "Unprovable" under a sentence saying the money was already back.
+          // The settle route prices from the order for the same reason (case-decision.ts:870),
+          // so this is the same input the ledger gets, not a second reading of the row.
+          status: orderRefundStatus,
           decisionMinor,
           settledMinor,
           settledBaseMinor: baseMinor,
@@ -407,6 +428,11 @@ export default function CaseRefundPanel({
             ? "unprovable"
             : "covered";
   const amount = payableMinor === null ? null : formatEgp(payableMinor / 100);
+  // What the provider returned on a row it has already covered. The covered sentence said
+  // "the whole of this decision", which is true of a 450 marker against a 300 decision and
+  // hides the 150 that went back beyond it: a person reading the panel cannot see that the
+  // money went back over. The figure the function already carries is what says so.
+  const coveredMinor = price?.kind === "covered" ? price.settledSinceDecisionMinor : null;
   const waiting = row.refundStatus === "manual_pending" && !recorded && !taken && !blocked;
   // A row this screen cannot price still has one exit on this screen: when the order reads
   // "refunded" the settle route closes the case without a figure (case-decision.ts, the
@@ -568,7 +594,9 @@ export default function CaseRefundPanel({
     const settled = readMinor(data?.refundSettledMinor);
     if (settled === undefined) return null;
     return caseHandRefundPrice({
-      status: caseRow?.refundStatus,
+      // Same field the amount cell prices from, read off the payload rather than state, so a
+      // re-read prices the row it just fetched and not the one on screen.
+      status: data?.orderRefundStatus ?? null,
       decisionMinor: Math.max(0, Math.round(Number(caseRow?.decisionAmountMinor ?? 0))),
       settledMinor: settled,
       settledBaseMinor: readMinor(data?.refundSettledBaseMinor),
@@ -596,7 +624,10 @@ export default function CaseRefundPanel({
   const unprovableReasonOf = (caseRow: any, data: any): "permanent" | "transient" | null => {
     if (priceOfPayload(caseRow, data)?.kind !== "unprovable") return null;
     const settled = readMinor(data?.refundSettledMinor);
-    if (caseRow?.refundStatus === "refunded" && settled === 0) return "permanent";
+    // The order's status, because that is the one the price above was given. Classifying on
+    // the case's word sent the permanent shape (a refunded order with no marker behind it)
+    // down the transient path, where it asked again and then said the figure was not in yet.
+    if (data?.orderRefundStatus === "refunded" && settled === 0) return "permanent";
     return "transient";
   };
 
@@ -797,8 +828,7 @@ export default function CaseRefundPanel({
               ? "This screen could not read what the payment provider has already returned on this order, so it will not name an amount to pay. Check the refund at the provider before paying anything. " +
                 closeExit(closeOnly, true)
               : noFigure === "covered"
-                ? "The payment provider has already returned the whole of this decision to the buyer since it was made, so there is nothing to pay by hand. Check the refund at the provider. " +
-                  closeExit(closeOnly)
+                ? coveredSentence(coveredMinor, decisionMinor) + closeExit(closeOnly)
                 : noFigure === "no_decision"
                   ? "No refund amount was agreed on this case, so there is nothing to pay by hand. " +
                     closeExit(closeOnly)
@@ -840,7 +870,7 @@ export default function CaseRefundPanel({
         ) : (
           <p className="text-sm text-gray-400 mb-4">
             {row.refundStatus
-              ? `This case is decided, and the order's refund reads "${stateWords(row.refundStatus)}". Nothing is paid by hand from this screen.`
+              ? `This case is decided, and the order's refund reads "${stateWords(orderRefundStatus ?? row.refundStatus)}". Nothing is paid by hand from this screen.`
               : "This case is decided and the order records no refund. Nothing is paid by hand from this screen."}
           </p>
         )}
