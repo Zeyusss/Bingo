@@ -34,6 +34,13 @@ jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
   decideCase: jest.fn(),
   setFundsFrozen: jest.fn(),
 }));
+jest.mock("../../apps/order-service/src/utils/reconciliation-queue", () => ({
+  // The reconciliation sweep's own reads are exercised in reconciliation-sweep.spec.ts;
+  // here the queue is stubbed so the wrapper's status decision can be driven from a
+  // result that carries one unreadable record.
+  escalateReconciliation: jest.fn(),
+}));
+
 jest.mock("../../apps/order-service/src/utils/case-escalation", () => ({
   escalateCaseToAdmin: jest.fn(async () => ({ ok: true })),
   // The real sentence-builder: the sweep logs it, and a stub would let the log say
@@ -459,5 +466,80 @@ describe("a case whose order another open case holds", () => {
     expect(pageReads).toHaveLength(1);
     expect(pageReads[0][0].where).toEqual({ id: { in: ["order-1", "order-2"] } });
     expect(prisma.orders.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+describe("the run status answers whether the sweep did its work", () => {
+  // The wrapper is driven through the registered cron tick, because the count it now
+  // reads is the one runCaseSweep returns: a test of the mapping alone would stay green
+  // if the wrapper went back to recording Success unconditionally.
+  const jobRuns = require("@packages/libs/job-runs");
+  const prismaModule = require("@packages/libs/prisma");
+  // Captured here, at collection, because the file's beforeEach calls clearAllMocks and
+  // would empty cron.schedule.mock.calls before any test could read them. The job module
+  // registers its cron task when it loads, so the handler exists by the time this runs.
+  const cronSchedule = require("node-cron").default.schedule.mock.calls;
+  const caseSweepTick = cronSchedule.find(([expression]: any[]) => expression === "*/15 * * * *")?.[1];
+  const reconciliationTick = cronSchedule.find(([expression]: any[]) => expression === "0 * * * *")?.[1];
+  const tick = () => caseSweepTick;
+  const reconciliation = require("../../apps/order-service/src/utils/reconciliation-queue");
+  const cronLock = require("@packages/libs/cron-lock");
+  const recordedRun = () => {
+    const calls = jobRuns.recordJobRun.mock.calls;
+    return calls[calls.length - 1]?.[1];
+  };
+
+  it("records Failed when a case's step threw, from the count the sweep already holds", async () => {
+    const failing = db(
+      [],
+      [{ id: "order-1", openCaseId: "case-A", fundsFrozenAt: now }],
+      { "case-A": { id: "case-A", status: "open", decidedAt: null } },
+      { "order-1": { id: "order-1", openCaseId: "case-A", fundsFrozenAt: now } },
+    );
+    failing.order_cases.findMany.mockImplementation(async ({ where }: any) =>
+      where.sellerAnsweredAt ? [] : where.status === "awaiting_seller" ? [] : [{ id: "case-B", orderId: "order-1", status: "open" }],
+    );
+    Object.assign(prismaModule.default, failing);
+    cronLock.acquireCronLock.mockResolvedValue(true);
+
+    await tick()();
+
+    expect(recordedRun()).toMatchObject({ status: "Failed" });
+    expect(recordedRun().details.failed).toHaveLength(1);
+  });
+
+  it("records Success when nothing failed", async () => {
+    const quiet = db([], [], {}, {});
+    Object.assign(prismaModule.default, quiet);
+    cronLock.acquireCronLock.mockResolvedValue(true);
+
+    await tick()();
+
+    expect(recordedRun()).toMatchObject({ status: "Success" });
+    expect(recordedRun().details.failed).toEqual([]);
+  });
+
+  // The ruling, held by a case rather than by the comment above the call. An unreadable
+  // record is not a failure of this run: it sits inside a designed waiting window on the
+  // same clock as `waiting`, and it becomes a person's problem at the same hour a held
+  // payment does - the sweep read what it could and escalated what it could not. So the
+  // run stays green while the record waits. Reddening it here would punish the sweep for
+  // noticing, and the exception is exactly the kind that gets copied by someone who reads
+  // only the call site, so it needs a test that survives the comment being rewritten.
+  it("keeps reconciliation_sweep green when a record could not be read, and reports the count", async () => {
+    reconciliation.escalateReconciliation.mockResolvedValue({
+      checked: 1,
+      settled: [],
+      escalated: ["intent-1"],
+      waiting: 0,
+      unreadable: 1,
+    });
+    cronLock.acquireCronLock.mockResolvedValue(true);
+
+    await reconciliationTick();
+
+    const last = jobRuns.recordJobRun.mock.calls[jobRuns.recordJobRun.mock.calls.length - 1];
+    expect(last[0]).toBe("reconciliation_sweep");
+    expect(last[1]).toMatchObject({ status: "Success", details: { unreadable: 1 } });
   });
 });

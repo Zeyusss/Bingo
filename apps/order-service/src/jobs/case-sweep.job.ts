@@ -21,6 +21,7 @@ import { recordJobRun } from "@packages/libs/job-runs";
 import { setFundsFrozen } from "../utils/case-decision";
 import { escalateCaseToAdmin, refusalFollowUp } from "../utils/case-escalation";
 import { escalateReconciliation } from "../utils/reconciliation-queue";
+import { jobRunStatusOf } from "./job-run-status";
 import {
   HELP_NOTIFY_RETRY_AFTER_MS,
   claimableHelpRequestWhere,
@@ -398,8 +399,13 @@ export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () =
     ) {
       logger.info(`[case-sweep] ${JSON.stringify(result)} in ${Date.now() - started}ms`);
     }
+    // The status answers "did the run do its work", and the run already knows: a case
+    // whose step threw is in `failed`, and recording Success for it was a claim the run
+    // itself contradicted. The rule is the one job-run-status.ts holds, not a second
+    // answer to the same word. reconciliation_sweep below keeps Success deliberately:
+    // an unreadable record is a fact it escalated, not work it failed to do.
     await recordJobRun("case_sweep", {
-      status: "Success",
+      status: jobRunStatusOf({ failed: result.failed.length }),
       startedAt,
       durationMs: Date.now() - started,
       details: result,
