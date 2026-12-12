@@ -286,6 +286,18 @@ describe("a cash on delivery order at the buyer's door", () => {
     const { status, body } = answer(res);
     expect(status).toBe(409);
     expect(body.message).toMatch(/carrier still has this parcel/);
+    // And the sentence names the one thing that ends it. It used to add "or stops updating
+    // it", which nothing implements: no sweep watches a shipment for a carrier that went
+    // quiet, so on the state the sentence describes - shipped and never arriving - it told
+    // the buyer to wait for a transition no code produces.
+    expect(body.message).toMatch(/once the carrier marks it delivered/);
+    expect(body.message).not.toMatch(/stops updating/);
+    // And the exit is named, because on a parcel that is already late this refusal is the
+    // end of both routes: the case is refused here and the ask runs into the same wall. The
+    // no_estimate arm above ends with a person to reach; this one named nobody, which is why
+    // the false clause read as a door. A later simplification cannot drop the exit while
+    // this case stays green.
+    expect(body.message).toMatch(/message the seller and contact support/);
     expect(prisma.__rows("order_cases")).toHaveLength(0);
   });
 

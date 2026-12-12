@@ -934,7 +934,13 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         case_already_open: "This order already has a case open.",
         funds_frozen: "This order already has money held for a case.",
         no_estimate: "This order has no delivery date to check against yet, so a not-received case cannot open. Message the seller, and contact support if the parcel is late.",
-        in_transit: "The carrier still has this parcel. A not-received case opens once the carrier marks it delivered, or stops updating it.",
+        // "or stops updating it" used to be here, and nothing implements it: no sweep
+        // watches a shipment for a carrier that went quiet, so the clause promised a
+        // transition no code produces. On the one state it describes - a parcel that
+        // shipped and never arrived - it told the buyer to wait for something that
+        // would not happen. The stall detector is its own row; the sentence does not
+        // outlive the mechanism.
+        in_transit: "The carrier still has this parcel. A not-received case opens once the carrier marks it delivered. If it is already late, message the seller and contact support.",
       };
       // The two refund refusals are not repeated here: their sentences live in
       // case-rules beside the reason that produces them, and a second copy is how a

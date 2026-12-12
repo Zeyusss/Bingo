@@ -299,15 +299,27 @@ const page = () => {
   // Once an ask exists the case screen is the one control on this page: a second
   // report button beside the link to it would be a live button over an ask that
   // has already been made.
+  //
+  // From shipment, not only from delivery. Cancel exists before the parcel moves and
+  // the problem flow existed only after it arrived, which left the one state a buyer
+  // actually loses a parcel in - shipped, never arriving - with no control at all.
+  // The ask this opens is a message to the seller; the case behind it is still the
+  // gate's to allow, and a not-received case is refused while the carrier has the
+  // parcel. The three states are the whole of "the buyer is waiting on a parcel".
+  const reportableStates = ["Shipped", "Out for Delivery", "Delivered"];
   const canReportProblem =
     Boolean(order) &&
-    (order?.state?.deliveryStatus ?? order?.deliveryStatus) === "Delivered" &&
+    reportableStates.includes((order?.state?.deliveryStatus ?? order?.deliveryStatus) ?? "") &&
     !order?.state?.problemOpen &&
     !order?.deliveryDisputedAt &&
     order?.status !== "Cancelled" &&
     !refundState &&
     !helpRequest &&
     !caseOpen;
+  // Whether the buyer has the goods to describe. Read from the same field the button
+  // reads, so the reason list and the button cannot disagree about the state.
+  const goodsInHand =
+    (order?.state?.deliveryStatus ?? order?.deliveryStatus) === "Delivered";
   const awaitingReceiptConfirm =
     isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
 
@@ -807,7 +819,7 @@ const page = () => {
             className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
           >
             {disputing && <Loader2 className="w-4 h-4 animate-spin" />}
-            {disputing ? "Reporting..." : "There's a problem"}
+            {disputing ? "Reporting..." : goodsInHand ? "There's a problem" : "It hasn't arrived"}
           </button>
           )}
           {awaitingReceiptConfirm && (
@@ -880,10 +892,33 @@ const page = () => {
                     contradicts it. */}
                 <option value="">Choose what went wrong</option>
                 <option value="not_received">The parcel never arrived</option>
-                <option value="damaged">It arrived damaged</option>
-                <option value="not_as_described">It is not as described</option>
+                {/* Only the reasons a buyer can know before the parcel is in their
+                    hands. "It arrived damaged" and "not as described" describe a
+                    parcel they have opened, and on a shipped order they are a guess
+                    about something that has not happened yet - and a case opened on
+                    one of them freezes the seller's money for a delay the seller does
+                    not control. A not-received claim is offered because it is the one
+                    this state is about; the case behind it is refused while the
+                    carrier still holds the parcel, so the click becomes the ask. */}
+                {goodsInHand ? (
+                  <>
+                    <option value="damaged">It arrived damaged</option>
+                    <option value="not_as_described">It is not as described</option>
+                  </>
+                ) : null}
                 <option value="other">Something else</option>
               </select>
+              {/* The list is shorter before the parcel arrives, and a shorter list with no
+                  sentence reads as an omission: a buyer looking for "It arrived damaged"
+                  finds a list that does not have it and nothing saying why. The two reasons
+                  that need the goods are named here instead of offered there, because
+                  offering them on a parcel nobody has opened invites the speculative case
+                  that freezes the seller's money for a courier's delay. */}
+              {goodsInHand ? null : (
+                <p className="mb-3 text-xs text-gray-500">
+                  Damage and "not as described" open once the parcel arrives.
+                </p>
+              )}
               <label className="block text-sm font-medium text-gray-700 mb-2" htmlFor="help-message">
                 What happened?
               </label>
