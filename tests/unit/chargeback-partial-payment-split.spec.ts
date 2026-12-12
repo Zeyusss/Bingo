@@ -58,7 +58,10 @@ jest.mock("@packages/libs/prisma", () => {
     },
     ledger_entries: {
       findFirst: async () => null,
-      findMany: async () => state.rows.map((row: any) => ({ ...row })),
+      findMany: async ({ where }: any = {}) =>
+        state.rows
+          .filter((row: any) => (where?.orderId ? row.orderId === where.orderId : true))
+          .map((row: any) => ({ ...row })),
       create: async ({ data }: any) => {
         if (state.rows.some((row: any) => row.idempotencyKey === data.idempotencyKey)) {
           const error: any = new Error("duplicate key");
@@ -201,16 +204,24 @@ describe("a partial dispute debits the seller's share of what the bank took", ()
     expect(amounts.reduce((sum, amount) => sum + amount, 0)).toBe(100);
   });
 
-  it("divides by the payment's live total, not by a soft-deleted sibling", async () => {
+  it("counts a soft-deleted sibling in the payment's total rather than charging the whole figure", async () => {
+    // Nothing produces this state today - the drain that sets isDeleted clears the intent -
+    // but excluding the deleted order would leave this order dividing by a total that omits
+    // it, so this order's share and the deleted one's share would both be the whole 300.00
+    // and the payment would be debited twice. Counting it cannot double anything.
     seed(
       [makeOrder("o1", 500, 0), makeOrder("o2", 500, 0, { isDeleted: true })],
-      { o1: [{ disputeId: "dp_1", state: "lost", providerAmountMinor: 30_000 }] },
+      {
+        o1: [{ disputeId: "dp_1", state: "lost", providerAmountMinor: 30_000 }],
+        o2: [{ disputeId: "dp_2", state: "lost", providerAmountMinor: 30_000 }],
+      },
     );
     await syncSellerLedgerForOrder("o1");
+    await syncSellerLedgerForOrder("o2");
 
-    // The deleted order is not part of the payment any more, so the payment's total is this
-    // order's 500.00 and its share is the whole 300.00, not half of it.
-    expect(debits("o1").map((row: any) => row.amountMinor)).toEqual([30_000]);
+    expect(debits("o1").map((row: any) => row.amountMinor)).toEqual([15_000]);
+    expect(debits("o2").map((row: any) => row.amountMinor)).toEqual([15_000]);
+    expect(debits("o1")[0].amountMinor + debits("o2")[0].amountMinor).toBe(30_000);
   });
 
   it("writes one debit when the same order syncs twice", async () => {

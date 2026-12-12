@@ -587,7 +587,9 @@ export const syncSellerLedgerForOrder = async (
               select: { id: true, total: true, isDeleted: true },
             })) as Array<{ id: string; total?: number | null; isDeleted?: boolean | null }>)
           : [];
-      const livePaymentOrders = paymentOrders.filter((row) => row.isDeleted !== true);
+      // Every order that carries the intent, deleted or not: the denominator must not omit one
+      // the split would otherwise charge the whole figure to (see chargebackShareMinorOf).
+      const livePaymentOrders = paymentOrders;
       // One row for a per-order loss, however many disputes the order carries: the second
       // dispute that finds the earning gone is the same loss, and a row per dispute is the
       // refusal collection counting it twice.

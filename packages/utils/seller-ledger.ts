@@ -491,9 +491,20 @@ export const legacyChargebackWonKeyOf = (orderId: string): string =>
  * thirds of 100 minor units are 34, 33 and 33 - with ties broken by order id so the same
  * payment always splits the same way.
  *
- * Two fallbacks, stated rather than silent: an unknown figure returns null and the caller
- * keeps the earning-based cap it used before this existed; a missing payment total, or an
- * order that is not in the payment's list, divides by the order's own total.
+ * The payment's total counts every order that carries the intent, deleted or not. Nothing
+ * produces a soft-deleted order on a payment intent today - the abandoned-order drain clears
+ * the intent as it deletes - but a filter for a state nothing produces is a trap for whoever
+ * produces it later: excluding a deleted order would leave its live sibling dividing by a
+ * total that omits it, so the deleted order's own share and the sibling's share would both
+ * be the whole figure and the payment would be debited twice. Counting it cannot double
+ * anything, whatever the state turns out to be.
+ *
+ * Two fallbacks, stated rather than silent: an unknown figure falls back to the loss a
+ * person recorded, and then to null, which leaves the caller its earning-based cap; an order
+ * that is not in the payment's list at all - no intent on the order, or a payment read that
+ * did not return it - divides by the order's own total, which is a cap at that total rather
+ * than the payment's split, and is the one branch here that cannot be checked against a
+ * sibling.
  */
 export const chargebackShareMinorOf = (input: {
   orderId?: string | null;
@@ -523,7 +534,7 @@ export const chargebackShareMinorOf = (input: {
   const orderId = String(input.orderId ?? "");
 
   const shares = (input.paymentOrders ?? [])
-    .filter((row) => row && row.isDeleted !== true && String(row.id ?? "").length > 0)
+    .filter((row) => row && String(row.id ?? "").length > 0)
     .map((row) => ({
       id: String(row.id),
       totalMinor: Math.max(0, Math.round(Number(row.total ?? 0) * 100)),
