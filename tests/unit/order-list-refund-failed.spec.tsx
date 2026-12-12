@@ -95,7 +95,7 @@ describe("the order list's refund column", () => {
       ],
       isLoading: false,
     });
-    render(<OrdersTable />);
+    render(<OrdersTable enabled />);
     // The list has a phone card and a desktop row; both carry the line.
     expect(screen.getAllByText("Refund failed").length).toBeGreaterThan(0);
   });
@@ -113,7 +113,7 @@ describe("the order list's refund column", () => {
       ],
       isLoading: false,
     });
-    render(<OrdersTable />);
+    render(<OrdersTable enabled />);
     expect(screen.queryByText("Refund failed")).toBeNull();
   });
 });

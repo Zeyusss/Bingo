@@ -19,8 +19,10 @@ const withOrders = (list: any[]) => {
 };
 
 jest.mock("@tanstack/react-query", () => ({
+  // The page and its table now share one reader, so this stub answers the one key
+  // that reader uses with the list itself rather than a whole response body.
   useQuery: ({ queryKey }: any) =>
-    queryKey[0] === "userOrders" ? { data: { orders } } : { data: { user: { name: "Zeyad" } } },
+    queryKey[0] === "user-orders" ? { data: orders, isLoading: false } : { data: { user: { name: "Zeyad" } } },
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
   useMutation: () => ({ mutate: jest.fn(), mutateAsync: jest.fn(), isPending: false }),
 }));

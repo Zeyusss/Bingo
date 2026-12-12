@@ -61,7 +61,7 @@ afterEach(cleanup);
 it("prints the folded refund's word on a row whose column says otherwise", () => {
   useQueryMock.mockReturnValue({ data: [row()], isLoading: false });
 
-  render(<OrdersTable />);
+  render(<OrdersTable enabled />);
 
   // The label the table answers for refund_unverified, and not the pending one the column
   // carries: dropping the money state from the table leaves the reader with the column, and

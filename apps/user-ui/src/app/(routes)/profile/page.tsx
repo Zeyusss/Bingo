@@ -6,6 +6,7 @@ import  QuickActionCard  from 'apps/user-ui/src/shared/components/cards/quick-ac
 import  ChangePassword  from 'apps/user-ui/src/shared/components/change-password';
 import  ShippingAddressSection  from 'apps/user-ui/src/shared/components/shippingAddress';
 import  OrdersTable  from  'apps/user-ui/src/shared/components/tables/orders-table';
+import useUserOrders from 'apps/user-ui/src/hooks/useUserOrders';
 import { useStore } from 'apps/user-ui/src/store';
 
 import  ProfilePictureUpload  from 'apps/user-ui/src/shared/components/profile/ProfilePictureUpload';
@@ -35,7 +36,6 @@ import {
 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
-import axios from 'axios';
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
@@ -129,16 +129,10 @@ function ProfileContent() {
   };
 
 
-  const { data: ordersData } = useQuery({
-    queryKey: ['userOrders'],
-    queryFn: async () => {
-      const response = await axios.get('/order/api/get-user-orders');
-      return response.data;
-    },
-    enabled: !!user,
-  });
-
-  const orders = ordersData?.orders || [];
+  // The cards and the table read one list through one reader: two keys for one
+  // list meant two requests per page load, and the page's own went out on bare
+  // axios, which cannot refresh a session the way the app's instance does.
+  const { orders } = useUserOrders(!!user);
   const totalOrders = orders.length || 0;
   // The card says "In progress", so it counts the deliveries that are still
   // ahead of the buyer: not delivered and not cancelled. It used to be called
@@ -738,7 +732,7 @@ function ProfileContent() {
 
             {activeTab === "My Orders" && (
               <Section title="My Orders">
-                <OrdersTable />
+                <OrdersTable enabled={!!user} />
               </Section>
             )}
 

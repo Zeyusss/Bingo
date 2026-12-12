@@ -1,8 +1,7 @@
 import {ColumnDef,useReactTable
 ,getCoreRowModel,flexRender
 } from "@tanstack/react-table"
-import {useQuery} from "@tanstack/react-query";
-import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
+import useUserOrders from 'apps/user-ui/src/hooks/useUserOrders';
 import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
@@ -13,15 +12,15 @@ import { formatDay } from "@packages/utils/date";
 // profile card's recent-orders row prints the same words, and two lists deciding
 // for themselves is how they came to disagree about one order.
 
-const OrdersTable = () => {
+// `enabled` is required rather than defaulting to true: the profile page is its only caller
+// today and passes it, but a default would let the next page render this table with no session
+// and ask the route anyway - silently, and exactly the state this cut exists to prevent. Required
+// makes the next caller answer the question instead of inheriting an answer.
+const OrdersTable = ({ enabled }: { enabled: boolean }) => {
     const router = useRouter();
-    const {data,isLoading} = useQuery({
-        queryKey : ["user-orders"],
-        queryFn : async ()=> {
-            const res = await axiosInstance.get(`/order/api/get-user-orders`);
-            return res.data.orders;
-        }
-    })
+    // The list comes from the same reader the profile cards use, so one page load
+    // is one request and the cards and the table cannot read different answers.
+    const {orders: data, isLoading} = useUserOrders(enabled)
 
     const columns : ColumnDef<any>[] = [
         {
