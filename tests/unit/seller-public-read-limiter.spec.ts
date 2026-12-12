@@ -465,12 +465,24 @@ it("sends the shop page's read direct to the service when the deploy gives it an
   expect(page).toContain("axiosInstance.get(endpoint.url, {");
   expect(page).toContain("headers: endpoint.headers");
   expect(page).not.toContain("x-forwarded-for");
-  // The relative path lands on the public base because that is this instance's baseURL.
+  // The relative path lands on the public base because that is this instance's
+  // baseURL. It is read from either spelling of the env name, this app's first:
+  // the client takes both so a build that sets only admin-ui's spelling still has
+  // a base at all. The assertion is the whole expression in that order rather
+  // than one name, because pinning only NEXT_PUBLIC_SERVER_URL is what this line
+  // used to do - it passed on the file before the precedence existed, and would
+  // pass again on a file that dropped the second name.
   const instance = readFileSync(
     join(__dirname, "../../apps/user-ui/src/utils/axiosInstance.ts"),
     "utf8",
   );
-  expect(instance).toContain("baseURL: process.env.NEXT_PUBLIC_SERVER_URL");
+  // Whitespace collapsed, so re-wrapping the expression is not a failure while a
+  // different expression still is.
+  const instanceSource = instance.replace(/\s+/g, " ");
+  expect(instanceSource).toContain(
+    "const SERVER_BASE_URL = process.env.NEXT_PUBLIC_SERVER_URL || process.env.NEXT_PUBLIC_SERVER_URI;",
+  );
+  expect(instanceSource).toContain("baseURL: SERVER_BASE_URL,");
 });
 
 // A fresh copy of the resolver per case: the warning flag is module state, and a case

@@ -134,8 +134,26 @@ const makeSmartRequest = (config: any): Promise<any> => {
   });
 };
 
+// The server's origin, under either name it is set by. This app has always read
+// NEXT_PUBLIC_SERVER_URL and admin-ui reads NEXT_PUBLIC_SERVER_URI, so a user-ui
+// build that set only the other spelling got baseURL undefined: every request
+// through this instance stayed relative, the product page threw ERR_INVALID_URL
+// and nothing on it rendered. It cost a reviewer two builds chasing a
+// product-page defect that was not there, which is the same shape as a wrong
+// instrument read as a wrong product. Both names are accepted here, this app's
+// first, and the second because .env.example and the e2e workflow set one or the
+// other depending on the app.
+//
+// This file and its refresh call, not the whole app. The pages that build a URL
+// from the raw name themselves - login, signup, forgot-password, the homepage
+// slider, analytics, the socket's refresh - still read NEXT_PUBLIC_SERVER_URL
+// only, so a build that sets only the other spelling leaves those on
+// "undefined/api/...". Covering them is its own cut, with a build behind it.
+const SERVER_BASE_URL =
+  process.env.NEXT_PUBLIC_SERVER_URL || process.env.NEXT_PUBLIC_SERVER_URI;
+
 const axiosInstance = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_SERVER_URL,
+  baseURL: SERVER_BASE_URL,
   withCredentials: true,
 });
 
@@ -377,10 +395,14 @@ axiosInstance.interceptors.response.use(
       try {
         // Row 297: the refresh carries the CSRF token too, and retries once when
         // the browser had none (a cold tab gets one back on the 403).
+        // The same origin the instance resolves against. Reading the env name
+        // here instead put this one call on "undefined/api/refresh-token" in a
+        // build that set only the other spelling, so a signed-in buyer whose
+        // access token expired could not refresh even once baseURL was fixed.
         await withCsrfRetry(
           (headers) =>
             axios.post(
-              `${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`,
+              `${SERVER_BASE_URL}/api/refresh-token`,
               { role: "user" },
               { withCredentials: true, headers },
             ),
