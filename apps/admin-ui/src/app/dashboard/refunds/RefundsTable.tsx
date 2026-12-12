@@ -150,7 +150,33 @@ const RefundsTable = ({
                   </button>
                 )
               ) : row.refundStatus === "manual_pending" ? (
-                <span className="text-xs text-gray-500">Settled through the case</span>
+                // Nothing can settle this row from here: the queue's route refuses a
+                // case's manual_pending row, and `settleThroughCase` is false because no
+                // case is still at manual_pending + decided, so there is no case to open.
+                //
+                // This branch used to print "Settled through the case", which asserts a
+                // settlement that never happened. A row reaches it with the order still
+                // saying a hand refund is owed - the figure above is printed from the
+                // order, not from the case - so the label contradicted the amount on the
+                // same line. The shapes that produce it are movers of the case's refund
+                // status that leave the order alone: the settle at case-decision.ts:805
+                // (provider already refunded, or a hand payout already on the ledger)
+                // leaves the case manual_settled with refundOwedMinor untouched, and the
+                // lost-chargeback close at :674 does the same with the cap released.
+                //
+                // What is true is that no case is waiting on it and the money is read on
+                // the order, which is where the case history and the refund live. So the
+                // label says the fact and points at the only place a person can look,
+                // rather than claiming an outcome nothing recorded.
+                <>
+                  <span className="text-xs text-gray-500">No case is waiting on this</span>
+                  <Link
+                    href={`/order/${row.id}`}
+                    className="inline-flex items-center rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                  >
+                    Open the order
+                  </Link>
+                </>
               ) : null}
             </div>
           </li>

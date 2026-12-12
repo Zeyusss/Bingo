@@ -1748,16 +1748,80 @@ describe("the settle action is only for the orders no case owns", () => {
     expect(html).toContain("Mark settled");
   });
 
-  it("does not offer it on a case's manual_pending row, and says where it is settled", () => {
+  it("does not offer it on a case's manual_pending row, and points at the case", () => {
     const html = renderToStaticMarkup(
       React.createElement(RefundsTable, {
-        // The server never marks a case-owned row settleable from here.
-        rows: [{ ...row, refundStatus: "manual_pending", canSettle: false }],
+        // The server never marks a case-owned row settleable from here, and it sets
+        // settleThroughCase when a case on the order is still at manual_pending +
+        // decided.
+        rows: [{ ...row, refundStatus: "manual_pending", canSettle: false, settleThroughCase: true }],
         onSettle: () => {},
       })
     );
     expect(html).not.toContain("Mark settled");
-    expect(html).toContain("Settled through the case");
+    expect(html).toContain("Open the case");
+    expect(html).toContain("Paid by the provider");
+    // This assertion used to read the other way, expecting the words "Settled through
+    // the case". That label sat one branch further down, where settleThroughCase is
+    // false - so it could only ever print on a row no case was settling, which is the
+    // shape the next describe covers.
+    expect(html).not.toContain("Settled through the case");
+  });
+});
+
+// A row that neither this screen nor a case can settle used to fall through to a
+// label claiming it had been settled through the case. That label is the defect:
+// it asserts an outcome nothing recorded, on a row whose own amount cell still
+// says money is owed. The two shapes below are the movers that produce it - the
+// settle at case-decision.ts:805, and the lost-chargeback close at :674 once a
+// reinstatement clears the loss and the queue's chargeback exclusion lifts.
+describe("a row nothing can settle does not claim a settlement", () => {
+  const leftAtManualPending = {
+    id: "66f1a2b3c4d5e6f708091234",
+    status: "Cancelled",
+    total: 400,
+    // case-decision.ts:805 leaves the order's cap at the decision amount and moves
+    // only the case, so the order still reads manual_pending with the money on it.
+    refundOwedMinor: 40000,
+    refundStatus: "manual_pending",
+    refundNote: "A hand refund was started and has not been finished.",
+    refundedMinor: 40000,
+    // Both false is what the server answers here: no case is at manual_pending +
+    // decided any more, and the queue's route does not settle a case's row.
+    canSettle: false,
+    settleThroughCase: false,
+    user: { id: "u1", name: "Nour", email: "nour@example.com" },
+    shop: { id: "s1", name: "Cairo Crafts" },
+  };
+
+  it("on the row the settle at case-decision.ts:805 left at manual_pending", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, { rows: [leftAtManualPending], onSettle: () => {} })
+    );
+    // The defect: a row showing money owed said it was settled through a case.
+    expect(html).not.toContain("Settled through the case");
+    expect(html).toContain("still owed");
+    expect(html).toContain("No case is waiting on this");
+    // Still says where the money is read, and still offers no payout the route
+    // would refuse.
+    expect(html).toContain(`/order/${leftAtManualPending.id}`);
+    expect(html).not.toContain("Mark settled");
+    expect(html).not.toContain("Open the case");
+  });
+
+  it("on the shape whose cap was released, where the amount cell reads No amount recorded", () => {
+    // case-decision.ts:674 nulls refundOwedMinor, so the figure is gone while the
+    // order's status is still manual_pending. The rule is about the label, not the
+    // amount: the row must not claim a settlement it did not have either way.
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [{ ...leftAtManualPending, refundOwedMinor: null }],
+        onSettle: () => {},
+      })
+    );
+    expect(html).toContain("No amount recorded");
+    expect(html).not.toContain("Settled through the case");
+    expect(html).toContain("No case is waiting on this");
   });
 });
 
