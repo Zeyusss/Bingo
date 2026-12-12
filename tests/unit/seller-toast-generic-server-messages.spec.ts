@@ -103,9 +103,11 @@ const freshClient = () => {
   });
   return { toasts, rejected };
 };
-const answer = (status: number, message: unknown) => {
+// A read by default, because the retry line is advice about a read: the write cases below pass
+// their own method and are the ones that must not be told to send it again.
+const answer = (status: number, message: unknown, method = "get") => {
   const error: any = new Error(`${status}`);
-  error.config = { url: "/order/seller/x", method: "post", headers: {}, metadata: {} };
+  error.config = { url: "/order/seller/x", method, headers: {}, metadata: {} };
   error.response = { status, data: { message }, headers: {} };
   return error;
 };
@@ -124,6 +126,31 @@ describe("the seller's 5xx toast", () => {
     const { toasts, rejected } = freshClient();
     const sentence = "That withdrawal is already settled and cannot be reversed.";
     await expect(rejected(answer(503, sentence))).rejects.toBeTruthy();
+    expect(toasts.map((t) => t.message)).toEqual([sentence]);
+  });
+
+  // A 500 does not prove a write did not land, so the write arms must not carry retry advice.
+  const WRITE_LINE =
+    "The server had a problem with that request. Nothing was confirmed, so check before sending it again - if it is in the list, it went through.";
+
+  for (const method of ["post", "put", "patch", "delete"]) {
+    it(`tells a failed ${method.toUpperCase()} that nothing was confirmed, not to send it again`, async () => {
+      const { toasts, rejected } = freshClient();
+      await expect(rejected(answer(500, "Internal Server Error", method))).rejects.toBeTruthy();
+      expect(toasts.map((t) => t.message)).toEqual([WRITE_LINE]);
+    });
+  }
+
+  it("keeps the retry line on a read, where trying again cannot duplicate anything", async () => {
+    const { toasts, rejected } = freshClient();
+    await expect(rejected(answer(500, "Internal Server Error", "get"))).rejects.toBeTruthy();
+    expect(toasts.map((t) => t.message)).toEqual([RETRY_LINE]);
+  });
+
+  it("still shows a route's own sentence on a failed write, because that sentence is the answer", async () => {
+    const { toasts, rejected } = freshClient();
+    const sentence = "That withdrawal is already settled and cannot be reversed.";
+    await expect(rejected(answer(500, sentence, "post"))).rejects.toBeTruthy();
     expect(toasts.map((t) => t.message)).toEqual([sentence]);
   });
 

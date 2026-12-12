@@ -284,8 +284,22 @@ axiosInstance.interceptors.response.use(
         // seconds is one toast, and a page that catches the second still has the sentence to show.
         markToastShown(error);
         const refusal = serverSentenceOf(error);
+        // "Try again in a moment" is advice about a read. On a write it is advice that can
+        // duplicate the work: a 500 says the server failed, not that the write did not land -
+        // the request may have committed and the answer been lost. So a write is told what the
+        // status proves - nothing was confirmed - and to check before sending it again. The
+        // buyer's instance already refuses retry advice on a gateway timeout for the same
+        // reason, and the withdrawal route refuses it on a 429. "Check" on its own is not an
+        // instruction a seller can act on; the clause names the test they can run - the row is
+        // in the list or it is not.
+        const writeRequest = ["post", "put", "patch", "delete"].includes(
+          String(originalRequest?.method ?? "").toLowerCase(),
+        );
         showToast(
-          refusal ?? 'The server had a problem with that request. Try again in a moment.',
+          refusal ??
+            (writeRequest
+              ? 'The server had a problem with that request. Nothing was confirmed, so check before sending it again - if it is in the list, it went through.'
+              : 'The server had a problem with that request. Try again in a moment.'),
           'error',
         );
       }
