@@ -234,14 +234,14 @@ export function sellerCancelledByLine(
         // An operator blocked or deleted the shop. The seller did nothing, so the sentence names
         // the platform: naming the shop would put a decision they did not make beside their name.
         return cancelledRefunded === false
-          ? "The platform closed the shop, so this order was cancelled and the refund has not gone through."
+          ? "The platform closed the shop, so this order was cancelled and the refund is still pending."
           : cancelledRefunded === true
             ? "The platform closed the shop, so this order was cancelled and the buyer was refunded."
             : "The platform closed the shop, so this order was cancelled.";
       }
       if (cancelledCause === "session_replaced") {
         return cancelledRefunded === false
-          ? "A newer checkout replaced this order, and the refund has not gone through."
+          ? "A newer checkout replaced this order, and the refund is still pending."
           : cancelledRefunded === true
             ? "A newer checkout replaced this order, and the buyer was refunded."
             : "A newer checkout replaced this order, so it was cancelled.";
@@ -251,7 +251,7 @@ export function sellerCancelledByLine(
         return "The payment provider cancelled this order, and the buyer was refunded.";
       }
       if (cancelledRefunded === false) {
-        return "The payment provider cancelled this order, and the refund has not gone through.";
+        return "The payment provider cancelled this order, and the refund is still pending.";
       }
       return "The buyer's payment didn't go through, so this order was cancelled.";
     }

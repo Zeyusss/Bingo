@@ -124,7 +124,7 @@ it("says the platform closed the shop when an operator blocked it", async () => 
   );
 });
 
-it("says the refund has not gone through when the shop was closed and the refund failed", async () => {
+it("says the refund is still pending when the shop was closed and the refund has not landed", async () => {
   await renderOrder(
     order({
       status: "Cancelled",
@@ -135,7 +135,7 @@ it("says the refund has not gone through when the shop was closed and the refund
     }),
   );
   expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
-    "The platform closed the shop, so this order was cancelled and the refund has not gone through.",
+    "The platform closed the shop, so this order was cancelled and the refund is still pending.",
   );
 });
 
@@ -167,15 +167,39 @@ it("says the buyer was refunded when the provider cancelled a paid order", async
   expect(screen.queryByText("The buyer's payment didn't go through, so this order was cancelled.")).toBeNull();
 });
 
-it("says the refund has not gone through when the provider's refund failed", async () => {
+it("says the refund is still pending when the provider's refund has not landed", async () => {
   // `refunded: false` on the same writes: the money was taken and the refund did not land, which
   // is neither "the payment didn't go through" nor "the buyer was refunded".
   await renderOrder(
     order({ status: "Cancelled", deliveryStatus: "Ordered", cancelledBy: "provider", cancelledRefunded: false }),
   );
   expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
-    "The payment provider cancelled this order, and the refund has not gone through.",
+    "The payment provider cancelled this order, and the refund is still pending.",
   );
+});
+
+// Row 2240: one order, one screen, two impressions of the same fact. The banner above said the
+// refund "has not gone through" - which reads as a failure the seller may have to act on - while
+// the Payment Status block on the same page said "refund pending" - which reads as in flight.
+// The word is the defect, not the fact: both now say pending, and "pending" is true of all three
+// shapes `refunded: false` covers (queued, accepted and not settled, and a call that threw).
+it("says pending on both lines of the same screen, not failure above and in flight below", async () => {
+  await renderOrder(
+    order({
+      status: "Cancelled",
+      deliveryStatus: "Ordered",
+      cancelledBy: "provider",
+      cancelledRefunded: false,
+      cancelledCause: "shop_blocked",
+      refundStatus: "pending",
+    }),
+  );
+  expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
+    "The platform closed the shop, so this order was cancelled and the refund is still pending.",
+  );
+  // The payment block, on the same screen, for the same order.
+  expect(screen.getByText(/Cancelled, refund pending/)).toBeTruthy();
+  expect(screen.queryByText(/has not gone through/)).toBeNull();
 });
 
 it("says nothing about who when the log holds no cancellation at all", async () => {
