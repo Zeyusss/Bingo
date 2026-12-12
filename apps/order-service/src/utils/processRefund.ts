@@ -355,8 +355,16 @@ export const processRefund = async (
   // Thrown, not returned: the caller treats a throw as "no money moved" and runs
   // the recovery path, which can confirm the refund at the provider or undo the
   // cancellation. A failed answer is exactly that situation.
-  throw new Error(
-    `Stripe answered refund ${String(status ?? "(no status)")} for order ${order.id}; the money was not returned.`,
+  //
+  // Carries the provider's own word, because a throw is not one fact. This one is an answer - the
+  // provider refused, so nothing moved - while a timeout or a 500 is no answer at all and the money
+  // may have moved with the reply lost. Callers that treat every throw as "no money moved" keep
+  // working unchanged; a caller that has to record which of the two happened reads this marker.
+  throw Object.assign(
+    new Error(
+      `Stripe answered refund ${String(status ?? "(no status)")} for order ${order.id}; the money was not returned.`,
+    ),
+    { providerRefusal: status === "canceled" ? "cancelled" : "failed" },
   );
 };
 

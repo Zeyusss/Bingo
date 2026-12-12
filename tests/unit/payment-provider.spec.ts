@@ -33,6 +33,7 @@ describe("cash on delivery moves no money at a provider", () => {
     const result = await codProvider.refund({ order, idempotencyKey: "case-refund-1" });
     expect(result).toMatchObject({
       provider: "cod",
+      answer: "manual",
       refunded: false,
       pending: false,
       manual: true,
@@ -63,7 +64,62 @@ describe("the card provider is the refund path the service already has", () => {
       expect.objectContaining({ id: "order-1" }),
       { amountMinor: 25_00, idempotencyKey: "case-refund-abc" },
     );
-    expect(result).toEqual({ provider: "stripe", refunded: false, pending: true, message: "still pending" });
+    expect(result).toEqual({
+      provider: "stripe",
+      answer: "pending",
+      refunded: false,
+      pending: true,
+      message: "still pending",
+    });
+  });
+});
+
+// The seam the money reviewer found. processRefund throws for a refund Stripe answered failed or
+// canceled, so "did the call throw" cannot answer "did the provider say no": the case decision
+// recorded a provider's answer as an unreadable provider, a state a person cannot act on. The
+// wrapper carries the answer out as one of three words instead, and a throw is left meaning only
+// that nobody knows.
+describe("a provider answer carried out of the wrapper", () => {
+  const cardOrder = { ...order, paymentMethod: "Credit Card", paymentIntentId: "pi_1" };
+  const cardRequest = { order: cardOrder, amountMinor: 25_00, idempotencyKey: "case-refund-abc" };
+
+  it("returns a failed refund as a refusal rather than letting the throw read as unknown", async () => {
+    processRefund.mockRejectedValueOnce(
+      Object.assign(new Error("Stripe answered refund failed for order order-1; the money was not returned."), {
+        providerRefusal: "failed",
+      }),
+    );
+
+    const result = await stripeProvider.refund(cardRequest);
+
+    expect(result).toMatchObject({ provider: "stripe", answer: "refused", refusal: "failed", refunded: false, pending: false });
+    expect(result.message).toMatch(/answered refund failed/);
+  });
+
+  it("keeps canceled as its own word, because the case log keeps which answer it was", async () => {
+    processRefund.mockRejectedValueOnce(
+      Object.assign(new Error("Stripe answered refund canceled for order order-1; the money was not returned."), {
+        providerRefusal: "cancelled",
+      }),
+    );
+
+    await expect(stripeProvider.refund(cardRequest)).resolves.toMatchObject({ answer: "refused", refusal: "cancelled" });
+  });
+
+  it("still throws when the call carried no answer, so the caller records it as unknown", async () => {
+    // A timeout, a 500, a lost connection: the money may have moved with the answer. A wrapper that
+    // turned every throw into a refusal would put "the provider said no" on a refund that landed.
+    processRefund.mockRejectedValueOnce(new Error("ETIMEDOUT"));
+
+    await expect(stripeProvider.refund(cardRequest)).rejects.toThrow("ETIMEDOUT");
+  });
+
+  it("names the answers that moved the money or owe it", async () => {
+    processRefund.mockResolvedValueOnce({ refunded: true, pending: false, message: "Stripe refund issued successfully." });
+    await expect(stripeProvider.refund(cardRequest)).resolves.toMatchObject({ answer: "refunded", refunded: true });
+
+    processRefund.mockResolvedValueOnce({ refunded: false, pending: false, manual: true, message: "a person has to send it" });
+    await expect(stripeProvider.refund(cardRequest)).resolves.toMatchObject({ answer: "manual", manual: true });
   });
 });
 

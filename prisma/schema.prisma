@@ -1390,7 +1390,7 @@ model case_events {
   actorId    String?
   // opened | admin_requested | seller_answered | decision | auto_decision |
   // escalated |
-  // refund_issued | refund_failed | refund_attributed | refund_over_total |
+  // refund_issued | refund_failed | refund_unverified | refund_attributed | refund_over_total |
   // refund_settled | reservation_release_skipped | reopened | closed | reassigned |
   // release_recorded | completion_refused
   kind       String

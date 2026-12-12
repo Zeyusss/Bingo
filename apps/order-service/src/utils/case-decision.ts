@@ -503,21 +503,35 @@ export const settleManualRefund = async (input: {
   if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
   // Row 2077. The stored status is judged on its trimmed form, the way every other reader of
   // this column in the tree already judges it - `moneyMovedByRefundStatus` trims, the decision's
-  // own status clear at :1878 trims, and the reopen's other two arms (cases.ts:1512 and :1538)
-  // trim. This gate compared the raw string, so a row stored as "manual_pending " was refused
-  // here for a status this screen does not know and could never be paid by any route: the
-  // trim below is the same read the rest of the file does, not a widening of the four values.
+  // own status clear trims (`refundStatusRead` in decideCase), and reopenCase's two arms that
+  // read this column trim. This gate compared the raw string, so a row stored as "manual_pending "
+  // was refused here for a status this screen does not know and could never be paid by any route:
+  // the trim below is the same read the rest of the file does, not a widening of the five values.
   const refundStatusRead = String(orderCase.refundStatus ?? "").trim();
   if (refundStatusRead !== "manual_pending") {
     // Row 1133, and this one is consistency rather than a fix: the gate refuses everything
     // it does not name, so an unknown value here refuses a payout rather than recording one.
     // It is spelled out because the three sites further down this file read the same column
     // the other way round, and one predicate reading one way in four places is what the row
-    // is about. The four values this column has are `manual_pending`, `manual_settled`,
-    // `refunded` and `failed`; a fifth is refused for its own reason rather than as "nothing
-    // waiting", so the person reading it knows the row needs a look rather than that the
+    // is about. The five values this column has are `manual_pending`, `manual_settled`,
+    // `refunded`, `failed` and `unverified`; a sixth is refused for its own reason rather than as
+    // "nothing waiting", so the person reading it knows the row needs a look rather than that the
     // case is already settled.
     const current = refundStatusRead;
+    // `unverified` is written by the provider-failure record in this file, when the provider call
+    // threw and nobody can say whether the money moved. It is named here rather than left to the
+    // fallback below, because the fallback's sentence calls the value one this screen does not
+    // know - and this is a value this screen writes. There is nothing to settle as paid either:
+    // nobody confirmed the money moved, so the case is decided again rather than paid out twice.
+    if (current === "unverified") {
+      return {
+        ok: false,
+        code: 409,
+        reason: "case_refund_unverified",
+        message:
+          "The last refund attempt could not be confirmed by the provider, so there is nothing here to settle as paid. Decide the case again. Nothing was written.",
+      };
+    }
     if (!["manual_settled", "refunded", "failed"].includes(current)) {
       return {
         ok: false,
@@ -1703,6 +1717,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // together: the lost-chargeback arm closes the case without a payout, and the seller's card
   // can only say so if the writer records it as a value rather than in prose.
   let refundCloseReason: string | null = null;
+  // What the provider said about this attempt, as opposed to whether the call returned. "refused"
+  // is an answer that no money moved; "unknown" is a call that never came back. The case records
+  // them as different states, because one is a failure a person can act on and the other is a refund
+  // that may already have landed.
+  let providerOutcome: "refused" | "unknown" | null = null;
   let providerName: string | null = null;
   let providerReference: string | undefined;
   let providerError: string | null = null;
@@ -1799,41 +1818,95 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         idempotencyKey: refundKey,
       });
       providerReference = result.reference;
+      // The answer, not the fact that the call returned. processRefund throws for a refund Stripe
+      // answered failed or canceled, and the wrapper turns that answer into a result, so a returned
+      // result can be a refusal and a throw is left meaning only "nobody knows".
+      providerOutcome = result.answer === "refused" ? "refused" : null;
       refundStatus = result.manual ? "manual_pending" : result.refunded ? "refunded" : result.pending ? "pending" : "failed";
       if (refundStatus === "failed") providerError = result.message;
     } catch (error: any) {
       providerError = String(error?.message || error);
+      providerOutcome = "unknown";
       refundStatus = "failed";
     }
 
-    // A provider that says no, or answers that no money moved, is a failure of the
-    // decision, not a decision. It leaves the case where it was, with the failure
-    // recorded and the claim released, so it can be retried under the same key.
+    // A provider that says no, or a call that never came back, is a failure of the decision,
+    // not a decision. It leaves the case undecided with the failure recorded and the claim
+    // released, so the same decision can be made again.
     if (refundStatus === "failed") {
       const message = providerError || "The provider did not refund the money.";
-      await prisma.order_cases.update({
-        where: { id: input.caseId },
-        data: { refundStatus: "failed", refundError: message, refundProvider: providerName },
-      });
-      await prisma.case_events.create({
-        data: {
-          caseId: input.caseId,
-          at: now,
-          actorType,
-          actorId: input.actorId,
-          kind: "refund_failed",
-          fromStatus: existing.status,
-          toStatus: existing.status,
-          reasonCode: input.reasonCode ?? null,
-          note: message.slice(0, 500),
-        },
-      });
-      await release();
+      // Three facts can bring a decision here, and the case must not record them as one.
+      //   refused - the provider answered, and its answer was no: a failed or canceled refund. No
+      //     money moved, and asking again returns the same answer, because the retry keeps this
+      //     decision's own idempotency key and the provider answers a repeated request with the
+      //     refund it already made (processRefund's recovery comment says the same about a fresh
+      //     key: it would just return the failed refund again).
+      //   unknown - the call threw and never carried a provider answer: a timeout, a lost
+      //     connection, a provider 500. Nothing is known; the refund may have gone through with
+      //     only the answer lost. This is the one case where deciding again is the right advice,
+      //     and the same key is what makes it safe even if the first attempt landed.
+      // So the state, the event kind and the response all follow the answer rather than the branch,
+      // and a returned result the wrapper did not type reads as unknown: a provider nobody can
+      // quote is not a provider that said no.
+      const refused = providerOutcome === "refused";
+      const recordedStatus = refused ? "failed" : "unverified";
+      // The case and its log commit together or not at all. They were two writes on the bare
+      // client, and this was the only mover of the case's refund status in the tree outside a
+      // transaction. The old path was not a clean 502 either: a throw from the event insert
+      // propagated after the case row had already been written, so the case kept a state with
+      // no event to explain it and the lease below was never released. Now nothing claims an
+      // attempt that has no event, and the provider call stays outside the transaction on
+      // purpose - it is the network step, and holding a transaction open across a provider
+      // timeout would lock the case row for the length of that timeout.
+      //
+      // There is no order write on this exception, and nothing here claims one: no money moved
+      // as far as this decision knows, the decision's reservation is only written in the final
+      // transaction after a provider answer, and a refunding decision is refused on an order
+      // that already holds a refund state. What changed is the case status and its event, not
+      // the order.
+      //
+      // The lease is released in the finally, after the record settles. It is extended to
+      // PROVIDER_CLAIM_MS (two minutes) immediately before the provider call above, so without
+      // this a database fault here would leave the case answering "a decision for this case is
+      // already being processed" for up to two minutes after nothing was running and nothing
+      // had been recorded. release() is a compare-and-delete that logs a Redis failure instead
+      // of throwing (cron-lock.ts:85-98), so it cannot mask the database error this path is
+      // carrying out. The database error still propagates - 502 is returned only when the pair
+      // commits.
+      try {
+        await prisma.$transaction(async (tx: any) => {
+          await tx.order_cases.update({
+            where: { id: input.caseId },
+            data: { refundStatus: recordedStatus, refundError: message, refundProvider: providerName },
+          });
+          await tx.case_events.create({
+            data: {
+              caseId: input.caseId,
+              at: now,
+              actorType,
+              actorId: input.actorId,
+              // The kind is the fact, not the branch. "refund_failed" is the vocabulary's word
+              // for a provider that answered no; the unknown case has its own kind, because the
+              // admin's timeline reads the kind and would otherwise print "The refund failed at
+              // the payment provider" about a provider that never answered.
+              kind: refused ? "refund_failed" : "refund_unverified",
+              fromStatus: existing.status,
+              toStatus: existing.status,
+              reasonCode: input.reasonCode ?? null,
+              note: `${refused ? "The provider answered that no refund was made" : "The provider could not be read, so whether the money moved is unknown"}: ${message}`.slice(0, 500),
+            },
+          });
+        });
+      } finally {
+        await release();
+      }
       return {
         ok: false,
         code: 502,
-        reason: "refund_failed",
-        message: `The refund did not go through: ${message} The case is still open and can be decided again.`,
+        reason: refused ? "refund_failed" : "refund_unverified",
+        message: refused
+          ? `The refund did not go through: ${message} The provider answered, so no money moved. The case is still open, but deciding it again asks the provider for the same refund and gets the same answer: a person has to send it.`
+          : `We could not confirm the refund: ${message} The case is still open and can be decided again; nothing is counted as refunded until the provider confirms it.`,
       };
     }
   }

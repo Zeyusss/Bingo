@@ -171,6 +171,26 @@ describe("a hand payout on a case whose stored status carries padding", () => {
     );
   });
 
+  it("refuses a case whose last attempt the provider never answered, and says which fact it is", async () => {
+    // `unverified` is a value this tree writes when the provider call threw. The gate called it one
+    // this screen does not know, which sends an admin looking for a bug instead of deciding the case
+    // again, and the refusal has to say there is nothing to settle as paid.
+    db.order_cases.findUnique.mockResolvedValue({ ...decidedCase, refundStatus: "unverified" });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    expect((result as any).reason).toBe("case_refund_unverified");
+    expect((result as any).message).toBe(
+      "The last refund attempt could not be confirmed by the provider, so there is nothing here to settle as paid. Decide the case again. Nothing was written.",
+    );
+    // The sentence a value the system writes must not get, and the claim nobody can make here.
+    expect((result as any).message).not.toMatch(/not one this screen knows/i);
+    expect((result as any).message).not.toMatch(/failed/i);
+    expect(settlementDebits()).toHaveLength(0);
+    expect(caseWrites()).toHaveLength(0);
+  });
+
   it("still refuses a status it genuinely does not know, padded or not", async () => {
     // The trim must not turn the gate into a pass-through: an unclassified value is still
     // refused for its own reason rather than read as "nothing waiting".

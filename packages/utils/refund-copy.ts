@@ -210,17 +210,17 @@ export const MANUAL_REFUND_PROMISE_BUYER =
 export const MANUAL_REFUND_PAID_BUYER = "Our team has paid this refund to you.";
 
 /**
- * The four refund words a case row carries, which are not the order's three.
+ * The five refund words a case row carries, which are not the order's three.
  *
- * "manual_pending", "manual_settled" and "failed" are case-row states only: reconciliation-money.ts
- * says so, and an order's own refundStatus never holds them. Mapping them onto the order's
- * vocabulary is how a cash buyer ended up with no money line at all - "manual_pending" matched
- * nothing, so the page printed nothing, and a refund the team had already paid by hand read
- * exactly like one it had not touched.
+ * "manual_pending", "manual_settled", "failed" and "unverified" are case-row states only:
+ * reconciliation-money.ts says so, and an order's own refundStatus never holds them. Mapping them
+ * onto the order's vocabulary is how a cash buyer ended up with no money line at all -
+ * "manual_pending" matched nothing, so the page printed nothing, and a refund the team had already
+ * paid by hand read exactly like one it had not touched.
  */
-export type CaseRefundState = "manual_pending" | "manual_settled" | "refunded" | "failed";
+export type CaseRefundState = "manual_pending" | "manual_settled" | "refunded" | "failed" | "unverified";
 
-// A total map over the case row's states: a fifth state fails the build rather than reaching a
+// A total map over the case row's states: a sixth state fails the build rather than reaching a
 // buyer with no words. Every line is the cash voice, because these states are only read for a cash
 // order - a card order records its own refundStatus on the order and reads refundLine there.
 export const caseCashRefundLine: Record<CaseRefundState, string> = {
@@ -233,13 +233,33 @@ export const caseCashRefundLine: Record<CaseRefundState, string> = {
   // The automatic refund did not go through, so the money is still owed. The card's could-not voice
   // describes a mechanism that never ran on a cash order.
   failed: `${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you.`,
+  // The provider never answered, so nobody knows yet whether the money moved. The words are the
+  // 502's own: nothing counts as refunded until the provider confirms it. No sentence here says it
+  // failed or that it went through, and none says someone has been told: the provider-failure record
+  // writes the case and its event and notifies nobody - the hand-refund arm is the one that calls
+  // notifyAdminRefundNeedsManual, and its comment says the buyer's "the team has been told" is only
+  // true because of that call. The promise every other owed-refund line carries would be false here.
+  //
+  // Reach: no buyer reads this line today, and it is written for the map's totality rather than
+  // because a page shows it. This map is read only on a cash order (the buyer case page guards it
+  // with isCashOnDelivery), and a cash order's provider answers "manual", so it lands on
+  // manual_pending and can never reach unverified. The orders that can reach unverified are card
+  // orders, and for those the page reads the ORDER's refundStatus, which the failure path never
+  // writes - so a card buyer whose refund could not be confirmed sees no sentence about the money at
+  // all. Wiring that is a page change with its own copy, not a value in this map.
+  unverified:
+    "We could not confirm the last refund attempt, and nothing counts as refunded until the provider confirms it.",
 };
 
 // The line for a case row's own refund status, or null for a row that has none (or one this build
 // does not know). Unknown values answer null rather than guessing a state, the same way
 // refundStatusOf does for the order.
 export const caseCashRefundLineFor = (state: string | null | undefined): string | null =>
-  state === "manual_pending" || state === "manual_settled" || state === "refunded" || state === "failed"
+  state === "manual_pending" ||
+  state === "manual_settled" ||
+  state === "refunded" ||
+  state === "failed" ||
+  state === "unverified"
     ? caseCashRefundLine[state]
     : null;
 

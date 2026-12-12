@@ -21,8 +21,26 @@ export type RefundRequest = {
   idempotencyKey: string;
 };
 
+/**
+ * What the provider said, which is a different question from whether the call returned.
+ *
+ * `refunded`, `pending` and `manual` are the three answers that move money or owe it. `refused` is
+ * a provider that answered and answered no - a failed or canceled refund - which proves nothing
+ * moved. A call that never came back throws instead, and the caller has to record that as unknown:
+ * without this word the only thing a caller could branch on was whether the call threw, and
+ * processRefund throws for a returned "failed" exactly as it does for a timeout.
+ */
+export type RefundAnswer = "refunded" | "pending" | "manual" | "refused";
+
 export type RefundResult = {
   provider: string;
+  /** Which answer this is. */
+  answer: RefundAnswer;
+  /**
+   * For a refusal, the provider's own word. A failed refund and a canceled one both mean no money
+   * moved; they are different rows, and the note keeps which one it was.
+   */
+  refusal?: "failed" | "cancelled";
   /** The money is back with the buyer. */
   refunded: boolean;
   /** Accepted and outstanding: not settled yet, and not a failure. */
@@ -54,6 +72,7 @@ export const codProvider: PaymentProvider = {
   async refund(request) {
     return {
       provider: "cod",
+      answer: "manual",
       refunded: false,
       pending: false,
       manual: true,
@@ -91,9 +110,33 @@ export const stripeProvider: PaymentProvider = {
     // Same pattern the order controllers use for the same reason.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { processRefund } = require("./processRefund");
-    const result = await processRefund(order, { amountMinor, idempotencyKey });
+    let result: any;
+    try {
+      result = await processRefund(order, { amountMinor, idempotencyKey });
+    } catch (error: any) {
+      // processRefund throws for a refund Stripe answered failed or canceled. That is a known
+      // refusal, not a lost answer, and returning it as one is what lets the caller record "the
+      // provider said no" instead of "nobody knows". Anything else thrown here - a timeout, a 500,
+      // a lost connection - carries no marker and propagates, because for those the money may have
+      // moved with the answer.
+      const refusal = error?.providerRefusal;
+      if (refusal !== "failed" && refusal !== "cancelled") throw error;
+      return {
+        provider: "stripe",
+        answer: "refused" as const,
+        refusal,
+        refunded: false,
+        pending: false,
+        message: String(error?.message || "The payment provider refused this refund."),
+      };
+    }
     return {
       provider: "stripe",
+      answer: (result.manual ? "manual" : result.refunded ? "refunded" : result.pending ? "pending" : "refused") as
+        | "manual"
+        | "refunded"
+        | "pending"
+        | "refused",
       refunded: result.refunded,
       pending: result.pending,
       // Dropped here, a refund no machine will send reached the case decision as

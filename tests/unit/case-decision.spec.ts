@@ -334,6 +334,8 @@ describe("a provider that answers that nothing moved is a failure, not a decisio
   it("treats a returned failure as a failure, the way it treats a thrown one", async () => {
     provider(async () => ({
       provider: "stripe",
+      answer: "refused",
+      refusal: "failed",
       refunded: false,
       pending: false,
       message: "No paymentIntentId on record - process refund manually in Stripe dashboard.",
@@ -1236,17 +1238,127 @@ describe("a provider failure leaves the case recoverable", () => {
       outcome: "full_refund",
       reasonCode: "not_received",
     });
-    expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
+    expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_unverified" });
+    expect(result.message).toMatch(/could not confirm the refund/i);
     expect(result.message).toMatch(/still open and can be decided again/);
-    expect(prisma.order_cases.update).toHaveBeenCalledWith({
+    // The case and its log land together, in one transaction: this was the only mover of the
+    // case's refund status outside one, and a crash between the two writes left a case reading
+    // "failed" with no refund_failed event and nothing to repair it. Both go through the
+    // transaction client now, and nothing goes through the bare one.
+    // The provider call threw, so nothing proves the money did not move: the case records
+    // "unverified", the vocabulary's word for a provider that could not be read, and not
+    // "failed".
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ refundStatus: "unverified" }),
+    });
+    expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        // The unknown case has its own kind: the admin timeline prints the kind, and
+        // "refund_failed" would tell an admin the provider refused when it never answered.
+        kind: "refund_unverified",
+        toStatus: "awaiting_seller",
+        note: expect.stringMatching(/could not be read, so whether the money moved is unknown/),
+      }),
+    });
+    expect(prisma.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.case_events.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expectClaimReleased();
+  });
+});
+
+describe("a provider answer and a provider call that threw are recorded differently", () => {
+  it("records an answered no-refund as failed, and says the provider answered", async () => {
+    provider(async () => ({
+      provider: "stripe",
+      answer: "refused",
+      refusal: "failed",
+      refunded: false,
+      pending: false,
+      message: "the card was declined",
+    }));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
+    expect(result.message).toMatch(/The refund did not go through/);
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
       where: { id: "case-1" },
       data: expect.objectContaining({ refundStatus: "failed" }),
     });
-    expect(prisma.case_events.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ kind: "refund_failed", toStatus: "awaiting_seller" }),
+    expect(prisma.__tx.case_events.create.mock.calls[0][0].data.note).toMatch(
+      /The provider answered that no refund was made/,
+    );
+    // And an answered refusal keeps the kind the timeline already has words for.
+    expect(prisma.__tx.case_events.create.mock.calls[0][0].data.kind).toBe("refund_failed");
+  });
+
+  it("records a Stripe refund answered failed as a refusal, not as an unreadable provider", async () => {
+    // The seam the reviewer found: processRefund throws for a refund Stripe answered failed, and a
+    // wrapper that let that throw through made the case record "the provider could not be read"
+    // about a provider that had just said no. This drives the real wrapper, so both halves are
+    // under test - the marker on processRefund's throw and its conversion in stripeProvider.
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: stripeWebhookOrderPaymentMethod(),
+      paymentIntentId: "pi_checkout_fixture",
     });
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
-    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    mockStripeRefundList.mockResolvedValueOnce({ data: [] });
+    mockStripeRefundCreate.mockResolvedValueOnce({ id: "re_refused_fixture", status: "failed" });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ refundStatus: "failed" }),
+    });
+    expect(prisma.__tx.case_events.create.mock.calls[0][0].data.kind).toBe("refund_failed");
+    // A retry with the same key returns the same failed refund, so the sentence has to be the
+    // provider's answer rather than "decide it again".
+    expect(result.message).toMatch(/The refund did not go through/);
+    expect(result.message).toMatch(/a person has to send it/);
+    expect(result.message).not.toMatch(/can be decided again/);
+  });
+
+  it("keeps the provider's own word when the refund came back canceled", async () => {
+    // A canceled refund is a refusal like a failed one, but it is a different row: the note has to
+    // carry which answer the provider gave, or the two read the same in the case log.
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: stripeWebhookOrderPaymentMethod(),
+      paymentIntentId: "pi_checkout_fixture",
+    });
+    mockStripeRefundList.mockResolvedValueOnce({ data: [] });
+    mockStripeRefundCreate.mockResolvedValueOnce({ id: "re_cancelled_fixture", status: "canceled" });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ refundStatus: "failed" }),
+    });
+    expect(prisma.__tx.case_events.create.mock.calls[0][0].data.note).toMatch(/canceled/);
+  });
+
+  it("releases the claim after the record settles, so a fault does not lock the case out", async () => {
+    provider(async () => {
+      throw new Error("ETIMEDOUT");
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // The lease is extended to two minutes before the provider call, so a failure that skipped
+    // the release would answer "already being processed" long after nothing was running.
     expectClaimReleased();
   });
 });

@@ -159,6 +159,10 @@ export const eventWords = (kind?: string | null): string => {
       return "Refund sent to the payment provider";
     case "refund_failed":
       return "The refund failed at the payment provider";
+    case "refund_unverified":
+      // The provider never answered - a timeout, a lost connection, an error - so nothing here
+      // may say the refund failed. The order service writes this kind for exactly that case.
+      return "The provider could not be read, so whether the refund went through is unknown";
     case "refund_attributed":
       return "A refund was matched to this order";
     case "refund_over_total":
