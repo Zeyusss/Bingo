@@ -41,6 +41,8 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
   default: { get: (...args: any[]) => getMock(...args) },
 }));
 
+import { deriveOrderState } from "@packages/utils/order-state";
+import { orderHeadlineForScreen } from "@packages/utils/order-headline";
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -58,6 +60,15 @@ const order = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
+const paidParcel = (kind: "ordered" | "packed" | "shipped", estimatedDeliveryAt: string) => {
+  const state = deriveOrderState(["order_placed", "payment_settled", kind].map((eventKind, i) => ({
+    seq: i + 1, kind: eventKind,
+  })));
+  return order({ estimatedDeliveryAt, deliveryStatus: state?.deliveryStatus, state,
+    orderHeadline: orderHeadlineForScreen(state, { paymentMethod: "Credit Card", total: 200 }),
+  });
+};
+
 const answer = (orderRow: Record<string, any>, help: Record<string, any> = {}) => {
   getMock.mockImplementation((url: string) =>
     String(url).includes("help-request")
@@ -71,32 +82,38 @@ const answer = (orderRow: Record<string, any>, help: Record<string, any> = {}) =
 afterEach(cleanup);
 
 describe("an order whose promised date has gone by", () => {
-  it("says the date has passed, and says where the parcel is instead of promising a new one", async () => {
-    answer(order({ estimatedDeliveryAt: yesterday }));
+  it.each(["ordered", "packed"] as const)("puts the missed date in the heading for a late %s parcel", async (kind) => {
+    answer(paidParcel(kind, yesterday));
     render(<OrderPage />);
 
-    await waitFor(() => expect(screen.getByTestId("status-late")).toBeTruthy());
-    expect(screen.getByTestId("status-late").textContent).toContain("past the date it was promised");
-    expect(screen.getByTestId("status-late").textContent).toContain("has not shipped it yet");
-    // And the promise itself is in the past tense, because it is.
+    const sentence = await screen.findByTestId("order-headline-sentence");
+    expect(sentence.textContent).toBe("This order is past its estimated delivery date and has not shipped yet.");
+    expect(screen.queryByText(/getting the order ready/)).toBeNull();
+    expect(screen.queryByTestId("status-late")).toBeNull();
     expect(screen.getByText(/Estimated delivery was/)).toBeTruthy();
   });
 
-  it("says the parcel is with the carrier when it is late and moving", async () => {
-    answer(order({ estimatedDeliveryAt: yesterday, deliveryStatus: "Shipped" }));
+  it("keeps Shipped and the carrier line when a late parcel is moving", async () => {
+    answer(paidParcel("shipped", yesterday));
     render(<OrderPage />);
 
-    await waitFor(() => expect(screen.getByTestId("status-late")).toBeTruthy());
+    const sentence = await screen.findByTestId("order-headline-sentence");
+    expect(screen.getByText("Shipped")).toBeTruthy();
+    expect(sentence.textContent).toBe("It has left the shop.");
     expect(screen.getByTestId("status-late").textContent).toContain("with the carrier");
   });
 
-  it("says nothing about lateness while the promise still stands", async () => {
-    answer(order({ estimatedDeliveryAt: tomorrow }));
+  it("leaves the ordinary headline alone while the promise still stands", async () => {
+    answer(paidParcel("ordered", tomorrow));
     render(<OrderPage />);
 
-    await waitFor(() => expect(screen.getByText(/Estimated delivery:/)).toBeTruthy());
+    const sentence = await screen.findByTestId("order-headline-sentence");
+    expect(screen.getByText("Order placed")).toBeTruthy();
+    expect(sentence.textContent).toBe("The shop has your payment and is getting the order ready.");
+    expect(screen.getByText(/Estimated delivery:/)).toBeTruthy();
     expect(screen.queryByTestId("status-late")).toBeNull();
   });
+
 });
 
 describe("the case deadline when there is no window to count", () => {

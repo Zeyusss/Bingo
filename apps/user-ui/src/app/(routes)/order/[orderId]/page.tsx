@@ -3,7 +3,7 @@ import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { Loader2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
@@ -26,7 +26,7 @@ import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-n
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
-import { paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
+import { PAYMENT_LINE, paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
@@ -646,6 +646,21 @@ const page = () => {
         ? "This order is past the date it was promised. The parcel is with the carrier."
         : "This order is past the date it was promised, and the shop has not shipped it yet."
       : null;
+  // The missed estimate is the buyer's current status when an ordinary parcel is
+  // still unshipped. Don't let that clock replace a refund, problem, or payment
+  // decision, or claim an unshipped step when either record says it moved.
+  const foldedStep = order.state?.deliveryStatus;
+  const unshippedStep = (step: unknown) => step === "Ordered" || step === "Packed";
+  const lateUnshippedHeadline = Boolean(lateLine) && unshippedStep(foldedStep) &&
+    (order.deliveryStatus == null || unshippedStep(order.deliveryStatus)) &&
+    (order.state.headline === "placed" || order.state.headline === "packed") &&
+    order.state.moneyState === "paid" && !order.state.problemResolved && !order.state.problemOpen &&
+    ((order.state.headline === "placed" && orderHeadline.label === "Order placed") ||
+      (order.state.headline === "packed" && orderHeadline.label === "Packed")) &&
+    moneyOutcome.kind !== "taken_back_by_bank" && moneyOutcome.kind !== "disputed_open";
+  const headlineSentence = lateUnshippedHeadline
+    ? "This order is past its estimated delivery date and has not shipped yet."
+    : orderHeadline.sentence;
   // The half of the case window this page was missing: the day it shuts. It is the case
   // page's own sentence, read from the same closesAt the help route answers with, so the
   // two screens cannot name different days - and it shows before the buyer has asked,
@@ -748,10 +763,10 @@ const page = () => {
         <p className="text-lg font-semibold text-gray-900">
           {orderHeadline.label}
         </p>
-        {orderHeadline.sentence && (
-          <p data-testid="order-headline-sentence" className="mt-1 text-sm text-gray-700">{orderHeadline.sentence}</p>
+        {headlineSentence && (
+          <p data-testid="order-headline-sentence" className="mt-1 text-sm text-gray-700">{headlineSentence}</p>
         )}
-        {specificStatusLine && <p className="mt-2 text-sm text-gray-600">{specificStatusLine}</p>}
+        {!lateUnshippedHeadline && specificStatusLine && <p className="mt-2 text-sm text-gray-600">{specificStatusLine}</p>}
         {statusView?.lines.filter((line) => line !== orderHeadline.sentence).map((line) => (
           <p key={line} className="mt-2 text-sm text-gray-600">
             {line}
@@ -761,7 +776,7 @@ const page = () => {
             sentence about the clock, not about the order, so it is added here rather than in
             the fold - and it says what is true of the parcel now instead of promising a new
             date in place of the missed one. */}
-        {lateLine ? (
+        {lateLine && !lateUnshippedHeadline ? (
           <p data-testid="status-late" className="mt-2 text-sm font-medium text-amber-700">
             {lateLine}
           </p>
@@ -1018,7 +1033,8 @@ const page = () => {
           // status sentence is already the payment answer - a cash order, an order
           // that closed without payment - the same sentence would render twice on one
           // screen, which is two voices for one fact even when both are true.
-          paymentLine && paymentLine !== orderHeadline.sentence ? (
+          paymentLine && paymentLine !== orderHeadline.sentence &&
+          (!lateUnshippedHeadline || paymentLine !== PAYMENT_LINE.paidInProgress) ? (
             <p>
               <span className="font-semibold">Payment</span>{" "}
               <span className="font-medium">{paymentLine}</span>

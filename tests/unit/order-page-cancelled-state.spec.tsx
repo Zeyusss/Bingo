@@ -387,6 +387,8 @@ describe("the payment block", () => {
       order: order({
         status: "Paid",
         deliveryStatus: "Packed",
+        // This case is for the ordinary payment sentence, not a missed estimate.
+        estimatedDeliveryAt: null,
         total: 5000,
         state: fold([
           { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
