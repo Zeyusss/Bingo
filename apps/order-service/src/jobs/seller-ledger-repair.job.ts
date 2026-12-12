@@ -61,9 +61,8 @@ const STRANDED_DETAIL_CAP = 200;
 export type RepairResult = {
   /** Orders the pass read, across all three arms. */
   examined: number;
-  /** Earning rows this pass created on either earning arm, counted from the keys the writer
-   * reports it created in this call rather than by reading a total back, which another writer
-   * can move between the two reads. */
+  /** Earning rows counted when a sync returns their newly written earning key,
+   * regardless of which arm called the sync. */
   earningRowsWritten: number;
   /** Reversal rows this pass created, counted the same way. */
   reversalRowsWritten: number;
@@ -148,6 +147,17 @@ const guarded = async (label: string, orderId: string, run: () => Promise<void>,
   }
 };
 
+/**
+ * Count the ledger rows this sync actually wrote, not a concurrent writer's rows.
+ * The chargeback arm runs the same whole-order sync: it can fill an earning gap
+ * before the earning arms' settle window, or reverse a settled refund on an order
+ * the order-side reversal scan skipped. A later sync does not count those rows again.
+ */
+const countWhatTheSyncWrote = (result: RepairResult, orderId: string, written: string[]) => {
+  if (written.includes(earningKeyOf(orderId))) result.earningRowsWritten += 1;
+  if (written.some((key) => key.startsWith(`order:${orderId}:reversal`))) result.reversalRowsWritten += 1;
+};
+
 export const repairSellerLedger = async (): Promise<RepairResult> => {
   const result: RepairResult = {
     examined: 0,
@@ -188,7 +198,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
           // nothing, so two sweeps racing each reported the other's repair; a writer that
           // answered and wrote nothing (an order that cannot earn yet) is not a repair
           // either, and the returned keys answer both.
-          if (sync.written.includes(earningKeyOf(order.id))) result.earningRowsWritten += 1;
+          countWhatTheSyncWrote(result, order.id, sync.written);
         },
         counters,
       );
@@ -227,7 +237,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
         const before = await totalsFor(order.id);
         if (before.hasEarning) return;
         const sync = await syncSellerLedgerForOrder(order.id);
-        if (sync.written.includes(earningKeyOf(order.id))) result.earningRowsWritten += 1;
+        countWhatTheSyncWrote(result, order.id, sync.written);
       },
       counters,
     );
@@ -284,11 +294,10 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
         // view its refund has earned: a partial refund never sets the order's status,
         // and without this the writer would refuse the row it exists to write.
         const sync = await syncSellerLedgerForOrder(order.id, { refundSettled: true });
-        // Counted from the keys this call created. The reversal key carries a sequence
-        // number, so the prefix is the movement rather than one exact key.
-        if (sync.written.some((key) => key.startsWith(`order:${order.id}:reversal`))) {
-          result.reversalRowsWritten += 1;
-        }
+        // Counted from the keys this call created, through the one helper every arm uses. The
+        // reversal key carries a sequence number, so the helper matches the movement's prefix
+        // rather than one exact key.
+        countWhatTheSyncWrote(result, order.id, sync.written);
       },
       counters,
     );
@@ -436,11 +445,12 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
             });
             if (existingLegacyCredit) return;
             const legacySync = await syncSellerLedgerForOrder(row.orderId);
+            countWhatTheSyncWrote(result, row.orderId, legacySync.written);
             if (legacySync.written.includes(legacyCreditKey)) {
               result.chargebackCreditsWritten += 1;
               return;
             }
-            // The writer wrote nothing. Either the wallet already holds this money back - a
+            // This sync wrote no legacy chargeback credit. Either the wallet already holds this money back - a
             // credit under a key this branch cannot name, which the writer netted against -
             // or something stopped it. The first is a repair nobody needs; the second is a
             // row that must stay counted, because a legacy debit that ends a pass with
@@ -474,6 +484,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
           const existing = await prisma.ledger_entries.findUnique({ where: { idempotencyKey: creditKey } });
           if (existing) return;
           const sync = await syncSellerLedgerForOrder(row.orderId);
+          countWhatTheSyncWrote(result, row.orderId, sync.written);
           if (sync.written.includes(creditKey)) result.chargebackCreditsWritten += 1;
         },
         counters,

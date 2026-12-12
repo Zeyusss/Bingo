@@ -222,12 +222,22 @@ afterAll(async () => {
 describe("a chargeback debit keyed per order", () => {
   it("credits it once its order has one won dispute, and a second pass writes nothing", async () => {
     const { shop } = await makeShop();
+    // The run this case measures against, taken while its rows do not exist. The counters are
+    // totals over every order the pass walks, so the claim is the difference this order made.
+    const beforePass = await repairSellerLedger();
     const orderId = await makeOrder(shop);
     await insertEarning(shop, orderId);
     await insertLegacyDebit(shop, orderId);
     await insertDispute(orderId, "won");
 
-    await repairSellerLedger();
+    const result = await repairSellerLedger();
+    // This branch writes the chargeback credit and nothing else: the order already had its
+    // earning row. So the counter that follows the sync must stay where it was, and the one that
+    // counts credits must move by one. If a pass that writes only a credit reports an earning
+    // row, the counter is counting the call rather than the write.
+    expect(result.chargebackCreditsWritten - beforePass.chargebackCreditsWritten).toBe(1);
+    expect(result.earningRowsWritten - beforePass.earningRowsWritten).toBe(0);
+    expect(result.reversalRowsWritten - beforePass.reversalRowsWritten).toBe(0);
 
     const rows = await chargebackRows(orderId);
     const credits = creditsOf(rows);
@@ -258,6 +268,54 @@ describe("a chargeback debit keyed per order", () => {
     expect(creditsOf(after)).toHaveLength(1);
     expect(debitsOf(after)).toHaveLength(1);
     expect(after.map((row: { id: string }) => row.id).sort()).toEqual(beforeSecondPass);
+  }, 60000);
+
+  it("counts the earning row its own sync wrote on an order that had none", async () => {
+    // The arm calls the whole order sync and has no settle window - that window belongs to the
+    // earning arms - so on an order with no earning row it writes one on the way to the credit.
+    // The pass used to report `earningRowsWritten: 0` in the same run that wrote that row: the
+    // report and the writes disagreeing about one pass, which is the only record a person has.
+    const { shop } = await makeShop();
+    const beforePass = await repairSellerLedger();
+
+    const orderId = await makeOrder(shop);
+    await insertLegacyDebit(shop, orderId);
+    await insertDispute(orderId, "won");
+
+    const result = await repairSellerLedger();
+
+    // Every row of this order, not only the chargeback types: the point is that the pass wrote
+    // an earning row too, and `chargebackRows` filters to the two chargeback entry types.
+    const all = await prisma.ledger_entries.findMany({ where: { orderId }, orderBy: { createdAt: "asc" } });
+    expect(creditsOf(await chargebackRows(orderId))).toHaveLength(1);
+    expect(all.filter((row: any) => row.entryType === "sale_earning")).toHaveLength(1);
+    expect(result.earningRowsWritten - beforePass.earningRowsWritten).toBe(1);
+    expect(result.chargebackCreditsWritten - beforePass.chargebackCreditsWritten).toBe(1);
+  }, 60000);
+
+  it("counts the reversal its own sync wrote for a refund the wallet had not reversed", async () => {
+    // The reversal arm skips soft-deleted orders. The chargeback arm starts from a
+    // ledger debit, and its sync can still write the separate refund reversal against
+    // the earning already on the ledger.
+    const { shop } = await makeShop();
+    const beforePass = await repairSellerLedger();
+
+    const orderId = await makeOrder(shop, { isDeleted: true, refundStatus: "refunded", refundedMinor: 10000 });
+    await insertEarning(shop, orderId);
+    await insertLegacyDebit(shop, orderId);
+    await insertDispute(orderId, "won");
+
+    const result = await repairSellerLedger();
+
+    const all = await prisma.ledger_entries.findMany({ where: { orderId }, orderBy: { createdAt: "asc" } });
+    const reversals = all.filter((row: { entryType: string }) => row.entryType === "sale_reversal");
+    expect(reversals).toHaveLength(1);
+    // The movement's key, not the figure: the reversal amount is the wallet's arithmetic and is
+    // pinned in the wallet spec. What this case is for is the counter following the row.
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:1`);
+    expect(creditsOf(await chargebackRows(orderId))).toHaveLength(1);
+    expect(result.reversalRowsWritten - beforePass.reversalRowsWritten).toBe(1);
+    expect(result.earningRowsWritten - beforePass.earningRowsWritten).toBe(0);
   }, 60000);
 
   it("writes nothing when a person already gave the money back under their own key", async () => {
