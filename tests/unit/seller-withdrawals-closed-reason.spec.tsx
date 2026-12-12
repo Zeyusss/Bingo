@@ -79,11 +79,19 @@ it("prints the panel's own sentence, promises no day, and does not print the rou
   // The sentence that was there before is gone from the rendered page.
   expect(document.body.textContent).not.toMatch(/the day payouts open/i);
   // What is there is about what the figure means, not a day it turns on.
-  expect(document.body.textContent).toMatch(/what would be available to take out/i);
+  expect(document.body.textContent).toMatch(/balance recorded so far/i);
   // The refusal keeps its words for the refusal. This assertion is the one that stops the
   // panel quietly printing them again: "Nothing has been requested and nothing has been
   // held" is a claim about the whole account, and this screen cannot make it.
   expect(document.body.textContent).not.toContain(WITHDRAWALS_CLOSED_REASON);
+});
+
+it("does not promise a future balance beside the disabled amount field", async () => {
+  renderPage();
+  await screen.findByText(CLOSED_PANEL_SENTENCE);
+
+  expect(screen.getByText("You can enter an amount once withdrawals open.")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/balance they will open on|nothing is lost by waiting/i);
 });
 
 // The failure this cut exists for, driven with the state that produced it: a case hold on the
@@ -224,7 +232,7 @@ it("renders the same panel sentence in every one of the five money states", asyn
 // pins fragments a sentence can keep while saying the opposite of them pins nothing.
 it("is exactly this sentence, and claims nothing about the card above it", async () => {
   expect(CLOSED_PANEL_SENTENCE).toBe(
-    "You can't request a withdrawal yet. The figure above is what would be available to take out. Money on hold for an open case, and refunds still going back to buyers, are not part of it.",
+    "You can't request a withdrawal yet. The figure above is the balance recorded so far, not a promise of what you can withdraw when withdrawals open.",
   );
   // No clause about what another element on the page does. A sentence that describes the card
   // can disagree with the card, and did: the card's reserved-refund branch is the else of

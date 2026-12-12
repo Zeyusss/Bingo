@@ -195,7 +195,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // form live and every submission refused. Nothing changes at runtime today.
         withdrawalsOpen: WITHDRAWALS_OPEN,
         caveat:
-          "These figures are what the platform has recorded for your shop so far. Refunds and chargebacks appear once they are recorded against the order, so treat what is shown as the most you could be owed, not an amount you can withdraw yet. Orders the platform's cut was never recorded on are counted separately and left out of every figure here." +
+          "These figures are what the platform has recorded for your shop so far. They can change as refunds and bank disputes are posted. Orders without a recorded platform fee are counted separately and left out of these figures." +
           (ledgerRead.gap.count > 0
             ? ` ${ledgerRead.gap.count} row(s) of your ledger could not be read and are left out of every figure here, so the amounts below are incomplete until those rows are repaired.`
             : ""),

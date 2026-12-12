@@ -510,7 +510,7 @@ export const currencyRefusal = (type: unknown, currency: unknown): string | null
 export const WITHDRAWALS_OPEN = false;
 
 export const WITHDRAWALS_CLOSED_REASON =
-  "Withdrawals are not open yet. The wallet still has to record refunds and chargebacks as they happen, so the amount it shows is the most you could be owed rather than money you can take out. Nothing has been requested and nothing has been held.";
+  "Withdrawals aren't open yet. The wallet shows the balance we've recorded so far. That amount may change as refunds and bank disputes are posted. No withdrawal was requested and no money was held for this request.";
 
 export const withdrawalAvailabilityRefusal = (
   open: boolean = WITHDRAWALS_OPEN,

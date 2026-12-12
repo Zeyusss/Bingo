@@ -118,3 +118,12 @@ it("still answers the excess when a hold is larger than the credit behind it", a
   expect(res.body.wallet.availableMinor).toBe(0);
   expect(res.body.wallet.owedMinor).toBe(150000);
 });
+
+it("describes the recorded balance without calling it a ceiling on what the seller is owed", async () => {
+  const res = response();
+  await getSellerWallet({ seller: { id: "seller_1" } }, res, jest.fn());
+
+  expect(res.body.wallet.caveat).toBe(
+    "These figures are what the platform has recorded for your shop so far. They can change as refunds and bank disputes are posted. Orders without a recorded platform fee are counted separately and left out of these figures.",
+  );
+});
