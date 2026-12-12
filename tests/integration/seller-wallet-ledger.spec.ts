@@ -122,6 +122,28 @@ const makeShop = async (releaseDelayDays?: number) => {
   return { sellerId: seller, shopId: shop };
 };
 
+/**
+ * The provider's dispute row for an order: the record that says the chargeback was won.
+ *
+ * A chargeback credit is not written on a guess. A per-order debit is claimed by a win only
+ * when the order's disputes say so, and an order with no dispute row is not credited at all -
+ * the repair pass counts it and leaves it for a person (seller-ledger-repair.job.ts). So a case
+ * about the credit has to record the win first, or it is a case about the guard.
+ */
+const makeDispute = async (orderId: string, state: string, disputeId = "dp_1") => {
+  const now = new Date();
+  await insert("chargeback_disputes", {
+    _id: { $oid: hexId() },
+    orderId: { $oid: orderId },
+    disputeId,
+    paymentIntentId: `pi_${orderId}`,
+    state,
+    openedAt: { $date: new Date(now.getTime() - 3600_000).toISOString() },
+    ...(state === "open" ? {} : { decidedAt: { $date: now.toISOString() } }),
+    updatedAt: { $date: now.toISOString() },
+  });
+};
+
 type OrderFixture = {
   id?: string;
   status?: string;
@@ -644,7 +666,11 @@ describe("a dispute that is won", () => {
     await syncSellerLedgerForOrder(orderId);
     expect((await walletFor(fresh.shopId)).availableMinor).toBe(0);
 
-    // Won: the order stops being disputed, and the money is the seller's again.
+    // Won: the bank's dispute says so, and the money is the seller's again. The row is
+    // inserted before the sync rather than after it, because the credit is planned from the
+    // disputes on the order: without a dispute row the writer credits nothing, deliberately,
+    // and the repair pass leaves that order for a person (#1490).
+    await makeDispute(orderId, "won");
     await setOrder(orderId, { refundStatus: null });
     const first = await syncSellerLedgerForOrder(orderId);
     const replay = await syncSellerLedgerForOrder(orderId);
@@ -654,7 +680,13 @@ describe("a dispute that is won", () => {
     expect(credits[0].amountMinor).toBe(45000);
     expect(credits[0].idempotencyKey).toBe(`order:${orderId}:chargeback:won`);
     expect(first.written).toEqual([`order:${orderId}:chargeback:won`]);
-    // The same won dispute again is the same movement: the unique key refuses it.
+    // The same won dispute again plans nothing: the credit row is already in the order's rows,
+    // so the legacy branch is skipped (legacyDebit && !legacyCredit && everyDisputeWon is false),
+    // debitMinor stays 0, and chargebackWonEntryForDispute answers null for a non-positive debit.
+    // The unique key is not consulted on this path at all. What it refuses is the second create
+    // where a plan IS made - a dispute with its own debit, synced twice - which is the case
+    // seller-ledger-legacy-chargeback-credit.spec.ts added in #1498, and that one is red when the
+    // index is not there.
     expect(replay.written).toEqual([]);
 
     const balance = await walletFor(fresh.shopId);
