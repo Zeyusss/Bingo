@@ -81,6 +81,15 @@ character for character. Copy the line above; do not retype it.
 
   If master moved under the branch, rebase the branch, which makes a new sha, and run steps 2-4 on
   that one. A sha that did not itself pass never lands.
+- A replay keeps the reviewer's patch-id only if no landing since has edited a file the cut edits.
+  The id is hashed over the diff with its hunk context, so a landing in the same file moves it and the
+  verdict has to be re-signed. `git log --oneline <old base>..<new base> -- <the cut's files>` answers
+  it before the push: empty means the replay is a zero-signature move, anything else means a re-sign
+  is coming and the lane says so when it reports the new head. The list is a test, not a proof - a
+  landing that renames or moves a file the cut edits, or one that changes how the diff renders
+  (`.gitattributes`, whitespace settings), can move the id without appearing under the old path. So
+  the id you compute after the replay is the verdict; an empty list only tells you which case you are
+  probably in.
 - Why a merge commit existed until now: `ci.yml` runs push CI only on `master` and `merge/**`, and a
   pull-request run tests the merge ref rather than the head. The old protocol therefore cut a fresh
   merge commit and pushed that to `merge/pr-<n>` so the landing commit would have a run of its own,

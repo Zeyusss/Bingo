@@ -63,7 +63,13 @@ The commit that lands is the branch head, unchanged. No merge commit is cut, so 
 appears twice on `master`.
 
 1. Verify the head: sha, tree, patch-id, and the diff against the master being merged into
-   compared to the branch's own three-dot diff.
+   compared to the branch's own three-dot diff. The patch-id is stable across a replay only while no
+   landing since has touched a file the cut edits: the id hashes the diff with its hunk context, so a
+   landing in the same file moves it and the verdict has to be re-signed.
+   `git log --oneline <old base>..<new base> -- <the cut's files>` says which case you are in before
+   the push, and an empty answer is the one that means no re-sign - as a test of the common case, not
+   a proof: a rename or a move of a file the cut edits, or a change to how the diff renders, can move
+   the id without appearing under the old path. The id you compute after the replay is the verdict.
 2. Wait for the checks on the PR head to be green, all started after the commit.
 3. Run the read-back on `origin/master..HEAD` and require exit 0.
 4. Push that same sha to `merge/pr-<number>` and wait for the push run on that branch to be green.

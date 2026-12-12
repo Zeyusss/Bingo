@@ -26,7 +26,26 @@ variables are not optional, because `--reset-author` with nothing set takes both
 machine's config and makes the author `Instinct Agent` as well - worse than leaving the commit alone.
 Measured on 2026-12-12 in a scratch repository whose `user.name` is `Instinct Agent`: with the four
 variables the commit ends correct in both fields; with `--reset-author` alone it ends `Instinct Agent`
-in both. `scripts/check-commit-identity.js` refuses the machine committer, and on 2026-12-12 it did. Check both fields on every branch you touch, not only the one in
+in both. `scripts/check-commit-identity.js` refuses the machine committer, and on 2026-12-12 it did.
+
+A replay preserves the patch-id - the number a reviewer's verdict names - only while nothing else has
+touched the same file. The replayed commit gets a new sha and a new tree, and the patch-id is hashed
+over the diff including each hunk's context lines, so if a landing since your cut edited a file your
+cut also edits, the context under your hunks has moved and the id has moved with it: the verdict has
+to be re-signed. Check before you replay rather than after you push a head whose signature no longer
+matches:
+
+    git log --oneline <old base>..<new base> -- <the files your cut changes>
+
+An empty answer means the replay is a zero-signature move. Anything on that list means a re-sign is
+coming, and the lane should say so when it reports the new head. The list is a test of the common
+case, not a proof of the absence of a re-sign: a landing that renames or moves a file the cut edits,
+or one that changes how the diff renders (`.gitattributes`, a whitespace setting), can move the id
+without appearing under the old path. So the id you compute after the replay is the verdict - an
+empty list only tells you which case you are probably in. Measured on 2026-12-12: #1547 was
+replayed from `af16213b` onto `29637326` and came back with patch-id `c0601c5b` instead of the signed
+`4421dbf5`, with its own four files unchanged - because #1544 had landed in
+`scripts/guard-manifest.json` in between, and that is a file #1547 also edits. Check both fields on every branch you touch, not only the one in
 hand - a branch's commits stay on its PR page after it merges, and since nothing is squash-merged the
 commit that lands is the branch head itself.
 
