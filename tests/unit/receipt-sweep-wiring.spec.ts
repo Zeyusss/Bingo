@@ -37,4 +37,22 @@ describe("the COD receipt sweep", () => {
     expect(body).not.toContain("take: 100");
     expect(body).not.toContain("deliveryStatus: 'Delivered'");
   });
+
+  // The run record is decided from the sweep's own counts. This is a source pin, in the
+  // same spirit as the one above: driving the job needs the cron lock, the schedule
+  // wrapper and a database, and the defect was in what the body returned, not in a
+  // branch. The pure rule the counts feed is covered by job-run-status.spec.ts; what is
+  // pinned here is that this job reports to it - that the variable the per-order catch
+  // increments is the one the return carries, so reverting the return to `{}` reds.
+  it("reports the counts its run record is decided from", () => {
+    const body = receiptJobSource();
+    expect(body).toContain("let failed = 0;");
+    // The per-order catch is what kept the body from throwing; it is now also a count.
+    expect(body).toMatch(/catch \(orderError\) \{\s*failed \+= 1;/);
+    // A reminder whose send failed is a failure to report, not a quiet retry.
+    expect(body).toMatch(/failed \+= 1;\s*logger\.error\(\s*`\[order-lifecycle\] Receipt reminder/);
+    expect(body).toContain("details: { scanned: candidates.length, confirmed, reminded, failed }");
+    expect(body).toContain("      failed,\n    };");
+    expect(body).not.toMatch(/return \{\};/);
+  });
 });

@@ -56,7 +56,9 @@ const logger = createLogger('order-service');
 // from one that keeps failing. A run that finds the lock held by another
 // instance is not recorded: it did no work, and recording it as a success
 // would hide a job that has silently stopped running its body.
-type JobRunOutcome = { details?: Record<string, unknown>; skipped?: boolean };
+// The outcome shape and the one rule for what it records live in ./job-run-status, so the
+// rule can be tested without the cron wrapper this file needs.
+import { jobRunStatusOf, type JobRunOutcome } from './job-run-status';
 
 const trackedRun = (jobId: string, job: () => Promise<JobRunOutcome>) => async () => {
   const startedAt = new Date().toISOString();
@@ -75,10 +77,17 @@ const trackedRun = (jobId: string, job: () => Promise<JobRunOutcome>) => async (
     return;
   }
   if (outcome.skipped) return;
+  // A body that handled failures itself reports how many, and this is where that becomes
+  // the status. Without it, a sweep whose every item failed recorded Success, because the
+  // per-item catch is exactly what kept the body from throwing (row 669).
+  const status = jobRunStatusOf(outcome);
   await recordJobRun(jobId, {
-    status: 'Success',
+    status,
     startedAt,
     durationMs: Date.now() - started,
+    ...(status === 'Failed'
+      ? { error: `${outcome.failed} of the items this run handled failed; the details carry the counts` }
+      : {}),
     details: outcome.details,
   });
 };
@@ -919,6 +928,14 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
     });
 
     const now = Date.now();
+    // A page is a mix of orders that need nothing yet and orders that need work, and
+    // every per-order failure used to leave the run reading Success, because the catch
+    // below is exactly what kept the body from throwing (row 669). These counts are what
+    // the run record is decided from, and they are also what lets a reader tell a page
+    // with nothing to do from a page where everything failed.
+    let confirmed = 0;
+    let reminded = 0;
+    let failed = 0;
     for (const order of candidates) {
       const deliveredMs = now - order.deliveredAt!.getTime();
       try {
@@ -941,6 +958,7 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
             },
           );
           if (claimed.count === 1) {
+            confirmed += 1;
             logger.info(`[order-lifecycle] Auto-confirmed receipt for COD order ${order.id} 7 days after delivery.`);
             // A confirmed cash order still has no money in the seller's wallet
             // until the courier's cash is remitted, so this writes nothing today.
@@ -972,11 +990,13 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
           } catch (notifyError) {
             // Nothing was stamped, so this is a reminder that will be tried again
             // rather than one that was lost.
+            failed += 1;
             logger.error(
               `[order-lifecycle] Receipt reminder for COD order ${order.id} failed; nothing was stamped, so the next run sends it again: ${notifyError}`,
             );
             continue;
           }
+          reminded += 1;
           const stamped = await prisma.orders.updateMany({
             where: { id: order.id, AND: [unset('deliveryConfirmReminderSentAt')] },
             data: { deliveryConfirmReminderSentAt: new Date() },
@@ -995,10 +1015,17 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
           }
         }
       } catch (orderError) {
+        failed += 1;
         logger.error(`[order-lifecycle] Failed to process receipt confirmation for order ${order.id}: ${orderError}`);
       }
     }
-    return {};
+    // The counts go out with the run, and `failed` is what decides its status: a sweep
+    // that threw on every order now records Failed with the reason, instead of Success
+    // with an empty body.
+    return {
+      details: { scanned: candidates.length, confirmed, reminded, failed },
+      failed,
+    };
   } catch (error) {
     logger.error(`[order-lifecycle] confirmDeliveredReceiptsJob failed: ${error}`);
     throw error;
