@@ -629,3 +629,24 @@ it("names the buyer's day for the unlock date too, which is not day-normalized e
     expect(screen.getByText("You can open a case on 4 Dec 2026.")).toBeTruthy()
   );
 });
+
+it("names the 180-day limit when the order has no date to count a window from", async () => {
+  // An order the seller never gave an estimate for and never delivered: the window answers
+  // null on purpose, and the only clock left is the limit the gate refuses on. The page used
+  // to print nothing here, so the buyer was told no deadline at all while one was running.
+  serve({
+    ...ASK,
+    reason: "locked",
+    closesAt: null,
+    refundLimitAt: "2026-06-30T00:00:00Z",
+  });
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/no delivery date to count a window from/)).toBeTruthy(),
+  );
+  const sentence = screen.getByText(/no delivery date to count a window from/).textContent ?? "";
+  expect(sentence).toContain("180 days after you ordered");
+  // And never the window's sentence, which would name a date the rule did not compute.
+  expect(screen.queryByText(/last day to open one/)).toBeNull();
+});

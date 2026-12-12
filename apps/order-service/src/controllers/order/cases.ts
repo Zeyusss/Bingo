@@ -18,6 +18,7 @@ import {
   caseRefundKey,
   caseUnlockAt,
   caseWindowClosesAtForOrder,
+  refundLimitAtForOrder,
   canTransition,
   buyerReasonSentence,
   BUYER_REASON_SENTENCES,
@@ -300,12 +301,17 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
     const returnWindowDays = await orderReturnWindowDays(order.id);
     // The deadline, from the rule that refuses the case rather than a second sum here.
     const closesAt = caseWindowClosesAtForOrder(order, returnWindowDays);
+    // The other clock, and the only one running on an order with no delivery date at all:
+    // the page prints it when there is no window to print, so a buyer is never left with a
+    // deadline sentence that names nothing.
+    const refundLimitAt = refundLimitAtForOrder(order);
     if (!helpRequest) {
       return res.status(200).json({
         helpRequest: null,
         unlockAt: null,
         canOpenCase: false,
         closesAt,
+        refundLimitAt,
       });
     }
 
@@ -339,6 +345,9 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       reasonSentence: buyerReasonSentence(eligibility.reason),
       // Row 221's window: the buyer holding the order reads the date the gate applies.
       closesAt,
+      // And the hard limit beside it, because a null window is a real state and the buyer
+      // still has one clock: the 180 days the gate refuses on.
+      refundLimitAt,
       // Only a locked case is waiting for a date. Every other refusal is waiting for
       // something else - the carrier, an admin, a new order - and the stored
       // caseUnlockedAt (max of the seller's 48 hours and the estimate) would show a

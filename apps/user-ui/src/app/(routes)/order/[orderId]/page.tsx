@@ -31,7 +31,7 @@ import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
 // The zone the buyer lives in, named once for the whole app rather than here.
-import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+import { BUSINESS_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatDay } from "@packages/utils/date";
 
@@ -85,6 +85,11 @@ const page = () => {
   // The last day the case window is open, from the help route. It is a fact about the
   // order rather than about the ask, so the route answers it even before one exists.
   const [caseClosesAt, setCaseClosesAt] = useState<string | null>(null);
+  // The other clock, and the only one that runs on an order with no delivery date at all:
+  // 180 days from placement, the instant the gate refuses a case on. The route computes it
+  // from the same function the gate reads, so the date printed here and the date enforced
+  // there are one fact.
+  const [refundLimitAt, setRefundLimitAt] = useState<string | null>(null);
   const [caseOpen, setCaseOpen] = useState<any>(null);
   // A cash order's money is described on its case row when there is one, and on the
   // order's own row when there is not: refundStatusOf answers null for a cash order
@@ -106,6 +111,7 @@ const page = () => {
         setHelpRequest(res.data?.helpRequest ?? null);
         setCaseOpen(res.data?.openCase ?? null);
         setCaseClosesAt(res.data?.closesAt ?? null);
+        setRefundLimitAt(res.data?.refundLimitAt ?? null);
       })
       .catch(() => {});
     return () => {
@@ -526,6 +532,31 @@ const page = () => {
       })
     : null;
   const terminalState = order?.state ? isTerminalHeadline(order.state.headline) : false;
+  // Whether the promise this order carries has already run out, with the parcel not here and
+  // the order not over. The card used to print "Estimated delivery: 7 Dec" and a present-tense
+  // sentence under it with nothing saying the date had gone by: a reassurance the page's own
+  // date had contradicted. The clock is read here rather than in the fold, because the fold is
+  // a function of the log and has to answer the same thing on every replay.
+  // The end of the day the card prints, not the stored instant. Estimates are written at
+  // midday UTC, so comparing the instant told a buyer at 17:00 Cairo that a promise for today
+  // had already gone by - the same mistake `caseWindowClosesAt` documents one screen over:
+  // "a day is a day, so the window shuts at the end of that day rather than at the instant the
+  // storage convention happened to produce". The zone comes from day-window.ts, never a +2.
+  const estimatePassed =
+    Boolean(order?.estimatedDeliveryAt) &&
+    businessDayWindow(new Date(order.estimatedDeliveryAt as string), BUSINESS_TIME_ZONE).end.getTime() <
+      Date.now();
+  const parcelMoving =
+    order?.deliveryStatus === "Shipped" || order?.deliveryStatus === "Out for Delivery";
+  const lateLine =
+    estimatePassed &&
+    !terminalState &&
+    order?.deliveryStatus !== "Delivered" &&
+    order?.deliveryStatus !== "Cancelled"
+      ? parcelMoving
+        ? "This order is past the date it was promised. The parcel is with the carrier."
+        : "This order is past the date it was promised, and the shop has not shipped it yet."
+      : null;
   // The half of the case window this page was missing: the day it shuts. It is the case
   // page's own sentence, read from the same closesAt the help route answers with, so the
   // two screens cannot name different days - and it shows before the buyer has asked,
@@ -541,12 +572,24 @@ const page = () => {
   // answer to "has this buyer ever opened one" - which is what a decided order is. Without
   // it the line survived a decision, under a link that had already fallen back to "See your
   // request".
+  // Two clocks, and the buyer is told whichever one is running. The window is the later of
+  // the estimate and the delivery, and it is null on an order with neither - the state a
+  // seller who only moves the status leaves behind - so printing nothing there left the
+  // buyer with no deadline at all when they still had one: the 180-day limit the gate
+  // refuses on. Naming it is the honest sentence, and it is not a new promise: it is the
+  // day the app will actually stop taking the case.
   const caseDeadlineLine =
     !caseOpen && !helpRequest?.caseOpenedAt && caseClosesAt ? (
       <p className="mt-2 text-sm text-gray-700">
         {new Date(caseClosesAt).getTime() < Date.now()
           ? `The last day to open one was ${buyerDay(caseClosesAt)}.`
           : `The last day to open one is ${buyerDay(caseClosesAt)}.`}
+      </p>
+    ) : !caseOpen && !helpRequest?.caseOpenedAt && refundLimitAt ? (
+      <p className="mt-2 text-sm text-gray-700">
+        {new Date(refundLimitAt).getTime() < Date.now()
+          ? `This order has no delivery date to count a window from. A case could be opened until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`
+          : `This order has no delivery date to count a window from. A case can be opened until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`}
       </p>
     ) : null;
 
@@ -628,6 +671,15 @@ const page = () => {
             {line}
           </p>
         ))}
+        {/* The one fact the state's own sentences cannot carry: the date has passed. It is a
+            sentence about the clock, not about the order, so it is added here rather than in
+            the fold - and it says what is true of the parcel now instead of promising a new
+            date in place of the missed one. */}
+        {lateLine ? (
+          <p data-testid="status-late" className="mt-2 text-sm font-medium text-amber-700">
+            {lateLine}
+          </p>
+        ) : null}
       </div>
       {order?.estimatedDeliveryAt &&
       !terminalState &&
@@ -651,7 +703,7 @@ const page = () => {
         // "Returned" is deliberately not here: nothing in apps or packages writes
         // it, so it is not a live state to guard against.
         <p className="mb-4 text-sm text-gray-700">
-          Estimated delivery:{" "}
+          {estimatePassed ? "Estimated delivery was" : "Estimated delivery:"}{" "}
           <span className="font-medium">
             {new Date(order.estimatedDeliveryAt).toLocaleDateString("en-GB", {
               // The promise is a calendar date, so it is read in UTC: a buyer west
