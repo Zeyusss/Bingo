@@ -724,9 +724,38 @@ export const syncSellerLedgerForOrder = async (
         if (debitMinor <= 0) {
           const legacyDebit = rowsByKey.get(legacyChargebackKeyOf(order.id));
           const legacyCredit = rowsByKey.get(legacyChargebackWonKeyOf(order.id));
-          if (legacyDebit && !legacyCredit) {
-            debitMinor = Math.round(Number(legacyDebit.amountMinor) || 0);
-            creditKey = legacyChargebackWonKeyOf(order.id);
+          // One debit keyed per order is claimed by one win, and only when the order's
+          // disputes can attribute it: every dispute on the order has to be won. A key with
+          // no dispute in it cannot say which chargeback the debit belongs to, so while any
+          // dispute on the order is still open or was lost, crediting it would return money
+          // for a chargeback the bank kept. Between crediting on a guess and not crediting
+          // when it cannot tell, this does not credit - wherever the sync is called from,
+          // which is why the count is here rather than in the repair arm that noticed it.
+          const everyDisputeWon = disputes.length > 0 && disputes.every((other) => other.state === "won");
+          if (legacyDebit && !legacyCredit && everyDisputeWon) {
+            // Sized against what the wallet already holds back, not against the debit alone.
+            // A credit a person wrote under their own key, or one written before the
+            // disputes carried identity, is money already returned; crediting the debit a
+            // second time would pay the seller twice for one chargeback, and the key this
+            // path writes cannot see those rows because it is not the key they were written
+            // under. A credit that belongs to a dispute's own debit is that dispute's, so it
+            // is not netted here - netting it would under-credit a second dispute's win.
+            const disputeCreditKeys = new Set(
+              disputes.map((other) => chargebackWonKeyOf(order.id, other.disputeId)),
+            );
+            const alreadyBack = chargebackRows
+              .filter(
+                (row) =>
+                  row.direction === "credit" &&
+                  row.entryType === SELLER_ENTRY.chargebackReversal &&
+                  !disputeCreditKeys.has(row.idempotencyKey),
+              )
+              .reduce((sum, row) => sum + Math.round(Number(row.amountMinor) || 0), 0);
+            const remaining = Math.round(Number(legacyDebit.amountMinor) || 0) - alreadyBack;
+            if (remaining > 0) {
+              debitMinor = remaining;
+              creditKey = legacyChargebackWonKeyOf(order.id);
+            }
           }
         }
         const credit = chargebackWonEntryForDispute(order, { idempotencyKey: creditKey, debitMinor });

@@ -1,0 +1,353 @@
+/**
+ * The repair pass's chargeback arm on the case it used to skip: a debit keyed per order.
+ *
+ * A debit written before chargebacks carried their dispute's identity is keyed
+ * `order:<id>:chargeback`, so the row cannot say whether the chargeback was won. The arm
+ * used to count those rows and stop. It now asks the order's disputes - `state` is what says
+ * whether the chargeback was won - and hands a single won dispute to the writer, which
+ * claims the legacy debit under `order:<id>:chargeback:won`, sized against what the wallet
+ * already holds back rather than against the debit alone.
+ *
+ * Why this is measured on a real database: the arm reads `chargeback_disputes` and then the
+ * order's chargeback credits through the real client, and the writer sizes its plan from the
+ * ledger rows it reads in the same call. Both halves are Prisma selection over real
+ * documents. A mocked client can only agree with whatever shape the code happens to send it,
+ * which is how the double credit this file now pins was invisible to the unit cases.
+ *
+ * What it does not cover: the dispute handler that writes the row in the first place, and the
+ * bank. Both are upstream of this arm.
+ *
+ * Needs a replica set:
+ *   npm run test:integration:mongo -- tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts
+ */
+const hexId = () =>
+  Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+
+let prisma: any;
+let repairSellerLedger: any;
+let syncSellerLedgerForOrder: any;
+
+const insert = async (collection: string, document: Record<string, unknown>) => {
+  const res: any = await prisma.$runCommandRaw({ insert: collection, documents: [document] });
+  if (res.n !== 1) throw new Error(`insert into ${collection} failed: ${JSON.stringify(res)}`);
+};
+
+const makeShop = async () => {
+  const seller = hexId();
+  const shop = hexId();
+  const now = new Date();
+  await insert("sellers", {
+    _id: { $oid: seller }, name: "Legacy Chargeback Seller", email: `lc-${seller}@example.test`,
+    phone_number: `+2001${seller.slice(0, 8)}`, country: "EG", password: "x",
+    createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() },
+  });
+  await insert("shops", {
+    _id: { $oid: shop }, name: `Legacy Chargeback Shop ${shop.slice(0, 6)}`, slug: `lc-${shop}`,
+    category: [], address: "Cairo", socialLinks: [], sellerId: { $oid: seller },
+    createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() },
+  });
+  return { seller, shop };
+};
+
+/**
+ * Touched just now, which keeps the pass's earning arms out of the measurement: both skip an
+ * order whose `updatedAt` is newer than one schedule interval, and the ledger-side chargeback
+ * arm has no such skip. Without it the card arm reaches the order first, and the credit it
+ * writes comes from the writer's own won-dispute loop (seller-ledger-write.ts, the `for
+ * (const dispute of disputes)` credit loop) rather than from this arm - the pass would then be
+ * reporting a repair it did not make.
+ */
+const justTouched = () => new Date().toISOString();
+
+const makeOrder = async (shopId: string, extra: Record<string, unknown> = {}) => {
+  const orderId = hexId();
+  const now = new Date();
+  await insert("orders", {
+    _id: { $oid: orderId }, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
+    total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000,
+    fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false,
+    deliveredAt: { $date: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() },
+    createdAt: { $date: now.toISOString() }, updatedAt: { $date: justTouched() },
+    ...extra,
+  });
+  return orderId;
+};
+
+/** The earning the order had before the bank took it back. A legacy debit only exists where
+ *  an earning did, and the writer's chargeback block is gated on rows it can plan against. */
+const insertEarning = async (shopId: string, orderId: string, amountMinor = 50000) => {
+  const now = new Date();
+  await insert("ledger_entries", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, shopId: { $oid: shopId },
+    account: "seller", entryType: "sale_earning", direction: "credit", amountMinor,
+    currency: "EGP", idempotencyKey: `order:${orderId}:earning`,
+    availableAt: { $date: now.toISOString() }, createdAt: { $date: now.toISOString() },
+  });
+};
+
+/** The debit the bank's chargeback left, keyed the way the ledger keyed them before disputes
+ *  carried their own identity. */
+const insertLegacyDebit = async (shopId: string, orderId: string, amountMinor = 45000) => {
+  const now = new Date();
+  await insert("ledger_entries", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, shopId: { $oid: shopId },
+    account: "seller", entryType: "chargeback_loss", direction: "debit",
+    amountMinor, currency: "EGP", idempotencyKey: `order:${orderId}:chargeback`,
+    availableAt: null, createdAt: { $date: now.toISOString() },
+  });
+};
+
+/** A credit a person wrote, under their own key: the shape the arm cannot name. */
+const insertManualCredit = async (shopId: string, orderId: string, amountMinor = 45000) => {
+  const now = new Date();
+  await insert("ledger_entries", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, shopId: { $oid: shopId },
+    account: "seller", entryType: "chargeback_won", direction: "credit", amountMinor,
+    currency: "EGP", idempotencyKey: `manual:chargeback-credit:${orderId}`,
+    availableAt: { $date: now.toISOString() }, createdAt: { $date: now.toISOString() },
+  });
+};
+
+const insertDispute = async (orderId: string, state: string, disputeId = "dp_1") => {
+  const now = new Date();
+  await insert("chargeback_disputes", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, disputeId,
+    paymentIntentId: `pi_${orderId}`, state,
+    openedAt: { $date: new Date(now.getTime() - 3600_000).toISOString() },
+    ...(state === "open" ? {} : { decidedAt: { $date: now.toISOString() } }),
+    updatedAt: { $date: now.toISOString() },
+  });
+};
+
+const chargebackRows = (orderId: string) =>
+  prisma.ledger_entries.findMany({
+    where: { orderId, entryType: { in: ["chargeback_loss", "chargeback_won"] } },
+    orderBy: { createdAt: "asc" },
+  });
+
+const creditsOf = (rows: any[]) => rows.filter((row) => row.direction === "credit");
+const debitsOf = (rows: any[]) => rows.filter((row) => row.direction === "debit");
+
+const refusalsFor = (orderId: string) =>
+  prisma.ledger_refusals.findMany({ where: { orderId } });
+
+/**
+ * The pass reports a legacy debit it did not credit by one warning that names the order. The
+ * counter in the result is an aggregate over every order in the database, so on a shared test
+ * database `>= 1` can be satisfied by another case's row - the warning cannot, because it
+ * carries the order id.
+ */
+const captureLogs = () => {
+  const lines: string[] = [];
+  const record = (...args: any[]) => {
+    lines.push(args.map((arg) => String(arg)).join(" "));
+  };
+  const spies = [jest.spyOn(console, "log"), jest.spyOn(console, "error"), jest.spyOn(console, "warn")].map(
+    (spy) => spy.mockImplementation(record),
+  );
+  return {
+    text: () => lines.join("\n"),
+    restore: () => spies.forEach((spy) => spy.mockRestore()),
+  };
+};
+
+beforeAll(async () => {
+  prisma = require("@packages/libs/prisma").default;
+  await prisma.$connect();
+  // The schema declares `idempotencyKey` unique, and production refuses a second row under one
+  // key because of it. The harness starts an empty database and pushes no indexes, so the
+  // index is created here: without it a second write under the same key would insert happily
+  // and "the key is the guarantee" would be an assertion about a database that does not exist.
+  await prisma.$runCommandRaw({
+    createIndexes: "ledger_entries",
+    indexes: [{ key: { idempotencyKey: 1 }, name: "idempotencyKey_1", unique: true }],
+  });
+  ({ repairSellerLedger } = require("../../apps/order-service/src/jobs/seller-ledger-repair.job"));
+  ({ syncSellerLedgerForOrder } = require("../../apps/order-service/src/utils/seller-ledger-write"));
+}, 60000);
+
+afterAll(async () => {
+  if (prisma) await prisma.$disconnect();
+});
+
+describe("a chargeback debit keyed per order", () => {
+  it("credits it once its order has one won dispute, and a second pass writes nothing", async () => {
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop);
+    await insertEarning(shop, orderId);
+    await insertLegacyDebit(shop, orderId);
+    await insertDispute(orderId, "won");
+
+    const first = await repairSellerLedger();
+    expect(first.chargebackCreditsWritten).toBeGreaterThanOrEqual(1);
+
+    const rows = await chargebackRows(orderId);
+    const credits = creditsOf(rows);
+    expect(credits).toHaveLength(1);
+    expect(credits[0].idempotencyKey).toBe(`order:${orderId}:chargeback:won`);
+    expect(credits[0].entryType).toBe("chargeback_won");
+    expect(credits[0].amountMinor).toBe(45000);
+
+    const second = await repairSellerLedger();
+    // Not a repair the second time: the credit is read, and the writer is not asked.
+    expect(second.chargebackCreditsWritten).toBe(0);
+    expect(second.legacyChargebackDebits).toBe(0);
+    const after = await chargebackRows(orderId);
+    expect(creditsOf(after)).toHaveLength(1);
+    expect(debitsOf(after)).toHaveLength(1);
+  }, 60000);
+
+  it("writes nothing when a person already gave the money back under their own key", async () => {
+    // The arm can only read the legacy key. The writer nets what the wallet holds against the
+    // debit, so a manual credit is money already returned: no second credit, and no count,
+    // because nothing is missing.
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop);
+    await insertEarning(shop, orderId);
+    await insertLegacyDebit(shop, orderId);
+    await insertManualCredit(shop, orderId);
+    await insertDispute(orderId, "won");
+
+    const logs = captureLogs();
+    const result = await repairSellerLedger();
+    logs.restore();
+
+    expect(result.chargebackCreditsWritten).toBe(0);
+    // Not counted as missing. The counter is an aggregate over the whole database, so the
+    // absence of a warning naming this order is what says the arm did not report it - a
+    // `toBe(0)` on the counter would pass or fail on the order the cases happen to run in.
+    expect(logs.text()).not.toContain(`order ${orderId} carries a chargeback debit keyed per order`);
+    const rows = await chargebackRows(orderId);
+    expect(creditsOf(rows)).toHaveLength(1);
+    expect(creditsOf(rows)[0].idempotencyKey).toBe(`manual:chargeback-credit:${orderId}`);
+    expect(debitsOf(rows)).toHaveLength(1);
+  }, 60000);
+
+  it("writes nothing while its dispute is still open, and keeps the row counted", async () => {
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop, { refundStatus: "disputed" });
+    await insertEarning(shop, orderId);
+    await insertLegacyDebit(shop, orderId);
+    await insertDispute(orderId, "open");
+
+    const logs = captureLogs();
+    const result = await repairSellerLedger();
+    logs.restore();
+
+    expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
+    expect(logs.text()).toContain(
+      `order ${orderId} carries a chargeback debit keyed per order and its dispute is open`,
+    );
+    const rows = await chargebackRows(orderId);
+    expect(creditsOf(rows)).toHaveLength(0);
+    // The debit stands, and nothing was planned against the open dispute: no refusal either.
+    expect(debitsOf(rows)).toHaveLength(1);
+    expect(await refusalsFor(orderId)).toHaveLength(0);
+  }, 60000);
+
+  it("writes nothing when the order carries no dispute row, and keeps the row counted", async () => {
+    // An earning row is seeded on purpose: without one the writer would refuse for its own
+    // reason and the case would prove the writer, not this arm. With one, a credit can only
+    // fail to appear because the arm did not ask for it.
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop);
+    await insertEarning(shop, orderId);
+    await insertLegacyDebit(shop, orderId);
+
+    const logs = captureLogs();
+    const result = await repairSellerLedger();
+    logs.restore();
+
+    expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
+    expect(logs.text()).toContain(
+      `order ${orderId} carries a chargeback debit keyed per order and no dispute row`,
+    );
+    const rows = await chargebackRows(orderId);
+    expect(creditsOf(rows)).toHaveLength(0);
+    expect(debitsOf(rows)).toHaveLength(1);
+  }, 60000);
+
+  it("keeps a legacy debit counted when the writer wrote nothing and no credit is in the wallet", async () => {
+    // An order whose money never became the seller's - not delivered, so no earning is due -
+    // leaves the writer's chargeback block with nothing to plan against and it writes nothing.
+    // The row must stay in the counted population: a legacy debit that ends a pass with
+    // neither a credit nor a count has left the only report the pass makes about it.
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop, { deliveryStatus: "Pending", deliveredAt: null });
+    await insertLegacyDebit(shop, orderId);
+    await insertDispute(orderId, "won");
+
+    const logs = captureLogs();
+    const result = await repairSellerLedger();
+    logs.restore();
+
+    expect(result.chargebackCreditsWritten).toBe(0);
+    expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
+    expect(logs.text()).toContain(
+      `order ${orderId} carries a chargeback debit keyed per order and the credit is still not written after the sync`,
+    );
+    const rows = await chargebackRows(orderId);
+    expect(creditsOf(rows)).toHaveLength(0);
+  }, 60000);
+
+  it("writes nothing when the order carries two disputes, one won and one open", async () => {
+    // Two disputes are two chargebacks, and a key with no dispute in it cannot say which one
+    // the debit belongs to. Returning money for the won one could cancel the open one.
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop);
+    await insertEarning(shop, orderId);
+    await insertLegacyDebit(shop, orderId);
+    await insertDispute(orderId, "won", "dp_1");
+    await insertDispute(orderId, "open", "dp_2");
+
+    const logs = captureLogs();
+    const result = await repairSellerLedger();
+    logs.restore();
+
+    expect(result.chargebackCreditsWritten).toBe(0);
+    expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
+    expect(logs.text()).toContain(
+      `order ${orderId} carries a chargeback debit keyed per order and its 2 disputes are won, open`,
+    );
+    const rows = await chargebackRows(orderId);
+    expect(creditsOf(rows)).toHaveLength(0);
+    expect(debitsOf(rows)).toHaveLength(1);
+  }, 60000);
+
+  it("credits nothing when the writer is called directly on an order with two disputes", async () => {
+    // The arm is not the only caller: the card, remittance and reversal arms all call this
+    // writer, and so does any other path that syncs the order. A guard that lived only in the
+    // repair arm would leave the money movable by the next sync from anywhere else, so the
+    // count is in the writer and this case calls it directly rather than through the pass.
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop);
+    await insertEarning(shop, orderId);
+    await insertLegacyDebit(shop, orderId);
+    await insertDispute(orderId, "lost", "dp_1");
+    await insertDispute(orderId, "won", "dp_2");
+
+    const result = await syncSellerLedgerForOrder(orderId);
+
+    expect(result.written).not.toContain(`order:${orderId}:chargeback:won`);
+    const rows = await chargebackRows(orderId);
+    expect(creditsOf(rows)).toHaveLength(0);
+    expect(debitsOf(rows)).toHaveLength(1);
+  }, 60000);
+
+  it("still credits the writer's direct call when the order has one won dispute", async () => {
+    // The control: the same direct call does credit when the order's single dispute is won,
+    // so the case above is the count of disputes and not the writer refusing everything.
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop);
+    await insertEarning(shop, orderId);
+    await insertLegacyDebit(shop, orderId);
+    await insertDispute(orderId, "won");
+
+    const result = await syncSellerLedgerForOrder(orderId);
+
+    expect(result.written).toContain(`order:${orderId}:chargeback:won`);
+    const rows = await chargebackRows(orderId);
+    expect(creditsOf(rows)).toHaveLength(1);
+    expect(creditsOf(rows)[0].amountMinor).toBe(45000);
+  }, 60000);
+});

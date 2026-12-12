@@ -8,6 +8,10 @@
 // debit the way the ledger holds one, and asserts the writer was asked for exactly the
 // credit the debit's key names.
 //
+// A debit keyed per order rather than per dispute is judged by its order's dispute rows:
+// `state` is what says whether the chargeback was won, and the legacy credit is one per
+// order because the debit it gives back is one per order.
+//
 // The pass is driven rather than the filter alone, for the reason the fifth arm's file
 // gives: a filter nobody calls is a promise. The writer is the real one's stand-in - the
 // box this runs on has no mongod - so "the credit row exists" is asserted as "the writer
@@ -22,19 +26,25 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerForOrder: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
 }));
 jest.mock("@packages/libs/prisma", () => {
-  const state: any = { debits: [], existingCredit: null };
+  const state: any = { debits: [], disputes: [], credits: [], existingCredit: null };
   return {
     __esModule: true,
     default: {
       // No order on any of the order-side arms, so the only arm with work to do is the
       // ledger-side one this file is about.
       orders: { findMany: jest.fn(async () => []), findUnique: jest.fn(async () => null) },
+      // The dispute rows are what judge a debit keyed per order: `state` is the only field
+      // the arm reads, and a won one is the only state that owes the seller a credit.
+      chargeback_disputes: { findMany: jest.fn(async () => state.disputes) },
       ledger_entries: {
         findMany: jest.fn(async (args: any) => {
           const where = args?.where ?? {};
           // The chargeback arm is the only one that selects on this entry type with a
           // direction; every other arm answers empty so nothing else runs.
           if (where.entryType === "chargeback_loss" && where.direction === "debit") return state.debits;
+          // The credit rows the legacy branch reads back after a writer call that wrote
+          // nothing: what the wallet already holds against this order's chargebacks.
+          if (where.entryType === "chargeback_won" && where.direction === "credit") return state.credits;
           return [];
         }),
         findUnique: jest.fn(async () => state.existingCredit),
@@ -57,6 +67,8 @@ const logger = createLogger("test") as any;
 beforeEach(() => {
   jest.clearAllMocks();
   state.debits = [];
+  state.disputes = [];
+  state.credits = [];
   state.existingCredit = null;
   db.orders.findMany.mockResolvedValue([]);
   db.orders.findUnique.mockResolvedValue(null);
@@ -86,14 +98,40 @@ it("does not count a credit the ledger already holds", async () => {
   expect(result.chargebackCreditsWritten).toBe(0);
 });
 
-it("reports a legacy per-order debit and writes no credit for it", async () => {
-  // This case pins the current behaviour on purpose. A key of `order:<id>:chargeback`
-  // cannot tell an open chargeback from a won one, so crediting from it would cancel a
-  // live chargeback on exactly the path the debit exists for; the arm counts it and says
-  // so instead. The skip and this case are deleted together by the change that gives a
-  // legacy debit a dispute id it can be judged by, and the count this produces is the
-  // size of the population that change has to cover.
-  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback" }];
+it("credits a legacy per-order debit once its order has a won dispute", async () => {
+  // The row cannot say whether its dispute was won, so the arm asks the dispute rows, which
+  // can. The credit it writes is the legacy one - one per order, whatever the dispute count -
+  // because the debit it gives back is the legacy row.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [{ disputeId: "dp_1", state: "won" }];
+  sync.mockResolvedValue({ written: ["order:order-2:chargeback:won"], skipped: "", refusals: [] });
+
+  const result = await repairSellerLedger();
+
+  expect(sync).toHaveBeenCalledWith("order-2");
+  expect(result.chargebackCreditsWritten).toBe(1);
+  expect(result.legacyChargebackDebits).toBe(0);
+  expect(logger.warning).not.toHaveBeenCalled();
+});
+
+it("writes nothing for a legacy debit whose legacy credit the ledger already holds", async () => {
+  // The claim is one per order and the credit row is the guard, not a flag: a redelivery of
+  // this pass reads the row and stops before the writer is asked.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [{ disputeId: "dp_1", state: "won" }];
+  state.existingCredit = { id: "row-4", idempotencyKey: "order:order-2:chargeback:won" };
+
+  const result = await repairSellerLedger();
+
+  expect(sync).not.toHaveBeenCalled();
+  expect(result.chargebackCreditsWritten).toBe(0);
+  expect(result.legacyChargebackDebits).toBe(0);
+});
+
+it("does not credit a legacy debit while its dispute is still open", async () => {
+  // Crediting here would cancel a live chargeback on exactly the path the debit exists for.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [{ disputeId: "dp_1", state: "open" }];
 
   const result = await repairSellerLedger();
 
@@ -101,5 +139,84 @@ it("reports a legacy per-order debit and writes no credit for it", async () => {
   expect(result.chargebackCreditsWritten).toBe(0);
   expect(result.legacyChargebackDebits).toBe(1);
   expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("order-2"));
-  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("cannot say whether the dispute was won"));
+  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("its dispute is open"));
+});
+
+it("reports a legacy debit with no dispute row at all", async () => {
+  // Nothing on the order says the chargeback was won, so there is nothing to derive a credit
+  // from and the row is counted for a person rather than guessed at.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [];
+
+  const result = await repairSellerLedger();
+
+  expect(sync).not.toHaveBeenCalled();
+  expect(result.chargebackCreditsWritten).toBe(0);
+  expect(result.legacyChargebackDebits).toBe(1);
+  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("no dispute row"));
+});
+
+it("does not count a legacy debit the wallet has already given back under another key", async () => {
+  // A person can credit the seller under their own key, and the writer nets that against the
+  // debit before planning anything. So the writer writes nothing, the arm does not call it a
+  // repair, and it does not report the row as missing a credit either: the money is back.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [{ disputeId: "dp_1", state: "won" }];
+  sync.mockResolvedValue({ written: [], skipped: "", refusals: [] });
+  state.credits = [{ idempotencyKey: "manual:chargeback-credit:order-2", amountMinor: 45000 }];
+
+  const result = await repairSellerLedger();
+
+  expect(sync).toHaveBeenCalledWith("order-2");
+  expect(result.chargebackCreditsWritten).toBe(0);
+  expect(result.legacyChargebackDebits).toBe(0);
+  expect(logger.warning).not.toHaveBeenCalled();
+});
+
+it("keeps a legacy debit counted when the writer wrote nothing and the money is not back", async () => {
+  // No earning row for the writer to plan against, so its chargeback block is gated out. The
+  // row must stay in the counted population, or the only report this pass makes about it
+  // goes silent.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [{ disputeId: "dp_1", state: "won" }];
+  sync.mockResolvedValue({ written: [], skipped: "", refusals: [] });
+  state.credits = [];
+
+  const result = await repairSellerLedger();
+
+  expect(sync).toHaveBeenCalledWith("order-2");
+  expect(result.chargebackCreditsWritten).toBe(0);
+  expect(result.legacyChargebackDebits).toBe(1);
+  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("still not written after the sync"));
+});
+
+it("does not treat another dispute's own credit as money back for the legacy debit", async () => {
+  // With several won disputes allowed, a per-dispute credit belongs to that dispute's debit.
+  // Counting it here would report the legacy debit as covered when nothing gave it back, and
+  // the row would leave the population the pass reports.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [{ disputeId: "dp_1", state: "won" }, { disputeId: "dp_2", state: "won" }];
+  sync.mockResolvedValue({ written: [], skipped: "", refusals: [] });
+  state.credits = [{ idempotencyKey: "order:order-2:chargeback:dp_2:won", amountMinor: 45000 }];
+
+  const result = await repairSellerLedger();
+
+  expect(result.chargebackCreditsWritten).toBe(0);
+  expect(result.legacyChargebackDebits).toBe(1);
+  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("still not written after the sync"));
+});
+
+it("does not credit a legacy debit whose order carries two disputes", async () => {
+  // Two disputes on one order are two chargebacks, and a key with no dispute in it cannot say
+  // which of them the debit belongs to. Crediting it would return money for a dispute that
+  // may still be open.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [{ disputeId: "dp_1", state: "won" }, { disputeId: "dp_2", state: "open" }];
+
+  const result = await repairSellerLedger();
+
+  expect(sync).not.toHaveBeenCalled();
+  expect(result.chargebackCreditsWritten).toBe(0);
+  expect(result.legacyChargebackDebits).toBe(1);
+  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("its 2 disputes are won, open"));
 });

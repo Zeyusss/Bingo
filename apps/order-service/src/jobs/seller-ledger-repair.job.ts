@@ -34,8 +34,10 @@ import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import {
   SELLER_ENTRY,
+  chargebackWonKeyOf,
   earningKeyOf,
   legacyChargebackKeyOf,
+  legacyChargebackWonKeyOf,
   sellerEarningMinorOf,
   type OrderForLedger,
 } from "@packages/utils/seller-ledger";
@@ -64,9 +66,10 @@ export type RepairResult = {
   reversalRowsWritten: number;
   /** Chargeback credits this pass re-derived, counted from the keys this call created. */
   chargebackCreditsWritten: number;
-  /** Chargeback debits keyed per order rather than per dispute: reported, never credited.
-   * This is the size of the population the credit arm does not cover, because a key with no
-   * dispute in it cannot tell an open chargeback from a won one. */
+  /** Chargeback debits keyed per order rather than per dispute that no won dispute claims:
+   * counted and reported, never credited in that pass. A key with no dispute in it cannot
+   * say whether the chargeback was won, so these are the rows still waiting on a dispute
+   * row or on the bank's decision. */
   legacyChargebackDebits: number;
   /** Earning rows on cash orders with no remittance recorded: reported, never rewritten. */
   unremittedEarnings: number;
@@ -350,17 +353,34 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
   // chargeback debits is small by nature. The debit row carries the dispute id in its
   // idempotency key, so the credit is derivable without reading the dispute collection.
   //
-  // Only a key that names a dispute is repaired. A debit written before chargebacks carried
-  // their dispute's identity is keyed per order (`order:<id>:chargeback`), and that key
-  // cannot tell an open dispute from a won one: handing the writer one of those would cancel
-  // a live chargeback on exactly the path the debit exists for. Those rows are counted and
-  // reported instead, and the count is the size of the population this arm does not cover.
+  // A debit written before chargebacks carried their dispute's identity is keyed per order
+  // (`order:<id>:chargeback`), so the row itself cannot say whether its dispute was won. The
+  // dispute collection can: every dispute on the order carries `state`, and only a won one
+  // owes the seller anything. So those rows are judged by their order's disputes.
+  //
+  // Two things keep that judgment from moving money it should not. Every dispute on the order
+  // must be won: the debit is one chargeback's worth, and while any dispute on the order is
+  // still open or was lost, the bank kept part of that money, so the legacy key cannot say the
+  // whole debit came back - those rows are counted for a person rather than guessed at. When
+  // every dispute is won the whole debit did come back, and withholding it would strand the
+  // seller's money. And the writer sizes the credit against what the wallet already holds
+  // back, so a credit a person wrote under their own key is money already returned and this
+  // arm cannot credit the seller twice for one debit.
+  //
+  // Every legacy debit that ends a pass without a credit stays in the counted population,
+  // whatever stopped it - no won dispute, no earning row for the writer to plan against, or
+  // a write that failed. A row that stops being counted and stops being credited is a row
+  // that has silently left the only report this pass makes about it.
+  //
+  // The read of the credit key below is a saving, not the guarantee: it spares the writer a
+  // call and a plan for a credit the ledger already holds, while what makes a redelivery
+  // write nothing is the key itself, refused by the unique index on `idempotencyKey`.
   cursor = null;
   for (;;) {
     const where = sellerLedgerChargebackDebitWhere();
     const page = (await prisma.ledger_entries.findMany({
       where: cursor ? { ...where, id: { gt: cursor } } : where,
-      select: { id: true, orderId: true, idempotencyKey: true },
+      select: { id: true, orderId: true, idempotencyKey: true, amountMinor: true },
       orderBy: { id: "asc" },
       take: PAGE_SIZE,
     })) as any[];
@@ -374,9 +394,56 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
           const key = String(row.idempotencyKey ?? "");
           const legacy = legacyChargebackKeyOf(row.orderId);
           if (key === legacy) {
+            const debitMinor = Math.round(Number(row.amountMinor ?? 0));
+            const disputes = (await prisma.chargeback_disputes.findMany({
+              where: { orderId: row.orderId },
+              select: { disputeId: true, state: true },
+            })) as Array<{ disputeId: string; state: string }>;
+            const everyDisputeWon = disputes.length > 0 && disputes.every((dispute) => dispute.state === "won");
+            if (!everyDisputeWon) {
+              result.legacyChargebackDebits += 1;
+              const states = [...new Set(disputes.map((dispute) => String(dispute.state ?? "unknown")))].join(", ");
+              logger.warning(
+                disputes.length === 0
+                  ? `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and no dispute row, so nothing says whether it was won. Not credited: this needs a person.`
+                  : `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and ${disputes.length === 1 ? `its dispute is ${states}` : `its ${disputes.length} disputes are ${states}`}. Not credited: the debit stands until every dispute on the order is won, because a lost or open one means the bank kept part of it.`,
+              );
+              return;
+            }
+            const legacyCreditKey = legacyChargebackWonKeyOf(row.orderId);
+            const existingLegacyCredit = await prisma.ledger_entries.findUnique({
+              where: { idempotencyKey: legacyCreditKey },
+            });
+            if (existingLegacyCredit) return;
+            const legacySync = await syncSellerLedgerForOrder(row.orderId);
+            if (legacySync.written.includes(legacyCreditKey)) {
+              result.chargebackCreditsWritten += 1;
+              return;
+            }
+            // The writer wrote nothing. Either the wallet already holds this money back - a
+            // credit under a key this branch cannot name, which the writer netted against -
+            // or something stopped it. The first is a repair nobody needs; the second is a
+            // row that must stay counted, because a legacy debit that ends a pass with
+            // neither a credit nor a count has left the only report this pass makes about it.
+            const credits = (await prisma.ledger_entries.findMany({
+              where: {
+                orderId: row.orderId,
+                entryType: SELLER_ENTRY.chargebackReversal,
+                direction: "credit",
+              },
+              select: { idempotencyKey: true, amountMinor: true },
+            })) as Array<{ idempotencyKey: string; amountMinor: number }>;
+            // A credit that belongs to a dispute's own debit is that dispute's, not money back
+            // for this one: with several won disputes allowed, counting one of them here would
+            // report the legacy debit as covered when nothing gave it back.
+            const disputeCreditKeys = new Set(disputes.map((dispute) => chargebackWonKeyOf(row.orderId, dispute.disputeId)));
+            const alreadyBack = credits
+              .filter((credit) => !disputeCreditKeys.has(String(credit.idempotencyKey)))
+              .reduce((sum, credit) => sum + Math.round(Number(credit.amountMinor) || 0), 0);
+            if (alreadyBack >= debitMinor) return;
             result.legacyChargebackDebits += 1;
             logger.warning(
-              `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order, which cannot say whether the dispute was won. Not credited: this needs a person or a dispute id.`,
+              `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and the credit is still not written after the sync: ${alreadyBack} of ${debitMinor} minor units are back. Not credited: this needs a person.`,
             );
             return;
           }
