@@ -96,6 +96,20 @@ const ownedOrder = async (orderId: string, userId: string) => {
   return order;
 };
 
+// The structured close reason is not part of any case route's contract.
+//
+// It has exactly one reader: the seller's order detail, which reads it only after checking the
+// order still records the loss that makes the sentence true (orders.ts:4460-4476). These routes
+// return whole case rows, so a column on the model would ride out on the admin queue, the case
+// detail and the buyer's open - and a seller's case page would then say "closed after a
+// chargeback" on a case whose order has since been reinstated or repriced, which is the false
+// sentence the gate exists to prevent. Each of them projects explicitly instead, and the field
+// stays where it was checked.
+const withoutCloseReason = <T>(row: T): Omit<T, "refundCloseReason"> => {
+  const { refundCloseReason, ...rest } = row as any;
+  return rest;
+};
+
 export const createHelpRequest = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = (req as any).user?.id;
@@ -1034,7 +1048,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         // answer leaves, because both are a return and neither reaches the catch below.
         if (existing) {
           await discardUploadedPhotos();
-          return res.status(200).json({ case: existing });
+          return res.status(200).json({ case: withoutCloseReason(existing) });
         }
         await discardUploadedPhotos();
         return sendApiError(res, 409, "This order already has a case open.");
@@ -1054,7 +1068,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
     // The case exists, so its photos are its evidence from here on and nothing below
     // may hand them back.
     photosKept = true;
-    return res.status(201).json({ case: created });
+    return res.status(201).json({ case: withoutCloseReason(created) });
   } catch (error: any) {
     // A failure this route did not name created no case either, so the photos go back
     // with it. The flag above is what keeps a case that WAS created from losing its
@@ -1102,7 +1116,7 @@ export const listCases = async (req: Request, res: Response, next: NextFunction)
       // sweep repairs within the quarter hour, so naming it on every row would be a column
       // of noise, and a field sent for no reader is a field that leaks by default.
       return {
-        ...row,
+        ...withoutCloseReason(row),
         // Null rather than the row's own id when the mark is this case's: a row cannot
         // read as held by itself.
         heldByAnotherCaseId: mark && mark !== String(row.id) ? mark : null,
@@ -1141,9 +1155,9 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // The provider's reference is a handle on the money, not something the seller
     // can act on, so it is left out of their copy of the case rather than trusted
     // not to be quoted back.
-    const shown = isSeller
-      ? (({ refundReference, ...rest }: any) => rest)(orderCase)
-      : orderCase;
+    const shown = withoutCloseReason(
+      isSeller ? (({ refundReference, ...rest }: any) => rest)(orderCase) : orderCase,
+    );
     // The admin's panel is the screen that records a hand payout, so it is the one
     // that has to know a chargeback stands in the way. Without this it reads "pay
     // the buyer, then record it here" and the record is refused after the money has
@@ -1711,6 +1725,9 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           reopenedBy: adminId,
           decidedAt: null,
           refundStatus: null,
+          // The close this named ended with the round that is being reopened, so the case stops
+          // claiming it. Left set, the seller's card would explain a case that is open again.
+          refundCloseReason: null,
           decisionAmountMinor: null,
           escalatedAt: null,
           escalatedReason: null,

@@ -246,3 +246,114 @@ describe("the unpriced state list and the reading agree", () => {
     );
   });
 });
+
+
+describe("the seller's explanation for a case closed after a chargeback", () => {
+  const CASE_NOTE =
+    "This refund case was recorded as closed after a chargeback. No separate payout is recorded for this case.";
+  const NO_CASE_NOTE =
+    "This row records no amount for this order's refund, so this card does not name one. Check the order before sending anything: the refund may already have gone back.";
+  const closed = { refundCaseCloseReason: "chargeback_closed_without_payout" as const };
+
+  it("explains the closed case when the close cleared the order's refund status", () => {
+    const summary = orderPaymentSummary({ status: "Paid", refundStatus: null, total: 500, ...closed }, true);
+    expect(summary.note).toBe(CASE_NOTE);
+    expect(summary.statusText).toBe("Paid, case closed after a chargeback");
+    expect(summary.tone).toBe("closed");
+    // No figure: the case recorded a close, not an amount, and a number here would be a guess.
+    expect(summary.owed).toBeUndefined();
+    expect(summary.refunded).toBeUndefined();
+  });
+
+  it("reads the same on the other arm that can reach the same fact", () => {
+    // The close can clear the order's status, and a row can keep its status beside the bank's
+    // loss. One situation must not read as two, so every arm that carries the case's reason
+    // returns the same card.
+    const cleared = orderPaymentSummary({ status: "Paid", refundStatus: null, total: 500, ...closed }, true);
+    const keptStatus = orderPaymentSummary(
+      { status: "Paid", refundStatus: "manual_pending", total: 500, ...closed },
+      true,
+    );
+    const withLoss = orderPaymentSummary(
+      { status: "Paid", refundStatus: null, total: 500, chargebackLostAt: "2026-12-12", ...closed },
+      true,
+    );
+    expect(keptStatus).toEqual(cleared);
+    expect(withLoss).toEqual(cleared);
+  });
+
+  it("keeps the no-amount check when the case records no close reason", () => {
+    const summary = orderPaymentSummary(
+      { status: "Paid", refundStatus: "manual_pending", total: 500, refundCaseCloseReason: null },
+      true,
+    );
+    expect(summary.note).toBe(NO_CASE_NOTE);
+  });
+
+  it("keeps the loss arm's own words when the case records no close reason", () => {
+    const summary = orderPaymentSummary(
+      { status: "Paid", refundStatus: null, total: 500, chargebackLostAt: "2026-12-12" },
+      true,
+    );
+    expect(summary.statusText).toBe("Paid, chargeback lost");
+    expect(summary.note).toMatch(/chargeback was lost/);
+  });
+
+  it("never explains a row that records a figure", () => {
+    // A hand settlement is the shape the reviewer named: refundStatus "refunded" with the
+    // settled figures written at case-decision.ts:1066-1094. The card prices it, so a sentence
+    // saying no payout is recorded would contradict the card's own numbers.
+    const handSettled = orderPaymentSummary(
+      {
+        status: "Paid",
+        total: 500,
+        refundStatus: "refunded",
+        refundedMinor: 50000,
+        refundSettledMinor: 50000,
+        refundSettledBaseMinor: 0,
+        ...closed,
+      },
+      true,
+    );
+    expect(handSettled.statusText).toBe("Refunded in full");
+    expect(handSettled.note ?? "").not.toBe(CASE_NOTE);
+
+    // And a queued refund with a cap is priced too, on the pending arm the earlier test drives.
+    const priced = orderPaymentSummary(
+      { status: "Paid", total: 500, refundStatus: "pending", refundOwedMinor: 10000, ...closed },
+      true,
+    );
+    expect(priced.owed).toBe(100);
+    expect(priced.note ?? "").not.toBe(CASE_NOTE);
+  });
+
+  it("never explains a priced row on the loss arm either", () => {
+    // The loss arm returns before the priced arm is reached, so it is the one place a case note
+    // could still land on a row that records a figure. It asks the same question as the arm
+    // below, and the answer here is no.
+    const pricedLoss = orderPaymentSummary(
+      {
+        status: "Paid",
+        total: 500,
+        refundStatus: "pending",
+        refundOwedMinor: 10000,
+        chargebackLostAt: "2026-12-12",
+        ...closed,
+      },
+      true,
+    );
+    expect(pricedLoss.statusText).toBe("Paid, chargeback lost");
+    expect(pricedLoss.note).toMatch(/chargeback was lost/);
+    expect(pricedLoss.note ?? "").not.toBe(CASE_NOTE);
+  });
+
+  it("never explains over a provider answer still being waited for, or over an open dispute", () => {
+    const verifying = orderPaymentSummary(
+      { status: "Paid", total: 500, refundStatus: "unverified", ...closed },
+      true,
+    );
+    expect(verifying.note).toMatch(/could not be checked with the payment provider/);
+    const disputed = orderPaymentSummary({ status: "Paid", total: 500, refundStatus: "disputed", ...closed }, true);
+    expect(disputed.statusText).toBe("Paid, payment disputed");
+  });
+});

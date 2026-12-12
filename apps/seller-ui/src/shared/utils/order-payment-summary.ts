@@ -29,6 +29,7 @@
 // the payments page should not meet a different name for it on the order.
 import { netRevenueOf, orderStatusLabel, refundOwedReading } from "@packages/utils/order-status";
 import { ORDER_HEADLINE_LABEL, type DerivedOrderState } from "@packages/utils/order-state";
+import { CASE_REFUND_CLOSE_REASON, type CaseRefundCloseReason } from "@packages/utils/case-refund-close-reason";
 import { formatEgp } from "@packages/utils/currency";
 
 export type OrderPaymentTone = "paid" | "closed" | "attention";
@@ -106,6 +107,7 @@ export type OrderPaymentRow = {
   status?: string | null;
   total?: number | null;
   refundStatus?: string | null;
+  refundCaseCloseReason?: CaseRefundCloseReason | null;
   refundedMinor?: number | null;
   refundSettledMinor?: number | null;
   refundOwedMinor?: number | null;
@@ -139,6 +141,15 @@ export type OrderPaymentRow = {
  * (`case-decision.ts:705-714`). So they send the seller to the order instead of promising a
  * payment task.
  */
+// What the card says when the case itself records a close without a payout. It states the
+// recorded outcome and nothing more: not the amount the bank took, not that the whole payment
+// came back, not which obligation a loss settled. A chargeback close accepts a loss up to the
+// order total and a later, different loss can qualify an older case, so a sentence claiming the
+// payment was returned would assert more than the case record says - and the record is all this
+// line is allowed to speak for.
+const sellerCaseChargebackNote =
+  "This refund case was recorded as closed after a chargeback. No separate payout is recorded for this case.";
+
 const unpricedRefundSentence = (status: string | null | undefined): string => {
   // The only ownership fact this row carries is the cap the queue writes when it queues a
   // refund, and this arm is the one with no cap - so nothing here separates a row the queue
@@ -179,6 +190,8 @@ export const orderPaymentSummary = (
   const total = Number(order.total ?? 0);
   const refundStatus = String(order.refundStatus ?? "");
   const recordedRefund = order.refundedMinor ?? null;
+  const caseClosedAfterChargeback =
+    order.refundCaseCloseReason === CASE_REFUND_CLOSE_REASON.chargebackClosedWithoutPayout;
 
   // The money moved and this row cannot say how much: `netRevenueOf` refuses to
   // price it (it is not counted as revenue at all), so this page refuses too.
@@ -237,6 +250,37 @@ export const orderPaymentSummary = (
   // work out whether they describe the same thing.
   const overRefundSentence = `${formatEgp(toEgp(refunded - total))} more has been refunded than this order was paid.`;
 
+  // One classification for the whole card: priced carries a figure the system stands behind,
+  // unpriced says a refund is outstanding with no amount recorded, none says there is nothing
+  // owed. Read here rather than beside the arms that first needed it, because the loss arm below
+  // asks it too: whether a figure is recorded decides whether a case's close can explain the row
+  // at all.
+  const owedReading = refundOwedReading(order);
+  const owed = owedReading.kind === "priced" ? toEgp(owedReading.owedMinor / 100) : 0;
+  const anotherRefundWaiting = owed > 0;
+  const owedUnpriced = owedReading.kind === "unpriced";
+  const owedVerifying = owedReading.kind === "verifying";
+
+  // A case's close explains a row that has no figure to price and no state of its own to speak
+  // for it. It never speaks over a figure the system stands behind, over a provider answer still
+  // being waited for, or over an open dispute: those are facts about the money, and a sentence
+  // about a closed case would tell a seller there is nothing to pay on a row that says otherwise.
+  // Two arms can reach this - the close can clear the order's refund status, and a row can keep
+  // its status beside the bank's loss - so the shape is written once and both use it. The same
+  // situation must not read as two different situations depending on which field is missing.
+  const caseCloseExplainsRow =
+    caseClosedAfterChargeback && owedReading.kind !== "priced" && (owedUnpriced || !refundStatus);
+
+  const caseClosedAfterChargebackSummary = (): OrderPaymentSummary => ({
+    statusText: `${status}, case closed after a chargeback`,
+    // Closed, not attention: nothing is waiting on the seller here. Attention is for a row a
+    // person has to act on, and this one has no figure to send and no task left.
+    tone: "closed",
+    totalLabel: "Total Paid:",
+    ...(refunded > 0 ? { refunded, net } : {}),
+    note: sellerCaseChargebackNote,
+  });
+
   // A lost chargeback is a fact about the money, not about the refund status, so it is read
   // first and on its own. The close records the loss and clears `refundStatus` to null on both
   // paths that leave a refund state behind: the "disputed" stamp it takes off the row itself
@@ -250,6 +294,10 @@ export const orderPaymentSummary = (
   // It sits after the unattributed arm above, which has to stay first because it refuses to
   // price the row at all, and whose own words already carry the loss.
   if (order.chargebackLostAt) {
+    // The case's own record of the close outranks the generic loss sentence, on the same terms
+    // as the arm below: a row that records a figure is priced, and an explanation that no payout
+    // is recorded would contradict the figure on the same card.
+    if (caseCloseExplainsRow) return caseClosedAfterChargebackSummary();
     return {
       statusText: `${status}, chargeback lost`,
       tone: "attention",
@@ -325,16 +373,6 @@ export const orderPaymentSummary = (
   // number. The colour follows the tone table at the top of this file - a refund
   // requested and not sent is "attention", and "closed" is for a refund that is
   // over.
-  // One classification for the whole card: priced carries a figure the system stands
-  // behind, unpriced says a refund is outstanding with no amount recorded, none says there
-  // is nothing owed. The total on the payments page reads the same reading, so the two
-  // screens cannot put a missing amount in two different places.
-  const owedReading = refundOwedReading(order);
-  const owed = owedReading.kind === "priced" ? toEgp(owedReading.owedMinor / 100) : 0;
-  const anotherRefundWaiting = owed > 0;
-  const owedUnpriced = owedReading.kind === "unpriced";
-  const owedVerifying = owedReading.kind === "verifying";
-
   // Verification outranks price, so this arm sits above the priced and unpriced ones. An
   // `unverified` row means the provider could not be read, and nothing may be settled by hand
   // until it can (settle-pending-refund.ts:738-747): the money may already have gone back. A
@@ -351,6 +389,10 @@ export const orderPaymentSummary = (
       note: "This order's refund could not be checked with the payment provider, so this card does not say whether it went back. Nothing is waiting to be sent by hand until that check answers.",
     };
   }
+
+  // A close can clear the order's refund status, so the row arrives here with nothing on it that
+  // says why no payout is due. Same predicate and same shape as the loss arm above.
+  if (caseCloseExplainsRow) return caseClosedAfterChargebackSummary();
 
   if (refunded > 0) {
     if (owedUnpriced) {

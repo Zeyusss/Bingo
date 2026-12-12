@@ -33,6 +33,8 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   CouponCapReachedError: class CouponCapReachedError extends Error { couponCode = ""; orderId = ""; reason = "cap"; },
 }));
 
+import { caseChargebackRefundReference } from "@packages/utils/case-refund-close-reason";
+import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import prisma from "@packages/libs/prisma";
 import { getOrderDetails } from "../../apps/order-service/src/controllers/order";
@@ -192,10 +194,144 @@ it("sends nothing of the case's decision, reason or figures with it", async () =
   expect(order).not.toHaveProperty("reasonCode");
 });
 
-it("carries no case field at all to the seller", async () => {
+// The case the chargeback close leaves: the structured reason the writer sets
+// (case-decision.ts:674-686), the operator reference beside it, and the order's own status
+// cleared by the same transaction. The seller's payload must carry the reason and nothing else.
+const sellerCase = {
+  id: "case-older", orderId: oid, shopId: "shop-1", refundStatus: "manual_settled",
+  decidedAt: "2026-12-10T10:00:00.000Z", openedAt: "2026-12-10T09:00:00.000Z",
+  refundCloseReason: "chargeback_closed_without_payout",
+  refundReference: caseChargebackRefundReference("private-transfer-reference"),
+};
+
+const setSellerOrderLoss = async () => {
+  const row = await db.orders.findUnique();
+  db.orders.findUnique.mockResolvedValue({ ...row, total: 500, chargebackLostMinor: 50000, refundStatus: null });
+};
+
+const pickSellerCase = (rows: any[]) => ({ where, orderBy, select }: any) => {
+  const matching = rows.filter((row) =>
+    (!where.orderId || row.orderId === where.orderId) &&
+    (!where.shopId || row.shopId === where.shopId) &&
+    (!where.refundStatus?.in || where.refundStatus.in.includes(row.refundStatus)),
+  );
+  for (const clause of [...orderBy].reverse()) {
+    const [key, direction] = Object.entries(clause)[0] as [string, string];
+    matching.sort((a, b) => direction === "desc" ? String(b[key]).localeCompare(String(a[key])) : String(a[key]).localeCompare(String(b[key])));
+  }
+  return Promise.resolve(matching.length ? Object.fromEntries(Object.keys(select).map((key) => [key, matching[0][key]])) : null);
+};
+
+it("sends the case's recorded close reason and none of its internals", async () => {
+  await setSellerOrderLoss();
+  db.order_cases.findFirst.mockImplementation(pickSellerCase([sellerCase]));
+  const { res, next } = await run("seller");
+  expect(next).not.toHaveBeenCalled();
+  const order = res.json.mock.calls[0][0].order;
+  expect(order.refundCaseCloseReason).toBe("chargeback_closed_without_payout");
+  expect(order).not.toHaveProperty("refundCaseStatus");
+  expect(order).not.toHaveProperty("refundReference");
+  expect(order).not.toHaveProperty("chargebackLostMinor");
+  expect(JSON.stringify(order)).not.toContain("private-transfer-reference");
+  expect(orderPaymentSummary(order, true).note).toBe(
+    "This refund case was recorded as closed after a chargeback. No separate payout is recorded for this case.",
+  );
+  expect(db.order_cases.findFirst.mock.calls[0][0].where).toMatchObject({ orderId: oid, shopId: "shop-1" });
+  // The read asks for the structured column and never the reference: a payload cannot carry
+  // what the query did not select.
+  expect(db.order_cases.findFirst.mock.calls[0][0].select).toEqual({
+    refundStatus: true,
+    refundCloseReason: true,
+  });
+});
+
+it("says nothing for a legacy close whose reference reads like one", async () => {
+  // The provenance the reviewer rejected: a row closed before the column existed stores only
+  // prose, and the hand-settle path stores an admin's free-text reference in that same column.
+  // Matching the sentence would decide a money fact from syntax, so a row without the column
+  // answers null and the card keeps the no-amount sentence - which is true of every close. The
+  // read does not even select the reference, so prose cannot classify here; the mutation that
+  // proves this is a decoder guessing from the case status alone.
+  for (const refundReference of [
+    "not paid by hand: the bank returned this payment to the buyer through a chargeback, so the case was closed as settled without a hand payout",
+    "not paid by hand: the bank returned this payment to the buyer through a chargeback",
+    "not paid by hand: the bank returned this payment to the buyer through a chargeback, so the case was closed as settled without a hand payout (vodafone-1)",
+  ]) {
+    await setSellerOrderLoss();
+    db.order_cases.findFirst.mockImplementation(pickSellerCase([{ ...sellerCase, refundCloseReason: null, refundReference }]));
+    const { res } = await run("seller");
+    const order = res.json.mock.calls[0][0].order;
+    expect({ refundReference, reason: order.refundCaseCloseReason }).toEqual({ refundReference, reason: null });
+    expect(orderPaymentSummary(order, true).note ?? "").not.toMatch(/closed after a chargeback/);
+  }
+  // The row the fallback exists for: an unpriced refund still on the order. It keeps the
+  // no-amount sentence, which is true whether the close was a chargeback or a hand payout.
+  await setSellerOrderLoss();
+  const row = await db.orders.findUnique();
+  db.orders.findUnique.mockResolvedValue({ ...row, refundStatus: "manual_pending" });
+  db.order_cases.findFirst.mockImplementation(pickSellerCase([{ ...sellerCase, refundCloseReason: null }]));
   const { res } = await run("seller");
-  expect(res.json.mock.calls[0][0].order).not.toHaveProperty("refundCaseStatus");
-  expect(db.order_cases.findFirst).not.toHaveBeenCalled();
+  const order = res.json.mock.calls[0][0].order;
+  expect(order.refundCaseCloseReason).toBeNull();
+  expect(orderPaymentSummary(order, true).note).toMatch(/records no amount/);
+});
+
+it("does not explain a case the platform settled by hand", async () => {
+  // The shape the hand settle leaves (case-decision.ts:1008-1011 and the figures it writes at
+  // :1066-1094): the case reads refunded, with the settled amount on the order and the admin's
+  // own reference on the case. Nothing about that is a chargeback close, and the card prices it.
+  await setSellerOrderLoss();
+  const row = await db.orders.findUnique();
+  db.orders.findUnique.mockResolvedValue({
+    ...row,
+    total: 500,
+    refundStatus: "refunded",
+    refundedMinor: 50000,
+    refundSettledMinor: 50000,
+    refundSettledBaseMinor: 0,
+    chargebackLostMinor: null,
+  });
+  db.order_cases.findFirst.mockImplementation(pickSellerCase([{
+    ...sellerCase, refundStatus: "refunded", refundCloseReason: null, refundReference: "vodafone-1",
+  }]));
+  const { res } = await run("seller");
+  const order = res.json.mock.calls[0][0].order;
+  expect(order.refundCaseCloseReason).toBeNull();
+  expect(orderPaymentSummary(order, true).note ?? "").not.toMatch(/closed after a chargeback/);
+});
+
+it("uses the newer refund case instead of borrowing the older case's chargeback close", async () => {
+  await setSellerOrderLoss();
+  db.order_cases.findFirst.mockImplementation(pickSellerCase([sellerCase, {
+    ...sellerCase, id: "case-newer", refundStatus: "manual_pending",
+    decidedAt: "2026-12-11T10:00:00.000Z", openedAt: "2026-12-11T09:00:00.000Z",
+    refundCloseReason: null, refundReference: "a separate refund awaiting review",
+  }]));
+  const { res } = await run("seller");
+  expect(res.json.mock.calls[0][0].order.refundCaseCloseReason).toBeNull();
+});
+
+it("does not read another shop's case", async () => {
+  await setSellerOrderLoss();
+  db.order_cases.findFirst.mockImplementation(pickSellerCase([
+    { ...sellerCase, id: "case-foreign", shopId: "shop-2", decidedAt: "2026-12-12T12:00:00.000Z" },
+  ]));
+  const { res } = await run("seller");
+  expect(res.json.mock.calls[0][0].order.refundCaseCloseReason).toBeNull();
+});
+
+it("does not expose the seller reason to the other audiences or after the loss is cleared", async () => {
+  for (const role of ["seller", "user", "admin"]) {
+    db.order_cases.findFirst.mockResolvedValue(sellerCase);
+    const { res } = await run(role);
+    const order = res.json.mock.calls[0][0].order;
+    if (role === "seller") {
+      expect(order.refundCaseCloseReason).toBeNull();
+      expect(db.order_cases.findFirst).not.toHaveBeenCalled();
+    } else {
+      expect(order).not.toHaveProperty("refundCaseCloseReason");
+    }
+  }
 });
 
 it("says null rather than staying silent when the order has no case", async () => {

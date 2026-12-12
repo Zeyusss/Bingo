@@ -263,6 +263,7 @@ const STAFF_KEYS = BUYER_KEYS.filter(
 const SELLER_CANCELLATION_KEYS = ["cancelledRefunded", "cancelledCause"];
 
 const SELLER_REFUND_KEYS = [
+  "refundCaseCloseReason",
   // Row 1272: the moment the bank decided a chargeback, and the only field on this list
   // that is not a figure. Without it the seller's card cannot tell an open dispute from a
   // lost one, and it told the seller the payment could still be taken back after it had.
@@ -283,7 +284,7 @@ const SELLER_REFUND_KEYS = [
 // queue is a work list of stamped orders and an order leaves it when a person clears it,
 // so the queue could not answer "how much came back" on a refunded order after the fact.
 const SELLER_REFUND_FIGURE_KEYS = SELLER_REFUND_KEYS.filter(
-  (key) => key !== "chargebackLostAt" && key !== "refundedMinor",
+  (key) => key !== "chargebackLostAt" && key !== "refundedMinor" && key !== "refundCaseCloseReason",
 );
 
 // What the admin's detail carries off the seller's list: the bank's loss record.
@@ -383,6 +384,27 @@ describe("the order a buyer gets", () => {
     }
     expect(orderListQuerySelect("seller")).not.toHaveProperty("fundsFrozenAt");
     expect(orderListQuerySelect("admin")).not.toHaveProperty("fundsFrozenAt");
+  });
+
+  it("keeps the case's close reason off the buyer's support payload", async () => {
+    // #1602 reads the buyer's support state from this detail, off the same case row. The close
+    // reason is the seller's own field and is only true behind the current-loss check, so it
+    // must not arrive here as a side effect of that projection - neither on the payload nor in
+    // the case query the support read draws from.
+    db.order_cases.findFirst.mockResolvedValue({
+      refundStatus: "manual_settled",
+      decisionOutcome: "full_refund",
+      decidedAt: "2026-12-11T10:00:00.000Z",
+      reasonCode: "not_received",
+      refundCloseReason: "chargeback_closed_without_payout",
+    });
+
+    const order = await runDetail("user");
+
+    expect(order).not.toHaveProperty("refundCaseCloseReason");
+    expect(JSON.stringify(order)).not.toContain("chargeback_closed_without_payout");
+    expect(order.orderSupport).toBeDefined();
+    expect(db.order_cases.findFirst.mock.calls[0][0].select).not.toHaveProperty("refundCloseReason");
   });
 
   it("tells the buyer's page which refund-sweep guard has stopped the row", async () => {

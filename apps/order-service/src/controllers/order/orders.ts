@@ -35,6 +35,7 @@ import {
 } from "../../utils/order-headline";
 import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order-support";
 import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/order-support";
+import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -4418,7 +4419,7 @@ export const getOrderDetails = async (
     // order's silence as if it were the whole truth, while the panel below it says
     // the refund cannot be priced. The ledger row stays the buyer's: it is how the
     // buyer's page names cash, and the admin reads the order's own money fields.
-    const [refundLedgerRow, refundCase] = await Promise.all([
+    const [refundLedgerRow, refundCase, sellerRefundCase] = await Promise.all([
       audience === "buyer"
         ? prisma.ledger_entries.findFirst({
             where: { orderId, entryType: HEADLINE_CASH_ENTRY },
@@ -4465,6 +4466,22 @@ export const getOrderDetails = async (
                 return null;
               })
           : Promise.resolve(null),
+      audience === "seller" && chargebackLossRecorded(order)
+        ? prisma.order_cases.findFirst({
+            // The order must still record the bank loss; an old close reference is
+            // not evidence that the bank kept the money after a reinstatement.
+            // Pick the latest refund case before classifying its reason. Searching
+            // for the chargeback first could put an old case over a newer refund.
+            where: { orderId, shopId: order.shopId, refundStatus: { in: [...REFUND_STATES] } },
+            orderBy: [{ decidedAt: "desc" }, { openedAt: "desc" }, { id: "desc" }],
+            // The structured close reason, not the reference: the reference is the admin's
+            // prose and this payload must not be able to carry it at all.
+            select: { refundStatus: true, refundCloseReason: true },
+          }).catch((err: unknown) => {
+            logger.warning(`seller order detail: refund case read failed for order ${orderId}: ${(err as Error)?.message ?? String(err)}`);
+            return null;
+          })
+        : Promise.resolve(null),
     ]);
 
     // The snapshot is a Json blob written at checkout: it is narrowed the same
@@ -4589,6 +4606,7 @@ export const getOrderDetails = async (
         // card falls back to the order's own row either way and says nothing about a
         // case, which is the only claim it can support.
         ...(audience === "admin" ? { refundCaseStatus: refundCase?.refundStatus ?? null } : {}),
+        ...(audience === "seller" ? { refundCaseCloseReason: caseRefundCloseReasonOf(sellerRefundCase) } : {}),
         // The shop's name, beside the buyer's, for the same reason: the page has to say
         // whose order this is. Picked through ORDER_ADMIN_SHOP_VIEW, the view the admin
         // order list reads at orderAdminShopSelect, so the list and the detail cannot

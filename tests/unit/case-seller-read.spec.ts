@@ -42,6 +42,10 @@ const theCase = {
   openedAt: new Date("2026-12-01T10:00:00Z"),
   // The provider's handle on the money: a seller's copy must not carry it.
   refundReference: "pi_3Qsecret",
+  // The structured close reason, which only the seller's order detail may read - and only
+  // after checking the order still records the loss. It is on the row here so each reader's
+  // payload is asserted to leave it out.
+  refundCloseReason: "chargeback_closed_without_payout",
   photos: [{ fileId: "file-1", path: "/case_photos/p1.webp" }],
 };
 
@@ -85,6 +89,9 @@ describe("who may read a case", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(body.role).toBe("seller");
     expect(body.case.refundReference).toBeUndefined();
+    // The close reason is gated on the order's current loss record in the seller's order
+    // detail (orders.ts:4460-4476). A case page carries no such check, so it says nothing.
+    expect(body.case.refundCloseReason).toBeUndefined();
   });
 
   it("refuses another shop", async () => {
@@ -100,6 +107,7 @@ describe("who may read a case", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(body.role).toBe("buyer");
     expect(body.case.refundReference).toBe("pi_3Qsecret");
+    expect(body.case.refundCloseReason).toBeUndefined();
   });
 
   it("lets an admin read any case", async () => {

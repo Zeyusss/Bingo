@@ -13,6 +13,12 @@
 // A provider that fails, or answers that no money moved, leaves the case exactly
 // where it was, with the failure recorded, so the same decision can be retried
 // under the same key.
+import {
+  CASE_CHARGEBACK_CLOSE_DETAIL,
+  CASE_CHARGEBACK_DECISION_REFERENCE,
+  CASE_REFUND_CLOSE_REASON,
+  caseChargebackRefundReference,
+} from "@packages/utils/case-refund-close-reason";
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
 import { caseHandRefundPrice } from "@packages/utils/order-status";
@@ -669,15 +675,14 @@ export const settleManualRefund = async (input: {
       // reservation, so the min only answers an order that records less than the
       // decision reserved. It never reads the order's total.
       const release = Math.min(reserved, amountMinor);
-      const bankClosed =
-        "the bank returned this payment to the buyer through a chargeback, so the case was closed as settled without a hand payout";
       await tx.order_cases.update({
         where: { id: input.caseId },
         data: {
           refundStatus: "manual_settled",
-          refundReference: reference
-            ? `not paid by hand: ${bankClosed} (${reference})`
-            : `not paid by hand: ${bankClosed}`,
+          refundReference: caseChargebackRefundReference(reference),
+          // The structured fact the seller's card reads, because the reference beside it is
+          // operator prose and the order's own status is cleared by this same transaction.
+          refundCloseReason: CASE_REFUND_CLOSE_REASON.chargebackClosedWithoutPayout,
         },
       });
       await tx.case_events.create({
@@ -688,7 +693,7 @@ export const settleManualRefund = async (input: {
           actorId: input.adminId,
           kind: "refund_settled",
           amountMinor,
-          note: `Not paid by hand: ${bankClosed}. The reservation this decision recorded is released, so the order no longer counts it as refunded.`,
+          note: `Not paid by hand: ${CASE_CHARGEBACK_CLOSE_DETAIL}. The reservation this decision recorded is released, so the order no longer counts it as refunded.`,
         },
       });
       // Row 2035: the write that lowers the figure is guarded on the status it is a
@@ -843,6 +848,11 @@ export const settleManualRefund = async (input: {
             : reference
               ? `${providerPaidClosed} (${reference})`
               : providerPaidClosed,
+          // Written, not left to the row's history: a case that reached a provider-paid or
+          // already-paid close is not a close without a payout, and the seller's card reads
+          // this column alone. Omission would make the claim "every other close writes null"
+          // true only by lifecycle rather than by this write.
+          refundCloseReason: null,
         },
       });
       await tx.case_events.create({
@@ -1010,7 +1020,10 @@ export const settleManualRefund = async (input: {
     });
     await tx.order_cases.update({
       where: { id: input.caseId },
-      data: { refundStatus: "manual_settled", refundReference: reference || null },
+      // A hand payout is not a close without one, so the reason is written null rather than
+      // left to whatever the row carried: the seller's card reads this column alone, and a
+      // stale close reason over a settled case would explain money that was paid by hand.
+      data: { refundStatus: "manual_settled", refundReference: reference || null, refundCloseReason: null },
     });
     // The order leaves the queue in the same transaction that records the
     // settlement: a row that cannot be cleared is a list nobody can finish.
@@ -1686,6 +1699,10 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   const refundKey = caseRefundKey(input.caseId, generation);
 
   let refundStatus = "none";
+  // The structured close reason, for the same reason the status and the reference are set
+  // together: the lost-chargeback arm closes the case without a payout, and the seller's card
+  // can only say so if the writer records it as a value rather than in prose.
+  let refundCloseReason: string | null = null;
   let providerName: string | null = null;
   let providerReference: string | undefined;
   let providerError: string | null = null;
@@ -1700,8 +1717,8 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // "manual_pending", which would put the order back in the refund queue asking for
     // a payout that will never happen.
     refundStatus = "manual_settled";
-    providerReference =
-      "not paid by hand: the bank returned this payment to the buyer through a chargeback";
+    refundCloseReason = CASE_REFUND_CLOSE_REASON.chargebackClosedWithoutPayout;
+    providerReference = CASE_CHARGEBACK_DECISION_REFERENCE;
   }
 
   if (check.refunds && !lostChargeback) {
@@ -2030,6 +2047,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           refundStatus,
           refundProvider: providerName,
           refundReference: providerReference ?? null,
+          refundCloseReason,
           // Kept on the case so the settlement of a cash refund writes its ledger
           // row under the same key the decision used.
           refundKey: check.refunds ? refundKey : null,
