@@ -212,7 +212,7 @@ The unique indexes below fail to build if old data already breaks them. Run this
        node scripts/backfill-order-numbers.mjs               # dry run: prints the block it would assign
        node scripts/backfill-order-numbers.mjs --apply
 
-   The backfill reserves its block from the counter before it assigns anything, so a checkout running at the same time takes numbers above the block and the two cannot collide; it is safe to run on a live database, and safe to run twice. The order service refuses to start without the index and the counter, so a deploy that skips this stops rather than serving without the guard. `--verify` is also what the e2e flows run against their throwaway database.
+   The backfill reserves its block from the counter before it assigns anything, so a checkout running at the same time takes numbers above the block and the two cannot collide; it is safe to run on a live database, and safe to run twice. It refuses, before writing anything at all, when the counter is behind the highest number already on an order: that block would land on numbers in use, the unique index would stop the run partway with the counter already moved, and the refusal names the number it found. Run `create-order-number-index.mjs` first in that case - it raises the counter to the high-water, which is the same repair the service makes at boot - and the dry run reports the same refusal, so it is visible before `--apply`. The order service refuses to start without the index and the counter, so a deploy that skips this stops rather than serving without the guard. `--verify` is also what the e2e flows run against their throwaway database.
 
 ## 2a. Backfill legacy defaults
 
