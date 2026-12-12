@@ -22,6 +22,14 @@
 // alternative - hold the order until a person acts - is the stuck class this fix exists to
 // remove, one layer down.
 //
+// What the attempt gate still let through, and what this now refuses: an order that was
+// reminded or attempted but whose cash the courier never handed over was confirmed anyway, so
+// the order read Paid while the ledger held no earning for it - the earning path is gated on
+// the remittance (recordCashRemittance, wallet.ts), so the status was ahead of the money. The
+// confirm arm now also requires `cashRemittedAt`. What that strands is counted and warned by
+// the repair pass (seller-ledger-repair.job.ts, the stranded-cash arm), because withholding
+// that nothing reports is how a hold turns into a hole.
+//
 // Both arms matter, and the second one is the common case:
 //   - attempt recorded, or sent stamp set. A row reminded before the attempt column existed
 //     plainly had an attempt, and saying so needs no backfill; a plain "attempt not null"
@@ -31,6 +39,8 @@
 //     ('17 * * * *'), so the wait is under an hour rather than a day. In seller-facing terms a
 //     legacy order experiences one more reminder and an hour's delay, not a confirmation nobody
 //     asked for.
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+
 export const RECEIPT_REMINDER_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
 export const RECEIPT_AUTO_CONFIRM_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -40,6 +50,14 @@ export type ReceiptConfirmOrder = {
   deliveredAt: Date | string | null;
   deliveryConfirmReminderSentAt?: Date | string | null;
   deliveryConfirmReminderAttemptedAt?: Date | string | null;
+  /**
+   * When the courier's cash for this order reached the platform (orders.cashRemittedAt,
+   * written by recordCashRemittance). A cash order earns nothing until this is set, so the
+   * confirm arm may not fire without it.
+   */
+  cashRemittedAt?: Date | string | null;
+  /** The order's payment method, so a card order is not asked for a remittance it can never have. */
+  paymentMethod?: string | null;
 };
 
 const at = (value: Date | string | null | undefined): number | null => {
@@ -59,7 +77,20 @@ export const receiptConfirmStep = (order: ReceiptConfirmOrder, nowMs: number): R
   const reminded = at(order.deliveryConfirmReminderSentAt) !== null;
   const attempted = at(order.deliveryConfirmReminderAttemptedAt) !== null;
 
-  if (deliveredMs >= RECEIPT_AUTO_CONFIRM_AFTER_MS && (attempted || reminded)) return "confirm";
+  // The confirm is gated on the cash having been recorded, not only on the age and the
+  // attempt. A COD order whose cash was never recorded has no earning row, because the writer
+  // refuses to earn without a remittance (seller-ledger-write.ts), so confirming it marked the
+  // order Paid with nothing behind the money: a status that told the buyer and the seller
+  // something the money path did not back. The reminder arm below is untouched - a buyer who
+  // has not confirmed delivery should still be asked.
+  const cashOrder = isCashOnDelivery(order.paymentMethod);
+  if (
+    deliveredMs >= RECEIPT_AUTO_CONFIRM_AFTER_MS &&
+    (attempted || reminded) &&
+    (!cashOrder || at(order.cashRemittedAt) !== null)
+  ) {
+    return "confirm";
+  }
   if (!reminded && deliveredMs >= RECEIPT_REMINDER_AFTER_MS) return "remind";
   return "wait";
 };

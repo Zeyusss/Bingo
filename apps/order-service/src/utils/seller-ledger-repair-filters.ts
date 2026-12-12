@@ -79,6 +79,14 @@ export const sellerLedgerChargebackDebitWhere = () => ({
  * order on every run for as long as the writer stayed down. Skipping the recent touch
  * costs one interval of latency on a repair nothing else is competing for.
  */
+/**
+ * How long after delivery a cash order with no recorded remittance is stranded rather than
+ * merely early. The same seven days the receipt sweep auto-confirms at: past it, the sweep
+ * would have moved the order to Paid, so an order still Pending past it is one the cash gate
+ * is holding.
+ */
+export const STRANDED_CASH_AFTER_DAYS = 7;
+
 export const REPAIR_SETTLE_MS = 30 * 60 * 1000;
 
 /** The oldest delivery the card arm still re-derives. */
@@ -178,6 +186,39 @@ export const sellerLedgerCardEarningWhere = (
  * one - the funnel guard refuses anything but the constant, a create carrying a null
  * literal would fail the write-site scan, and nothing updates the column at all.
  */
+/**
+ * The orders the receipt sweep's auto-confirm now holds and nothing else moves.
+ *
+ * The population is the sweep's own (receiptSweepWhere in receipt-reminder-filters.ts: cash on
+ * delivery, still pending, delivered, no dispute), plus the three things that make an order held
+ * rather than merely early: the cash was never recorded, the reminder was sent, and the order is
+ * past the confirm window.
+ *
+ * Age alone never fired the confirm and does not hold anything. The confirm arm needs the age AND
+ * an attempt or a sent stamp AND the cash; with the cash missing, an order that was never reminded
+ * falls through to the reminder arm and is asked (`!reminded && age >= 5 days`), so it is being
+ * worked on rather than held. The sent stamp is the condition that makes the difference: once it
+ * is set the reminder arm is closed to the order and the confirm arm refuses it, which is exactly
+ * the state this arm exists to report.
+ *
+ * The literal payment method is the sweep's literal on purpose: if the two drift, this arm reports
+ * a population the hold does not create, or misses one it does.
+ */
+export const sellerLedgerStrandedCashWhere = (now: Date = new Date()) => ({
+  paymentMethod: "Cash on Delivery",
+  status: "Pending",
+  deliveryStatus: "Delivered",
+  deliveredAt: { lte: new Date(now.getTime() - STRANDED_CASH_AFTER_DAYS * 24 * 60 * 60 * 1000) },
+  AND: [
+    unset("cashRemittedAt"),
+    unset("deliveryDisputedAt"),
+    // `isSet` alone matches an explicit null as well as a date on Mongo, and a row stored with
+    // an explicit null is one the sweep is still reminding - so both halves, the way
+    // dispute-stamp-sweep.ts:115 and case-sweep.job.ts:120 write it.
+    { deliveryConfirmReminderSentAt: { isSet: true, not: null } },
+  ],
+});
+
 export const sellerLedgerUnknownDirectionWhere = () => ({
   direction: { notIn: [LEDGER_DIRECTION.credit, LEDGER_DIRECTION.debit] },
 });

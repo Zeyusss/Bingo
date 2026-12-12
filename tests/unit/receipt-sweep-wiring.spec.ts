@@ -70,6 +70,24 @@ describe("the COD receipt sweep", () => {
     expect(body).not.toContain("deliveredMs >= RECEIPT_AUTO_CONFIRM_AFTER_MS");
   });
 
+  it("selects the two columns the confirm gate reads", () => {
+    const body = receiptJobSource();
+    // The gate cannot apply without both: `isCashOnDelivery(undefined)` is false, so a missing
+    // paymentMethod makes every cash order confirm on the attempt again - the defect this cut
+    // exists to fix, reinstated by one deleted line - and a missing cashRemittedAt is null for
+    // every cash order, which holds the whole population instead of the unremitted part of it.
+    // Pinned here because the decision-rule spec builds its order by hand and cannot see this.
+    // Regexes on the select body with the comments stripped, not substrings: a substring is
+    // satisfied by a comment left behind where the column used to be, and that is exactly how the
+    // first version of this pin passed with the column deleted. Stripping `//` comments first is
+    // what makes the comment trick red instead of green.
+    // Both comment forms, block first: a line comment was the first hole in this pin, and a
+    // block comment is as natural an edit when someone comments a line out to test something.
+    const code = body.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    expect(code).toMatch(/select:\s*\{[^}]*paymentMethod:\s*true/);
+    expect(code).toMatch(/select:\s*\{[^}]*cashRemittedAt:\s*true/);
+  });
+
   it("records the attempt on both ends of the reminder send", () => {
     const body = receiptJobSource();
     // The failure path: an attempt, guarded, and no stamp.

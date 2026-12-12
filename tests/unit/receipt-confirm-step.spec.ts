@@ -75,4 +75,64 @@ describe("receiptConfirmStep", () => {
     expect(RECEIPT_REMINDER_AFTER_MS).toBe(5 * DAY);
     expect(RECEIPT_AUTO_CONFIRM_AFTER_MS).toBe(7 * DAY);
   });
+
+  it("holds a cash order past the window whose cash was never recorded, even with an attempt", () => {
+    // The hold: an attempt or a reminder is no longer enough on its own. A COD order with no
+    // remittance has no earning row - the writer refuses to earn without one - so confirming it
+    // marked the order Paid with nothing behind the money. Reminded and attempted, and it still
+    // waits rather than confirming.
+    expect(
+      receiptConfirmStep(
+        {
+          deliveredAt: deliveredDaysAgo(8),
+          deliveryConfirmReminderSentAt: deliveredDaysAgo(6),
+          deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(6),
+          paymentMethod: "Cash on Delivery",
+        },
+        NOW,
+      ),
+    ).toBe("wait");
+  });
+
+  it("still reminds a held cash order whose reminder was never sent, rather than confirming it", () => {
+    // The reminder arm is untouched: an order the gate holds is still asked, because a buyer who
+    // has not confirmed delivery should hear from us. Only the confirm arm is gated on the cash.
+    expect(
+      receiptConfirmStep(
+        {
+          deliveredAt: deliveredDaysAgo(8),
+          deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(6),
+          paymentMethod: "Cash on Delivery",
+        },
+        NOW,
+      ),
+    ).toBe("remind");
+  });
+
+  it("confirms the same cash order once its cash is recorded", () => {
+    expect(
+      receiptConfirmStep(
+        {
+          deliveredAt: deliveredDaysAgo(8),
+          deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(6),
+          paymentMethod: "Cash on Delivery",
+          cashRemittedAt: deliveredDaysAgo(2),
+        },
+        NOW,
+      ),
+    ).toBe("confirm");
+  });
+
+  it("leaves a card order alone: it has no cash to record and confirms on the attempt", () => {
+    expect(
+      receiptConfirmStep(
+        {
+          deliveredAt: deliveredDaysAgo(8),
+          deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(6),
+          paymentMethod: "Card payment (Stripe)",
+        },
+        NOW,
+      ),
+    ).toBe("confirm");
+  });
 });

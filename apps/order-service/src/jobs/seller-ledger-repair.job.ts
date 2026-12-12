@@ -49,11 +49,14 @@ import {
   sellerLedgerCashEarningWhere,
   sellerLedgerChargebackDebitWhere,
   sellerLedgerReversalWhere,
+  sellerLedgerStrandedCashWhere,
   sellerLedgerUnknownDirectionWhere,
 } from "../utils/seller-ledger-repair-filters";
 
 const logger = createLogger("order-service");
 const PAGE_SIZE = 200;
+/** How many stranded orders the run-detail line lists before it counts the rest. */
+const STRANDED_DETAIL_CAP = 200;
 
 export type RepairResult = {
   /** Orders the pass read, across all three arms. */
@@ -81,6 +84,10 @@ export type RepairResult = {
   unremittedEarnings: number;
   /** Ledger rows whose direction is neither value: reported, never rewritten. */
   unknownDirectionRows: number;
+  /** Delivered cash orders past the confirm window whose cash was never recorded, and which
+   * the receipt sweep's auto-confirm therefore holds as unpaid. Counted and warned, never
+   * written: recording the cash is a person's act. */
+  strandedCashOrders: number;
   /** Orders whose read or write threw. One bad order no longer stops the pass. */
   errors: number;
 };
@@ -150,6 +157,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     legacyChargebackDebits: 0,
     unremittedEarnings: 0,
     unknownDirectionRows: 0,
+    strandedCashOrders: 0,
     moneyRowsWithNoOrder: 0,
     errors: 0,
   };
@@ -500,6 +508,67 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     );
   }
 
+  // 8. Orders the receipt sweep's auto-confirm now holds: delivered cash orders past the
+  // confirm window whose cash was never recorded. No other arm here can see them - the cash
+  // arm pages over earning rows and these orders have none, because the writer refuses to earn
+  // without a remittance - so without this they would be invisible in exactly the way a hold
+  // must not be. Counted and warned, never written: recording the cash is an admin act
+  // (recordCashRemittance), and a pass that invented it would be claiming money arrived.
+  // One line per run, not one per order. This pass runs every thirty minutes, so a line per
+  // stranded order would be hundreds of lines an hour on a backlog and nobody would read any of
+  // them - a warning nobody can read is the same as no warning. The count, the first ten ids with
+  // their age, and the whole list on the run-detail line beside it.
+  cursor = null;
+  // Both ends of this are bounded. The warning shows ten; the detail line shows the first
+  // STRANDED_DETAIL_CAP and counts the rest. The list is capped as it is collected rather than
+  // sliced afterwards, so a backlog of a hundred thousand does not sit in memory to produce a
+  // multi-megabyte log line nobody can read.
+  const strandedShown: Array<{ id: string; days: number | null }> = [];
+  for (;;) {
+    const where = sellerLedgerStrandedCashWhere();
+    const page = (await prisma.orders.findMany({
+      where: cursor ? { ...where, id: { gt: cursor } } : where,
+      select: { id: true, deliveredAt: true },
+      orderBy: { id: "asc" },
+      take: PAGE_SIZE,
+    })) as any[];
+    if (page.length === 0) break;
+    cursor = page[page.length - 1].id;
+    for (const order of page) {
+      result.strandedCashOrders += 1;
+      // The arm walks orders without going through eachOrder, so its rows have to be added to
+      // the run record here: examined is the only figure the monitoring has for what this pass
+      // costs, and an arm that walks a hundred thousand orders while reporting zero is invisible
+      // in the one place a person looks.
+      result.examined += 1;
+      if (strandedShown.length < STRANDED_DETAIL_CAP) {
+        const deliveredMs = new Date(order.deliveredAt).getTime();
+        strandedShown.push({
+          id: String(order.id),
+          days: Number.isFinite(deliveredMs) ? Math.floor((Date.now() - deliveredMs) / (24 * 60 * 60 * 1000)) : null,
+        });
+      }
+    }
+    if (page.length < PAGE_SIZE) break;
+  }
+  if (result.strandedCashOrders > 0) {
+    const shown = strandedShown.slice(0, 10);
+    const listed = shown
+      .map((order) => `${order.id} (${order.days === null ? "unknown age" : `${order.days}d`})`)
+      .join(", ");
+    logger.warning(
+      `[seller-ledger] STRANDED: ${result.strandedCashOrders} delivered cash order(s) past the confirm window have no cash recorded, so the receipt auto-confirm is holding them as unpaid: ${listed}${result.strandedCashOrders > shown.length ? `, and ${result.strandedCashOrders - shown.length} more - the run-detail line lists up to ${STRANDED_DETAIL_CAP} ids and counts the rest` : ""}. Not written here: recording the cash is an admin act (/admin-cash-remitted), and the earning follows it.`,
+    );
+    if (result.strandedCashOrders > shown.length) {
+      const rest = result.strandedCashOrders - strandedShown.length;
+      logger.info(
+        `[seller-ledger] repair pass stranded cash orders: ${strandedShown
+          .map((order) => `${order.id}:${order.days === null ? "?" : order.days}d`)
+          .join(",")}${rest > 0 ? `,... and ${rest} more not listed (detail capped at ${STRANDED_DETAIL_CAP})` : ""}`,
+      );
+    }
+  }
+
   result.errors = counters.errors;
   if (
     result.earningRowsWritten ||
@@ -508,6 +577,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     result.legacyChargebackDebits ||
     result.unremittedEarnings ||
     result.unknownDirectionRows ||
+    result.strandedCashOrders ||
     result.errors
   ) {
     logger.info(`[seller-ledger] repair pass: ${JSON.stringify(result)}`);

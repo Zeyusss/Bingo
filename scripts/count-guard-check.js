@@ -221,7 +221,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: order.id, AND: [unset('deliveryConfirmReminderAttemptedAt')] }, data: { deliveryConfirmReminderAttemptedAt: new Date() }, })",
     reason:
       "The failure path's attempt write. The count is not read because zero means the field was already set, which means another run of this job recorded the attempt for the same order - benign, and the next run's confirm gate sees an attempt either way, so the two outcomes are the same fact. Reading the count would only separate 'recorded now' from 'already recorded' in a log line, and nobody acts on that distinction.",
-    fnHash: "e4b6a88fac1086f1",
+    fnHash: "b433facbd76311db",
   },
   {
     rule: "A",

@@ -927,6 +927,10 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
         deliveredAt: true,
         deliveryConfirmReminderSentAt: true,
         deliveryConfirmReminderAttemptedAt: true,
+        // The confirm arm is gated on the cash being recorded: a COD order with no remittance
+        // has no earning row, so confirming it would move it to Paid with nothing behind it.
+        cashRemittedAt: true,
+        paymentMethod: true,
       },
     });
 
