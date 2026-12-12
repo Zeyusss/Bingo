@@ -1,6 +1,5 @@
 "use client";
 
-import toast from "react-hot-toast";
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
@@ -21,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import enhancedAxiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
 
 interface Notification {
   id: string;
@@ -80,7 +80,7 @@ export default function SellerNotificationsPage() {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Could not update the notification");
+      toastErrorOnce(error, "Could not update the notification");
     },
   });
 
@@ -95,7 +95,7 @@ export default function SellerNotificationsPage() {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Could not update the notification");
+      toastErrorOnce(error, "Could not update the notification");
     },
   });
 
@@ -108,7 +108,7 @@ export default function SellerNotificationsPage() {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Could not update the notification");
+      toastErrorOnce(error, "Could not update the notification");
     },
   });
 
@@ -121,7 +121,7 @@ export default function SellerNotificationsPage() {
       queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Could not update the notification");
+      toastErrorOnce(error, "Could not update the notification");
     },
   });
 

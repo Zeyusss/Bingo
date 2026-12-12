@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toast } from "react-hot-toast";
+import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
 
 
 interface DeleteShopModalProps {
@@ -241,9 +242,7 @@ const SettingsPage: React.FC = () => {
       setIsDeleteModalOpen(false);
     },
     onError: (error: any) => {
-      toast.error(
-        error.response?.data?.message || "Failed to schedule shop deletion"
-      );
+      toastErrorOnce(error, "Failed to schedule shop deletion");
     },
   });
 
@@ -257,9 +256,7 @@ const SettingsPage: React.FC = () => {
       toast.success("Shop restored successfully! Your shop is now active again.");
     },
     onError: (error: any) => {
-      toast.error(
-        error.response?.data?.message || "Failed to restore shop"
-      );
+      toastErrorOnce(error, "Failed to restore shop");
     },
   });
 

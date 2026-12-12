@@ -23,6 +23,7 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { convertToWebP } from "packages/utils/convertToWebP";
 import { formatEgp } from "@packages/utils/currency";
+import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
 
 interface UploadedImage {
   fileId: string;
@@ -150,7 +151,7 @@ const Page = () => {
 
       router.push("/dashboard/all-products");
     } catch (error: any) {
-      toast.error(error?.response?.data?.message || "Failed to create product");
+      toastErrorOnce(error, "Failed to create product");
     } finally {
       setLoading(false);
     }

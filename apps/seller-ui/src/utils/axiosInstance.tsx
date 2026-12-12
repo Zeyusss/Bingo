@@ -6,6 +6,7 @@ import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@pack
 import { claimReauthReplay, markReauthDeclined, reauthReasonOf, requestReauth } from './reauth-prompt';
 import { markToastShown } from './error-toast';
 import { isGenericServerMessage } from '@packages/error-handler/generic-messages';
+import { canRetryMethod } from '@packages/utils/http/retry-policy';
 
 
 declare module 'axios' {
@@ -206,6 +207,10 @@ axiosInstance.interceptors.response.use(
           error.response?.data?.message?.includes("deleted")) {
         console.warn("Account suspended/deleted, logging out");
         if (showToast) {
+          // Marked like every other answer this interceptor speaks for: the only reason a page
+          // does not add its own sentence here is that the logout unmounts it first, and a
+          // branch that relies on being unmounted is one refactor from speaking twice.
+          markToastShown(error);
           showToast('Your account has been suspended or deleted by an administrator.', 'error');
         }
         handleLogout();
@@ -297,9 +302,15 @@ axiosInstance.interceptors.response.use(
         // change, an image upload. The interceptor cannot tell which one failed, so the clause
         // is gone rather than keyed on a route list that would drift. All three apps say the
         // same sentence now.
-        const writeRequest = ["post", "put", "patch", "delete"].includes(
-          String(originalRequest?.method ?? "").toLowerCase(),
-        );
+        //
+        // Which requests are writes is the shared predicate, not a list kept here. The list was
+        // a fourth copy of the rule in the app. The two agree on every method the app sends and
+        // on a missing method - canRetryMethod reads an absent method as GET, which is a read,
+        // exactly as the list did. They differ on a verb that is neither GET nor HEAD nor one of
+        // the four: the list called it a read, the shared rule calls it a write, which is the
+        // safe side for a request that may have changed something. Nothing regressed either way;
+        // what changed is that one rule answers instead of four copies.
+        const writeRequest = !canRetryMethod(originalRequest);
         showToast(
           refusal ??
             (writeRequest

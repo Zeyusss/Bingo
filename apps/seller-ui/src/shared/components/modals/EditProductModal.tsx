@@ -514,7 +514,7 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
           {saveFailed && (
             // In place, in the object it is about, and no second toast: the interceptor has
             // already said why the request failed, and this says what that means for the form.
-            <p role="status" className="mr-auto self-center text-sm font-medium text-red-600">
+            <p role="alert" className="mr-auto self-center text-sm font-medium text-red-600">
               Your changes were not saved.
             </p>
           )}

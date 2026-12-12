@@ -14,6 +14,9 @@
  * such spec, which is a failure in the tests rather than in the product.
  */
 
+import { toast } from "react-hot-toast";
+import { isGenericServerMessage } from "@packages/error-handler/generic-messages";
+
 /** The property the interceptor sets on an answer it has toasted. */
 const TOASTED = "__sellerToastShown";
 
@@ -29,12 +32,35 @@ export const toastAlreadyShown = (error: unknown): boolean =>
 /**
  * The sentence a page should toast for a failed request, or null when one is already on screen.
  *
- * The server's own message when it has one, the caller's fallback when it has not, and null when
- * the interceptor already toasted this answer.
+ * The route's own sentence when it wrote one, the caller's fallback when it did not, and null
+ * when the interceptor already toasted this answer.
+ *
+ * A sentence here is the same one the interceptor would show: a non-blank string that is not one
+ * of the error-handler package's own catch-alls. That second half matters because the interceptor
+ * does not always get first refusal - its 5xx window shows one toast per eight seconds and marks
+ * only the answer it toasted, so a second 5xx inside the window reaches a page with the log line
+ * ("Internal Server Error") still on it. Without this predicate that page toasted the log line
+ * itself, which is the page-level half of the defect #1587 fixed in the interceptor.
  */
 export const errorToastText = (error: any, fallback: string): string | null => {
   if (toastAlreadyShown(error)) return null;
   const message = error?.response?.data?.message;
-  if (typeof message === "string" && message.trim()) return message.trim();
-  return fallback;
+  if (typeof message !== "string") return fallback;
+  const sentence = message.trim();
+  return sentence && !isGenericServerMessage(sentence) ? sentence : fallback;
+};
+
+/**
+ * Toast a failed answer once, whoever owns it.
+ *
+ * A page that catches its own failure wants the route's sentence when the route wrote one, its
+ * own line when it did not, and silence when the interceptor has already shown that same
+ * answer. That is errorToastText plus a toast, and it is the same three lines in every page -
+ * so it is written once here rather than copied into each of them, where one copy would
+ * eventually drift back to `toast.error(error.response.data.message)` and stack a second
+ * message under the interceptor's.
+ */
+export const toastErrorOnce = (error: unknown, fallback: string): void => {
+  const sentence = errorToastText(error, fallback);
+  if (sentence) toast.error(sentence);
 };

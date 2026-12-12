@@ -17,6 +17,7 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { AlertCircle, CheckCircle, Clock, MessageSquare } from "lucide-react";
 import enhancedAxiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
 
 interface HelpRequest {
   id: string;
@@ -116,9 +117,7 @@ export default function HelpRequestsPage() {
         router.push(`/dashboard/inbox?conversationId=${conversationId}`);
       }
     } catch (error: any) {
-      toast.error(
-        error?.response?.data?.message || "Could not send your answer. Try again in a moment."
-      );
+      toastErrorOnce(error, "Could not send your answer. Try again in a moment.");
       // The row may already be answered from another tab; reloading says which.
       load();
     } finally {

@@ -15,6 +15,7 @@ import useRequireAuth from "../../hooks/useRequireAuth";
 import axiosInstance from "../../utils/axiosInstance";
 import { toast } from "sonner";
 import { formatDay } from "@packages/utils/date";
+import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
 
 type VerificationStatus =
   | "None"
@@ -85,7 +86,7 @@ const VerificationPage = () => {
       refetch();
     },
     onError: (error: any) => {
-      toast.error(error.response?.data?.message || "Upload failed");
+      toastErrorOnce(error, "Upload failed");
     },
   });
 
@@ -105,7 +106,7 @@ const VerificationPage = () => {
       refetch();
     },
     onError: (error: any) => {
-      toast.error(error.response?.data?.message || "Failed to accept terms");
+      toastErrorOnce(error, "Failed to accept terms");
     },
   });
 
@@ -122,7 +123,7 @@ const VerificationPage = () => {
       refetch();
     },
     onError: (error: any) => {
-      toast.error(error.response?.data?.message || "Submission failed");
+      toastErrorOnce(error, "Submission failed");
     },
   });
 

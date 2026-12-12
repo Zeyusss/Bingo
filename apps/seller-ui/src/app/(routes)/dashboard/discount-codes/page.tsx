@@ -18,6 +18,7 @@ import {
   summarizeDiscountCodes,
 } from "@packages/utils/discount-code";
 import { formatDay } from "@packages/utils/date";
+import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
 
 const Page = () => {
   const [showModal, setShowModal] = useState(false);
@@ -65,7 +66,7 @@ const Page = () => {
       setShowDeleteModal(false);
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Could not delete the discount code");
+      toastErrorOnce(error, "Could not delete the discount code");
     },
   });
 

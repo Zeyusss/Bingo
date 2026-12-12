@@ -145,6 +145,15 @@ describe("the seller's 5xx toast", () => {
     });
   }
 
+  // The four write methods answer the same either way; this is the one shape where the local
+  // list and the shared rule disagreed, and the shared rule is the safe side - a request that
+  // is not a read may have changed something, so it is not told to send it again.
+  it("treats a method that is neither a read nor one of the four writes as a write", async () => {
+    const { toasts, rejected } = freshClient();
+    await expect(rejected(answer(500, "Internal Server Error", "OPTIONS"))).rejects.toBeTruthy();
+    expect(toasts.map((t) => t.message)).toEqual([WRITE_LINE]);
+  });
+
   it("keeps the retry line on a read, where trying again cannot duplicate anything", async () => {
     const { toasts, rejected } = freshClient();
     await expect(rejected(answer(500, "Internal Server Error", "get"))).rejects.toBeTruthy();
