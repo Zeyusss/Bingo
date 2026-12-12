@@ -81,6 +81,78 @@ export type OrderEventKind = (typeof ORDER_EVENT_KINDS)[number];
 export type OrderEventActor = "buyer" | "seller" | "admin" | "system" | "provider";
 
 /**
+ * Whether this stored event cancelled the order, by the rule the fold applies.
+ *
+ * The fold answers "cancelled" for more than one kind: `cancelled` itself, `completion_refused`,
+ * `order_closed`, a `payment_expired` whose refund was already back, and a `dispute_resolved`
+ * whose outcome is `cancelled` (`applyOrderEvent` below). Reading only `kind === "cancelled"`
+ * for the actor, as the detail read did, answered null for the other four - and the dispute
+ * resolution is the one that reaches a seller: it sets status and deliveryStatus to Cancelled
+ * (`orders.ts`, `resolveDeliveryDispute`), so the seller's page drew its cancelled block from a
+ * row whose only cancellation-shaped event was a `dispute_resolved`, and named nobody.
+ *
+ * Kept beside the fold so the two are read together; the spec beside it walks the fold's arms
+ * and fails if this predicate and `applyOrderEvent` ever disagree.
+ */
+export const isCancellationEvent = (event: {
+  kind: string;
+  data?: Record<string, any> | null;
+}): boolean => {
+  const data = (event.data ?? {}) as Record<string, any>;
+  switch (event.kind) {
+    case "cancelled":
+    case "completion_refused":
+    case "order_closed":
+      return true;
+    case "payment_expired":
+      return data.refundAlreadyBack === true;
+    case "dispute_resolved":
+      return data.outcome === "cancelled";
+    default:
+      return false;
+  }
+};
+
+/**
+ * Who cancelled, said to the seller (row 1431).
+ *
+ * The seller's order page tells them a cancelled order cannot move from that screen, and
+ * used to stop there: a fact they could not act on and could not trace, because nothing on
+ * the page said whether they had cancelled it, the buyer had, or the platform had. The
+ * caller reads the actor off the `cancelled` event (`orders.ts:4387`, the same field the
+ * buyer's page passes into `orderStatusView`) and this module turns it into a sentence, so
+ * the two screens cannot describe one cancellation in two ways.
+ *
+ * Only the three actors that can write a cancellation today are named, and nothing else is:
+ * `cancelOrderClaim` writes `buyer` by default, `admin` when the caller cancels as an operator,
+ * and the expiry decision passes `system` ("the expiry decision cancels as the platform",
+ * order-cancel.ts:230). `seller` and `provider` are in the actor type but no route writes either
+ * on a cancellation - the only cancel route requires the order's owner unless it is acting as an
+ * admin, and the seller's status control cannot reach Cancelled - so they get the generic
+ * sentence rather than a sentence about an action the product cannot perform. An actor this file
+ * has never seen gets the same generic one rather than a guess.
+ *
+ * Null is a real answer: an order cancelled before the log recorded an actor, or a row whose
+ * events did not replay. It returns null so the page says nothing rather than naming nobody.
+ */
+export function sellerCancelledByLine(
+  cancelledBy: OrderEventActor | null | undefined
+): string | null {
+  switch (cancelledBy) {
+    case "buyer":
+      return "The buyer cancelled this order.";
+    case "admin":
+    case "system":
+      return "The platform cancelled this order.";
+    case null:
+    case undefined:
+      return null;
+    default:
+      return "This order was cancelled.";
+  }
+}
+
+/**
  * One stored row, in the shape the derivation needs. The service hands over the
  * Prisma row; the replay script hands over a projected one. Nothing else.
  */

@@ -16,7 +16,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { orderMoneyOf } from "@packages/utils/order-money";
-import { orderStateForScreen } from "@packages/utils/order-state";
+import { isCancellationEvent, orderStateForScreen } from "@packages/utils/order-state";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -4384,8 +4384,15 @@ export const getOrderDetails = async (
     // Who cancelled is on the event row and not in the fold yet, so it is read
     // here, off the rows this request already holds. It goes into the fold when
     // that file is next open for changes; until then the call site owns it.
+    //
+    // The event it reads has to be a cancellation, not only the kind named
+    // "cancelled": the fold cancels on four other shapes too, and the dispute
+    // resolution sets status and deliveryStatus to Cancelled on the seller's own
+    // screen while writing only a `dispute_resolved`. `isCancellationEvent` is that
+    // rule, beside the fold, so this read and the state the page draws cannot
+    // disagree about whether the order was cancelled at all.
     const cancelledBy =
-      [...orderEventRows].reverse().find((event) => event.kind === "cancelled")?.actorType ?? null;
+      [...orderEventRows].reverse().find((event) => isCancellationEvent(event))?.actorType ?? null;
 
     // Built from the audience's fields rather than spread from the row: the
     // query above is wider than the response on purpose, and a spread would put

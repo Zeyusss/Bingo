@@ -9,7 +9,7 @@ import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-stat
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
-import type { DerivedOrderState } from "@packages/utils/order-state";
+import { sellerCancelledByLine, type DerivedOrderState } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatMoment } from "@packages/utils/date";
@@ -69,6 +69,11 @@ interface Order {
   refundSettledMinor?: number | null;
   refundOwedMinor?: number | null;
   refundUnattributedAt?: string | null;
+  // Who cancelled, off the `cancelled` event's actor (row 1431). The order service reads it
+  // for every audience (orders.ts:4387); the buyer's page has used it since the state module
+  // took it, and the seller's page was the one screen that showed a cancelled order and could
+  // not say whose cancellation it was.
+  cancelledBy?: "buyer" | "seller" | "admin" | "system" | "provider" | null;
   // The date promised to the buyer when this order shipped. The server fills it
   // from the seller's input, or seven days from the moment of shipping when the
   // seller left it empty.
@@ -371,6 +376,9 @@ const Page = () => {
   // change to a cancelled order and no route reopens one (row 1431, and reviving
   // one is row 1419's decision).
   const deliveryCancelled = deliveryProgress.kind === "cancelled";
+  // Only a cancelled order draws it, so an order in flight cannot pick up a sentence about
+  // a cancellation that did not happen.
+  const cancelledByLine = deliveryCancelled ? sellerCancelledByLine(order?.cancelledBy ?? null) : null;
   // A stored value outside the five steps. The route can still take such an order
   // to the first step - its own comment says it is "recovered, not stranded" - so
   // the control names the value it read and offers that one step, rather than
@@ -436,9 +444,22 @@ const Page = () => {
                 // Delivery Status" - a heading over an action the screen does not
                 // have is the same lie as a disabled select reading "Ordered"
                 // (row 1431).
-                <span data-testid="status-cancelled" className="text-sm text-gray-700 font-[Work Sans]">
-                  Nothing on this screen can put it back.
-                </span>
+                <>
+                  <span data-testid="status-cancelled" className="text-sm text-gray-700 font-[Work Sans]">
+                    Nothing on this screen can put it back.
+                  </span>
+                  {/* Row 1431, the half the sentence above leaves out: whose cancellation this
+                      is. A seller reading "cancelled" had no way to tell their own cancellation
+                      from a buyer's or the platform's, so the fact arrived without the one thing
+                      that makes it checkable. The words come from the module that owns the actor
+                      vocabulary, the same one the buyer's page reads. Null - an order cancelled
+                      before the log recorded an actor - says nothing rather than naming nobody. */}
+                  {cancelledByLine ? (
+                    <span data-testid="status-cancelled-by" className="text-sm text-gray-700 font-[Work Sans]">
+                      {cancelledByLine}
+                    </span>
+                  ) : null}
+                </>
               ) : (
               <>
               <label
