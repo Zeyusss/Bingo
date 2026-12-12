@@ -160,6 +160,53 @@ const chargebackDebits = () =>
 const debitedTotal = () =>
   chargebackDebits().reduce((sum: number, row: any) => sum + row.amountMinor, 0);
 
+describe("a per-order debit with no dispute row behind it", () => {
+  // The legacy shape: a chargeback the bank took, recorded as one per-order debit, with no
+  // dispute row on the order and both loss markers cleared. Nothing on the row says whether
+  // that money came back, and the case-reservation flow this arm was written for never stamps
+  // "disputed" - so clear markers are not a win, they are silence.
+  const legacy = (extra: Record<string, unknown> = {}) => {
+    reset([]);
+    const debit = {
+      entryType: "chargeback_loss",
+      direction: "debit",
+      amountMinor: 45_000,
+      idempotencyKey: "order:o1:chargeback",
+      availableAt: new Date("2026-12-05T10:00:00Z"),
+      orderId: "o1",
+    };
+    state().rows = [state().rows[0], debit];
+    state().order = { ...order(), ...extra };
+    return debit;
+  };
+  const reversals = () =>
+    state().rows.filter((row: any) => row.entryType === "chargeback_reversal");
+
+  it("keeps the debit and writes no credit on a sync", async () => {
+    legacy();
+
+    await syncSellerLedgerForOrder("o1");
+
+    expect(chargebackDebits()).toHaveLength(1);
+    expect(chargebackDebits()[0].idempotencyKey).toBe("order:o1:chargeback");
+    expect(reversals()).toEqual([]);
+    expect(state().rows.map((row: any) => row.idempotencyKey)).toEqual([
+      "order:o1:earning",
+      "order:o1:chargeback",
+    ]);
+  });
+
+  it("still writes no credit when the loss marker is set", async () => {
+    legacy({ chargebackLostAt: new Date("2026-12-05T10:00:00Z"), chargebackLostMinor: 45_000 });
+
+    await syncSellerLedgerForOrder("o1");
+    await syncSellerLedgerForOrder("o1");
+
+    expect(chargebackDebits()).toHaveLength(1);
+    expect(reversals()).toEqual([]);
+  });
+});
+
 describe("the cap is claimed, not read", () => {
   it("debits one dispute's earning and leaves the counter at it", async () => {
     reset([{ disputeId: "dp_A", state: "lost" }]);

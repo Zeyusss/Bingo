@@ -32,7 +32,6 @@ import {
   chargebackEntryFor,
   chargebackEntryForDispute,
   chargebackShareMinorOf,
-  chargebackWonEntryFor,
   chargebackWonEntryForDispute,
   chargebackWonKeyOf,
   earningEntryFor,
@@ -558,18 +557,24 @@ export const syncSellerLedgerForOrder = async (
         written.push(chargeback.idempotencyKey);
       }
 
-      // A won dispute gives the money back. The debit above is right when the bank
-      // takes it; once the order is no longer disputed the seller is owed that money
-      // again, and nothing else in the tree writes that credit - so without this the
-      // wallet carries a loss that no longer exists and the seller stays short by it.
-      const afterChargeback = totalsOf(await recordedRowsOf());
-      const wonCredit = chargebackWonEntryFor(
-        order,
-        afterChargeback.chargedBack - afterChargeback.chargebackReversed,
-      );
-      if (wonCredit && (await writePlanned(shopId, order.id, wonCredit, client)) === "written") {
-        written.push(wonCredit.idempotencyKey);
-      }
+      // No credit is written here, and that is the fix this arm carries rather than an
+      // omission. On this branch the order has no dispute row at all, so nothing on it says
+      // the dispute was won: the only evidence available is the order's own markers, and the
+      // case-reservation flow - the one this arm was written for - never stamps "disputed",
+      // so those markers read clear on an order whose chargeback is still live. A credit on
+      // them pays back money the bank may have kept, and it used to be written in the same
+      // pass that booked the debit, so the wallet netted to zero and the statement showed a
+      // loss and its reversal that both existed because nothing had said anything.
+      //
+      // The repair arm already judges this shape and refuses it: a per-order debit is
+      // credited only when every dispute on the order is won, and with no dispute row it
+      // logs that nothing says whether it was won and leaves it for a person
+      // (seller-ledger-repair.job.ts, the legacy-key arm). That pass already judges every one
+      // of these rows - its sixth arm selects exactly these debit rows, with no settle window -
+      // and this arm no longer undoes that judgment on the next transition of the order.
+      //
+      // The debit above still stands: the bank did take the money, and the row is the record
+      // of it. What is withheld is only the guess that it came back.
     } else {
       // Debits first, oldest dispute first, each capped by what the wallet still holds for
       // this order. The cap is claimed, not read: the plan below is a read, and a read

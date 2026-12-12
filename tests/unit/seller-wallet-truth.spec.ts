@@ -191,22 +191,28 @@ describe("a chargeback", () => {
     expect(balance().chargedBackMinor).toBe(45_000);
   });
 
-  it("gives the money back when the dispute is won, once", async () => {
+  it("keeps the debit when the disputed status clears with nothing saying the dispute was won", async () => {
     setOrder();
     await syncSellerLedgerForOrder(ORDER_ID);
     setOrder({ refundStatus: "disputed" });
     await syncSellerLedgerForOrder(ORDER_ID);
     expect(balance().availableMinor).toBe(0);
 
-    // The dispute is won: the order is no longer disputed and the money is the seller's.
+    // The status is cleared with no dispute row behind it and no loss marker either, so nothing
+    // on the order says the dispute was won. A cleared marker is not a win: the case-reservation
+    // flow never stamps "disputed", so the same cleared shape belongs to an order whose
+    // chargeback is still live. The debit stands, no credit is written, and the row is waiting
+    // for a person - which is what the repair pass says about this shape, rather than the next
+    // transition of the order saying it.
     setOrder({ refundStatus: null });
     await syncSellerLedgerForOrder(ORDER_ID);
     const replay = await syncSellerLedgerForOrder(ORDER_ID);
 
     expect(replay.written).toEqual([]);
-    expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_won")).toHaveLength(1);
-    expect(balance().availableMinor).toBe(45_000);
-    expect(balance().grossEarnedMinor).toBe(45_000);
+    expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_loss")).toHaveLength(1);
+    expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_won")).toHaveLength(0);
+    expect(balance().availableMinor).toBe(0);
+    expect(balance().chargedBackMinor).toBe(45_000);
   });
 });
 
