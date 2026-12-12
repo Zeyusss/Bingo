@@ -18,7 +18,13 @@
 
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 
-export type View = 'checking' | 'success' | 'processing' | 'unconfirmed';
+// `unconfirmed` is a read that succeeded and found no placed order: the page knows
+// something. `unknown` is the window ending with no usable answer to the latest
+// look - a refusal, a 500, a dropped connection - which says nothing about the
+// payment, so it must not borrow the sentence that sounds like a verdict on it.
+// The latest look, not the window: an earlier successful read does not make the
+// lost answer any less lost, and the copy must not claim the page never read.
+export type View = 'checking' | 'success' | 'processing' | 'unconfirmed' | 'unknown';
 
 // A card payment is real only when the order reached Paid. Pending is not a
 // card state: a card order waits as pending_payment until the webhook confirms it.

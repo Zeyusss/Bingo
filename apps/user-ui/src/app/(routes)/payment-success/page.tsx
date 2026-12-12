@@ -6,12 +6,20 @@ import { useStore } from 'apps/user-ui/src/store';
 import confetti from "canvas-confetti"
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import { View, decideView } from './view';
+import { MAX_LOOKS, nextLookDelayMs, viewAfterFailedLook } from './poll';
 import { isCashOnDelivery } from '@packages/utils/payment-method';
 
-// How many times an unsettled payment is looked up again before the page stops
-// polling and leaves the buyer a button. 12 x 5s = about a minute.
-const MAX_CHECKS = 12;
-const POLL_MS = 5000;
+// The settle look is a background read the buyer did not start, and the page's own
+// window is its retry owner: it counts refusals and honours the wait the server
+// named. So the look asks the shared instance for two things - no toast, and no
+// automatic 429 retry - because a retry behind one look spends a second refusal
+// against the buyer's own sixty-a-minute allowance while the page counts one.
+const SETTLE_LOOK_CONFIG = { quiet: true, noRateLimitRetry: true };
+
+// The looks an unsettled payment is worth, and how far apart: about a minute in
+// total, which is what the settle needs, in seven looks rather than thirteen. Each
+// one is a buyer read against the account's own sixty-a-minute allowance, so the
+// schedule is in poll.ts where it can be read and tested.
 
 function PaymentSuccessContent() {
     const searchParams = useSearchParams();
@@ -25,9 +33,19 @@ function PaymentSuccessContent() {
     // Bumped by the poll and by the "Check again" button; every change looks the
     // order up again.
     const [checks, setChecks] = useState(0);
+    // The look whose answer has landed. The scheduler waits for this to catch up with
+    // `checks`, so a look is never spent while the previous one is still in flight -
+    // state that lags by one commit, which is exactly what an in-flight guard needs:
+    // the `checks` bump and the request it starts land in the same commit, so a guard
+    // read from that commit cannot tell whether the request is already out.
+    const [settled, setSettled] = useState<number | null>(null);
     const [orderId, setOrderId] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [whatsappUrl, setWhatsappUrl] = useState<string | null>(null);
+    // The server's own wait, when it refused a look rather than answering it, and
+    // how many refusals in a row the window has taken.
+    const [retryAfter, setRetryAfter] = useState<number | null>(null);
+    const [refusals, setRefusals] = useState(0);
 
     // A second checkout in the same tab reuses this component, so the session is
     // part of what the lookup keys on: without it the previous session's view and
@@ -39,6 +57,9 @@ function PaymentSuccessContent() {
         setOrderId(null);
         setWhatsappUrl(null);
         setChecks(0);
+        setSettled(null);
+        setRetryAfter(null);
+        setRefusals(0);
     }, [sessionId]);
 
     useEffect(() => {
@@ -46,9 +67,19 @@ function PaymentSuccessContent() {
         setLoading(true);
         const look = async () => {
             try {
-                const response = await axiosInstance.get('/order/api/get-user-orders');
+                const response = await axiosInstance.get('/order/api/get-user-orders', SETTLE_LOOK_CONFIG);
                 if (cancelled) return;
-                const all = response.data.orders || [];
+                setRetryAfter(null);
+                setRefusals(0);
+                // A response that does not carry a list of orders is not an answer
+                // about this checkout, whatever its status line said. Treating a
+                // missing list as an empty one counted a no-answer as an answer, and
+                // at the last look that printed "We could not confirm this payment" -
+                // the verdict on the money this page exists to stop printing.
+                const all = response.data?.orders;
+                if (!Array.isArray(all)) {
+                    throw new Error('the order look came back without a list of orders');
+                }
                 // The order of this checkout session, not just the newest one.
                 const mine = all.filter((order: any) => sessionId && order.sessionId === sessionId);
                 if (mine.length > 0) {
@@ -68,14 +99,27 @@ function PaymentSuccessContent() {
                 if (cancelled) return;
                 const decided = decideView(mine);
                 // Out of looks: stop saying "processing" and hand it to the buyer.
-                setView(decided === 'processing' && checks >= MAX_CHECKS ? 'unconfirmed' : decided);
-            } catch (error) {
+                setView(decided === 'processing' && checks + 1 >= MAX_LOOKS ? 'unconfirmed' : decided);
+            } catch (error: any) {
                 console.error('Error fetching the order:', error);
                 if (!cancelled) {
-                    setView((prev) => (prev === 'checking' || prev === 'processing' ? 'unconfirmed' : prev));
+                    // A refusal is not an answer about the order: a 429 keeps the page
+                    // saying it is still checking, and the wait it asks for is honoured.
+                    const header = error?.response?.headers?.['retry-after'];
+                    const body = error?.response?.data?.retryAfter;
+                    const wait = Number(header ?? body);
+                    setRetryAfter(Number.isFinite(wait) && wait > 0 ? wait : null);
+                    if (error?.response?.status === 429) setRefusals((count) => count + 1);
+                    // A failed look says nothing about the payment, whatever it was:
+                    // a refusal, a 500 and a dropped connection are the same thing to
+                    // a buyer waiting to hear about their money.
+                    setView((prev) => viewAfterFailedLook(prev, { windowSpent: checks + 1 >= MAX_LOOKS }));
                 }
             } finally {
-                if (!cancelled) setLoading(false);
+                if (!cancelled) {
+                    setLoading(false);
+                    setSettled(checks);
+                }
             }
         };
         void look();
@@ -84,12 +128,27 @@ function PaymentSuccessContent() {
         };
     }, [checks, sessionId]);
 
-    // Keep looking while the payment is still being confirmed.
+    // Keep looking while the payment is still being confirmed, spaced out, and for
+    // no longer than the window is worth.
     useEffect(() => {
-        if (view !== 'processing' || checks >= MAX_CHECKS) return;
-        const timer = setTimeout(() => setChecks((count) => count + 1), POLL_MS);
+        // Nothing here may spend a look, or call the window over, while a look is still
+        // in flight. A timer started from the request's start fires while the answer is
+        // still coming, and the `checks` bump that starts the next look cancels that
+        // answer - so on the last look the page said the check did not come back before
+        // it had a chance to. Waiting for `settled` to reach `checks` is what makes the
+        // loop await the look, then decide, then schedule.
+        if (view !== 'processing' || settled !== checks) return;
+        const delay = nextLookDelayMs(checks + 1, retryAfter, refusals);
+        if (delay === null) {
+            // The window is spent and the latest look has no usable answer: the page
+            // knows only that it could not check, and says that rather than anything
+            // about the money.
+            setView('unknown');
+            return;
+        }
+        const timer = setTimeout(() => setChecks((count) => count + 1), delay);
         return () => clearTimeout(timer);
-    }, [view, checks]);
+    }, [view, checks, settled, retryAfter, refusals]);
 
     // Only a real success empties the cart and throws confetti.
     useEffect(() => {
@@ -116,7 +175,10 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
                 : 'Thank you for your purchase. Your order has been placed successfully!',
         },
         processing: {
-            icon: <Clock className='w-16 h-16 mx-auto text-amber-500' />,
+            // The backoff means the page can sit here for twelve seconds and then
+            // twenty; a still icon reads as hung. The copy says it is checking, and
+            // the icon has to agree with it.
+            icon: <Clock className='w-16 h-16 mx-auto text-amber-500 animate-pulse' />,
             title: 'We are checking your payment',
             text: 'We have not confirmed a placed order yet. Your payment may already have been taken. Your cart is kept. Do not pay again while we check. You can check My Orders or contact support.',
         },
@@ -124,6 +186,16 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
             icon: <Clock className='w-16 h-16 mx-auto text-amber-500' />,
             title: 'We could not confirm this payment',
             text: 'We could not confirm a placed order for this checkout. This does not mean the payment failed. Your payment may already have been taken. Your cart is kept. Check My Orders and contact support with your checkout reference before paying again.',
+        },
+        // The latest look has no usable answer and the window is spent, so nothing
+        // here knows anything about the payment - and the sentence must not pretend
+        // it does. It says the latest look, not the window: an earlier read that
+        // succeeded and found nothing placed is a different sentence, and this one
+        // would be false of that page.
+        unknown: {
+            icon: <Clock className='w-16 h-16 mx-auto text-amber-500' />,
+            title: 'We could not check just now',
+            text: 'The last check did not come back, so we do not know yet whether it went through. This does not mean the payment failed. Your cart is kept. Use Check again in a moment, or check My Orders and contact support with your checkout reference before paying again.',
         },
     };
     const shown = copy[view];
@@ -147,7 +219,7 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
           {loading && <Loader2 className='animate-spin w-4 h-4'/>}
           {loading ? 'Loading...' : canTrack ? 'Track Order' : 'View My Orders'}
         </button>
-        {(view === 'processing' || view === 'unconfirmed') && sessionId && (
+        {(view === 'processing' || view === 'unconfirmed' || view === 'unknown') && sessionId && (
           <button
             onClick={() => { setView('checking'); setChecks((count) => count + 1); }}
             disabled={loading}
@@ -156,7 +228,7 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
             Check again
           </button>
         )}
-        {(view === 'processing' || view === 'unconfirmed') && (
+        {(view === 'processing' || view === 'unconfirmed' || view === 'unknown') && (
           <div className='mt-4 text-sm text-gray-600'>
             <a href='/contact' className='underline'>Contact support</a>
             {sessionId && (

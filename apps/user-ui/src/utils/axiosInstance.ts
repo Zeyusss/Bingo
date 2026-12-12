@@ -315,7 +315,11 @@ axiosInstance.interceptors.response.use(
       // and a buyer's write gets confirmed rather than quietly re-sent. The
       // toasts below say what will actually happen, so a write is never told it
       // is "retrying automatically" when nothing will retry it.
-      const mayRetry = canRetryMethod(originalRequest);
+      // A caller that owns its own retries says so: the settle poll counts refusals
+      // and honours the wait the server named, so a second send behind one of its
+      // looks would spend another refusal against the buyer's allowance while the
+      // page counted one.
+      const mayRetry = canRetryMethod(originalRequest) && !originalRequest?.noRateLimitRetry;
 
       // None of these say anything for a quiet request: a background check the
       // buyer did not make gets no "this was not sent" and no "retrying

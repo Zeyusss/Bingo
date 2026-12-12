@@ -60,7 +60,18 @@ it("stops polling after a minute, explains the uncertainty and keeps a support p
 it("offers the same support path when the order lookup fails instead of claiming failure", async () => {
   get.mockRejectedValue(new Error("temporary outage"));
   await open();
-  expect(screen.getByText("We could not confirm this payment")).toBeTruthy();
+  // A lookup that failed says the check failed. The sentence it used to print -
+  // "we could not confirm this payment" - is about the money, and a dropped
+  // connection is not evidence about the money. While looks remain it keeps
+  // checking; when the window is spent it says only what it knows.
+  expect(screen.getByText("We are checking your payment")).toBeTruthy();
+  expect(screen.queryByText("We could not confirm this payment")).toBeNull();
+  for (let i = 0; i < 12; i++) {
+    await act(async () => { jest.advanceTimersByTime(5000); });
+  }
+  expect(screen.getByText("We could not check just now")).toBeTruthy();
+  expect(screen.getByText(/we do not know yet whether it went through/)).toBeTruthy();
+  expect(screen.queryByText("We could not confirm this payment")).toBeNull();
   expect(screen.getByText(/This does not mean the payment failed/)).toBeTruthy();
   support();
   expect(clearCart).not.toHaveBeenCalled();
