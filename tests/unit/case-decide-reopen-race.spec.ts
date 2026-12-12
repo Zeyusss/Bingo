@@ -188,6 +188,107 @@ it("a reopened case that moves again under a decision is recorded under its own 
   );
 });
 
+it("records the status the money's arrival names when the figure reaches the order's total", async () => {
+  // The loser's provider call sent the whole order back, so the recovery records it and
+  // the row now says what happened. Before this the order carried the committed figure
+  // and no status, and every reader had to infer the refund from the figure.
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  const promotion = prisma.__tx.orders.updateMany.mock.calls
+    .map(([arg]: any[]) => arg)
+    .find((arg: any) => arg?.data && "refundStatus" in arg.data);
+  expect(promotion).toBeTruthy();
+  expect(promotion.data.refundStatus).toBe("refunded");
+  // Pinned to the figure this transaction just wrote, so a row that moved underneath is
+  // left alone, and guarded by the same list the admin clear's promotion uses: a status a
+  // case, a dispute or the refund path already owns is the winner's, not this decision's.
+  expect(promotion.where.id).toBe("order-1");
+  expect(promotion.where.refundedMinor).toBe(80_00);
+  expect(JSON.stringify(promotion.where)).toContain("notIn");
+  expect(JSON.stringify(promotion.where)).toContain("manual_pending");
+  expect(JSON.stringify(promotion.where)).toContain("isSet");
+});
+
+it("never calls a refund that is still settling refunded", async () => {
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+  resolveProvider.mockReturnValue({
+    ok: true,
+    provider: { name: "stripe", refund: async () => ({ provider: "stripe", refunded: false, pending: true, message: "pending" }) },
+  });
+
+  await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  const promotion = prisma.__tx.orders.updateMany.mock.calls
+    .map(([arg]: any[]) => arg)
+    .find((arg: any) => arg?.data && "refundStatus" in arg.data);
+  expect(promotion.data.refundStatus).toBe("pending");
+});
+
+it("leaves the status alone when the money it records does not reach the total", async () => {
+  // A partial payout is not the order's refund: the figure is recorded and no status is
+  // invented for it, because "refunded" here would say the whole order came back.
+  //
+  // This case has to enter the recovery to say that: it drives a money-moved outcome (the
+  // provider refunded 30.00 of an 80.00 order) whose committed figure lands below the total,
+  // and asserts no promotion. A case that never reaches the recovery passes for the wrong
+  // reason - it asserts an absence the code never had the chance to write - which is how the
+  // `>= total` half of the rule went unpinned the first time.
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 0, refundStatus: null });
+
+  const result = await decideCase({
+    caseId: "case-1",
+    actorId: "admin-1",
+    outcome: "partial_refund",
+    amountMinor: 30_00,
+    lineIds: ["line-1"],
+  } as any);
+
+  // The recovery ran: the money this decision moved is on the ledger under its own key.
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+  const promotions = prisma.__tx.orders.updateMany.mock.calls
+    .map(([arg]: any[]) => arg)
+    .filter((arg: any) => arg?.data && "refundStatus" in arg.data);
+  expect(promotions).toEqual([]);
+});
+
+it("a status the winner already named survives the promotion", async () => {
+  // The reachable miss: both writes are in one transaction, so the row cannot move under
+  // this one - what can be true is that the winner already named a status, and that status
+  // is the one to keep. The fake answers the where it is given for a row carrying
+  // manual_pending, so this case pins the tolerated outcome, not the guard: with the OR gone
+  // there is no arm to match and the fake answers count 0, which is what it asserts. The case
+  // above pins the guard's shape; this one pins what a miss means for the money.
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+  const row: { refundStatus: string | null } = { refundStatus: "manual_pending" };
+  prisma.__tx.orders.updateMany.mockImplementation(async (arg: any) => {
+    const data = arg?.data ?? {};
+    if (!("refundStatus" in data)) return { count: 1 };
+    const arms: any[] = arg?.where?.OR ?? [];
+    const matches = arms.some((arm: any) => {
+      if (arm?.refundStatus?.notIn) {
+        return row.refundStatus !== null && !arm.refundStatus.notIn.includes(row.refundStatus);
+      }
+      if (arm?.refundStatus?.isSet === false) return row.refundStatus === null;
+      return false;
+    });
+    if (!matches) return { count: 0 };
+    row.refundStatus = data.refundStatus;
+    return { count: 1 };
+  });
+
+  await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  // The winner's word stands: the recovery recorded the money and left the status alone.
+  expect(row.refundStatus).toBe("manual_pending");
+  // And the miss is the tolerated one, not an error out of the decision.
+  expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+});
+
 it("a decision that lands while a case is being reopened does not reopen the decided case", async () => {
   // The decision gets there between the reopen's read and its write.
   prisma.order_cases.findUnique.mockResolvedValue({

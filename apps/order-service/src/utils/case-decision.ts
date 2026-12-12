@@ -21,7 +21,7 @@ import {
 } from "@packages/utils/case-refund-close-reason";
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
-import { caseHandRefundPrice } from "@packages/utils/order-status";
+import { caseHandRefundPrice, REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import {
   HAND_PAYOUT_REFERENCE_REQUIRED,
   handPayoutReference,
@@ -2529,13 +2529,61 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 idempotencyKey: refundKey,
               },
             });
-            await recordRefundedMinor({
+            const recorded = await recordRefundedMinor({
               tx,
               orderId: existing.orderId,
               amountMinor: check.amountMinor,
               orderTotalMinor: orderTotalMinorOf(order.total),
               moneyMoved: true,
             });
+            // The write that moves the money writes the row that says so. Without this the
+            // order sat at the committed figure with no status naming it, and every reader -
+            // the buyer's page, the admin panel, the sweep - had to infer a refund from a
+            // figure. The status is this decision's own outcome, not a guess: the branch runs
+            // only for the three statuses that moved money (refunded, manual_settled,
+            // pending), so a refund still settling is written "pending" and is never called
+            // refunded here. The manual_settled arm is defensive and unreachable in this
+            // branch, which is why no case pins it: this block also requires check.refunds,
+            // and manual_settled is written only by the lost-chargeback arm of decideCase,
+            // where refunds is false.
+            //
+            // Guarded exactly as the admin clear of an unattributed refund guards its own
+            // promotion (cases.ts): REFUND_DECIDED_STATES from @packages/utils/order-status,
+            // so a status a case, a dispute or the refund path already owns - or a row where
+            // one was written at all - is the winner's and is left alone. The figure is pinned
+            // to what this transaction just wrote, so a row that moved underneath is untouched.
+            //
+            // This path cannot enter manual_pending: moneyMovedByRefundStatus admits only
+            // refunded, manual_settled and pending, so the recovery never writes the state the
+            // refundNotifiedAt stamp belongs to (it is per entry into manual_pending, and the
+            // sibling exit clears it when its own transaction ends one - #1588). There is
+            // nothing for the stamp to move here.
+            if (
+              recorded.ok &&
+              orderTotalMinorOf(order.total) > 0 &&
+              recorded.refundedTotal >= orderTotalMinorOf(order.total)
+            ) {
+              const promoted = await tx.orders.updateMany({
+                where: {
+                  id: existing.orderId,
+                  refundedMinor: recorded.refundedTotal,
+                  OR: [
+                    { refundStatus: { notIn: REFUND_DECIDED_STATES } },
+                    { refundStatus: { isSet: false } },
+                  ],
+                },
+                data: { refundStatus: refundStatus === "pending" ? "pending" : "refunded" },
+              });
+              if (promoted?.count === 0) {
+                // A miss is the winner's answer, not a fault: the row moved under this write,
+                // or it already carries a status a case, a dispute or the refund path owns, and
+                // that status is the one to keep. Said out loud so a person reading the log can
+                // see which writer's word the order stands on.
+                logger.info(
+                  `Case ${input.caseId}: order ${existing.orderId} recorded the money this decision moved, and kept the refund status the writer that got there first had already named.`,
+                );
+              }
+            }
           });
           recordedElsewhere = "recorded";
         } catch (recordError: any) {
