@@ -81,6 +81,34 @@ export type OrderEventKind = (typeof ORDER_EVENT_KINDS)[number];
 export type OrderEventActor = "buyer" | "seller" | "admin" | "system" | "provider";
 
 /**
+ * Why a cancellation happened, when the writer recorded it (register row 2222).
+ *
+ * `actorType` answers who the fact belongs to and cannot answer this. Four `order_closed` writes
+ * carry `actorType: "provider"` and only one of them is a payment that never completed: the
+ * replaced-session claim and its reclaim close an order the buyer superseded, the
+ * seller-unavailable claim closes one an operator blocked the shop out of, and Stripe's own
+ * `intent-canceled` closes a payment that never landed. A reader given only "provider" cannot
+ * tell an operator's decision from a buyer's second checkout from an abandoned one, and a penalty
+ * query written against the actor would count all three the same way.
+ *
+ * Closed on purpose, and `isCancellationCause` is the guard: a writer that invents a fourth value
+ * gets the generic sentence rather than a sentence about a cause this build does not understand.
+ */
+export const ORDER_CANCELLATION_CAUSES = [
+  /** The buyer paid again in a newer checkout; the old session's intent was refunded. */
+  "session_replaced",
+  /** An operator blocked or deleted the shop, so the paid orders could not be fulfilled. */
+  "shop_blocked",
+  /** Stripe cancelled an intent that never completed: no money was taken. */
+  "intent_cancelled",
+] as const;
+
+export type OrderCancellationCause = (typeof ORDER_CANCELLATION_CAUSES)[number];
+
+export const isCancellationCause = (value: unknown): value is OrderCancellationCause =>
+  typeof value === "string" && (ORDER_CANCELLATION_CAUSES as readonly string[]).includes(value);
+
+/**
  * Whether this stored event cancelled the order, by the rule the fold applies.
  *
  * The fold answers "cancelled" for more than one kind: `cancelled` itself, `completion_refused`,
@@ -141,7 +169,9 @@ export const isCancellationEvent = (event: {
 export function sellerCancelledByLine(
   cancelledBy: OrderEventActor | null | undefined,
   /** The cancellation event's own `refunded`, when it recorded one. */
-  cancelledRefunded?: boolean | null
+  cancelledRefunded?: boolean | null,
+  /** The cancellation event's own cause, when it recorded one. */
+  cancelledCause?: OrderCancellationCause | null
 ): string | null {
   switch (cancelledBy) {
     case "buyer":
@@ -149,9 +179,27 @@ export function sellerCancelledByLine(
     case "admin":
     case "system":
       return "The platform cancelled this order.";
-    case "provider":
-      // The money decides, because the four provider writes do not tell one story: three close an
-      // order the provider refunded, and one closes a payment that never completed.
+    case "provider": {
+      // Two facts decide the sentence, because the four provider closes do not tell one story:
+      // the cause says what happened, and the money says whether it was paid back. A cause this
+      // build does not know falls through to the money-only sentences rather than inventing one.
+      if (cancelledCause === "shop_blocked") {
+        // An operator blocked or deleted the shop. The seller did nothing, so the sentence names
+        // the platform: naming the shop would put a decision they did not make beside their name.
+        return cancelledRefunded === false
+          ? "The platform closed the shop, so this order was cancelled and the refund has not gone through."
+          : cancelledRefunded === true
+            ? "The platform closed the shop, so this order was cancelled and the buyer was refunded."
+            : "The platform closed the shop, so this order was cancelled.";
+      }
+      if (cancelledCause === "session_replaced") {
+        return cancelledRefunded === false
+          ? "A newer checkout replaced this order, and the refund has not gone through."
+          : cancelledRefunded === true
+            ? "A newer checkout replaced this order, and the buyer was refunded."
+            : "A newer checkout replaced this order, so it was cancelled.";
+      }
+      // `intent_cancelled`, and any provider close written before the cause existed.
       if (cancelledRefunded === true) {
         return "The payment provider cancelled this order, and the buyer was refunded.";
       }
@@ -159,6 +207,7 @@ export function sellerCancelledByLine(
         return "The payment provider cancelled this order, and the refund has not gone through.";
       }
       return "The buyer's payment didn't go through, so this order was cancelled.";
+    }
     case null:
     case undefined:
       return null;
@@ -811,6 +860,15 @@ export type OrderStatusContext = {
    */
   cancelledBy?: OrderEventActor | null;
   /**
+   * Why it was cancelled, off the same event (register row 2222).
+   *
+   * The buyer read one sentence for every cancellation that was not their own, so a shop an
+   * operator closed and an order a newer checkout replaced said the same thing. The cause is the
+   * fact that tells them apart, and it is passed in for the same reason `cancelledBy` is: the
+   * fold does not carry it and the sentence is chosen here.
+   */
+  cancelledCause?: OrderCancellationCause | null;
+  /**
    * The order's total in the units `orders.total` stores - major, not piastres.
    *
    * The caller passes the row's own field, and this module converts once, because a
@@ -1058,10 +1116,19 @@ export const orderStatusView = (
       sentence = refundLineFor("refunded", ctx.refundMethod ?? "card");
       break;
     case "cancelled":
+      // Their own cancellation first, then the cause, then the plain fact. The cause is the only
+      // thing that separates a shop an operator closed from an order a newer checkout replaced,
+      // and a buyer told only "This order was cancelled" has nothing to act on in either case.
       sentence =
         ctx.cancelledBy === "buyer"
           ? "You cancelled this order."
-          : "This order was cancelled.";
+          : ctx.cancelledCause === "shop_blocked"
+            ? "The shop is no longer available, so this order was cancelled. Your money is on its way back."
+            : ctx.cancelledCause === "session_replaced"
+              ? "A newer checkout replaced this order, so it was cancelled."
+              : ctx.cancelledCause === "intent_cancelled"
+                ? "The payment didn't go through, so this order was cancelled. Nothing was charged."
+                : "This order was cancelled.";
       break;
     case "closed_unpaid":
       sentence = "This order closed without payment. Nothing was charged.";

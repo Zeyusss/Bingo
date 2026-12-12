@@ -511,6 +511,9 @@ const page = () => {
         // The fold cannot see the loss columns, so the money's answer is passed in.
         moneyOutcome,
         cancelledBy: order.cancelledBy ?? null,
+        // Why it was cancelled, off the same event (row 2222). Without it a shop an operator
+        // closed and an order a newer checkout replaced read identically to the buyer.
+        cancelledCause: order.cancelledCause ?? null,
         totalMajor: order.total ?? null,
         refundMethod: order.refundMethod ?? null,
         // Which refund-sweep guard has stopped this row being asked again. The state cannot

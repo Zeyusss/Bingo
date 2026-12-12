@@ -78,6 +78,9 @@ interface Order {
   // go through, null nothing recorded. The sentence for a provider cancellation needs it - the
   // provider closes refunded orders and unpaid ones, and they are not the same story.
   cancelledRefunded?: boolean | null;
+  // Why it was cancelled, when the writer recorded a cause (row 2222): a newer checkout replaced
+  // the order, an operator closed the shop, or the payment never completed.
+  cancelledCause?: "session_replaced" | "shop_blocked" | "intent_cancelled" | null;
   // The date promised to the buyer when this order shipped. The server fills it
   // from the seller's input, or seven days from the moment of shipping when the
   // seller left it empty.
@@ -383,7 +386,11 @@ const Page = () => {
   // Only a cancelled order draws it, so an order in flight cannot pick up a sentence about
   // a cancellation that did not happen.
   const cancelledByLine = deliveryCancelled
-    ? sellerCancelledByLine(order?.cancelledBy ?? null, order?.cancelledRefunded ?? null)
+    ? sellerCancelledByLine(
+        order?.cancelledBy ?? null,
+        order?.cancelledRefunded ?? null,
+        order?.cancelledCause ?? null,
+      )
     : null;
   // A stored value outside the five steps. The route can still take such an order
   // to the first step - its own comment says it is "recovered, not stranded" - so

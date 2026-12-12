@@ -16,7 +16,13 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { orderMoneyOf } from "@packages/utils/order-money";
-import { isCancellationEvent, orderStateForScreen, type StoredOrderEvent } from "@packages/utils/order-state";
+import {
+  isCancellationCause,
+  isCancellationEvent,
+  orderStateForScreen,
+  type OrderCancellationCause,
+  type StoredOrderEvent,
+} from "@packages/utils/order-state";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -1284,7 +1290,7 @@ export const createOrder = async (
                 kind: "order_closed",
                 actorType: "provider",
                 discriminator: `stripe:${event.id}:replaced-session`,
-                data: { refunded, from: order.status },
+                data: { refunded, from: order.status, cause: "session_replaced" },
               },
               {
                 where: { id: order.id, status: order.status },
@@ -1328,7 +1334,7 @@ export const createOrder = async (
                 kind: "order_closed",
                 actorType: "provider",
                 discriminator: `stripe:${event.id}:replaced-session-reclaim`,
-                data: { refunded, from: "abandoned" },
+                data: { refunded, from: "abandoned", cause: "session_replaced" },
               },
               {
               // A stamped order is one a person is reconciling: the refund of
@@ -1461,7 +1467,7 @@ export const createOrder = async (
               kind: "order_closed",
               actorType: "provider",
               discriminator: `stripe:${event.id}:seller-unavailable`,
-              data: { refunded, from: order.status },
+              data: { refunded, from: order.status, cause: "shop_blocked" },
             },
             {
               where: { id: order.id, status: order.status },
@@ -3347,7 +3353,7 @@ export const createOrder = async (
             kind: "order_closed",
             actorType: "provider",
             discriminator: `stripe:${event.id}:intent-canceled`,
-            data: { reason: intent.cancellation_reason ?? null },
+            data: { reason: intent.cancellation_reason ?? null, cause: "intent_cancelled" },
           },
           {
             where: {
@@ -4417,6 +4423,14 @@ export const getOrderDetails = async (
       typeof (cancellationEvent?.data as any)?.refunded === "boolean"
         ? ((cancellationEvent?.data as any).refunded as boolean)
         : null;
+    // Why it was cancelled, when the writer recorded a cause (row 2222). Guarded by the closed
+    // vocabulary rather than trusted: a writer that invents a fourth value sends nothing rather
+    // than a cause the pages would have to guess at.
+    const cancelledCause: OrderCancellationCause | null = isCancellationCause(
+      (cancellationEvent?.data as any)?.cause
+    )
+      ? ((cancellationEvent?.data as any).cause as OrderCancellationCause)
+      : null;
 
     // Built from the audience's fields rather than spread from the row: the
     // query above is wider than the response on purpose, and a spread would put
@@ -4436,6 +4450,9 @@ export const getOrderDetails = async (
         // The seller's page is the only one whose sentence branches on the money, so the field
         // stays out of the other two audiences' payloads rather than widening them.
         ...(audience === "seller" ? { cancelledRefunded } : {}),
+        // The cause, for the two pages that choose a sentence from it: the seller's line and the
+        // buyer's status sentence. The admin reads the order's state and its case log instead.
+        ...(audience === "buyer" || audience === "seller" ? { cancelledCause } : {}),
         shippingAddress: finalShippingAddress,
         couponCode: coupon
           ? pickFields(coupon, audience === "admin" ? ORDER_ADMIN_COUPON_VIEW : ORDER_COUPON_VIEW)
