@@ -1,8 +1,9 @@
 "use client";
+import { unreadCountOf } from "@packages/utils/notification-count";
 import useSeller from "apps/seller-ui/src/hooks/useSeller";
 import useSidebar from "apps/seller-ui/src/hooks/useSidebar";
 import { usePathname } from "next/navigation";
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import Link from "next/link";
 import SidebarItem from "./sidebar.item";
 import { useQuery } from "@tanstack/react-query";
@@ -43,7 +44,16 @@ const SidebarBarWrapper = () => {
     refetchInterval: 30000, 
   });
 
-  const unreadCount = notificationsData?.meta?.unreadCount || 0;
+  // A count only when a read answered with one, held across a poll that answers nothing.
+  // `|| 0` collapsed "nothing is unread" and "the poll did not answer" into one value, and the
+  // badge then drew only above zero, so a failed poll and an empty inbox were the same picture.
+  // The bell's own badge has done this since #1437; this is the same rule on the same number.
+  const answeredCount = unreadCountOf(notificationsData);
+  const lastAnsweredRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (answeredCount !== null) lastAnsweredRef.current = answeredCount;
+  }, [answeredCount]);
+  const unreadCount = answeredCount ?? lastAnsweredRef.current;
 
   useEffect(() => {
     setActiveSidebar(pathName);
@@ -170,7 +180,7 @@ const SidebarBarWrapper = () => {
                 href="/dashboard/notifications"
                 icon={<BellRing size={20} color={getIconColor("/dashboard/notifications")} />}
               />
-              {unreadCount > 0 && (
+              {unreadCount !== null && unreadCount > 0 && (
                 <span className="absolute top-2 right-2 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium">
                   {unreadCount > 99 ? '99+' : unreadCount}
                 </span>

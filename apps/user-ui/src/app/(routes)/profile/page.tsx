@@ -1,5 +1,6 @@
 'use client';
 
+import { unreadCountOf } from "@packages/utils/notification-count";
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import  useRequireAuth from 'apps/user-ui/src/hooks/useRequiredAuth';
 import  QuickActionCard  from 'apps/user-ui/src/shared/components/cards/quick-action.card';
@@ -35,7 +36,7 @@ import {
   Filter
 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useState, useEffect, useCallback, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
@@ -83,7 +84,15 @@ function ProfileContent() {
     refetchInterval: 30000,
   });
 
-  const unreadCount = notificationsData?.meta?.unreadCount || 0;
+  // A count only when a read answered with one, held across a poll that answers nothing - the
+  // rule the bell's badge has used since #1437. `|| 0` made a failed poll look like an empty
+  // inbox, and the nav's badge then drew nothing, which is the same picture.
+  const answeredCount = unreadCountOf(notificationsData);
+  const lastAnsweredRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (answeredCount !== null) lastAnsweredRef.current = answeredCount;
+  }, [answeredCount]);
+  const unreadCount = answeredCount ?? lastAnsweredRef.current;
 
 
   const {

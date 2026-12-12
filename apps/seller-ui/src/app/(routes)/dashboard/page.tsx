@@ -1,4 +1,5 @@
 "use client";
+import { unreadCountOf } from "@packages/utils/notification-count";
 import React, { useState } from "react";
 import { MetricsOverview } from "../../../shared/components/dashboard/MetricsOverview";
 import RevenueChart from "../../../shared/components/dashboard/RevenueChart";
@@ -195,7 +196,15 @@ function DashboardContent() {
     refetchInterval: 30000, // Check for new notifications every 30 seconds
   });
 
-  const unreadCount = notificationsData?.meta?.unreadCount || 0;
+  // A count only when a read answered with one, held across a poll that answers nothing - the
+  // same rule the bell's badge has used since #1437. `|| 0` made a failed poll look like an
+  // empty inbox and took the badge with it.
+  const answeredCount = unreadCountOf(notificationsData);
+  const lastAnsweredRef = React.useRef<number | null>(null);
+  React.useEffect(() => {
+    if (answeredCount !== null) lastAnsweredRef.current = answeredCount;
+  }, [answeredCount]);
+  const unreadCount = answeredCount ?? lastAnsweredRef.current;
 
   // Check if verified banner should be shown
   React.useEffect(() => {
@@ -268,7 +277,7 @@ function DashboardContent() {
                 className="relative p-3 bg-white rounded-full shadow-sm border border-gray-200 hover:bg-gray-50 transition-colors"
               >
                 <Bell className="h-6 w-6 text-gray-600" />
-                {unreadCount > 0 && (
+                {unreadCount !== null && unreadCount > 0 && (
                   <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium">
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
