@@ -234,6 +234,11 @@ describe("a payout racing a refund's reversal on one shop", () => {
     // The reversal commits while the payout is sitting between its read and its write.
     releaseReversal();
     await reversal;
+    // Read here, between the reversal committing and the payout's attempt resuming, so the two
+    // reads bracket the payout's attempt and nothing else. The reversal legitimately moves money,
+    // so a read taken before it commits would make the comparison below fail for the right
+    // reason and the wrong claim.
+    const balanceAfterReversal = await availableFor(shopId);
     letPayoutProceed();
 
     const outcome = await payout;
@@ -242,7 +247,12 @@ describe("a payout racing a refund's reversal on one shop", () => {
     // back. The payout's first attempt read a wallet that still counted it, so the only thing
     // that can stop that attempt landing is the write it makes to the shop's lock after the
     // reversal already wrote it - the transaction aborts, the retry re-reads, and it refuses.
-    expect(await availableFor(shopId)).toBeGreaterThanOrEqual(0);
+    // Compared to the balance the reversal left rather than to zero. The line this replaced,
+    // `>= 0`, was not vacuous: it could see a balance driven negative, and with the lock write
+    // made a no-op the payout lands and the balance goes to -45000, which reds it. What it could
+    // not see is the claim the comment above makes - that the refused attempt moved no money -
+    // which is the balance being the same after the attempt.
+    expect(await availableFor(shopId)).toBe(balanceAfterReversal);
     expect(outcome.ok).toBe(false);
     expect(String(outcome.message ?? "")).toContain("The wallet held");
 

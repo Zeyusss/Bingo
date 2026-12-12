@@ -115,14 +115,6 @@ const FIGURE_OWNERS = [
 
 const ALLOW = [
   {
-    fnHash: "cb62916088a75198",
-    rule: "M1",
-    file: "tests/integration/cash-remittance-repair.spec.ts",
-    fn: "it(writes the second reversal when a first partial refund is already recorded)",
-    stmt: "(await rowsFor(orderId)) .filter((r) => r.entryType === \"sale_reversal\") .reduce((sum, r) => sum + r.amountMinor, 0)",
-    reason: "The figure is the total of one row type after the repair, and no function owns the sum of the sale_reversal rows: the row set it cannot see is a reversal written under a different entry type. The same test already asserts the writer's own count (result.reversalRowsWritten) and the one new row's amount, so this sum is a cross-check rather than the only witness.",
-  },
-  {
     fnHash: "5e47520824e8a300",
     rule: "M1",
     file: "tests/integration/seller-wallet-ledger.spec.ts",

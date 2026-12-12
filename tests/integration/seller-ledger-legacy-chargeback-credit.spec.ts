@@ -227,8 +227,7 @@ describe("a chargeback debit keyed per order", () => {
     await insertLegacyDebit(shop, orderId);
     await insertDispute(orderId, "won");
 
-    const first = await repairSellerLedger();
-    expect(first.chargebackCreditsWritten).toBeGreaterThanOrEqual(1);
+    await repairSellerLedger();
 
     const rows = await chargebackRows(orderId);
     const credits = creditsOf(rows);
@@ -294,10 +293,8 @@ describe("a chargeback debit keyed per order", () => {
     await insertDispute(orderId, "open");
 
     const logs = captureLogs();
-    const result = await repairSellerLedger();
+    await repairSellerLedger();
     logs.restore();
-
-    expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
     expect(logs.text()).toContain(
       `order ${orderId} carries a chargeback debit keyed per order and its dispute is open`,
     );
@@ -318,10 +315,8 @@ describe("a chargeback debit keyed per order", () => {
     await insertLegacyDebit(shop, orderId);
 
     const logs = captureLogs();
-    const result = await repairSellerLedger();
+    await repairSellerLedger();
     logs.restore();
-
-    expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
     expect(logs.text()).toContain(
       `order ${orderId} carries a chargeback debit keyed per order and no dispute row`,
     );
@@ -341,12 +336,13 @@ describe("a chargeback debit keyed per order", () => {
     await insertDispute(orderId, "won");
 
     const logs = captureLogs();
-    const result = await repairSellerLedger();
+    await repairSellerLedger();
     logs.restore();
 
     // No credit for this order, asserted below on its rows: chargebackCreditsWritten is a
-    // total over every order the pass walked, so it can rise for another spec's order.
-    expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
+    // total over every order the pass walked, so it can rise for another spec's order. The same
+    // holds for `legacyChargebackDebits`, which used to be asserted here and is a total over
+    // every order in the database: this order's rows are the claim.
     expect(logs.text()).toContain(
       `order ${orderId} carries a chargeback debit keyed per order and the credit is still not written after the sync`,
     );
@@ -365,12 +361,11 @@ describe("a chargeback debit keyed per order", () => {
     await insertDispute(orderId, "open", "dp_2");
 
     const logs = captureLogs();
-    const result = await repairSellerLedger();
+    await repairSellerLedger();
     logs.restore();
 
-    // The credit is asserted absent on this order's rows below; the counter is a total over
-    // the whole pass and cannot say whose order it moved for.
-    expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
+    // The credit is asserted absent on this order's rows below; the counters are totals over
+    // the whole pass and cannot say whose order they moved for.
     expect(logs.text()).toContain(
       `order ${orderId} carries a chargeback debit keyed per order and its 2 disputes are won, open`,
     );

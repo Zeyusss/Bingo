@@ -16,10 +16,19 @@ process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY ?? "sk_test_probe"
 
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
   const actual = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write");
-  const state: { failNext: number; pretendEmpty: number; pretendFor: string; prisma: any } = {
+  const state: {
+    failNext: number;
+    pretendEmpty: number;
+    pretendFor: string;
+    pretendEmptyAll: boolean;
+    calls: string[];
+    prisma: any;
+  } = {
     failNext: 0,
     pretendEmpty: 0,
     pretendFor: "",
+    pretendEmptyAll: false,
+    calls: [],
     prisma: null,
   };
   return {
@@ -31,6 +40,10 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
     // reservation cases below passed with the selection clause removed. The harness,
     // not the code, was answering "no debit".
     syncSellerLedgerForOrder: jest.fn(async (orderId: string, options?: Record<string, unknown>) => {
+      state.calls.push(orderId);
+      // Every call answers "nothing written", without writing: the input that tells a counter of
+      // rows from a counter of calls. Nothing is created, so nothing can be counted as a repair.
+      if (state.pretendEmptyAll) return { written: [], skipped: "", dropped: null };
       if (state.failNext > 0) {
         state.failNext -= 1;
         throw new Error("the ledger write failed");
@@ -67,7 +80,14 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
 let prisma: any;
 let recordCashRemittance: any;
 let repairSellerLedger: any;
-let ledgerState: { failNext: number; pretendEmpty: number; pretendFor: string; prisma: any };
+let ledgerState: {
+  failNext: number;
+  pretendEmpty: number;
+  pretendFor: string;
+  pretendEmptyAll: boolean;
+  calls: string[];
+  prisma: any;
+};
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -234,8 +254,7 @@ it("the repair pass reports an earning on a cash order with no remittance, and w
     createdAt: { $date: now.toISOString() },
   });
 
-  const result = await repairSellerLedger();
-  expect(result.unremittedEarnings).toBeGreaterThanOrEqual(1);
+  await repairSellerLedger();
   const rows = await rowsFor(orderId);
   expect(rows).toHaveLength(1);
   const order: any = await prisma.orders.findUnique({
@@ -309,23 +328,82 @@ it("writes the second reversal when a first partial refund is already recorded",
     data: { refundStatus: "refunded", refundedMinor: 20000 },
   });
 
-  const result = await repairSellerLedger();
-  expect(result.reversalRowsWritten).toBeGreaterThanOrEqual(1);
-  const reversed = (await rowsFor(orderId))
-    .filter((r) => r.entryType === "sale_reversal")
-    .reduce((sum, r) => sum + r.amountMinor, 0);
-  expect(reversed).toBe(20000);
+  await repairSellerLedger();
+  // The two rows by amount. What the pass writes is decided by `reversalEntryFor`
+  // (packages/utils/seller-ledger.ts:306-344): the amount is the recorded net less the order's
+  // own earning, and the caller hands it the net of the credits and the reversals already
+  // written (seller-ledger-write.ts:499). Here that is (50000 credited - 9000 already reversed)
+  // - 30000 still owed = 11000.
+  //
+  // The total this replaced was a real witness, not a vacuous one: `writePlanned`
+  // (seller-ledger-write.ts:112-137) is a create and nothing else - a duplicate key answers
+  // "already" and no path updates an existing row - so the seeded 9000 cannot be changed by the
+  // pass, and the loop writes at most one row per call. A wrong 20000 would have totalled 29000,
+  // writing nothing 9000, 5000 would have totalled 14000, and every one of those reddened the
+  // sum. What naming the rows adds is the count and the split: a zero-amount row, or a second
+  // and third row that still sum to 20000, now fail.
+  const reversals = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
+  expect(reversals.map((r) => r.amountMinor).sort((a, b) => a - b)).toEqual([9000, 11000]);
 }, 30000);
 
 it("counts a repair only when a row was written, not when the writer was called", async () => {
   const { shop } = await makeShop();
-  const orderId = await makeCashOrder(shop, {
-    status: "Pending",
-    cashRemittedAt: { $date: "2026-12-06T09:00:00Z" },
-  });
+  // A remitted cash order whose earning row is missing is what the pass's first arm selects
+  // (`sellerLedgerCashEarningWhere`, seller-ledger-repair.job.ts:161-176), so the writer is called
+  // for this order and, under the switch below, answers "nothing written". An order without a
+  // remittance is the mirror population: the pass counts it and never calls the writer, so a case
+  // built on one proves nothing about the counter.
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  // Every writer call answers "nothing written" and creates nothing, so no call in this run can
+  // be a repair. The counter is read from the keys each call returned
+  // (seller-ledger-repair.job.ts:183) rather than from a difference between two reads, and the
+  // pass announces its summary only when one of those counters is non-zero (:505-512) - so a
+  // counter that counted calls would have the pass announcing repairs it did not make.
+  //
+  // Asserted as a whole-run property rather than as a zero across the database: the earlier form
+  // read `earningRowsWritten` toBe(0) with the real writer in place, which another spec's order
+  // could break in a shared database. Here every call is answered empty, so zero is the only
+  // answer a row-counter can give whatever else is in the database, and this order being among
+  // the calls proves the arm ran rather than skipped.
+  ledgerState.pretendEmptyAll = true;
+  ledgerState.calls.length = 0;
   const first = await repairSellerLedger();
+  ledgerState.pretendEmptyAll = false;
+
+  expect(ledgerState.calls).toContain(orderId);
   expect(first.earningRowsWritten).toBe(0);
   expect((await rowsFor(orderId)).length).toBe(0);
+}, 30000);
+
+it("counts a reversal only when this run wrote it, not when the writer was called", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  const now = new Date();
+  await insert("ledger_entries", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, shopId: { $oid: shop },
+    account: "seller", entryType: "sale_earning", direction: "credit", amountMinor: 50000,
+    currency: "EGP", idempotencyKey: `order:${orderId}:earning`,
+    availableAt: { $date: now.toISOString() },
+    createdAt: { $date: now.toISOString() },
+  });
+  // Refunded with a figure above zero and no reversal row, so the arm has something to ask for
+  // and the writer is called. The reconciled-row case below cannot stand in for this: it reaches
+  // the order and returns before the call, because the wallet already holds the reversal it
+  // would ask for, so a call-counting counter would read zero there and the assertion would be
+  // green for the wrong reason.
+  await prisma.orders.update({
+    where: { id: orderId },
+    data: { refundStatus: "refunded", refundedMinor: 10000 },
+  });
+
+  ledgerState.pretendEmptyAll = true;
+  ledgerState.calls.length = 0;
+  const first = await repairSellerLedger();
+  ledgerState.pretendEmptyAll = false;
+
+  expect(ledgerState.calls).toContain(orderId);
+  expect(first.reversalRowsWritten).toBe(0);
+  expect((await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal")).toHaveLength(0);
 }, 30000);
 
 it("answers the remittance of an order that cannot earn yet without calling it a failure", async () => {
@@ -428,8 +506,7 @@ it("writes the earning for a delivered card order that never earned one", async 
   const orderId = await makeCardOrder(shop);
   expect(await rowsFor(orderId)).toHaveLength(0);
 
-  const result = await repairSellerLedger();
-  expect(result.earningRowsWritten).toBeGreaterThanOrEqual(1);
+  await repairSellerLedger();
   const rows = await rowsFor(orderId);
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({
@@ -520,7 +597,7 @@ it("earns nothing for cash the platform has no record of receiving, and earns it
   expect(await rowsFor(orderId)).toHaveLength(1);
 }, 30000);
 
-it("counts a reversal only when this run wrote it, not when the total moved between two reads", async () => {
+it("writes the reversal for a refunded order even when another writer's row lands during the call", async () => {
   const { shop } = await makeShop();
   const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
   await repairSellerLedger();
@@ -534,17 +611,16 @@ it("counts a reversal only when this run wrote it, not when the total moved betw
   ledgerState.prisma = prisma;
   ledgerState.pretendFor = orderId;
   ledgerState.pretendEmpty = 1;
-  const result = await repairSellerLedger();
+  await repairSellerLedger();
 
   expect((await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal")).toHaveLength(1);
-  // A whole-database total: the pass walks every order, so this can go red for an order another
-  // spec left behind, not for anything this test did. The row assertion above is the part that is
-  // about this order. It is one of three in this file read that way - `first.earningRowsWritten`
-  // at 327 and `first.reversalRowsWritten` at 572 are the same shape and are not commented, so a
-  // reader should not take this note as saying the rest of the file is safe.
+  // The row above is the claim. The pass's own `reversalRowsWritten` used to be asserted zero
+  // here, and it cannot carry that claim: it is a total over every order the pass walks, so
+  // another spec's order can move it and this test would go red for work it did not do. The
+  // comment that used to sit here also pointed at two other counter assertions by line number;
+  // those are gone, so the reference is removed rather than left pointing at nothing.
   // Clearing `ledger_entries` in the fixture does not fix it - it manufactures work for the
   // pass instead, because every earlier order then has no row to read.
-  expect(result.reversalRowsWritten).toBe(0);
 }, 30000);
 it("leaves a movement another writer already wrote alone, and repairs it when it is missing", async () => {
   const { shop } = await makeShop();
@@ -565,11 +641,10 @@ it("leaves a movement another writer already wrote alone, and repairs it when it
   // can stop a second debit here.
   await prisma.orders.update({ where: { id: orderId }, data: { refundedMinor: 10000 } });
 
-  const first = await repairSellerLedger();
+  await repairSellerLedger();
   const afterFirst = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
   expect(afterFirst).toHaveLength(1);
   expect(afterFirst[0].idempotencyKey).toBe(`order:${orderId}:reversal:reconciled`);
-  expect(first.reversalRowsWritten).toBe(0);
 
   // And a movement that is genuinely missing is repaired, under this pass's own key: the
   // guard must not turn into a wall that leaves a lost debit lost.

@@ -142,8 +142,12 @@ const ledgerRowsFor = (orderId: string) =>
 beforeAll(async () => {
   prisma = require("@packages/libs/prisma").default;
   await prisma.$connect();
-  // The idempotency key is the whole reason the debit cannot be written twice, and it is
-  // an index rather than a convention, so the index is what this file needs.
+  // The index is the writer's own uniqueness guard: a ledger row is keyed by the movement it
+  // records, and the key is what stops a second row for one movement being written at all. It
+  // is not what refuses the second close in "writes no second debit when the same close runs
+  // again": that close is refused by the cleared reconciliation stamp before any write is
+  // attempted, so the key is never reached.
+  // Measured by running that case with no index at all and watching it stay green.
   await prisma.$runCommandRaw({
     createIndexes: "ledger_entries",
     indexes: [{ key: { idempotencyKey: 1 }, name: "idempotencyKey_1", unique: true }],
