@@ -261,6 +261,7 @@ const STAFF_KEYS = BUYER_KEYS.filter(
 const SELLER_CANCELLATION_KEYS = ["cancelledRefunded", "cancelledCause"];
 
 const SELLER_REFUND_KEYS = [
+  "refundCaseCloseReason",
   // Row 1272: the moment the bank decided a chargeback, and the only field on this list
   // that is not a figure. Without it the seller's card cannot tell an open dispute from a
   // lost one, and it told the seller the payment could still be taken back after it had.
@@ -281,7 +282,7 @@ const SELLER_REFUND_KEYS = [
 // queue is a work list of stamped orders and an order leaves it when a person clears it,
 // so the queue could not answer "how much came back" on a refunded order after the fact.
 const SELLER_REFUND_FIGURE_KEYS = SELLER_REFUND_KEYS.filter(
-  (key) => key !== "chargebackLostAt" && key !== "refundedMinor",
+  (key) => key !== "chargebackLostAt" && key !== "refundedMinor" && key !== "refundCaseCloseReason",
 );
 
 // What the admin's detail carries off the seller's list: the bank's loss record.

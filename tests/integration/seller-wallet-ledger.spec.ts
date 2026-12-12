@@ -1315,6 +1315,60 @@ describe("a settled partial refund from the provider webhook", () => {
   });
 });
 
+it("only exposes the latest refund case's recorded close reason on seller order detail", async () => {
+  const shop = await makeShop();
+  const orderId = await makeOrder({ shopId: shop.shopId });
+  await setOrder(orderId, { refundStatus: null, chargebackLostMinor: 50000 });
+  const { getOrderDetails } = require("../../apps/order-service/src/controllers/order/orders");
+  const read = async () => {
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    const next = jest.fn();
+    await getOrderDetails({ params: { id: orderId }, role: "seller", seller: { id: shop.sellerId } }, res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    return res.json.mock.calls[0][0].order;
+  };
+  const makeCase = (decidedAt: string, fields: Record<string, unknown>) =>
+    prisma.order_cases.create({
+      data: {
+        orderId,
+        shopId: shop.shopId,
+        userId: hexId(),
+        helpRequestId: hexId(),
+        type: "not_received",
+        status: "decided",
+        decidedAt: new Date(decidedAt),
+        ...fields,
+      },
+    });
+
+  expect((await read()).refundCaseCloseReason).toBeNull();
+
+  // A close written before the column existed carries only prose. The seller's card must not
+  // read a reason out of a sentence, so this row claims nothing.
+  await makeCase("2026-12-08T12:00:00Z", {
+    refundStatus: "manual_settled",
+    refundReference:
+      "not paid by hand: the bank returned this payment to the buyer through a chargeback, so the case was closed as settled without a hand payout",
+  });
+  expect((await read()).refundCaseCloseReason).toBeNull();
+
+  // The structured close, with an operator reference beside it that must not travel.
+  await makeCase("2026-12-09T12:00:00Z", {
+    refundStatus: "manual_settled",
+    refundCloseReason: "chargeback_closed_without_payout",
+    refundReference: "private-transfer-reference",
+  });
+  const closed = await read();
+  expect(closed.refundCaseCloseReason).toBe("chargeback_closed_without_payout");
+  expect(JSON.stringify(closed)).not.toContain("private-transfer-reference");
+
+  // A newer refund case that records no close reason wins, so the older case's reason is not
+  // borrowed for it.
+  await makeCase("2026-12-10T12:00:00Z", { refundStatus: "manual_pending" });
+  expect((await read()).refundCaseCloseReason).toBeNull();
+});
+
 describe("the coupon discount line", () => {
   it("contributes nothing for a fully refunded order, and half for a half-refunded one", async () => {
     // A coupon comes out of the seller's money, so the line follows what the seller

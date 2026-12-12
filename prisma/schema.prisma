@@ -1295,6 +1295,13 @@ model order_cases {
   refundKey         String?
   refundProvider    String?
   refundReference   String?
+  // Why this case closed without a payout, in the fixed vocabulary of
+  // packages/utils/case-refund-close-reason.ts. Apart from refundReference on purpose: that
+  // column also carries an admin's free-text hand-payout reference (case-decision.ts:1008-1011),
+  // so no reader can tell the two closes apart from it. Null on the hand-payout and provider-paid
+  // closes, and on every row written before the column existed - a row that does not say why is
+  // not guessed at.
+  refundCloseReason String?
   refundError       String?
   reopenedAt        DateTime?
   reopenedBy        String?   @db.ObjectId

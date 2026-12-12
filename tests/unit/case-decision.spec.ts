@@ -1,3 +1,5 @@
+import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
+import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 // The decision path, tested for the things that would cost money if they broke:
 // a decision is made once, a failed provider call does not mark a case decided,
 // a bad amount never reaches a provider, and the ledger gets exactly one row per
@@ -1112,6 +1114,9 @@ describe("a cash refund holds its amount from the decision", () => {
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
 
     expect(settled).toEqual({ ok: true });
+    // A hand payout is not a close without one, and the write says so rather than leaving
+    // whatever the row carried: the seller's card reads this column alone.
+    expect(prisma.__tx.order_cases.update.mock.calls[0][0].data.refundCloseReason).toBeNull();
     const clear = prisma.__tx.orders.updateMany.mock.calls.filter(
       ([arg]: any) => arg?.data?.refundStatus === "refunded",
     )[0][0];
@@ -2167,6 +2172,9 @@ describe("a case whose refund the provider paid first", () => {
     const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
     expect(caseWrite.data.refundStatus).toBe("manual_settled");
     expect(String(caseWrite.data.refundReference)).toMatch(/paid by the payment provider/i);
+    // A provider-paid close is not the chargeback close: no reason is recorded, so the card
+    // keeps its no-amount sentence instead of explaining a chargeback that did not happen.
+    expect(caseWrite.data.refundCloseReason).toBeNull();
     // Nothing was paid by hand, so there is no payout to record and no guarded
     // write to make.
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
@@ -2271,6 +2279,7 @@ describe("a case whose refund the provider paid first", () => {
     const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
     expect(caseWrite.data.refundStatus).toBe("manual_settled");
     expect(String(caseWrite.data.refundReference)).toMatch(/hand payout had already been recorded/i);
+    expect(caseWrite.data.refundCloseReason).toBeNull();
     expect(String(caseWrite.data.refundReference)).not.toMatch(/payment provider/i);
     // No second payout row: this settlement paid nothing.
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
@@ -2361,6 +2370,18 @@ describe("a case whose dispute the bank decided against the shop", () => {
     const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
     expect(caseWrite.data.refundStatus).toBe("manual_settled");
     expect(String(caseWrite.data.refundReference)).toMatch(/bank returned this payment/i);
+    // The structured fact, not the prose beside it: this is the only thing the seller's card
+    // classifies on, and the reference in the same write is the admin's own operator text.
+    expect(caseWrite.data.refundCloseReason).toBe("chargeback_closed_without_payout");
+    // Render the seller side from the actual case fields this operator-side close writes.
+    const reason = caseRefundCloseReasonOf(caseWrite.data);
+    expect(reason).toBe("chargeback_closed_without_payout");
+    expect(caseWrite.data.refundReference).toBe(
+      "not paid by hand: the bank returned this payment to the buyer through a chargeback, so the case was closed as settled without a hand payout",
+    );
+    expect(orderPaymentSummary({ status: "Paid", total: 800, refundStatus: null, refundCaseCloseReason: reason }, true).note).toBe(
+      "This refund case was recorded as closed after a chargeback. No separate payout is recorded for this case.",
+    );
     // The reservation is gone from the order, by the amount the decision reserved.
     const release = prisma.__tx.orders.updateMany.mock.calls[0][0];
     expect(release.data.refundedMinor).toBe(0);
@@ -3051,6 +3072,9 @@ describe("a chargeback outranks a refunding decision", () => {
     const caseWrite = prisma.__tx.order_cases.updateMany.mock.calls[0][0];
     expect(caseWrite.data.refundStatus).toBe("manual_settled");
     expect(String(caseWrite.data.refundReference)).toContain("not paid by hand");
+    // The decision's close records the same structured reason as the operator's, so the two
+    // paths that close a case without a payout cannot be told apart by the seller's card.
+    expect(caseWrite.data.refundCloseReason).toBe("chargeback_closed_without_payout");
     // The seller's debit is asked for in the transaction that closed the case.
     expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith("order-1", prisma.__tx, {
       refundEventId: "chargeback-lost",

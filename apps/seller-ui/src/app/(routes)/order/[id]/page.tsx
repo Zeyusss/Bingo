@@ -7,7 +7,7 @@ import Link from "next/link";
 import { formatEgp } from "@packages/utils/currency";
 import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
-import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payment-summary";
+import { orderPaymentSummary, type OrderPaymentRow } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
 import { sellerCancelledByLine, type DerivedOrderState, type OrderCancellationCause } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
@@ -68,6 +68,7 @@ interface Order {
   shippingAddress?: ShippingAddress;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
+  refundCaseCloseReason?: OrderPaymentRow["refundCaseCloseReason"];
   // The refund figures, in minor units, read by `orderPaymentSummary` through
   // `netRevenueOf`. The seller's order detail carries them and the other two
   // audiences do not: the buyer's page has its own refund copy and the admin
