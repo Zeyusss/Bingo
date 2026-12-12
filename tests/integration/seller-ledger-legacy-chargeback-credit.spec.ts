@@ -97,6 +97,28 @@ const insertLegacyDebit = async (shopId: string, orderId: string, amountMinor = 
   });
 };
 
+/**
+ * The debit this dispute's own chargeback left, keyed per dispute rather than per order.
+ *
+ * This is the shape the writer's credit loop plans against: it looks up the dispute's own key,
+ * not the credit's, so every call plans the same won key again and the second create is the one
+ * the unique index on `idempotencyKey` has to refuse.
+ */
+const insertDisputeDebit = async (
+  shopId: string,
+  orderId: string,
+  disputeId: string,
+  amountMinor = 45000,
+) => {
+  const now = new Date();
+  await insert("ledger_entries", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, shopId: { $oid: shopId },
+    account: "seller", entryType: "chargeback_loss", direction: "debit",
+    amountMinor, currency: "EGP", idempotencyKey: `order:${orderId}:chargeback:${disputeId}`,
+    availableAt: null, createdAt: { $date: now.toISOString() },
+  });
+};
+
 /** A credit a person wrote, under their own key: the shape the arm cannot name. */
 const insertManualCredit = async (shopId: string, orderId: string, amountMinor = 45000) => {
   const now = new Date();
@@ -152,12 +174,39 @@ const captureLogs = () => {
 };
 
 beforeAll(async () => {
+  // MONGO_TEST_URL, the way every other ledger spec connects, and not DATABASE_URL: that one
+  // points at the database `prisma db push` prepares, where the unique index on
+  // ledger_entries.idempotencyKey already exists under Prisma's own name
+  // (ledger_entries_idempotencyKey_key), so the createIndexes below refuses with
+  // IndexOptionsConflict (code 85) and every case in this file fails in beforeAll - which is
+  // what happened on 2bb02da6 (e2e run 48925834644, 2026-12-12). The comment that used to sit
+  // on that call said the harness "pushes no indexes", which was true of no database this
+  // suite runs against.
+  //
+  // This is also why the file was green where it was written and red in CI: on a box whose
+  // DATABASE_URL points at a development database nothing has pushed a schema into, the create
+  // below succeeds; in CI DATABASE_URL is the database `prisma db push` prepared one step
+  // earlier, so the index is already there under another name.
+  const url = process.env.MONGO_TEST_URL;
+  if (!/replicaSet|mongodb\+srv/.test(String(url))) {
+    throw new Error(
+      "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +
+        "'mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true'.",
+    );
+  }
+  process.env.DATABASE_URL = url;
   prisma = require("@packages/libs/prisma").default;
   await prisma.$connect();
   // The schema declares `idempotencyKey` unique, and production refuses a second row under one
-  // key because of it. The harness starts an empty database and pushes no indexes, so the
-  // index is created here: without it a second write under the same key would insert happily
-  // and "the key is the guarantee" would be an assertion about a database that does not exist.
+  // key because of it. The shared test database carries no index of its own - nothing pushes a
+  // schema into it - so the index is created here, under the name the other ledger specs use.
+  //
+  // Eight of the nine cases below would pass without it: each reads the credit key before it
+  // writes, and a read cannot be refused by a missing index. The ninth - "writes no second
+  // credit row when the same won dispute is synced twice" - is the one that reaches
+  // `writePlanned`'s create-then-catch, and it is the reason this line is here: with this call
+  // pointed at a collection that does not exist, that case is the only one that fails (measured,
+  // 8 passed and 1 failed).
   await prisma.$runCommandRaw({
     createIndexes: "ledger_entries",
     indexes: [{ key: { idempotencyKey: 1 }, name: "idempotencyKey_1", unique: true }],
@@ -348,6 +397,39 @@ describe("a chargeback debit keyed per order", () => {
     expect(result.written).toContain(`order:${orderId}:chargeback:won`);
     const rows = await chargebackRows(orderId);
     expect(creditsOf(rows)).toHaveLength(1);
+    expect(creditsOf(rows)[0].amountMinor).toBe(45000);
+  }, 60000);
+
+  it("writes no second credit row when the same won dispute is synced twice", async () => {
+    // Every case above reads before it writes: the arm's findUnique on the credit key, and the
+    // writer's own read of the order's rows. Those reads are a saving, not the guarantee. What
+    // makes a second delivery write nothing is the key itself, refused by the unique index on
+    // `idempotencyKey`, and `writePlanned` turns that refusal into "already"
+    // (seller-ledger-write.ts:116-134).
+    //
+    // This is the shape that reaches it. The credit loop looks up the dispute's own debit key,
+    // never the credit key, so every call plans the same won key again: the first writes it, the
+    // second is refused, and one row stands.
+    //
+    // Measured without the index - `createIndexes` pointed at a collection that does not exist -
+    // the second call inserts a second row under the same key: two credits for one chargeback,
+    // and this case red on the length below. That is the guard the index is here for, and it is
+    // the only case in this file that depends on it.
+    const { shop } = await makeShop();
+    const orderId = await makeOrder(shop);
+    await insertEarning(shop, orderId);
+    await insertDisputeDebit(shop, orderId, "dp_1");
+    await insertDispute(orderId, "won", "dp_1");
+
+    const first = await syncSellerLedgerForOrder(orderId);
+    expect(first.written).toContain(`order:${orderId}:chargeback:dp_1:won`);
+
+    const second = await syncSellerLedgerForOrder(orderId);
+    expect(second.written).not.toContain(`order:${orderId}:chargeback:dp_1:won`);
+
+    const rows = await chargebackRows(orderId);
+    expect(creditsOf(rows)).toHaveLength(1);
+    expect(creditsOf(rows)[0].idempotencyKey).toBe(`order:${orderId}:chargeback:dp_1:won`);
     expect(creditsOf(rows)[0].amountMinor).toBe(45000);
   }, 60000);
 });
