@@ -20,6 +20,8 @@
  */
 process.env.DATABASE_URL = process.env.MONGO_TEST_URL;
 
+const { assertTestDatabase } = require("../support/test-database");
+
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
 
@@ -124,8 +126,44 @@ const makeDisputeRow = async (input: {
 const orderById = (id: string) => prisma.orders.findUnique({ where: { id } });
 const rowFor = (orderId: string) =>
   prisma.chargeback_disputes.findFirst({ where: { orderId } });
+// This row's membership of the set a run selects from, read on its own: the counters below are
+// totals over every dispute row in the database, so the per-row reading is the one that names
+// whose row was looked at.
+const pendingRowsFor = (orderId: string) =>
+  prisma.chargeback_disputes.findMany({
+    where: { orderId, ...disputeDecisionPendingWhere() },
+    select: { orderId: true },
+  });
 
+// Why every case below takes a run before it creates anything, and why every case starts from an
+// empty database.
+//
+// The counters a run returns are totals over every dispute row in the database, not over this
+// file's rows: a run completes another spec's decided row as readily as this one's. So the
+// assertion is the difference this test's own rows made to a counter, measured against a run
+// taken while they did not exist. That difference only belongs to this test if nothing else is
+// in the database to complete, which is what the clear in `beforeEach` buys: a baseline run is
+// itself a full sweep, so a foreign row that merely exists before it is completed by it, and the
+// measured run then has nothing left to count - Expected 1, Received 0, for a row this file never
+// wrote. The page cap makes the other direction worse: one page of 25 ordered by decidedAt, no
+// loop, so 25 foreign rows ahead of this case's row make the difference negative rather than
+// zero.
+//
+// An exact `completed: 1` held only while this file was alone in the database, and a `>= 1`
+// tolerance was satisfied by a row this test never wrote. A difference measured from an empty
+// start is the reading of a total that says whose row it counted.
+//
+// This is a serial-only file, and the clear is the reason it is: run beside another spec and it
+// would delete that spec's fixtures mid-run. `--runInBand` in e2e.yml is what keeps that from
+// happening, not a property of the assertions.
 beforeAll(async () => {
+  // The clear in `beforeEach` empties nine collections, so it asks first whether the database it
+  // is pointed at is a test database. Every other live suite in the tree calls this before its
+  // first clear, and this file now clears, so it is the same guard rather than a second rule.
+  assertTestDatabase(
+    process.env.MONGO_TEST_URL ?? process.env.DATABASE_URL,
+    "tests/integration/chargeback-decision-writes-sweep.spec.ts",
+  );
   prisma = require("@packages/libs/prisma").default;
   await prisma.$connect();
   ({
@@ -139,12 +177,79 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+// The collections this file reads or writes, emptied before every case. The list is the closure of
+// what the sweep can touch, not a reading of its two entry modules: every model access in the five
+// modules it reaches - `chargeback-writes-sweep.ts`, `chargeback-order-writes.ts`,
+// `seller-ledger-write.ts`, `seller-ledger-malformed.ts`, `wallet-lock.ts` - plus the collection
+// names `order-events.ts` passes to `modelOf`, which is a dynamic lookup and the one a search for
+// `prisma.<model>` does not find. That is chargeback_disputes, orders, shops, ledger_entries,
+// ledger_refusals, chargeback_caps, wallet_locks and order_events from the sweep, and sellers from
+// this file's own fixtures.
+//
+// `deleteMany` through the client rather than a raw command, so a model that leaves the schema
+// fails here instead of clearing nothing. The rows keyed by this order's own id could not collide
+// with this file's rows anyway; they are in the list so the clear is a statement about the file
+// rather than about the shape of a key.
+beforeEach(async () => {
+  for (const model of [
+    "chargeback_disputes",
+    "orders",
+    "shops",
+    "sellers",
+    "ledger_entries",
+    "ledger_refusals",
+    "chargeback_caps",
+    "wallet_locks",
+    "order_events",
+  ] as const) {
+    await (prisma as any)[model].deleteMany({});
+  }
+});
+
+describe("a decided row another spec could have left behind", () => {
+  // Seeded once, before any case in this file runs, and removed by the clear in `beforeEach`.
+  // This is the shape another spec leaves: decided, past the grace window, marker pending, with
+  // an order the sweep can complete. Without the clear the baseline run inside the first case
+  // completes it, `before.completed` becomes 1, and the difference that case measures falls to
+  // zero - which is the probe the money line ran by hand, here as a case.
+  let foreignOrderId: string;
+
+  beforeAll(async () => {
+    const shopId = await makeShop();
+    foreignOrderId = await makeOrder(shopId);
+    await makeDisputeRow({
+      orderId: foreignOrderId,
+      intentId: `pi_${foreignOrderId}`,
+      decidedMinutesAgo: 30,
+      marker: null,
+    });
+  }, 60000);
+
+  it("is gone before every case, so what a case measures is its own row", async () => {
+    // The clear ran, so neither the foreign row nor its order is in the database any more.
+    expect(await rowFor(foreignOrderId)).toBeNull();
+    expect(await orderById(foreignOrderId)).toBeNull();
+
+    // And the measurement this file rests on still reads one row for one row.
+    const shopId = await makeShop();
+    const orderId = await makeOrder(shopId);
+    const before = await sweepDisputeOrderWrites({ now: new Date() });
+    await makeDisputeRow({ orderId, intentId: `pi_${orderId}`, marker: null });
+    const result = await sweepDisputeOrderWrites({ now: new Date() });
+    expect(result.completed - before.completed).toBe(1);
+    expect((await orderById(orderId)).needsReconciliationAt).toBeInstanceOf(Date);
+  }, 60000);
+});
+
 describe("the marker, measured on the database the sweep runs against", () => {
   it("selects a decided row whose marker is an explicit null, and never one whose marker was never written", async () => {
     const shopId = await makeShop();
     const crashed = await makeOrder(shopId);
     const legacy = await makeOrder(shopId);
     const finished = await makeOrder(shopId);
+
+    // The run this case measures against, taken while none of its three rows exist.
+    const before = await sweepDisputeOrderWrites({ now: new Date() });
 
     await makeDisputeRow({ orderId: crashed, intentId: `pi_${crashed}`, marker: null });
     await makeDisputeRow({ orderId: legacy, intentId: `pi_${legacy}`, marker: "absent" });
@@ -160,11 +265,13 @@ describe("the marker, measured on the database the sweep runs against", () => {
     // would ever mention it, and left alone: it cannot be told apart from a row whose
     // writes finished, and re-applying a decision to orders that already carry it is the
     // worse of the two errors.
-    // A tolerance rather than an exact count: the sweep walks every dispute row in the
-    // database, so another spec's row is completed here too. The rows this test created are
-    // asserted directly below, which is what says which rows the sweep acted on.
-    expect(result.completed).toBeGreaterThanOrEqual(1);
-    expect(result.legacy).toBeGreaterThanOrEqual(1);
+    //
+    // One row joined each set: the crash is the row this run completed, and the markerless row
+    // is the row it counted as legacy. A run that left the crash pending, or a legacy count
+    // that stopped seeing a row with no marker at all, moves one of these by zero.
+    expect(result.completed - before.completed).toBe(1);
+    expect(result.legacy - before.legacy).toBe(1);
+    expect(await pendingRowsFor(crashed)).toHaveLength(0);
     expect((await orderById(crashed)).needsReconciliationAt).toBeInstanceOf(Date);
     expect((await orderById(legacy)).needsReconciliationAt ?? null).toBeNull();
     expect((await orderById(finished)).needsReconciliationAt ?? null).toBeNull();
@@ -200,11 +307,18 @@ describe("a decision the crash left unapplied", () => {
   it("applies the writes the handler would have applied, and marks the row written", async () => {
     const shopId = await makeShop();
     const orderId = await makeOrder(shopId);
+    // The run this case measures against, taken while this test's row does not exist.
+    const before = await sweepDisputeOrderWrites({ now: new Date() });
     await makeDisputeRow({ orderId, intentId: `pi_${orderId}`, marker: null });
 
     const result = await sweepDisputeOrderWrites({ now: new Date() });
 
-    expect(result).toMatchObject({ completed: 1, queued: 0, alreadyMarked: 0 });
+    // This row is the one row the run added to the completed count, and it added nothing to
+    // the two counts a repair that failed or raced would move.
+    expect(result.completed - before.completed).toBe(1);
+    expect(result.queued - before.queued).toBe(0);
+    expect(result.alreadyMarked - before.alreadyMarked).toBe(0);
+    expect(await pendingRowsFor(orderId)).toHaveLength(0);
 
     const order = await orderById(orderId);
     // The stamp, by the handler's own kind and reason, so the queue and the hand-payout
@@ -233,11 +347,15 @@ describe("a decision the crash left unapplied", () => {
     // question it is asking the provider. A repair that lost that word would answer the
     // question itself, by overwriting the row.
     const orderId = await makeOrder(shopId, { refundStatus: "unverified" });
+    // The run this case measures against, taken while this test's row does not exist.
+    const before = await sweepDisputeOrderWrites({ now: new Date() });
     await makeDisputeRow({ orderId, intentId: `pi_${orderId}`, marker: null });
 
     const result = await sweepDisputeOrderWrites({ now: new Date() });
 
-    expect(result).toMatchObject({ completed: 1, queued: 0 });
+    // One completed row, this one, and nothing left for the next run.
+    expect(result.completed - before.completed).toBe(1);
+    expect(result.queued - before.queued).toBe(0);
     const order = await orderById(orderId);
     expect(order.refundStatus).toBe("unverified");
     // The stamp still lands: the handler stamps a row whatever its refund state, and the
@@ -250,16 +368,24 @@ describe("a decision the crash left unapplied", () => {
   it("does nothing on a second run, because the row left the set the first one completed", async () => {
     const shopId = await makeShop();
     const orderId = await makeOrder(shopId);
+    // The run this case measures against, taken while this test's row does not exist.
+    const before = await sweepDisputeOrderWrites({ now: new Date() });
     await makeDisputeRow({ orderId, intentId: `pi_${orderId}`, marker: null });
 
-    // Tolerance, not an exact count: the sweep walks every dispute row in the database.
-    expect((await sweepDisputeOrderWrites({ now: new Date() })).completed).toBeGreaterThanOrEqual(1);
-    const second = await sweepDisputeOrderWrites({ now: new Date() });
+    const first = await sweepDisputeOrderWrites({ now: new Date() });
+    // The first run is the one that completed this row, which is what makes the second run's
+    // silence a claim about a row that has already been repaired.
+    expect(first.completed - before.completed).toBe(1);
+    const markedAt = (await rowFor(orderId)).ordersWrittenAt;
+    // The second run. Its totals are not asserted - they count every dispute row in the
+    // database - so what it did is read on this row below.
+    await sweepDisputeOrderWrites({ now: new Date() });
 
-    // Nothing to look at, and nothing written: the row's marker is a date, so the page does
-    // not select it. That is the idempotency - not a second guard, but a filter that only
-    // ever names rows nobody has finished.
-    expect(second).toMatchObject({ looked: 0, completed: 0, alreadyMarked: 0, queued: 0 });
+    // Nothing to look at, and nothing written. Read on this row rather than on the run's
+    // totals, which count every dispute row in the database: this row is out of the pending
+    // set, and the marker is still the value the first run wrote.
+    expect(await pendingRowsFor(orderId)).toHaveLength(0);
+    expect((await rowFor(orderId)).ordersWrittenAt).toEqual(markedAt);
     expect((await orderById(orderId)).needsReconciliationAt).toBeInstanceOf(Date);
   }, 60000);
 
@@ -269,6 +395,8 @@ describe("a decision the crash left unapplied", () => {
     // literal: the arithmetic is what this case is about, so a window that moved would move
     // the case with it instead of leaving it passing against a number nobody changed.
     const insideId = await makeOrder(shopId);
+    // The run this case measures against, taken while neither of its rows exists.
+    const before = await sweepDisputeOrderWrites({ now: new Date() });
     await makeDisputeRow({
       orderId: insideId,
       intentId: `pi_${insideId}`,
@@ -288,9 +416,12 @@ describe("a decision the crash left unapplied", () => {
     // The window keeps the sweep out of the way of the attempt that is still running: the
     // handler's own writes live in seconds, and its catch queues the failure in the same
     // attempt. Acting inside it would race a live handler.
-    // At least this one: every case in this file shares one database, and the rows other
-    // cases leave behind are counted by the same query.
-    expect(result.inGrace).toBeGreaterThanOrEqual(1);
+    //
+    // The two rows are the difference in both counters: the inside one joined the in-grace set
+    // and nothing else, and the outside one is the row this run completed. A window read
+    // backwards would move both numbers by zero.
+    expect(result.inGrace - before.inGrace).toBe(1);
+    expect(result.completed - before.completed).toBe(1);
     expect((await orderById(insideId)).needsReconciliationAt ?? null).toBeNull();
     expect((await rowFor(insideId)).ordersWrittenAt).toBeNull();
     // One minute the other side of the same number is repaired: the window is a boundary,
@@ -308,6 +439,8 @@ describe("a decision the crash left unapplied", () => {
     // only place in the suite that reddens when the window is shortened.
     const shopId = await makeShop();
     const orderId = await makeOrder(shopId);
+    // The run this case measures against, taken while this test's row does not exist.
+    const before = await sweepDisputeOrderWrites({ now: new Date() });
     await makeDisputeRow({
       orderId,
       intentId: `pi_${orderId}`,
@@ -317,7 +450,9 @@ describe("a decision the crash left unapplied", () => {
 
     const result = await sweepDisputeOrderWrites({ now: new Date() });
 
-    expect(result.inGrace).toBeGreaterThanOrEqual(1);
+    // This row is the one row that joined the in-grace set, so a window that no longer
+    // protects twelve minutes of work moves this by zero.
+    expect(result.inGrace - before.inGrace).toBe(1);
     expect((await orderById(orderId)).needsReconciliationAt ?? null).toBeNull();
     expect((await rowFor(orderId)).ordersWrittenAt).toBeNull();
   }, 60000);
@@ -339,14 +474,16 @@ describe("a decision the crash left unapplied", () => {
         refundStatus: "disputed",
       },
     });
+    // The run this case measures against, taken while this test's row does not exist.
+    const before = await sweepDisputeOrderWrites({ now: new Date() });
     await makeDisputeRow({ orderId, intentId: `pi_${orderId}`, state: "won", marker: null });
 
     const result = await sweepDisputeOrderWrites({ now: new Date() });
 
-    // A tolerance rather than an exact count: the sweep walks every dispute row in the
-    // database, so another spec's row is completed here too. The rows this test created are
-    // asserted directly below, which is what says which rows the sweep acted on.
-    expect(result.completed).toBeGreaterThanOrEqual(1);
+    // This row is the row the run completed. What the win wrote is asserted on the order
+    // itself below, which is where the difference between a win and a loss is observable.
+    expect(result.completed - before.completed).toBe(1);
+    expect(await pendingRowsFor(orderId)).toHaveLength(0);
     const order = await orderById(orderId);
     // The row's own state is the decision: a win clears the stamp, the loss record and the
     // disputed refund state, and the wallet sync then credits the debit back.

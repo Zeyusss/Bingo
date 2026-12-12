@@ -1,10 +1,18 @@
 /**
  * The seller wallet's ledger, against a real MongoDB replica set.
  *
- * Two things can only be measured here and not with a mock. The first is the
- * idempotency the wallet rests on: every row's key is unique in the database, so
- * "the same movement cannot be written twice" is a claim about an index, and a
- * mocked Prisma can only agree with whatever the code believes. The second is the
+ * Two things can only be measured here and not with a mock. The first is the race the
+ * wallet's unique key decides: two syncs of one movement that run at the same moment both
+ * read no row and both write, so "the same movement cannot be written twice" is, for those
+ * runs, a claim about an index, and a mocked Prisma can only agree with whatever the code
+ * believes. That claim covers three cases in this file and not the duplicate refusals in
+ * general: "writes one row when two runs race, because the key is the database's" (:313),
+ * "writes one reversal, never two and never none" (:601) and "keeps both debits, so the
+ * order's reversals add up to the money that went back" (:1080). Every other case here that
+ * refuses a second write is decided by the writer reading the rows it has already written,
+ * and those stay green with the index removed: measured by running this file in its three
+ * partitions with the index not created, where 43 of the 46 cases passed and exactly those
+ * three failed. The second is the
  * re-derivation at the bottom of this file: the ledger is written from the orders,
  * so a fresh read of the orders must produce exactly the rows that are stored. A
  * ledger nobody can re-derive is a ledger nobody can trust, and the arithmetic in
