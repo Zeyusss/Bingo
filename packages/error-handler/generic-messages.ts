@@ -1,0 +1,30 @@
+// The sentences this package writes for a failure it has nothing specific to say about.
+//
+// A client that shows the server's own message when a route wrote one for the person has
+// to be able to tell that from one of these. "Internal Server Error" is true and it is
+// log-speak: a seller who reads it has lost the retry advice the client's own line carries.
+// The package owns these sentences, so it owns the question "is this one of mine". Nothing
+// else spells them: the middleware and the class defaults in ./index import the constants,
+// so a new generic sentence is added here and joins the predicate in the same edit.
+//
+// Scope: the 5xx generics only, which are the ones a client toasts on a >= 500. The
+// package's 4xx generics (Bad request, Not found and the rest) are not listed, because no
+// toast replaces a 4xx sentence. RateLimitError's default is not listed either: a 429
+// establishes a rate limit and its own sentence says exactly that, so it is the honest
+// thing to show, and replacing it with the client's busy-server lines would invent a cause.
+export const INTERNAL_SERVER_ERROR_MESSAGE = "Internal Server Error";
+export const INTERNAL_SERVER_ERROR_DEFAULT = "Internal server error";
+export const DATABASE_ERROR_DEFAULT = "Database error";
+export const SERVICE_UNAVAILABLE_DEFAULT = "Service unavailable";
+
+const GENERIC_MESSAGES: ReadonlySet<string> = new Set([
+  INTERNAL_SERVER_ERROR_MESSAGE,
+  INTERNAL_SERVER_ERROR_DEFAULT,
+  DATABASE_ERROR_DEFAULT,
+  SERVICE_UNAVAILABLE_DEFAULT,
+]);
+
+// Exact match, on purpose: a case-insensitive or substring match on these words would
+// one day swallow a real sentence that happens to contain one of them.
+export const isGenericServerMessage = (message: unknown): boolean =>
+  typeof message === "string" && GENERIC_MESSAGES.has(message.trim());

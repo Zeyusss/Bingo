@@ -5,6 +5,7 @@ import { clearSessionRecoveryNotice, setSessionRecoveryNotice } from './session-
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
 import { claimReauthReplay, markReauthDeclined, reauthReasonOf, requestReauth } from './reauth-prompt';
 import { markToastShown } from './error-toast';
+import { isGenericServerMessage } from '@packages/error-handler/generic-messages';
 
 
 declare module 'axios' {
@@ -104,6 +105,17 @@ const refusalMessageOf = (error: any): string | null => {
   if (typeof message !== 'string') return null;
   const trimmed = message.trim();
   return trimmed ? trimmed : null;
+};
+
+// The same, for a 5xx. The error-handler package's own catch-all sentences ("Internal
+// Server Error", "Database error" and the other two) are not something a route wrote for
+// the seller: they are true and they are log-speak, and they drop the retry advice the
+// client's own line carries, so they count as no sentence and that line stands. The package
+// owns the list; nothing here spells one of them. Not applied to a 429: a rate-limit
+// refusal's own sentence is what happened, and the busy-server lines would invent a cause.
+const serverSentenceOf = (error: any): string | null => {
+  const sentence = refusalMessageOf(error);
+  return sentence !== null && isGenericServerMessage(sentence) ? null : sentence;
 };
 
 axiosInstance.interceptors.response.use(
@@ -271,7 +283,7 @@ axiosInstance.interceptors.response.use(
         // catches the same error does not say it again. The window still applies: two 5xx in eight
         // seconds is one toast, and a page that catches the second still has the sentence to show.
         markToastShown(error);
-        const refusal = refusalMessageOf(error);
+        const refusal = serverSentenceOf(error);
         showToast(
           refusal ?? 'The server had a problem with that request. Try again in a moment.',
           'error',

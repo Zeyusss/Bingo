@@ -1,4 +1,5 @@
 import { AppError } from "./index";
+import { INTERNAL_SERVER_ERROR_MESSAGE } from "./generic-messages";
 import { NextFunction, Request, Response } from "express";
 
 export const errorMiddleware = (err:Error , req:Request,res:Response,_next:NextFunction) => {
@@ -35,5 +36,5 @@ if (bodyStatus >= 400 && bodyStatus < 500) {
 console.log("Unhandled error:", err);
 return res.status(500).json({
     status: 'error',
-    message: 'Internal Server Error',
+    message: INTERNAL_SERVER_ERROR_MESSAGE,
 })  };

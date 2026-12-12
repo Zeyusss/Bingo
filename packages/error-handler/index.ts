@@ -1,3 +1,9 @@
+import {
+    DATABASE_ERROR_DEFAULT,
+    INTERNAL_SERVER_ERROR_DEFAULT,
+    SERVICE_UNAVAILABLE_DEFAULT,
+} from "./generic-messages";
+
 export class AppError extends Error {
 public readonly statusCode: number;
 public readonly isOperational: boolean; 
@@ -58,7 +64,7 @@ export class ForbiddenError extends AppError {
 
 export class DatabaseError extends AppError {   
     constructor(
-        message = 'Database error',
+        message = DATABASE_ERROR_DEFAULT,
         details?: any
     ) {
         super(message, 500, false, details);
@@ -67,7 +73,7 @@ export class DatabaseError extends AppError {
 
 export class InternalServerError extends AppError {         
     constructor(
-        message = 'Internal server error',
+        message = INTERNAL_SERVER_ERROR_DEFAULT,
         details?: any
     ) {
         super(message, 500, false, details);
@@ -93,7 +99,7 @@ export class ConflictError extends AppError {
 
 export class ServiceUnavailableError extends AppError {       
     constructor(
-        message = 'Service unavailable',
+        message = SERVICE_UNAVAILABLE_DEFAULT,
         details?: any
     ) {
         super(message, 503, false, details);
