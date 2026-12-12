@@ -4,7 +4,19 @@
 // what the sweep sends, what it marks, what it retries, and the two things that
 // must not happen: a second email for the same payment, and a paid order whose
 // confirmation quietly disappears after the last retry.
-jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  // The sweep's own dependencies are injected in every case below, but the scheduled tick
+  // closes over this module's client, so the run-record cases need a client they can
+  // program. Every method is a jest.fn() and nothing runs until a case wires it.
+  default: {
+    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    shops: { findMany: jest.fn() },
+    products: { findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+  },
+}));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 jest.mock("node-cron", () => ({ __esModule: true, default: { schedule: jest.fn() } }));
 jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn() }));
@@ -26,6 +38,9 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import cron from "node-cron";
 import { acquireCronLock } from "@packages/libs/cron-lock";
+import { recordJobRun } from "@packages/libs/job-runs";
+import { sendEmail } from "@packages/mail";
+import prisma from "@packages/libs/prisma";
 import { runOrderNotifications } from "../../apps/order-service/src/jobs/order-notifications.job";
 import { giveUpWhere } from "../../apps/order-service/src/utils/order-notify-filters";
 
@@ -420,5 +435,105 @@ describe("the confirmation's delivery line", () => {
     const data = (deps.sendEmail as jest.Mock).mock.calls[0][3];
     expect(data.estimatedDeliveryAt).toBeNull();
     expect(data.shipsFromNote).toContain("Each shop sends its own delivery");
+  });
+});
+
+// Row 669. The sweep catches a failure per group so the rest of the batch still runs, and
+// the scheduled wrapper used to record Success whenever that catch meant the body did not
+// throw. A notification store down for a day therefore read as a healthy job, on the one
+// surface an operator opens to decide whether the system is healthy.
+//
+// These drive the scheduled tick rather than runOrderNotifications, because the record is
+// written by the tick: a case at the sweep's level would pass on a wrapper that threw the
+// counts away. The third state the dashboard shows - did not run - is the absence of a
+// record, which is why the lock case asserts the call never happens rather than what it
+// says.
+describe("what the scheduled run records (row 669)", () => {
+  const client = prisma as any;
+
+  const wireSweep = (candidates: any[], rows: any[]) => {
+    client.orders.findMany.mockImplementation((args: any) =>
+      Promise.resolve(args?.take ? candidates : rows),
+    );
+    client.orders.updateMany.mockImplementation((args: any) =>
+      Promise.resolve({ count: args?.where?.id?.in?.length ?? 1 }),
+    );
+    client.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "z@example.com" });
+    client.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    client.shops.findMany.mockResolvedValue([
+      { id: "shop-1", sellerId: "seller-1", name: "Cairo Bazaar" },
+      { id: "shop-3", sellerId: "seller-3", name: "Delta Supply" },
+    ]);
+    client.products.findMany.mockResolvedValue([
+      { id: "p1", title: "Mug" },
+      { id: "p3", title: "Bowl" },
+    ]);
+    client.notifications.create.mockResolvedValue({});
+    (acquireCronLock as jest.Mock).mockResolvedValue(true);
+  };
+
+  const recordedRun = () => {
+    const calls = (recordJobRun as jest.Mock).mock.calls;
+    return calls[calls.length - 1]?.[1];
+  };
+
+  it("records Success when every group sends", async () => {
+    wireSweep([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+    (sendEmail as unknown as jest.Mock).mockResolvedValue(true);
+
+    await registeredTick();
+
+    expect(recordedRun()).toMatchObject({
+      status: "Success",
+      details: { groups: 1, sent: 1, failed: 0, exhausted: 0 },
+    });
+    expect(recordedRun().error).toBeUndefined();
+  });
+
+  it("records Failed when every group fails, so an outage is not a green run", async () => {
+    wireSweep(
+      [
+        { id: "o1", sessionId: "sess-1" },
+        { id: "o3", sessionId: "sess-3" },
+      ],
+      [orderA, orderC],
+    );
+    (sendEmail as unknown as jest.Mock).mockResolvedValue(false);
+
+    await registeredTick();
+
+    const run = recordedRun();
+    expect(run.status).toBe("Failed");
+    expect(run.details).toMatchObject({ groups: 2, sent: 0, failed: 2 });
+    // The line a person reads in the detail view, not a bare word.
+    expect(run.error).toContain("2 of 2 groups failed");
+  });
+
+  // The case a two-state fix written as "failed only when nothing sent" would pass by
+  // collapsing the partial run back into a green one. The job's work is delivering what is
+  // owed, so a run that delivered some and failed the rest did not do its work.
+  it("records Failed when only some groups fail", async () => {
+    wireSweep(
+      [
+        { id: "o1", sessionId: "sess-1" },
+        { id: "o3", sessionId: "sess-3" },
+      ],
+      [orderA, orderC],
+    );
+    (sendEmail as unknown as jest.Mock).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    await registeredTick();
+
+    const run = recordedRun();
+    expect(run.status).toBe("Failed");
+    expect(run.details).toMatchObject({ groups: 2, sent: 1, failed: 1 });
+  });
+
+  it("records nothing when another run holds the lock, so did-not-run stays separable", async () => {
+    (acquireCronLock as jest.Mock).mockResolvedValue(false);
+
+    await registeredTick();
+
+    expect(recordJobRun).not.toHaveBeenCalled();
   });
 });

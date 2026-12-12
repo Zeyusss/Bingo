@@ -482,10 +482,32 @@ export const orderNotificationsJob = scheduleJob('order-notifications', '*/2 * *
     if (result.sent > 0 || result.failed > 0 || result.exhausted > 0) {
       logger.info(`[order-notify] ${JSON.stringify(result)} in ${Date.now() - started}ms`);
     }
+    // The status is the counts, not the absence of a throw. A sweep whose every group
+    // failed does not throw: each group's failure is caught so the rest of the batch still
+    // runs, so a constant Success here made a notification store that had been down for a
+    // day read as a healthy job on the dashboard, with `successRate` at 100 because that
+    // figure is computed from these statuses (row 669).
+    //
+    // The third state the dashboard shows is not this one and is not recorded here: a job
+    // that did not run writes no record at all - the lock-held return above is deliberate -
+    // and the reader answers Pending for a job with no run and Overdue from this job's own
+    // expression against its last startedAt. So two words here plus the absence of a record
+    // is the whole three-state model; a fourth word, or a health rule re-derived in the
+    // reader, would be a second answer to one question.
+    const failedRun = result.failed > 0;
     await recordJobRun('order_notifications', {
-      status: 'Success',
+      status: failedRun ? 'Failed' : 'Success',
       startedAt,
       durationMs: Date.now() - started,
+      // One line, so the detail view says how much of the batch failed and how much was
+      // delivered without anyone opening the logs. A group that reaches MAX_ATTEMPTS is
+      // marked notifyAbandonedAt and stops being due, so a permanently bad address reds
+      // the run for at most five attempts and then clears itself.
+      ...(failedRun
+        ? {
+            error: `${result.failed} of ${result.groups} groups failed to send (${result.sent} sent, ${result.exhausted} gave up)`,
+          }
+        : {}),
       details: result,
     });
   } catch (error) {
