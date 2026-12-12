@@ -329,11 +329,16 @@ describe("writing an order's earning", () => {
   });
 
   it("writes nothing for money Stripe paid to the seller's own account", async () => {
+    // The shop is created once in `beforeAll` and shared with every case in this file, so the
+    // figure is read as the difference this order made to it rather than as a total the file
+    // happens to have reached: `sum + earning` doubled to `sum + earning * 2` leaves the old
+    // `>= 45000` green and reds this line. The difference is the order's own earning, 45000.
+    const before = await paidDirectlyToSellerMinor(shopId);
     const orderId = await makeOrder({ fundsHeldBy: "seller" });
     await syncSellerLedgerForOrder(orderId);
     expect(await rowsFor(orderId)).toHaveLength(0);
     // And it is named rather than silently missing.
-    expect(await paidDirectlyToSellerMinor(shopId)).toBeGreaterThanOrEqual(45000);
+    expect(await paidDirectlyToSellerMinor(shopId)).toBe(before + 45000);
   });
 
   it("reports an order with no recorded destination as unknown instead of guessing", async () => {

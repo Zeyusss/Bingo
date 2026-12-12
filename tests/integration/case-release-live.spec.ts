@@ -386,6 +386,15 @@ it("releases an order whose decision committed and whose release attempt never r
 
 it("sizes the historical set against the real client, and reads the ledger's own entry types", async () => {
   const before = SWEEP_START;
+  // The report's `total` counts every decided case in the database, so a straight read of it is
+  // a number this case did not produce; the difference is this case's two. `total += 1` doubled
+  // to `total += 2` leaves the old `>= 2` green and reds this line. Taken before the orders
+  // exist, because the sweep is read-only.
+  //
+  // `total` counts the whole set while `limit` caps `rows` only, so the difference is sound but a
+  // floor once the report is `truncated`, which this case does not assert: at 500 pages of 200 it
+  // would take 100,000 decided cases before the two runs could read low.
+  const beforeSweep = await releaseSweepBacklog({ db: prisma, before, limit: 50 });
   const paid = await makeOrder();
   const unpaid = await makeOrder();
   for (const order of [paid, unpaid]) {
@@ -413,7 +422,7 @@ it("sizes the historical set against the real client, and reads the ledger's own
   const report = await releaseSweepBacklog({ db: prisma, before, limit: 50 });
   const byOrder = new Map(report.rows.map((row: any) => [row.orderId, row]));
 
-  expect(report.total).toBeGreaterThanOrEqual(2);
+  expect(report.total - beforeSweep.total).toBe(2);
   expect((byOrder.get(paid.id) as any).earning).toBe("recorded");
   expect((byOrder.get(paid.id) as any).earningEntryType).toBe("sale_earning");
   expect((byOrder.get(unpaid.id) as any).earning).toBe("missing");
