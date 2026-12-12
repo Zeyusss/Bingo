@@ -5,6 +5,13 @@
 // key can be the account's at all, and it is a behaviour, not a source string:
 // this mounts the router, sends a request with no admin session and asserts the
 // count did not move, then one with an admin session and asserts it did.
+//
+// The cash door's two registrations carry two buckets, and their order is what is
+// asserted at the bottom of this file: the network bucket in front of the guards,
+// the account bucket behind them. Both moves that shaped that chain were made to
+// satisfy a checker, and neither would have redded a test written against the
+// handler - a reorder is only visible to a spec that mounts the router and looks at
+// which key moved. A comment explaining the order is a comment; this is a lock.
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
@@ -22,11 +29,14 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 // A request carrying x-test-no-admin is refused where the app refuses it: at the
 // authentication middleware, before anything downstream runs.
 const refuse = (req: any, res: any, next: any) => {
-  if (req.headers["x-test-no-admin"]) {
+  if (req.headers["x-test-no-admin"] || req.headers["x-test-no-session"]) {
     res.status(403).json({ message: "Not signed in" });
     return;
   }
-  req.user = { id: "admin-1" };
+  // The account the limiter behind this guard will key on. Named per request so the
+  // cash door's two registrations can be told apart in one file: the seller's bucket
+  // and the admin's are separate keys, and one hardcoded id would hide that.
+  req.user = { id: String(req.headers["x-test-account"] ?? "admin-1") };
   next();
 };
 
@@ -43,15 +53,21 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
 });
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { once } from "events";
 import redis from "@packages/libs/redis";
 import { ADMIN_CASE_LIMIT } from "../../apps/order-service/src/middleware/rateLimiter";
 import router from "../../apps/order-service/src/routes/order.routes";
+import { sessionFor } from "../helpers/csrf-session";
 
 const r = redis as any;
 
 const app = express();
 app.use(express.json());
+// The cash door is a write, so its chain ends in the CSRF guard; a request with a
+// session has to present the pair that guard recomputes from, or the spec would be
+// measuring the refusal rather than the route.
+app.use(cookieParser());
 app.use("/order", router);
 
 let server: any;
@@ -92,4 +108,51 @@ it("spends the bucket for a request the account is let through", async () => {
   expect(res.status).toBe(200);
   expect(r.incr).toHaveBeenCalledTimes(1);
   expect(r.incr.mock.calls[0][0]).toBe(`ratelimit:${ADMIN_CASE_LIMIT.prefix}:user-admin-1`);
+});
+
+// The cash door: two registrations, two buckets each, and an order between them that
+// nothing else in this repo would notice changing.
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+const doors = [
+  { name: "the seller's door", path: `/order/seller/close-uncollected-cod/${ORDER_ID}`, role: "seller" as const },
+  { name: "the admin's door", path: `/order/admin-close-uncollected-cod/${ORDER_ID}`, role: "admin" as const },
+];
+
+const closeDoor = (path: string, headers: Record<string, string>) =>
+  fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ reason: "The courier collected nothing." }),
+  });
+
+const counted = () => r.incr.mock.calls.map((call: any[]) => String(call[0]));
+
+describe.each(doors)("$name", ({ path, role }) => {
+  it("spends the network bucket on a refused request, and not the account's", async () => {
+    const res = await closeDoor(path, { "x-test-no-session": "1" });
+
+    expect(res.status).toBe(403);
+    // The bucket in front of the guards is the only one that moved: it bounds
+    // unauthenticated load on a route that reads an order for whoever asks.
+    expect(counted()).toHaveLength(1);
+    expect(counted()[0]).toMatch(/^ratelimit:order-close-uncollected-cod-net:ip-/);
+    // And the account's did not, because it sits behind the guard that refused.
+    expect(counted().some((key: string) => key.includes(":user-"))).toBe(false);
+  });
+
+  it("spends both buckets, network first, once the account is let in", async () => {
+    const session = sessionFor(role, `${role}-1`);
+    const res = await closeDoor(path, {
+      ...session.headers,
+      "x-test-account": `${role}-1`,
+    });
+
+    expect(res.status).toBe(200);
+    const keys = counted();
+    expect(keys).toHaveLength(2);
+    // Order, not only presence: the network bucket counted first, the account's second.
+    expect(keys[0]).toMatch(/^ratelimit:order-close-uncollected-cod-net:ip-/);
+    expect(keys[1]).toBe(`ratelimit:order-close-uncollected-cod:user-${role}-1`);
+  });
 });
