@@ -40,6 +40,7 @@ import {
   canTransition,
   caseGeneration,
   caseRefundKey,
+  decisionBlocksCancel,
   takenMinorFromDecisions,
   validateDecision,
   type DecisionLineAllocation,
@@ -2037,6 +2038,29 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           fundsReleasedAt: now,
         },
       });
+      if (moved?.count === 1 && decisionBlocksCancel(input.outcome)) {
+        // A decision that kept the money is a fact the cancel route has to see after this
+        // transaction, and the open-case mark cannot carry it: this same decision clears
+        // that mark. Written here, in the transaction that moves the case, so a decision
+        // cannot exist without it. A refunding decision writes nothing: its refund status
+        // is what the cancel route refuses on.
+        // The count is read, because the invariant this stamp exists for is two-way: a
+        // decision cannot exist without it. A miss means the order this decision was taken
+        // on is not there any more, and the whole transaction rolls back rather than
+        // committing a decision no cancel can see.
+        const stamped = await tx.orders.updateMany({
+          where: { id: existing.orderId },
+          data: { caseDecisionBlocksCancelAt: now, caseDecisionBlocksCancelOutcome: input.outcome },
+        });
+        if (stamped?.count !== 1) {
+          throw Object.assign(
+            new Error(
+              `case ${input.caseId} was decided with ${input.outcome} but order ${existing.orderId} was not there to record it`,
+            ),
+            { code: "CASE_ORDER_MOVED" },
+          );
+        }
+      }
       if (moved?.count !== 1) {
         // Lost the row. The transaction is left with nothing written - the refund
         // record above rolls back with it - and the caller records what its own

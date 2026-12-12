@@ -95,6 +95,11 @@ export const cancelSafetyArms = (order: {
   // A nested AND rather than the two clauses spread in: noCaseHoldsTheMoney is the one
   // definition of the question, and it is what every unattended close already carries.
   noCaseHoldsTheMoney(),
+  // A decision that kept the money is not an open case: the decision is what clears the
+  // open-case mark, so the arm above cannot answer for it. Without this arm the read-side
+  // guard is the only thing standing between a decided order and a full refund, and the
+  // claim is where every unattended close is actually decided.
+  unset("caseDecisionBlocksCancelAt"),
 ];
 
 /**

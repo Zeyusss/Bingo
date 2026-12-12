@@ -793,6 +793,15 @@ model orders {
   // reconciliation job skips it.
   fundsFrozenAt           DateTime?
   openCaseId              String?       @db.ObjectId
+  // The last decision on this order that left the money where it was: the case kept it, or
+  // a replacement is owed and nothing was refunded. A cancel would refund money that
+  // decision refused, so the cancel route and the cancellation claim both refuse while this
+  // is set, and the sentence names the outcome that did it. The open-case mark above cannot
+  // carry this: the decision is what clears it.
+  //
+  // Cleared when the case is reopened, because a reopened case has no standing decision.
+  caseDecisionBlocksCancelAt      DateTime?
+  caseDecisionBlocksCancelOutcome String?
   // The money this order's cases were holding, released when the last open case
   // closed, in minor units. Set once and never again: the seller's earning is one
   // ledger row per order, so a second release would pay the same money twice.

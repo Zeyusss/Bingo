@@ -1786,6 +1786,23 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           { code: "CASE_MOVED" },
         );
       }
+      // The decision this reopen ends is not standing any more, so the cancel route stops
+      // refusing on it: a reopened case can decide a refund, and a mark left behind would
+      // refuse the buyer a cancel for a decision nobody holds.
+      // Checked, for the same reason the decision's stamp is: the mark and the decision move
+      // together, so a reopen that cannot clear it must not commit. A miss means the order is
+      // gone, which rolls the reopen back rather than leaving a refusal for a decision nobody
+      // holds.
+      const unstamped = await tx.orders.updateMany({
+        where: { id: orderCase.orderId },
+        data: { caseDecisionBlocksCancelAt: null, caseDecisionBlocksCancelOutcome: null },
+      });
+      if (unstamped?.count !== 1) {
+        throw Object.assign(
+          new Error(`case ${orderCase.id} was reopened but order ${orderCase.orderId} was not there to record it`),
+          { code: "CASE_ORDER_MOVED" },
+        );
+      }
       // The order leaves the queue with the decision that put it there: a
       // reopened case has no hand refund waiting, and a row nobody can clear is
       // a list nobody can finish. Guarded on this case's own status, and the count

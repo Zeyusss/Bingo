@@ -8,6 +8,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { cancelRefusedByDecisionSentence } from "../../utils/case-rules";
 import { cancelOrderClaim, cancelSafetyArms } from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
@@ -4977,6 +4978,13 @@ export const resolveDeliveryDispute = async (
     if (resolution === "cancel-refund") {
       const held = caseHoldsTheMoney(order);
       if (held) return sendApiError(res, 409, held);
+      // The same decision the buyer's cancel refuses on. This door refunds the whole order
+      // under its own key, so a case that decided to keep the money would be undone here
+      // exactly as it would be there - and the open-case guard above cannot answer for it,
+      // because the decision is what clears that mark.
+      if (order.caseDecisionBlocksCancelAt) {
+        return sendApiError(res, 409, cancelRefusedByDecisionSentence(order.caseDecisionBlocksCancelOutcome));
+      }
     }
 
     const now = new Date();
@@ -5014,7 +5022,7 @@ export const resolveDeliveryDispute = async (
               // cancelled and refunded here under its own key, and the case refunded
               // under its own. Only the arm that refunds carries it - "delivered" moves
               // no money, so a case holding the order is not a reason to refuse it.
-              ...(resolution === "cancel-refund" ? [noCaseHoldsTheMoney()] : []),
+              ...(resolution === "cancel-refund" ? [noCaseHoldsTheMoney(), unset("caseDecisionBlocksCancelAt")] : []),
             ],
           },
           data:
@@ -6897,6 +6905,15 @@ export const cancelOrder = async (
     // while the case refunds under its own, and neither dedupes the other.
     const held = caseHoldsTheMoney(order);
     if (held) return sendApiError(res, 409, held);
+
+    // A case that was decided and left the money where it was blocks the cancel, and it is
+    // the decision that blocks it rather than the open-case mark above: the decision is what
+    // clears that mark, so on a decided order the guard above is always silent. Cancelling
+    // here would refund under this route's key what an operator decided to keep, or pay the
+    // buyer back and still owe them the replacement.
+    if (order.caseDecisionBlocksCancelAt) {
+      return sendApiError(res, 409, cancelRefusedByDecisionSentence(order.caseDecisionBlocksCancelOutcome));
+    }
 
     // Can only cancel if not yet packed. The line lives in packages/utils/delivery-status.ts, because
     // the expiry decision cancels orders too (row 1139) and a second copy of this rule is how one
