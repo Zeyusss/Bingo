@@ -244,7 +244,7 @@ const committedRefusal = (row: ReconciliationQueueRow) => {
 };
 const onRecordRefusal = (row: ReconciliationQueueRow) =>
   isDisputed(row)
-    ? "The buyer's bank has this payment under a dispute, so a close is refused until the dispute is settled. Recording an amount here would not change that."
+    ? "The buyer's bank has this payment under a dispute, so a close is refused while the payment provider shows no refund on it. Recording an amount here would not change that."
     : "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
 
 // What a lost-claim row says about itself, as one paragraph.
