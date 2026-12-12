@@ -107,18 +107,25 @@ const defaultOptions: DefaultOptions = {
     },
   },
   
+  // A write is never repeated after a 5xx or a dropped connection. The retry that used to
+  // live here counted `failureCount` and never looked at what had happened, so one click on
+  // Save issued three identical PUTs when the server answered 5xx - and the toast then told
+  // the person "nothing was confirmed, so check before sending it again" about a request the
+  // app had already repeated twice.
+  //
+  // Neither half of the old predicate can be kept honestly. A response proves the server saw
+  // the request, so a 5xx must not be repeated; and no response does not prove the request
+  // never left, because a reset after send looks exactly like a refusal before it. A retry is
+  // only safe where the request provably never left the machine, and that is not something
+  // this layer can tell - so a write is not retried here, and the person is told to check.
+  // Reads keep their retry: repeating one costs nothing.
+  //
+  // Two replays elsewhere are safe by that same principle and are not this setting:
+  // `withCsrfRetry` re-sends the same write when the server answers with a CSRF failure
+  // (`packages/libs/auth/csrf-client.ts:79-89`), and the 401 path replays the original request
+  // after a token refresh. Both refusals name the token, so the server did not act.
   mutations: {
-    retry: (failureCount: number, error: any) => {
-      if (error?.response?.status >= 400 && error?.response?.status < 500) {
-        return false;
-      }
-      return failureCount < 2;
-    },
-    
-    retryDelay: (attemptIndex: number) => {
-      return Math.min(1000 * Math.pow(2, attemptIndex), 10000);
-    },
-    
+    retry: false,
     networkMode: 'online',
   },
 };
