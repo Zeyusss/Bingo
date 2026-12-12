@@ -164,7 +164,7 @@ describe("refundOutcome", () => {
     expect(outcome.reason).toBe("owed_to_buyer");
     // The sentence names the debt, not the status: "in the refund path (manual)" would
     // describe money still moving when what is recorded is money that never moved.
-    expect(outcome.completionRefusal).toMatch(/records 150\.00 EGP still owed to the buyer/);
+    expect(outcome.completionRefusal).toMatch(/still owes 150\.00 EGP to the buyer/);
     expect(outcome.completionRefusal).not.toMatch(/already in the refund path/);
   });
 
@@ -180,12 +180,15 @@ describe("refundOutcome", () => {
     expect(decided.completionRefusal).not.toMatch(/No settled amount is recorded/);
   });
 
-  it("says what the expiry sweep writes: the whole total owed beside a settled partial", () => {
-    // Measured by driving settlePendingRefund down its day-old branch on a 300 order whose 200.00
-    // partial had settled: it writes refundStatus "manual", refundedMinor 30000 and
-    // refundOwedMinor 30000, and leaves refundSettledMinor at 20000. The debt is not recorded minus
-    // settled, so the sentence names the debt and the recorded total and prints no settled figure:
-    // 300.00 owed beside 200.00 settled would invite a subtraction that reconciles to nothing.
+  it("names what is still owed on a LEGACY cap that holds the whole total", () => {
+    // The legacy shape: a row written before the base existed carries the whole order total in
+    // refundOwedMinor beside a settled marker (300.00 owed beside 200.00 settled). The cap is not
+    // the answer here, so what a person still has to send is the cap less the money that moved,
+    // which is 100.00. The sentence used to print 300.00, an amount nobody can act on and one that
+    // disagreed with every other reader of the same row.
+    //
+    // The CURRENT writer does not produce this shape - see the next case - so this one is a
+    // reader pinned against data already in the database, not against what the sweep writes now.
     const outcome = refundOutcome(
       order({
         refundStatus: "manual",
@@ -198,8 +201,56 @@ describe("refundOutcome", () => {
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.reason).toBe("owed_to_buyer");
-    expect(outcome.completionRefusal).toMatch(/records 300\.00 EGP still owed to the buyer/);
-    expect(outcome.completionRefusal).not.toMatch(/has settled/);
+    expect(outcome.completionRefusal).toMatch(/still owes 100\.00 EGP to the buyer/);
+    // The recorded total stays beside it: it is what makes the row look refunded.
+    expect(outcome.completionRefusal).toMatch(/against 300\.00 EGP of the 300\.00 EGP refunded/);
+  });
+
+  it("refuses with what the base says is owed, through the reader the clear calls", () => {
+    // The discriminating shape, asked through `refundOutcome` rather than the helper, because
+    // this is the path that fails if the base stops reaching the clear: cap 150, base 100,
+    // marker 200 is 50 with the base and 100 without, and cap 100 / base 200 / marker 240
+    // cannot tell the two formulas apart. The status is "refunded" on purpose - the debt arm
+    // runs before the status arm, and a row flipped to refunded with the debt left on it is
+    // exactly the row the gate in `refundStillOwedMinor` answers zero for.
+    const outcome = refundOutcome(
+      order({
+        refundStatus: "refunded",
+        refundedMinor: 30000,
+        refundOwedMinor: 15000,
+        refundSettledMinor: 20000,
+        refundSettledBaseMinor: 10000,
+      }),
+      { state: "none" },
+    );
+
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("owed_to_buyer");
+    expect(outcome.completionRefusal).toMatch(/still owes 50\.00 EGP to the buyer/);
+  });
+
+  it("names the same 100.00 on the cap and base the current writer records", () => {
+    // What settlePendingRefund writes today for the same starting example: the debt is computed
+    // first, so refundOwedMinor already holds 100.00, and the marker it stood at (200.00) is
+    // stamped as the base (settle-pending-refund.ts:313, :519-524). The base is what keeps a
+    // settle that lands after the decision from being subtracted twice, so the answer is the cap
+    // and not the cap less the marker - 100.00 either way, which is what makes the reader safe on
+    // data the system writes now rather than only on the legacy shape.
+    const outcome = refundOutcome(
+      order({
+        refundStatus: "manual",
+        refundedMinor: 30000,
+        refundOwedMinor: 10000,
+        refundSettledMinor: 20000,
+        refundSettledBaseMinor: 20000,
+      }),
+      { state: "none" },
+    );
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("owed_to_buyer");
+    expect(outcome.completionRefusal).toMatch(/still owes 100\.00 EGP to the buyer/);
   });
 
   it("refuses every decided status but refunded when the full total is recorded", () => {

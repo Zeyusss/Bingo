@@ -3,7 +3,10 @@
 // settled marker is the order's whole history, so the marker alone charges the
 // decision for refunds that went back before it existed (row 1300). The base the
 // cap was written beside is what tells the two apart.
-import { refundStillOwedMinor } from "../../packages/utils/order-status";
+import {
+  owedAgainstRecordedCapMinor,
+  refundStillOwedMinor,
+} from "../../packages/utils/order-status";
 
 describe("what a row with a cap still owes", () => {
   it("owes the whole decision when the money went back before the decision", () => {
@@ -193,5 +196,90 @@ describe("a row with no refund obligation at all", () => {
   it("keeps answering zero on a refunded or disputed row", () => {
     expect(refundStillOwedMinor({ total: 1000, refundStatus: "refunded", refundOwedMinor: 300_00 })).toBe(0);
     expect(refundStillOwedMinor({ total: 1000, refundStatus: "disputed", refundOwedMinor: 300_00 })).toBe(0);
+  });
+});
+
+// The split exists because one caller needs the arithmetic without the status gate, and
+// another needs to know whether the row RECORDS a debt at all. Both were one function
+// until the reconciliation clear asked the wrong question of it (row: the buyer card and
+// the clear on a partly settled loss).
+describe("the arithmetic without the status gate", () => {
+  it("answers the same as the gated reader on a row that records a cap", () => {
+    const row = {
+      total: 300,
+      refundStatus: "manual",
+      refundOwedMinor: 300_00,
+      refundSettledMinor: 200_00,
+    };
+    expect(owedAgainstRecordedCapMinor(row)).toBe(100_00);
+    expect(refundStillOwedMinor(row)).toBe(100_00);
+  });
+
+  it("answers on a row the gate zeroes, which is why the clear asks it", () => {
+    // A status flipped to "refunded" with the debt left on the row: the gate answers zero
+    // because the refund is done, and the clear still has to see the debt.
+    const row = {
+      total: 300,
+      refundStatus: "refunded",
+      refundOwedMinor: 300_00,
+      refundSettledMinor: 200_00,
+    };
+    expect(owedAgainstRecordedCapMinor(row)).toBe(100_00);
+    expect(refundStillOwedMinor(row)).toBe(0);
+  });
+
+  it("records no debt when no cap was recorded, where the gated reader falls back to the order", () => {
+    // The gated reader answers "what might a person still have to send", so a row whose
+    // writer recorded no cap caps at the order itself. The clear asks "does this row
+    // record a debt", and a column nobody wrote records none - without this every decided
+    // row read as owing its whole total and the clear stopped naming the status it found.
+    const row = { total: 300, refundStatus: "pending", refundedMinor: 300_00 };
+    expect(owedAgainstRecordedCapMinor(row)).toBe(0);
+    expect(refundStillOwedMinor(row)).toBe(300_00);
+  });
+
+  it("subtracts from the base, which the answer would change without", () => {
+    // The discriminating shape: cap 150, base 100, marker 200. Based, what settled since
+    // the cap was written is 100 and the answer is 50. Without the base the legacy
+    // fallback is min(150, 300 - 200) = 100 - so this case can tell the two formulas
+    // apart, where cap 100 / base 200 / marker 240 cannot (both give 100).
+    const based = {
+      total: 300,
+      refundStatus: "manual",
+      refundOwedMinor: 150_00,
+      refundSettledMinor: 200_00,
+      refundSettledBaseMinor: 100_00,
+    };
+    expect(owedAgainstRecordedCapMinor(based)).toBe(50_00);
+    const { refundSettledBaseMinor, ...withoutBase } = based;
+    expect(refundSettledBaseMinor).toBe(100_00);
+    expect(owedAgainstRecordedCapMinor(withoutBase)).toBe(100_00);
+  });
+
+  it("answers the same on the cap and base the current expiry writer records", () => {
+    // settle-pending-refund.ts computes the debt first (:313) and writes it with the marker it
+    // stood at as the base (:519-524): 100.00 owed, base 200.00, marker 200.00. The base is what
+    // stops a settle that lands after the decision being subtracted a second time, so the cap is
+    // the answer here and the arithmetic must not take the earlier refund off twice.
+    const row = {
+      total: 300,
+      refundStatus: "manual",
+      refundOwedMinor: 100_00,
+      refundSettledMinor: 200_00,
+      refundSettledBaseMinor: 200_00,
+    };
+    expect(owedAgainstRecordedCapMinor(row)).toBe(100_00);
+    expect(refundStillOwedMinor(row)).toBe(100_00);
+  });
+
+  it("keeps the base arithmetic for a cap written beside a marker", () => {
+    const row = {
+      total: 1000,
+      refundStatus: "manual",
+      refundOwedMinor: 300_00,
+      refundSettledMinor: 500_00,
+      refundSettledBaseMinor: 500_00,
+    };
+    expect(owedAgainstRecordedCapMinor(row)).toBe(300_00);
   });
 });

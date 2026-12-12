@@ -30,7 +30,7 @@
 // the one an operator was looking at, and the live-partial shape - where the provider
 // holds this order's money in an amount - was flattened before the sentence was chosen.
 // The reading carries the cause, and the amount when there is one.
-import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { REFUND_DECIDED_STATES, owedAgainstRecordedCapMinor } from "@packages/utils/order-status";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { formatEgp } from "@packages/utils/currency";
 import { assertNever } from "./assert-never";
@@ -113,6 +113,8 @@ const refundRecordOutcome = (
     refundOwedMinor?: number | null;
     /** Money that actually moved, as opposed to money committed (order-refund-record.ts:47). */
     refundSettledMinor?: number | null;
+    /** Where the settled marker stood when the cap was written (row 1300). */
+    refundSettledBaseMinor?: number | null;
     total?: number | null;
     /**
      * The bank's loss record, written only by the lost-chargeback close (reconciliation.ts).
@@ -151,7 +153,23 @@ const refundRecordOutcome = (
     // one the clear's main path needs. Moving the decided-states arm above this block
     // instead would refuse every refunded order as in_flight, because the list includes
     // "refunded" as well.
-    const owed = Number(order.refundOwedMinor ?? 0);
+    // The debt is the arithmetic every other reader uses, not the raw column, and the
+    // column is not the figure to send on either shape a row can have:
+    //
+    // - A LEGACY row written before the base existed carries the whole order total in
+    //   `refundOwedMinor` beside a settled marker - 300.00 owed beside 200.00 settled -
+    //   so the column alone names money nobody can act on, and the answer is 100.00.
+    // - The CURRENT expiry writer computes the debt first and writes it: for the same
+    //   starting example it records 100.00 in `refundOwedMinor` and stamps the marker it
+    //   stood at as the base (settle-pending-refund.ts:313, :519-524, and the cash manual
+    //   branch at :806-810), so the cap is already the answer and the base keeps a later
+    //   settle from being subtracted twice.
+    //
+    // `owedAgainstRecordedCapMinor` answers 100.00 on both, which is the point of asking
+    // it here. It keeps no view on the status, which is what this arm needs: it runs
+    // before the status arm precisely because a row can read "refunded" with the debt
+    // still on it.
+    const owed = owedAgainstRecordedCapMinor(order);
     // The only field that separates money that moved from money committed (order-refund-record
     // .ts:47), and it has to be read here because a settled partial beside a decided status is
     // reachable: case-decision increments refundedMinor and order-refund-record moves this marker
@@ -162,19 +180,15 @@ const refundRecordOutcome = (
       settled > 0
         ? `${money(settled)} of that has settled; the rest is committed and has not moved.`
         : "No settled amount is recorded on it, so the figure is the amount committed rather than money known to have moved.";
-    // The debt arm prints no settled figure at all, and both figures it does print are attributed
-    // to the record rather than to the world: the debt is not recorded minus settled - the
-    // expiry writer puts the whole order total in it, measured at 300 owed beside a 300 record and
-    // a 200 settled marker - so printing both invites a subtraction that does not reconcile and
-    // buries the one figure a person has to act on. The recorded total stays because it is what
-    // makes the row look refunded; the settled marker is a column beside the sentence. "This order
-    // records X still owed" stays true on a row whose figure is wrong, and points a person at the
-    // row instead of handing them an amount to send.
+    // The figure is what is still owed, and the sentence says so: "still owes" is a statement
+    // about the money, so it may only be printed over a figure that already has the settled
+    // money taken off it. The recorded total stays beside it because it is what makes the row
+    // look refunded, and a person reading the two together can see the row for what it is.
     if (owed > 0) {
       return {
         kind: "refused",
         reason: "owed_to_buyer",
-        completionRefusal: `This order records ${money(owed)} still owed to the buyer, against ${money(recorded)} of the ${money(totalMinor)} refunded. The clear cannot close the order as refunded until the buyer is paid.`,
+        completionRefusal: `This order still owes ${money(owed)} to the buyer, against ${money(recorded)} of the ${money(totalMinor)} refunded. The clear cannot close the order as refunded until the buyer is paid.`,
       };
     }
     if (status && status !== "refunded" && REFUND_DECIDED_STATES.includes(status)) {
@@ -299,6 +313,13 @@ export const refundOutcome = (
     refundedMinor?: number | null;
     refundOwedMinor?: number | null;
     refundSettledMinor?: number | null;
+    /**
+     * Where the settled marker stood when the cap was written, read by the debt arm
+     * through `owedAgainstRecordedCapMinor`. Declared here because the reader reads it:
+     * the full Prisma row carries it at runtime, and a public type that omits a field the
+     * arithmetic depends on lets a caller pass a row that answers differently.
+     */
+    refundSettledBaseMinor?: number | null;
     total?: number | null;
     /** The bank's loss record, read by the disputed arms (see refundRecordOutcome). */
     chargebackLostAt?: Date | string | null;

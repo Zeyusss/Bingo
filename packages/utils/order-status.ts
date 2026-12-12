@@ -302,6 +302,62 @@ export const atRiskOf = (order: { total?: number | null; refundedMinor?: number 
   Math.max(0, Number(order.total ?? 0));
 
 /**
+ * What the cap the queue RECORDED still owes, after the money that has settled since it
+ * was written, with no view on the order's status.
+ *
+ * Two readers need this narrower question rather than `refundStillOwedMinor` below:
+ *
+ * - A row with no recorded cap owes nothing BY THIS MEASURE. `refundStillOwedMinor`
+ *   falls back to the order itself for a row whose writer recorded no cap, which is the
+ *   right answer to "what might a person still have to send" and the wrong answer to
+ *   "does this row record a debt" - every decided row would read as owing its whole
+ *   total, and the reconciliation clear would stop naming the status it actually found.
+ * - The reconciliation clear asks it BEFORE the status arm, on purpose: a status can be
+ *   flipped to "refunded" with the debt left on the row, and `refundStillOwedMinor`
+ *   answers zero for exactly that row.
+ *
+ * Why the settled figure has to come off the cap at all: rows already in the database
+ * were written before the base existed, and those carry the WHOLE order total in
+ * `refundOwedMinor` beside a settled marker - 300 owed beside 200 settled is 100 to send,
+ * not 300. Today's expiry writer does not produce that shape: it computes the debt first
+ * and records it with the marker it stood at as the base (settle-pending-refund.ts:313,
+ * :519-524, :806-810), so on a row it wrote the cap is already the answer and the base is
+ * what stops a later settle being subtracted twice. Both shapes answer 100 here.
+ */
+export const owedAgainstRecordedCapMinor = (order: {
+  total?: number | null;
+  refundStatus?: string | null;
+  refundOwedMinor?: number | null;
+  refundSettledMinor?: number | null;
+  refundSettledBaseMinor?: number | null;
+}): number => {
+  const recordedMinor = Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)));
+  // No recorded cap is no recorded debt. The column is null on an order no refund path
+  // has touched (prisma/schema.prisma:553-560), and one writer sets it deliberately to
+  // say a cancellation owes nothing: the lost chargeback at order-cancel.ts:200-208
+  // writes "no refund status, no owed amount" because the bank already returned the
+  // payment.
+  if (recordedMinor <= 0) return 0;
+  const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  const baseMinor = order.refundSettledBaseMinor;
+  // A cap that records the marker it was written beside answers for itself: what is
+  // still owed is the cap less the money that settled since that figure, floored at
+  // zero. Without this, the order's whole history is charged to one obligation, and
+  // a decision made after money already went back reads as fully settled (row 1300).
+  if (baseMinor !== null && baseMinor !== undefined) {
+    const sinceMinor = Math.max(0, settledMinor - Math.max(0, Math.round(Number(baseMinor))));
+    return Math.max(0, recordedMinor - sinceMinor);
+  }
+  const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+  // No total recorded: there is nothing to subtract the settled figure from, so the cap
+  // answers for itself rather than being priced at zero.
+  if (totalMinor <= 0) return recordedMinor;
+  // A row written before the base existed cannot say which of the two shapes it is, so a
+  // guess would move money nobody has measured: it keeps the arithmetic it had.
+  return Math.min(recordedMinor, Math.max(0, totalMinor - settledMinor));
+};
+
+/**
  * What a person still has to send for this order, in minor units.
  *
  * Two columns answer half the question each, and neither is enough alone.
@@ -344,38 +400,23 @@ export const refundStillOwedMinor = (order: {
   refundSettledMinor?: number | null;
   refundSettledBaseMinor?: number | null;
 }): number => {
+  // A refunded or disputed order owes nothing: the refund is done, or the bank is
+  // holding that money and a seller cannot send a refund into a chargeback. The
+  // reservation can stay on the row - the case may yet close as a refund - but it is
+  // not a debt to put in front of the seller as one to send. This is the policy; the
+  // arithmetic over a recorded cap is `owedAgainstRecordedCapMinor` above.
   if (order.refundStatus === "refunded" || order.refundStatus === "disputed") return 0;
   const recordedMinor = Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)));
-  // No status and no cap is no obligation, not a cap of the whole order. Null is what the
-  // column holds for an order no refund path has touched (prisma/schema.prisma:553-560),
-  // and one writer uses it deliberately to say a cancellation owes nothing: the lost
-  // chargeback at order-cancel.ts:200-208 writes "no refund status, no owed amount"
-  // because the bank already returned the payment. The cap-at-the-order fallback below is
-  // for a queued row whose writer recorded no cap, and every writer that records a cap
-  // records a status with it, so a statusless row with no cap owes nothing. The two other
-  // readers already guard this way before asking - the seller's order card checks the cap
-  // (order-payment-summary.ts:260) and the admin refund queue checks it too
-  // (refund-queue.ts:212). Without this, every healthy paid order reads as owing its whole
-  // total, which is what the seller's payments tile summed.
-  if (!order.refundStatus && recordedMinor <= 0) return 0;
+  if (recordedMinor > 0) return owedAgainstRecordedCapMinor(order);
+  // No cap recorded: no obligation at all on a statusless row, and the order itself is
+  // the cap for a queued row whose writer recorded none.
+  if (!order.refundStatus) return 0;
   const totalMinor = Math.round(Number(order.total ?? 0) * 100);
-  if (totalMinor <= 0) return recordedMinor;
+  if (totalMinor <= 0) return 0;
   const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
-  const capMinor = recordedMinor > 0 ? recordedMinor : totalMinor;
-  const baseMinor = order.refundSettledBaseMinor;
-  // A cap that records the marker it was written beside answers for itself: what is
-  // still owed is the cap less the money that settled since that figure, floored at
-  // zero. Without this, the order's whole history is charged to one obligation, and
-  // a decision made after money already went back reads as fully settled (row 1300).
-  if (recordedMinor > 0 && baseMinor !== null && baseMinor !== undefined) {
-    const sinceMinor = Math.max(0, settledMinor - Math.max(0, Math.round(Number(baseMinor))));
-    return Math.max(0, capMinor - sinceMinor);
-  }
-  // Every other row keeps the arithmetic it had: no cap recorded means the cap is
-  // the order itself, and a row written before the base existed cannot say which of
-  // the two shapes it is, so a guess would move money nobody has measured.
-  return Math.min(capMinor, Math.max(0, totalMinor - settledMinor));
+  return Math.max(0, totalMinor - settledMinor);
 };
+
 
 /**
  * What a case's hand refund still owes, and the one place that answer is written.
