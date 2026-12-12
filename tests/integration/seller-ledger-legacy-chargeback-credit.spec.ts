@@ -237,11 +237,17 @@ describe("a chargeback debit keyed per order", () => {
     expect(credits[0].entryType).toBe("chargeback_won");
     expect(credits[0].amountMinor).toBe(45000);
 
+    const beforeSecondPass = (await chargebackRows(orderId)).map((row: { id: string }) => row.id).sort();
+
     const secondLogs = captureLogs();
-    const second = await repairSellerLedger();
+    await repairSellerLedger();
     secondLogs.restore();
-    // Not a repair the second time: the credit is read, and the writer is not asked.
-    expect(second.chargebackCreditsWritten).toBe(0);
+    // No assertion on `chargebackCreditsWritten`. It counts the credits this run wrote, but the
+    // run is every order the pass walks, so the counter moves for another spec's order - the
+    // money line measured it reaching 1 in a shared database with none of this file's data in
+    // it. `toBe(0)` here passed today because of where the passes landed, not because the
+    // counter cannot move. The rows below are the claim: one credit, one debit, same ids.
+    //
     // `legacyChargebackDebits` is an aggregate over every order in the database, so a `toBe(0)`
     // here is a statement about the other specs' rows as much as this one's. On the shared test
     // database it read 1 the moment another spec had left a legacy debit behind (e2e run
@@ -252,6 +258,7 @@ describe("a chargeback debit keyed per order", () => {
     const after = await chargebackRows(orderId);
     expect(creditsOf(after)).toHaveLength(1);
     expect(debitsOf(after)).toHaveLength(1);
+    expect(after.map((row: { id: string }) => row.id).sort()).toEqual(beforeSecondPass);
   }, 60000);
 
   it("writes nothing when a person already gave the money back under their own key", async () => {
@@ -266,10 +273,9 @@ describe("a chargeback debit keyed per order", () => {
     await insertDispute(orderId, "won");
 
     const logs = captureLogs();
-    const result = await repairSellerLedger();
+    await repairSellerLedger();
     logs.restore();
 
-    expect(result.chargebackCreditsWritten).toBe(0);
     // Not counted as missing. The counter is an aggregate over the whole database, so the
     // absence of a warning naming this order is what says the arm did not report it - a
     // `toBe(0)` on the counter would pass or fail on the order the cases happen to run in.
@@ -338,7 +344,8 @@ describe("a chargeback debit keyed per order", () => {
     const result = await repairSellerLedger();
     logs.restore();
 
-    expect(result.chargebackCreditsWritten).toBe(0);
+    // No credit for this order, asserted below on its rows: chargebackCreditsWritten is a
+    // total over every order the pass walked, so it can rise for another spec's order.
     expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
     expect(logs.text()).toContain(
       `order ${orderId} carries a chargeback debit keyed per order and the credit is still not written after the sync`,
@@ -361,7 +368,8 @@ describe("a chargeback debit keyed per order", () => {
     const result = await repairSellerLedger();
     logs.restore();
 
-    expect(result.chargebackCreditsWritten).toBe(0);
+    // The credit is asserted absent on this order's rows below; the counter is a total over
+    // the whole pass and cannot say whose order it moved for.
     expect(result.legacyChargebackDebits).toBeGreaterThanOrEqual(1);
     expect(logs.text()).toContain(
       `order ${orderId} carries a chargeback debit keyed per order and its 2 disputes are won, open`,
