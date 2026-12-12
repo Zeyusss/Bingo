@@ -84,9 +84,17 @@ appears twice on `master`.
    the id without appearing under the old path. The id you compute after the replay is the verdict.
 2. Wait for the checks on the PR head to be green, all started after the commit.
 3. Run the read-back on `origin/master..HEAD` and require exit 0.
-4. Push that same sha to `merge/pr-<number>` and wait for the push run on that branch to be green.
-   A push event runs on the exact sha, which a pull-request run does not: that run tests the merge
-   ref, not the head.
+4. Establish that the green run belongs to the sha being merged, which is the invariant every
+   landing owes and the only thing steps 4 and 5 are for. Two ways to establish it:
+   - **Read it.** Immediately before the landing, read the head at origin and require it to equal
+     the sha being merged, then read the check runs on that sha and require `main`, `typecheck`,
+     `CodeQL` and `verdict` each to be completed success on it. The read must establish both halves:
+     that the sha merged is the sha at origin, and that the green run is that sha's own.
+   - **Push it.** Push that same sha to `merge/pr-<number>` and wait for the push run on that branch
+     to be green. A push event runs on the exact sha, where a pull-request run can test the merge
+     ref instead of the head, so this is the stronger form when the commit's own runs are not
+     plainly on the sha. It is redundant when they are, and forty-seven landings on 2026-12-12 were
+     made by the read alone.
 5. Fast-forward `master` to that sha and delete the branch. `master` only ever moves to a commit
    that was green as itself.
 
