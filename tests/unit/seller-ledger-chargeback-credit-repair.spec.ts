@@ -37,6 +37,9 @@ jest.mock("@packages/libs/prisma", () => {
       // the arm reads, and a won one is the only state that owes the seller a credit.
       chargeback_disputes: { findMany: jest.fn(async () => state.disputes) },
       ledger_entries: {
+        // The pass counts money rows that carry no orderId once per pass; a fake without this
+        // method cannot drive the pass at all.
+        count: jest.fn(async () => 0),
         findMany: jest.fn(async (args: any) => {
           const where = args?.where ?? {};
           // The chargeback arm is the only one that selects on this entry type with a

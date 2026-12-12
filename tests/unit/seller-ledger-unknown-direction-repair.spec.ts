@@ -42,6 +42,9 @@ jest.mock("@packages/libs/prisma", () => {
       // the ledger-side one this file is about.
       orders: { findMany: jest.fn(async () => []), findUnique: jest.fn(async () => null) },
       ledger_entries: {
+        // The pass counts money rows that carry no orderId once per pass; a fake without this
+        // method cannot drive the pass at all.
+        count: jest.fn(async () => 0),
         findMany: jest.fn(async (args: any) => {
           if (args?.where?.entryType) return [];
           if (args?.where?.direction) return state.scanRows;

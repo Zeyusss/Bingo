@@ -59,6 +59,12 @@ export const sellerLedgerReversalWhere = () => ({
 export const sellerLedgerChargebackDebitWhere = () => ({
   entryType: SELLER_ENTRY.chargeback,
   direction: LEDGER_DIRECTION.debit,
+  // A row with no orderId is not a row this arm can read: it hands row.orderId to
+  // orders.findUnique, which throws "Argument `id` must not be null" and counts an error per
+  // row per pass. The ledger legitimately holds rows with no order (the withdrawal entries have
+  // none), so the filter keeps them out of the arm and the pass counts them separately - the
+  // count is the report, and silence is what would let the population grow unwatched.
+  orderId: { not: null },
 });
 
 /**

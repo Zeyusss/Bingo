@@ -71,6 +71,12 @@ export type RepairResult = {
    * say whether the chargeback was won, so these are the rows still waiting on a dispute
    * row or on the bank's decision. */
   legacyChargebackDebits: number;
+  /** Rows of the two money types the ledger-side arms select that carry no order: an explicit
+   * null or no field at all, counted once per pass in rows. Neither an error nor a repair - the
+   * arms filter them out so they cannot throw - and this count is the only report the pass makes
+   * about them. It does not cover every money type: a `chargeback_won` credit with no order is
+   * not a row any arm selects, so it is not in this number. */
+  moneyRowsWithNoOrder: number;
   /** Earning rows on cash orders with no remittance recorded: reported, never rewritten. */
   unremittedEarnings: number;
   /** Ledger rows whose direction is neither value: reported, never rewritten. */
@@ -144,6 +150,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     legacyChargebackDebits: 0,
     unremittedEarnings: 0,
     unknownDirectionRows: 0,
+    moneyRowsWithNoOrder: 0,
     errors: 0,
   };
   const counters = { errors: 0 };
@@ -285,7 +292,12 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
   let cursor: string | null = null;
   for (;;) {
     const page = (await prisma.ledger_entries.findMany({
-      where: cursor ? { entryType: SELLER_ENTRY.earning, id: { gt: cursor } } : { entryType: SELLER_ENTRY.earning },
+      // `orderId: { not: null }` is a filter on the selection, not a check inside the loop: a
+      // row this arm cannot read must not consume a page, and the count below is what keeps it
+      // visible. See sellerLedgerChargebackDebitWhere for the other arm.
+      where: cursor
+        ? { entryType: SELLER_ENTRY.earning, orderId: { not: null }, id: { gt: cursor } }
+        : { entryType: SELLER_ENTRY.earning, orderId: { not: null } },
       select: { id: true, orderId: true },
       orderBy: { id: "asc" },
       take: PAGE_SIZE,
@@ -460,6 +472,32 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
       );
     }
     if (page.length < PAGE_SIZE) break;
+  }
+
+  // Rows with no order are neither an error nor a repair: the arms filter them out so they
+  // cannot throw, and this one count keeps them visible. Counted per pass and in rows rather
+  // than pages - a filter that dropped a whole page instead of the row would answer 0 here,
+  // which is the failure the case beside this fix drives. It is its own field, not `errors`, so
+  // a scheduled job's error count stays a statement about the job.
+  //
+  // Two shapes, and both have to be counted: an explicit null, and a row where the column is
+  // absent. Measured on a replica set, `orderId: null` matches only the first and
+  // `orderId: { isSet: false }` only the second, so the OR is the only clause that sees both.
+  // The two ORs are ANDed rather than written as sibling keys: two OR keys in one object
+  // silently lose one, which is the failure raiseRefundedMinorToTotal's comment in
+  // order-refund-record.ts was written about.
+  result.moneyRowsWithNoOrder = await prisma.ledger_entries.count({
+    where: {
+      AND: [
+        { OR: [{ orderId: null }, { orderId: { isSet: false } }] },
+        { OR: [{ entryType: SELLER_ENTRY.earning }, { entryType: SELLER_ENTRY.chargeback }] },
+      ],
+    },
+  });
+  if (result.moneyRowsWithNoOrder > 0) {
+    logger.warning(
+      `[seller-ledger] repair pass: ${result.moneyRowsWithNoOrder} rows of a money type carry no order: skipped, this needs a person.`,
+    );
   }
 
   result.errors = counters.errors;
