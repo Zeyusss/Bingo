@@ -94,6 +94,39 @@ describe("receiptConfirmStep", () => {
     ).toBe("wait");
   });
 
+  it("holds a COD order past the window whose cash was never recorded", () => {
+    // The step asks `isCashOnDelivery` (packages/utils/payment-method.ts:11), not the canonical
+    // label, so a case carrying an old label reds if that gate ever becomes a comparison against
+    // "Cash on Delivery": measured, swapping the predicate for the literal reds exactly this case
+    // and the one below, and nothing else. The predicate's own tolerance is pinned in
+    // tests/unit/payment-method.spec.ts; what these two pin is that this step goes through it.
+    expect(
+      receiptConfirmStep(
+        {
+          deliveredAt: deliveredDaysAgo(8),
+          deliveryConfirmReminderSentAt: deliveredDaysAgo(6),
+          deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(6),
+          paymentMethod: "COD",
+        },
+        NOW,
+      ),
+    ).toBe("wait");
+  });
+
+  it("holds a Cash-on-Delivery order past the window whose cash was never recorded", () => {
+    expect(
+      receiptConfirmStep(
+        {
+          deliveredAt: deliveredDaysAgo(8),
+          deliveryConfirmReminderSentAt: deliveredDaysAgo(6),
+          deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(6),
+          paymentMethod: "Cash-on-Delivery",
+        },
+        NOW,
+      ),
+    ).toBe("wait");
+  });
+
   it("still reminds a held cash order whose reminder was never sent, rather than confirming it", () => {
     // The reminder arm is untouched: an order the gate holds is still asked, because a buyer who
     // has not confirmed delivery should hear from us. Only the confirm arm is gated on the cash.
