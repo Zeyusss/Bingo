@@ -364,12 +364,17 @@ const Page = () => {
   // The delivery answer rather than an index. A status outside the five steps
   // used to answer -1 here and the stepper drew five grey circles with nothing
   // marked, which is what a cancelled delivery looked like (row 892).
-  // The route refuses an order whose status OR delivery status says Cancelled
-  // ("This order was cancelled."), so the page reads both, the way the admin
-  // page does. Reading only the delivery status left a live select on an order
-  // the route would refuse every time (row 1439).
+  //
+  // Where the parcel is, the parcel's own column answers, and nothing else does. The order's
+  // status used to answer it too - any order whose status said Cancelled drew the cancelled
+  // delivery banner - and that was safe while a cancellation could not leave the parcel at
+  // Delivered. #1545 writes a close that ends the order and leaves the delivery alone on
+  // purpose (orders.ts: the cash never came, the parcel did), so the banner told the seller of
+  // a delivered parcel that it would not be delivered. A delivered parcel is the one delivery
+  // fact this page may not contradict, so it wins over the order's status here.
+  const parcelArrived = order.deliveryStatus === "Delivered";
   const deliveryProgress: ReturnType<typeof deliveryProgressOf> =
-    order.status === "Cancelled"
+    order.status === "Cancelled" && !parcelArrived
       ? { kind: "cancelled" }
       : deliveryProgressOf(order.deliveryStatus);
   // The select still steps one at a time, and -1 keeps it as it was: nothing
@@ -382,10 +387,15 @@ const Page = () => {
   // not" when the truth is that nobody can, because the route refuses every
   // change to a cancelled order and no route reopens one (row 1431, and reviving
   // one is row 1419's decision).
-  const deliveryCancelled = deliveryProgress.kind === "cancelled";
-  // Only a cancelled order draws it, so an order in flight cannot pick up a sentence about
-  // a cancellation that did not happen.
-  const cancelledByLine = deliveryCancelled
+  // Whether this screen can move the order at all. The route refuses every change to an order
+  // whose status OR delivery status says Cancelled ("This order was cancelled."), so both
+  // answers take the control away (row 1439) - including the closed, delivered order above,
+  // whose parcel column alone would have offered a select the route refuses on every use.
+  const orderCannotMove =
+    order.status === "Cancelled" || deliveryProgress.kind === "cancelled";
+  // Only an order that cannot move draws it, so an order in flight cannot pick up a sentence
+  // about a cancellation that did not happen.
+  const cancelledByLine = orderCannotMove
     ? sellerCancelledByLine(
         order?.cancelledBy ?? null,
         order?.cancelledRefunded ?? null,
@@ -449,14 +459,12 @@ const Page = () => {
               <DeliveryProgress progress={deliveryProgress} audience="seller" />
             </div>
             <div className="flex flex-col sm:flex-row items-center gap-4">
-              {deliveryCancelled ? (
-                // The banner above already says the delivery was cancelled, so this
-                // says the one thing it does not, and only what this screen can
-                // speak for: whether a cancelled delivery can be revived elsewhere
-                // is not this page's to claim. It is also not labelled "Update
-                // Delivery Status" - a heading over an action the screen does not
-                // have is the same lie as a disabled select reading "Ordered"
-                // (row 1431).
+              {orderCannotMove ? (
+                // The banner above says where the parcel is; this says what the order is, and
+                // only what this screen can speak for: whether a cancelled order can be revived
+                // elsewhere is not this page's to claim. It is also not labelled "Update
+                // Delivery Status" - a heading over an action the screen does not have is the
+                // same lie as a disabled select reading "Ordered" (row 1431).
                 <>
                   {/* Row 1431, and the order of these two lines is the row. Who cancelled comes
                       first: a seller reading "cancelled" could not tell their own cancellation
