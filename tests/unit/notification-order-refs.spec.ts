@@ -1,0 +1,191 @@
+// The reader behind the notification-body sweep, and the register that ratchets it.
+//
+// The row it belongs to is "a buyer can read out their order number", and the last place a raw
+// id survives is a notification body: seventeen of them printed `${order.id}` while every screen
+// printed ORD-1042. Finding them is the work, so the count is the point - a same-line grep found
+// six, following one level into the read behind each body found seventeen, and reading the
+// bodies built from a shorthand `message` found twenty.
+//
+// What these cases hold the reader to:
+//
+// - a body that prints the id is open, and a body that prints the number is done;
+// - `orderRef(orderId)` with ONE argument is open even though the word `orderRef` appears, which
+//   is how case-decision.ts printed the fragment in one branch of five and read as finished;
+// - a body built from a shorthand `message` is read from the declaration nearest ABOVE the call,
+//   not the first one in the file - orders.ts and case-decision.ts each declare `message` in a
+//   dozen functions, and taking the first read another function's body;
+// - a body composed by a helper in another file is enumerated with the helper named, because the
+//   count is wrong without it;
+// - the register in the tree still describes the tree: every open body is in it and every entry
+//   still claims a body. That last case is what makes this a ratchet rather than a report.
+const fs = require("node:fs");
+const path = require("node:path");
+const { scan, verify } = require("../../scripts/lib/notification-bodies");
+
+const ROOT = path.join(__dirname, "..", "..");
+const REGISTER = path.join(ROOT, "scripts", "notification-order-refs.register.json");
+
+// One file, written as a string, so each case says what the reader is looking at.
+const oneFile = (source: string) => {
+  const bodies = scan(
+    "/repo",
+    () => source,
+    () => ["/repo/apps/order-service/src/thing.ts"],
+  );
+  return bodies;
+};
+
+const create = (message: string) => `await prisma.notifications.create({\n  data: {\n    title: "t",\n    message: ${message},\n  },\n});\n`;
+
+it("counts a body that prints the id as open, and says where the id comes from", () => {
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, select: { id: true, total: true } });",
+    create("`Order ${order.id} was closed.`"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.resolved).toBe(false);
+  expect(body.uses).toEqual(["order"]);
+  expect(body.provenance[0].kind).toBe("prisma-read");
+  // The read is named so the projection addition can be planned from the register, not guessed.
+  expect(body.provenance[0].orderNumber).toBe(false);
+});
+
+it("counts a body that prints the number as done", () => {
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
+    create("`Order ${orderRef(order.id, order.orderNumber)} was closed.`"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.resolved).toBe(true);
+});
+
+it("counts a one-argument orderRef as open, because the number is the argument it did not pass", () => {
+  // The fallback is silent: orderRef(orderId) returns the six-character fragment, and nothing
+  // in the type system or in a grep for the word `orderRef` says so.
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
+    create("`Order ${orderRef(order.id)} was closed.`"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.fallbacks).toEqual(["orderRef(order.id)"]);
+  expect(body.resolved).toBe(false);
+});
+
+it("counts a body that is right in four branches and wrong in one as open", () => {
+  // case-decision.ts: `ref` carries the number and four of five branches use it, while the
+  // manual-settled branch called sellerClosedWithoutRefundMessage with the id alone. Asking
+  // whether the word appears answers yes; asking about the arity answers no.
+  const source = [
+    "const ref = orderRef(orderCase.orderId, orderNumber);",
+    "let message: string;",
+    'if (a) { message = `A replacement was agreed for order ${ref}.`; }',
+    "else { message = sellerClosedWithoutRefundMessage(orderCase.orderId); }",
+    create("message"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.fallbacks).toEqual(["sellerClosedWithoutRefundMessage(orderCase.orderId)"]);
+  expect(body.resolved).toBe(false);
+});
+
+it("reads a shorthand message from the declaration nearest above the call, not the first in the file", () => {
+  // Two functions in one file, both with `let message`. Reading the first one counts a body that
+  // prints the number as open and, worse, a body that prints the id as done.
+  const source = [
+    "const first = () => {",
+    "  let message: string;",
+    "  message = `nothing about an order here`;",
+    "  return message;",
+    "};",
+    "const second = () => {",
+    "  let message: string;",
+    "  message = `Order ${orderCase.orderId} was decided`;",
+    create("message"),
+    "};",
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.uses).toEqual(["orderCase"]);
+  expect(body.text).toContain("was decided");
+  expect(body.resolved).toBe(false);
+});
+
+it("enumerates a body composed by a helper, and names the helper", () => {
+  // The helper's text is in another file, so there is no identifier to follow: the body is
+  // enumerated by the helper's name, which is why ORDER_HELPERS is a list and why the register
+  // is a list of what is known rather than a proof that nothing else exists.
+  const source = create("helpNotificationBody(input)");
+  const [body] = oneFile(source);
+  expect(body.helper).toBe("helpNotificationBody");
+  expect(body.uses).toEqual([]);
+  expect(body.resolved).toBe(false);
+});
+
+it("ignores a body that names no order at all", () => {
+  expect(oneFile(create('`Your payment method was updated.`'))).toEqual([]);
+});
+
+it("fails a body that is neither fixed nor registered", () => {
+  const bodies = oneFile(create("`Order ${order.id} was closed.`"));
+  const findings = verify(bodies, []);
+  expect(findings).toHaveLength(1);
+  expect(findings[0]).toContain("NOT IN THE REGISTER");
+});
+
+it("fails a register entry whose body was fixed, so the register cannot outlive the work", () => {
+  const bodies = oneFile(create("`Order ${orderRef(order.id, order.orderNumber)} was closed.`"));
+  const findings = verify(bodies, [{ file: "apps/order-service/src/thing.ts", match: "was closed" }]);
+  expect(findings).toHaveLength(1);
+  expect(findings[0]).toContain("STALE ENTRY");
+});
+
+it("claims two identical bodies in one file by occurrence, and leaves the second entry stale when one is fixed", () => {
+  const source = create("message") + "let message: string;\nmessage = `Order ${order.id} was closed.`;\n";
+  const bodies = oneFile(source + create("message"));
+  const entries = [
+    { file: "apps/order-service/src/thing.ts", match: "was closed" },
+    { file: "apps/order-service/src/thing.ts", match: "was closed", occurrence: 2 },
+  ];
+  expect(verify(bodies, entries)).toEqual([]);
+  // One of the two is fixed: the second entry has nothing left to claim.
+  const fixed = oneFile(create("`Order ${orderRef(order.id, order.orderNumber)} was closed.`"));
+  const findings = verify(fixed, entries);
+  expect(findings.some((finding: string) => finding.startsWith("STALE ENTRY"))).toBe(true);
+});
+
+describe("the register in the tree", () => {
+  const listFiles = (root: string) => {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (["node_modules", ".next", "dist"].includes(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.ts$/.test(entry.name) && !/\.spec\./.test(entry.name)) files.push(full);
+      }
+    };
+    ["apps", "packages"].forEach((dir) => walk(path.join(root, dir)));
+    return files;
+  };
+
+  const bodies = scan(ROOT, (file: string) => fs.readFileSync(file, "utf8"), listFiles);
+  const register = JSON.parse(fs.readFileSync(REGISTER, "utf8"));
+
+  it("finds every body that names an order, and none that does not", () => {
+    // The count is the row's fact: a same-line grep found six, one level into the reads found
+    // seventeen, and the bodies built from a shorthand `message` made twenty. A body added or
+    // fixed without the register is the next finding, not a silent regression.
+    expect(bodies.length).toBe(20);
+    expect(bodies.filter((body: any) => body.resolved).length).toBe(3);
+  });
+
+  it("is exactly the list of open bodies, with no stale entries", () => {
+    expect(verify(bodies, register.entries)).toEqual([]);
+  });
+
+  it("says what each open body needs, and every reason names a change rather than a hope", () => {
+    const needs = new Set(["projection", "read", "import", "signature", "helper"]);
+    for (const entry of register.entries) {
+      expect(needs.has(entry.needs)).toBe(true);
+      expect(entry.why.length).toBeGreaterThan(40);
+    }
+  });
+});
