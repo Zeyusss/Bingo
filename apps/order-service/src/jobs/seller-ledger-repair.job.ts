@@ -32,6 +32,9 @@
 // seller's money back because a row looks odd is a decision for a person.
 import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+// A refusal that leaves money withheld is a row a person works, not a line that scrolls: the
+// same queue the reinstatement arm records on (orders.ts:2209-2225).
+import { recordReconciliation } from "../utils/reconciliation-queue";
 import {
   SELLER_ENTRY,
   chargebackWonKeyOf,
@@ -439,6 +442,35 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
                   ? `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and no dispute row, so nothing says whether it was won. Not credited: this needs a person.`
                   : `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and ${disputes.length === 1 ? `its dispute is ${states}` : `its ${disputes.length} disputes are ${states}`}. Not credited: the debit stands until every dispute on the order is won, because a lost or open one means the bank kept part of it.`,
               );
+              // A log line scrolls, and this is the one row the pass refuses to credit while it
+              // keeps counting it - so it is exactly the row somebody has to look at. The ruling
+              // behind the refusal is right: a lost or open dispute means the bank kept part of
+              // the money, and crediting here would cancel a live chargeback. What was wrong was
+              // the premise that a warning was enough visibility for it.
+              //
+              // Keyed on the ORDER rather than on the run: the pass visits the same row on every
+              // pass until a person clears it, so a key carrying the run would pile up one record
+              // per sweep until nobody reads the queue. The queue refreshes a record it already
+              // holds, so a redelivery updates the clock and the reason in place.
+              const withheldReason =
+                disputes.length === 0
+                  ? "no dispute row on the order, so nothing says whether the chargeback was won"
+                  : `${disputes.length === 1 ? "its dispute is" : `its ${disputes.length} disputes are`} ${states}; the debit stands until every one is won`;
+              try {
+                await recordReconciliation({
+                  eventId: `seller-ledger-repair:legacy-chargeback:${row.orderId}`,
+                  kind: "legacy-chargeback-debit-withheld",
+                  reason: withheldReason,
+                  amountMinor: debitMinor,
+                  orderIds: [row.orderId],
+                });
+              } catch (recordError: any) {
+                // Losing the record must not lose the pass: the warning above stays the only
+                // trace of this row, so the failure to queue it is named rather than swallowed.
+                logger.error(
+                  `[seller-ledger] order ${row.orderId}: could not queue the withheld chargeback debit for a person (${recordError?.message}); the warning above is the only record of it.`,
+                );
+              }
               return;
             }
             const legacyCreditKey = legacyChargebackWonKeyOf(row.orderId);

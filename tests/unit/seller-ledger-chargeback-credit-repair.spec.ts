@@ -21,6 +21,11 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
   return { createLogger: () => logger };
 });
+// The queue the refusal records on is Redis, and this box has none: the stand-in records what
+// the pass asked for, which is the same evidence the arm itself produces.
+jest.mock("../../apps/order-service/src/utils/reconciliation-queue", () => ({
+  recordReconciliation: jest.fn(async () => ({})),
+}));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   ORDER_LEDGER_SELECT: {},
   syncSellerLedgerForOrder: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
@@ -61,6 +66,7 @@ import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { repairSellerLedger } from "../../apps/order-service/src/jobs/seller-ledger-repair.job";
+import { recordReconciliation } from "../../apps/order-service/src/utils/reconciliation-queue";
 
 const db = prisma as any;
 const state = db.__state;
@@ -222,4 +228,68 @@ it("does not credit a legacy debit whose order carries two disputes", async () =
   expect(result.chargebackCreditsWritten).toBe(0);
   expect(result.legacyChargebackDebits).toBe(1);
   expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("its 2 disputes are won, open"));
+});
+
+// A refusal that withholds money used to leave only a warning and a counter. The counter says
+// how many rows are stuck and the warning names one of them once; neither waits for anybody.
+// These cases hold the record that does: one per withheld order, keyed on the order so the next
+// pass refreshes it rather than stacking a second copy, with the dispute states in the reason.
+describe("a withheld legacy chargeback debit reaches a person", () => {
+  const record = recordReconciliation as jest.Mock;
+
+  it("records the order once, with the states that stopped the credit", async () => {
+    state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+    state.disputes = [
+      { disputeId: "dp_1", state: "lost" },
+      { disputeId: "dp_2", state: "open" },
+    ];
+
+    const result = await repairSellerLedger();
+
+    expect(result.legacyChargebackDebits).toBe(1);
+    expect(record).toHaveBeenCalledTimes(1);
+    const [input] = record.mock.calls[0];
+    expect(input).toMatchObject({
+      eventId: "seller-ledger-repair:legacy-chargeback:order-2",
+      kind: "legacy-chargeback-debit-withheld",
+      amountMinor: 45000,
+      orderIds: ["order-2"],
+    });
+    // The reason names both states, so a person reads why rather than which counter moved.
+    expect(input.reason).toContain("lost");
+    expect(input.reason).toContain("open");
+    expect(input.reason).toContain("2 disputes");
+  });
+
+  it("says plainly when there is no dispute row to judge the debit by", async () => {
+    state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+    state.disputes = [];
+
+    await repairSellerLedger();
+
+    expect(record.mock.calls[0][0].reason).toContain("no dispute row");
+  });
+
+  it("keys the record on the order, so a second pass refreshes it instead of adding another", async () => {
+    state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+    state.disputes = [{ disputeId: "dp_1", state: "open" }];
+
+    await repairSellerLedger();
+    await repairSellerLedger();
+
+    expect(record).toHaveBeenCalledTimes(2);
+    const keys = record.mock.calls.map(([input]) => input.eventId);
+    expect(new Set(keys).size).toBe(1);
+    expect(keys[0]).toBe("seller-ledger-repair:legacy-chargeback:order-2");
+  });
+
+  it("records nothing when the dispute was won, because that row is credited instead", async () => {
+    state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+    state.disputes = [{ disputeId: "dp_1", state: "won" }];
+    sync.mockResolvedValue({ written: ["order:order-2:chargeback:won"], skipped: "", refusals: [] });
+
+    await repairSellerLedger();
+
+    expect(record).not.toHaveBeenCalled();
+  });
 });
