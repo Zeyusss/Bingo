@@ -1,5 +1,4 @@
 "use client";
-import { useEffect, useState, useRef } from 'react';
 import React from "react";
 import { FaFacebookF, FaLinkedinIn, FaInstagram, FaTwitter } from 'react-icons/fa';
 // import { HeartIcon } from '@heroicons/react/24/outline'; // Commented out - not used and missing dependency
@@ -67,103 +66,6 @@ const teamMembers: TeamMember[] = [
 ];
 
 const About: React.FC = () => {
-  const target = 2025;
-  const target2 = 2000;
-  const target3 = 190;
-  const target4 = 1;
-  const target5 = 21;
-  const target6 = 750;
-
-  const [count, setCount] = useState<number>(0);
-  const [count2, setCount2] = useState<number>(0);
-  const [count3, setCount3] = useState<number>(0);
-  const [count4, setCount4] = useState<number>(0);
-  const [count5, setCount5] = useState<number>(0);
-  const [count6, setCount6] = useState<number>(0);
-  const [started, setStarted] = useState(false);
-  
-  const sectionRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    function handleScroll() {
-      if (!sectionRef.current) return;
-
-      const rect = sectionRef.current.getBoundingClientRect();
-      const windowHeight = window.innerHeight || document.documentElement.clientHeight;
-
-
-      if (rect.top <= windowHeight * 0.75) {
-        setStarted(true);
-      }
-    }
-
-    window.addEventListener("scroll", handleScroll);
-
-
-    handleScroll();
-
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, []);
-
-  useEffect(() => {
-    if (count < target && started) {
-      const timer = setTimeout(() => {
-        setCount(count + 5);
-      }, 0.5);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [count, target, started]);
-
-  useEffect(() => {
-    if (count2 < target2 && started) {
-      const timer = setTimeout(() => {
-        setCount2(count2 + 5);
-      }, .5);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [count2, target2, started]);
-
-  useEffect(() => {
-    if (count3 < target3 && started) {
-      const timer = setTimeout(() => {
-        setCount3(count3 + 1);
-      }, 5);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [count3, target3, started]);
-
-  useEffect(() => {
-    if (count4 < target4 && started) {
-      const timer = setTimeout(() => {
-        setCount4(count4 + 1);
-      }, 5000);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [count4, target4, started]);
-
-  useEffect(() => {
-    if (count5 < target5 && started) {
-      const timer = setTimeout(() => {
-        setCount5(count5 + 1);
-      }, 140);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [count5, target5, started]);
-
-  useEffect(() => {
-    if (count6 < target6 && started) {
-      const timer = setTimeout(() => {
-        setCount6(count6 + 4);
-      }, 1);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [count6, target6, started]);
-
   return (
 
     <div className="min-h-screen    ">
@@ -354,50 +256,6 @@ const About: React.FC = () => {
 
 
     
-        <section className="flex flex-row justify-between">
-          <div className="relative w-full ">
-            <img
-              src="/assets/w-about-us1-infobox-bg-opt.jpg"
-              alt="About Us"
-              className="w-full h-[600px] flex flex-row justify-between "
-            />
-            <div className="absolute  top-20 left-20 pt-14 ">
-              <p className="text-gray-300 text-lg font-semibold mb-6 italic">
-                DEVELOPED BY <strong className="text-red-400">B</strong>INGO @ 2025.
-              </p>
-              <h1 className="text-gray-300 text-4xl font-bold mb-6 mt-7 leading-relaxed">We work through every <br/> aspect at the planning</h1>
-              <p className="text-gray-300 text-lg italic flex items-center gap-1">
-  We do it for you with love ❤️
-</p>
-            </div>
-            <div className="absolute top-20 right-6 grid grid-cols-2  p-8 ">
-              <div className="text-gray-300 border-r  border-gray-200  border-b text-center text-2xl p-8" ref={sectionRef}>
-                <h1 className="text-center">{count}</h1>
-                <p>FOUNDING YEAR</p>
-              </div>
-              <div className="text-gray-300  border-gray-200  border-b text-center text-2xl p-8" ref={sectionRef}>
-                <h1 className="text-center">{count2}</h1>
-                <p>HAPPY COSTUMERS</p>
-              </div>
-              <div className="text-gray-300 border-r  border-gray-200  border-b text-center text-2xl p-8" ref={sectionRef} >
-                <h1 className="text-center">{count3}</h1>
-                <p>COMPANY WORK WITH US</p>
-              </div>
-              <div className="text-gray-300   border-gray-200  border-b text-center text-2xl p-8" ref={sectionRef}>
-                <h1 className="text-center">{count4}</h1>
-                <p>OFFICES</p>
-              </div>
-              <div className="text-gray-300 border-r border-gray-200  text-center text-2xl p-8" ref={sectionRef}>
-                <h1 className="text-center">{count5}</h1>
-                <p>TEAM MEMBERS</p>
-              </div>
-              <div className="text-gray-300  border-gray-200  text-center text-2xl p-8" ref={sectionRef}>
-                <h1 className="text-center">{count6}</h1>
-                <p>PROJECTS COMPLETED</p>
-              </div>
-            </div>
-          </div>
-        </section>
 
       <Footer />
 
