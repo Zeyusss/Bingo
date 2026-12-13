@@ -56,6 +56,44 @@ export const orderStatusLabel = (status?: string): string => {
   }
 };
 
+// What a status says about the MONEY, which is a different question from what it is called.
+//
+// The buyer's order page prints one payment line on an order with no derived money state, and
+// that line used to take the status label above - so a delivered order read "Payment Status
+// Delivered", a parcel word under a money label, and an unpaid cash order read "Payment Status
+// Pending", which claims a payment fact out of a fulfilment one. Removing the label fixed those
+// two and took two money words with it: "Waiting for payment" and "Closed without payment" are
+// facts about the money that happened to live on the same line, and a buyer on an unpaid order
+// was left reading a method and a total with nothing saying whether they owed anything.
+//
+// So the line is decided here, exhaustively over the enum: a status either has a money statement
+// or says nothing about money. `Record<OrderStatus, ...>` is the point - a new status fails to
+// compile until someone decides which of those it is, rather than falling through to a label
+// nobody chose.
+//
+//   pending_payment  no money has arrived and the buyer still owes it
+//   Pending          cash on delivery, not yet collected: the money has not arrived, and two
+//                    existing cases pin this word on a cash order before the door is paid
+//   Paid             the claim the label names
+//   Cancelled        the order's fate; a cancelled order can have been paid and refunded
+//   abandoned        nothing was ever taken and nothing will be
+export const MONEY_STATEMENT_FOR_STATUS: Record<OrderStatus, string | null> = {
+  pending_payment: "Waiting for payment",
+  Pending: "Pending",
+  Paid: "Paid",
+  Cancelled: null,
+  abandoned: "Closed without payment",
+};
+
+// The same answer for a stored value the type does not know. Old rows hold words the enum never
+// listed - "Delivered" is a delivery status that reached this column, and "pending" is the lower
+// case one - and none of them is a money fact, so they answer null rather than echoing a word
+// nobody decided.
+export const moneyStatementForStatus = (status?: string | null): string | null => {
+  if (!status || !isOrderStatus(status)) return null;
+  return MONEY_STATEMENT_FOR_STATUS[status];
+};
+
 export const isOrderStatus = (value: unknown): value is OrderStatus =>
   typeof value === "string" && (ORDER_STATUSES as readonly string[]).includes(value);
 

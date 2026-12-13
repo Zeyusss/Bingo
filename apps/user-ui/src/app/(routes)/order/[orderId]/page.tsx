@@ -26,7 +26,7 @@ import {
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-note";
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
-import { orderStatusLabel } from "@packages/utils/order-status";
+import { moneyStatementForStatus, orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
 import { PAYMENT_LINE, paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
@@ -36,22 +36,6 @@ import { discountReason } from "apps/user-ui/src/shared/order-discount";
 import { BUSINESS_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatDay } from "@packages/utils/date";
-
-// The status words live in packages/utils/order-status.ts, where the seller's
-// screens read the same map. Only Paid is green: an order that has not been
-// paid must not look paid, whatever stage it is at.
-// Money still owed reads as waiting; a closed order reads as closed. Neither is
-// green.
-const statusTone = (status?: string): string => {
-  switch (status) {
-    case "pending_payment":
-    case "Pending":
-    case "pending":
-      return "text-amber-700 font-medium";
-    default:
-      return "text-gray-700 font-medium";
-  }
-};
 
 // Every date this page names is a day in the buyer's life, not a day in UTC.
 //
@@ -1149,20 +1133,31 @@ const page = () => {
             </p>
           ) : null
         ) : (
-          <p>
-            <span className="font-semibold">Payment Status</span>{" "}
-            <span
-              className={
-                refundWord
-                  ? "text-gray-700 font-medium"
-                  : paid
-                    ? "text-green-600 font-medium"
-                    : statusTone(order.status)
-              }
-            >
-              {refundWord ?? columnPaymentWord}
-            </span>
-          </p>
+          // Two facts, each on its own line, because an order with no log usually has both
+          // and they answer different questions: what the money did, and how it was to be
+          // paid. The first comes from the refund view when it has something to say, and
+          // otherwise from the status's own money meaning - never from its label, which is
+          // how a delivered order came to read "Payment Status Delivered". The second is
+          // whatever the payload carries, and an order with neither renders nothing rather
+          // than a label with no value under it.
+          <>
+            {(refundWord ?? moneyStatementForStatus(order?.status)) ? (
+              <p>
+                <span className="font-semibold">Payment Status</span>{" "}
+                <span className="text-gray-700 font-medium">
+                  {refundWord ?? moneyStatementForStatus(order?.status)}
+                </span>
+              </p>
+            ) : null}
+            {order?.paymentMethod ? (
+              <p>
+                <span className="font-semibold">Payment method</span>{" "}
+                <span className="font-medium">
+                  {isCashOnDelivery(order.paymentMethod) ? "Cash on Delivery" : order.paymentMethod}
+                </span>
+              </p>
+            ) : null}
+          </>
         )}
         {/* Not "Total Paid" while nothing has been paid: the raw status token said
             pending_payment and the total line said Paid under a message saying the

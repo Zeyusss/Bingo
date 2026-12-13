@@ -75,6 +75,11 @@ const route = (order: any) =>
 const paymentWord = () =>
   screen.getByText("Payment Status").parentElement?.textContent?.replace("Payment Status", "").trim();
 
+// The line the block prints on a row with no log and no refund word: what the payload knows
+// about the payment, which is the method.
+const methodLine = () =>
+  screen.getByText("Payment method").parentElement?.textContent?.replace("Payment method", "").trim();
+
 afterEach(cleanup);
 
 it("prints the refund's own word on the payment line of a refunded row with no log", async () => {
@@ -110,20 +115,26 @@ it("keeps the paid answer when the refund attempt failed, because the money did 
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Payment Status")).toBeTruthy());
-  expect(paymentWord()).toBe("Paid");
+  // The paid answer is the total line's own label now that the block prints the method
+  // rather than the order's status word. What must not happen is the failed attempt being
+  // spoken as money on its way back.
+  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  expect(methodLine()).toBe("Credit Card");
+  expect(document.body.textContent).not.toMatch(/Checking your refund|Refunded in full|has been refunded/i);
 });
 
 it("leaves a cancelled order's line alone, because it claims nothing about the money", async () => {
-  // The guard replaces a claim, not a status. "Cancelled" is about the order; the refund
-  // line under it is a second fact rather than a second answer to the same question, and
-  // replacing it with the refund's word would drop the order's fate from the block.
+  // The guard replaces a claim, not a status. "Cancelled" is about the order and is not a
+  // payment word, so the refund view must not speak here: the block states the method, the
+  // total line reads "Order total" because nothing arrived, and the refund line under it is
+  // a second fact rather than a second answer.
   route(row({ status: "Cancelled", refundStatus: "unverified" }));
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Payment Status")).toBeTruthy());
-  expect(paymentWord()).toBe("Cancelled");
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(methodLine()).toBe("Credit Card");
+  expect(document.body.textContent).not.toMatch(/Checking your refund/);
 });
 
 it("leaves the payment line to the state when the order has a log", async () => {

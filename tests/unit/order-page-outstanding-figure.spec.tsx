@@ -205,8 +205,9 @@ it("prints no outstanding figure on a cash order", async () => {
   // The cash voice and the cash refund line are on this row by design; what must not be
   // here is a figure claiming the platform owes the buyer money it never took.
   expect(blockLines("Order total")).toEqual([
-    // No log: the block keeps the column line, which is the only truth this row has.
-    "Payment Status Cancelled",
+    // No log and no refund word: the block states the method, and the total line's own
+    // label carries the money answer.
+    "Payment method Cash on Delivery",
     "Order total 500 EGP",
     `Refund: ${orderCashRefundLineFor("manual")}`,
     dateLine,
@@ -234,6 +235,7 @@ it("says an unverified refund is not confirmed back, and never says it returned"
   expect(blockLines("Total Paid")).toEqual([
     // The claim about the money, in the refund's own words rather than the column's "Paid".
     "Payment Status Checking your refund",
+    "Payment method Credit Card",
     "Total Paid 500 EGP",
     // No "Refunded" line on this state: the row has a settled figure and an unread provider,
     // and printing the settled amount as money returned is the claim the state exists to
@@ -265,7 +267,7 @@ it("reads the row's own settled figure when the order has no log", async () => {
   // neutral label - the figure the case is about is the one under it.
   await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
   expect(blockLines("Order total")).toEqual([
-    "Payment Status Cancelled",
+    "Payment method Credit Card",
     "Order total 500 EGP",
     "Not confirmed back 300 EGP",
     `Refund: ${refundLineFor("unverified")}`,

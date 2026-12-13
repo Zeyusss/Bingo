@@ -108,7 +108,9 @@ it("says nothing about a refund on a cash order with money recorded on the row",
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(/Cash on Delivery|Total Paid|Order total/)).toBeTruthy());
+  // Two matches on a cash row now: the method line and the total line. The wait is for the
+  // block, not for one of them.
+  await waitFor(() => expect(screen.getAllByText(/Cash on Delivery|Total Paid|Order total/).length).toBeGreaterThan(0));
   expect(screen.queryByText(REFUNDED)).toBeNull();
   expect(screen.queryByText(/5 to 10 business days/)).toBeNull();
 });
