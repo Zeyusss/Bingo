@@ -131,10 +131,13 @@ describe("the case deadline when there is no window to count", () => {
     });
     render(<OrderPage />);
 
-    // The order is delivered and an ask exists, which is the shape that produced closesAt null
-    // on a delivered order. The page used to read that null as "no delivery date" and say so
-    // three lines under a box reading "This order was delivered."; the limit is the date, and
-    // the sentence claims nothing about a delivery date it cannot see.
+    // The fixture, said plainly because the first version of this comment described a different
+    // one: the order has NO estimate and nothing delivered (deliveryStatus "Ordered"), and an
+    // ask exists. The ask is what makes closesAt null here, and the absence of a date is what
+    // makes refundLimitAt the only clock - so this state is the windowless one, not a delivered
+    // order with a spent window. The sentence therefore names the 180-day limit and claims
+    // nothing about a delivery date, which is the part that used to be wrong on the screen
+    // where closesAt was null for the other reason.
     await waitFor(() =>
       expect(screen.getByText(/180 days after you ordered/)).toBeTruthy(),
     );
@@ -159,9 +162,17 @@ describe("the case deadline when there is no window to count", () => {
     render(<OrderPage />);
 
     await waitFor(() =>
-      expect(screen.getByText(/You can message the seller about this order until/)).toBeTruthy(),
+      expect(screen.getByText(/You can message the seller about this order at any time/)).toBeTruthy(),
     );
-    expect(screen.getByText(/180 days after you ordered/)).toBeTruthy();
+    // And no date anywhere in it: messaging has no window - createHelpRequest refuses on the
+    // order's own state and never reads refundLimitAt - so a date here would be a deadline the
+    // enabled button beside it does not have. This is the assertion that would have caught the
+    // sentence this case used to hold.
+    expect(screen.queryByText(/180 days after you ordered/)).toBeNull();
+    // Scoped to the seller sentence rather than to the word "until": the note below it
+    // legitimately says "a case cannot open until this order has a delivery date", which is a
+    // condition and not a deadline.
+    expect(screen.queryByText(/about this order until/)).toBeNull();
     // The control that works, and the sentence that says why it is not a case.
     expect(screen.getByRole("button", { name: "Message the seller" })).toBeTruthy();
     expect(screen.getByText(/A case cannot open until this order has a delivery date/)).toBeTruthy();

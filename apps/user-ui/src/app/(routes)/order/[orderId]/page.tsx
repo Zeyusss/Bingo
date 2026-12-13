@@ -743,20 +743,18 @@ const page = () => {
     !awaitingReceiptConfirm &&
     !canReportProblem &&
     Boolean(refundLimitAt);
-  // The window's own sentence for that state: it says what the buyer can still do, and it
-  // does not promise a case, because in this state the case route refuses one.
-  const sellerDeadlineLine =
-    canMessageSeller && refundLimitAt ? (
-      <p className="mt-2 w-full text-sm text-gray-700">
-        {/* The verb is the button's verb. "Raise a problem" is our vocabulary for a case, and the
-            case route refuses one in this state - so a sentence saying the buyer can raise a
-            problem, three lines above a note saying a case cannot open, argues with itself about
-            the same act. The control says "Message the seller", so the deadline says message. */}
-        {new Date(refundLimitAt).getTime() < Date.now()
-          ? `You could message the seller about this order until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`
-          : `You can message the seller about this order until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`}
-      </p>
-    ) : null;
+  // The line for that state: it says what the buyer can still do, and it names no date,
+  // because messaging has none. `createHelpRequest` refuses on the order's own state -
+  // cancelled, disputed, refunded, owed - and never reads the window, so "you can message the
+  // seller until <date>" would invent a deadline the enabled button under it does not have,
+  // and once that date passed the sentence and the button would disagree about the same act.
+  // The verb is still the button's verb: "raise a problem" is our word for a case, and the
+  // case route refuses one in this state.
+  const sellerDeadlineLine = canMessageSeller ? (
+    <p className="mt-2 w-full text-sm text-gray-700">
+      You can message the seller about this order at any time.
+    </p>
+  ) : null;
 
   // The payment block speaks from the log when the order has one, and says nothing
   // when the state has no sentence for it - the status headline and the refund line

@@ -643,10 +643,23 @@ it("names the 180-day limit when the order has no date to count a window from", 
   render(<CasePage />);
 
   await waitFor(() =>
-    expect(screen.getByText(/no delivery date to count a window from/)).toBeTruthy(),
+    expect(screen.getByText(/A case (can|could) be opened until/)).toBeTruthy(),
   );
-  const sentence = screen.getByText(/no delivery date to count a window from/).textContent ?? "";
+  // The deadline wording itself, not only the absence of the old sentence: the date and the
+  // rule it comes from are the point of this line, and a case asserting only that the old
+  // phrase is gone would pass on a page that printed nothing at all.
+  // "could", not "can": the fixture's date is 2026-06-30 and the clock is past it, so the
+  // sentence is the closed form. Asserting the open form here would pass only until the date
+  // the fixture names goes by, which it already has.
+  const sentence = screen.getByText(/A case (can|could) be opened until/).textContent ?? "";
   expect(sentence).toContain("180 days after you ordered");
+  // The date itself, in the page's own words: a sentence with no date in it would pass the
+  // two assertions above while telling the buyer nothing about when the limit is.
+  expect(sentence).toMatch(/A case (can|could) be opened until \d{1,2} \w{3} \d{4}, 180 days after you ordered\./);
+  // And no claim about the delivery date: the server nulls closesAt both for a spent window
+  // and for one it cannot count, so the sentence that used to assert the second on both is
+  // gone from this screen.
+  expect(screen.queryByText(/no delivery date to count a window from/)).toBeNull();
   // And never the window's sentence, which would name a date the rule did not compute.
   expect(screen.queryByText(/last day to open one/)).toBeNull();
 });
