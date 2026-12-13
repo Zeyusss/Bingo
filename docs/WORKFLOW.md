@@ -106,6 +106,21 @@ of every error the baseline does not record. Exit 2 means the check did not run 
 never a pass. It takes `--base` for a base other than origin/master, and `--files a.spec.ts,b.spec.ts`
 to name files itself.
 
+The apps and packages this branch changed, which is the other command to run before a push:
+
+    node --max-old-space-size=2048 scripts/typecheck-changed-apps.js
+
+It picks every project that covers a changed path - a service from its `tsconfig.app.json`, a `-ui`
+app from its `tsconfig.json`, a browser package from its own project - prints the set it chose, and
+compiles each one at the same 2048 MB cap. The printed set is part of the output on purpose: on
+2026-12-13 two cuts were called green by checks that named a set they had not measured, and both had
+a duplicate identifier in an app that only that app's own project could see. Errors are compared by
+file: one in a file the branch touched fails the command, one elsewhere in the same project is
+counted and printed, so a project that already reports errors against a stale generated client still
+has a usable signal. Exit 2 means it could not run - including a changed path under `apps/` or
+`packages/` that no project covers - and 2 is never a pass. It takes the same `--base` and `--files`
+arguments as the spec gate.
+
 One file, by hand, if the script itself is what is in question:
 
     printf '{"extends":"./tsconfig.specs.json","include":[],"files":["unit/<name>.spec.ts"]}\n' > tests/tsconfig.specs.one.json

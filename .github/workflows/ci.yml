@@ -149,6 +149,20 @@ jobs:
       - name: The specs a PR changes type-check
         run: node --max-old-space-size=2048 scripts/typecheck-changed-specs.js --base "$(git merge-base origin/master HEAD)"
 
+      # The apps and packages a pull request changes, each from its own project. The
+      # spec gate above compiles spec files, and jest strips types, so neither can see
+      # an interface: two cuts on 2026-12-13 reached a review green with a duplicate
+      # `createdAt` in apps/admin-ui and a duplicate `unset` import in apps/order-service,
+      # both TS2300, both invisible to every other gate either lane ran. The chosen set
+      # is printed in the log before the compiler runs, because a green that does not
+      # name what it measured is the failure this step exists to close. Errors are
+      # compared by file: one in a file the diff touched fails the step, one elsewhere
+      # in the same project is counted and printed. Exit 2 is a check that could not run
+      # - git failed, a changed path under apps/ or packages/ maps to no project, or the
+      # compiler did not finish - and it fails the step too.
+      - name: The apps a PR changes type-check
+        run: node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)"
+
       # Every backend service is type-checked here from its own tsconfig.app.json.
       # `nx build` runs the webpack service builds, which do not type-check the
       # shared packages; a real bug (logger.warn, a wrong Prisma include) has

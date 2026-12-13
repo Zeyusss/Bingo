@@ -1,0 +1,159 @@
+// The app type-check is only worth its place in the routine if the set it picks and the
+// comparison it makes are both things it cannot lose quietly.
+//
+// The first three cases are the chosen set, and each is a way a plausible implementation
+// reports a green over the wrong thing: a path filter that keeps only the first match
+// would check one app of two; a filter that maps a package to nothing would report
+// "nothing to check" for a real change; and a set that is never printed is exactly the
+// defect this file exists for, because a green that does not name what it measured reads
+// as a green over everything. The fourth is the comparison: a new error in a changed file
+// has to be a finding while an error in the same project's untouched files is not, which
+// is the difference between "25 errors" and "the twenty-sixth".
+//
+// The fifth is the refusal: a changed path under apps/ that no project covers exits 2,
+// because an unmapped path is a gap in the script rather than a clean project.
+const {
+  reExportedByIndex,
+  projectsFor,
+  describeSet,
+  verdict,
+  plan,
+  CannotRun,
+} = require("../../scripts/typecheck-changed-apps");
+
+describe("typecheck-changed-apps", () => {
+  const projects = plan();
+
+  it("picks the one app a change belongs to", () => {
+    const chosen = projectsFor(["apps/admin-ui/src/utils/refund-queue.ts"], projects);
+    expect(chosen.map((project: { config: string }) => project.config)).toEqual(["apps/admin-ui/tsconfig.json"]);
+  });
+
+  it("picks both apps when a change touches two, and names both in the printed set", () => {
+    const chosen = projectsFor(
+      ["apps/admin-ui/src/app/dashboard/refunds/RefundsTable.tsx", "apps/order-service/src/utils/case-decision.ts"],
+      projects,
+    );
+    expect(chosen.map((project: { config: string }) => project.config)).toEqual([
+      "apps/order-service/tsconfig.app.json",
+      "apps/admin-ui/tsconfig.json",
+    ]);
+    const printed = describeSet(chosen);
+    expect(printed).toContain("apps/order-service/tsconfig.app.json");
+    expect(printed).toContain("apps/admin-ui/tsconfig.json");
+    expect(printed).toContain("2 project(s)");
+  });
+
+  it("checks nothing for a change outside every app, and says so instead of printing a bare clean", () => {
+    const chosen = projectsFor(["docs/WORKFLOW.md", "scripts/typecheck.js", "tests/unit/cart-one-price.spec.ts"], projects);
+    expect(chosen).toEqual([]);
+    expect(describeSet(chosen)).toContain("nothing to check");
+  });
+
+  it("fails a new error in a changed file and passes a pre-existing one in the same project", () => {
+    const changed = ["apps/admin-ui/src/app/dashboard/refunds/RefundsTable.tsx"];
+    const preExisting = parse("apps/admin-ui/src/utils/refund-queue.ts(54,3): error TS2300: Duplicate identifier 'createdAt'.");
+    const introduced = parse("apps/admin-ui/src/app/dashboard/refunds/RefundsTable.tsx(140,3): error TS2300: Duplicate identifier 'createdAt'.");
+
+    const untouched = verdict({ changed, errors: preExisting });
+    expect(untouched.added).toEqual([]);
+    expect(untouched.outside).toBe(1);
+
+    const both = verdict({ changed, errors: [...preExisting, ...introduced] });
+    expect(both.added).toEqual([{ file: changed[0], code: "TS2300", line: 140, message: "Duplicate identifier 'createdAt'." }]);
+    expect(both.outside).toBe(1);
+  });
+
+  it("refuses a changed path under apps/ that no project covers rather than reporting it clean", () => {
+    expect(() => projectsFor(["apps/nonexistent-service/src/index.ts"], projects)).toThrow(CannotRun);
+  });
+
+  it("keeps a package that has its own tsconfig but is not a CI step, instead of reporting nothing to check", () => {
+    // The first version added the fallback project to the chosen set and then returned
+    // `projects.filter(...)`, which cannot contain it: the branch that exists to check
+    // packages/error-handler printed "nothing to check" and exited 0 on a real change.
+    const chosen = projectsFor(["packages/error-handler/generic-messages.ts"], projects);
+    expect(chosen.map((project: { config: string }) => project.config)).toContain("packages/error-handler/tsconfig.json");
+    expect(describeSet(chosen)).not.toContain("nothing to check");
+  });
+
+  it("chooses the consumers of a changed shared package, not only the package", () => {
+    // Renaming an export in packages/utils reports nothing under the package's own
+    // project and errors under the services that import it, so a gate that checks the
+    // package alone checks the file rather than the change.
+    const consumers = () => [
+      { kind: "service", name: "seller-service", config: "apps/seller-service/tsconfig.app.json" },
+      { kind: "ui-app", name: "admin-ui", config: "apps/admin-ui/tsconfig.json" },
+    ];
+    const chosen = projectsFor(["packages/utils/order-status.ts"], projects, { consumers });
+    const configs = chosen.map((project: { config: string }) => project.config);
+    expect(configs).toContain("packages/utils/tsconfig.browser.json");
+    expect(configs).toContain("apps/seller-service/tsconfig.app.json");
+    expect(configs).toContain("apps/admin-ui/tsconfig.json");
+    expect(describeSet(chosen)).toContain("apps/seller-service/tsconfig.app.json");
+  });
+
+  it("chooses every project for a Prisma schema change, because the generated client is what all of them compile against", () => {
+    const chosen = projectsFor(["prisma/schema.prisma"], projects);
+    expect(chosen).toHaveLength(projects.length);
+    expect(describeSet(chosen)).toContain(`${projects.length} project(s)`);
+  });
+
+  it("finds a module's consumers through the real scan, so a scan that returns nothing reds this case", () => {
+    // The injected list in the case above cannot fail when the scan is disabled: with
+    // `mentions` returning false everywhere, or `consumersOf` returning [], every case
+    // stayed green and the gate printed "chosen 1 project(s)" on a real shared-package
+    // change. This one goes through the scan, and the repo as it stands has apps that
+    // name @packages/utils/order-status.
+    const chosen = projectsFor(["packages/utils/order-status.ts"], projects);
+    const configs = chosen.map((project: { config: string }) => project.config);
+    expect(configs).toContain("packages/utils/tsconfig.browser.json");
+    expect(configs.filter((config: string) => config.startsWith("apps/")).length).toBeGreaterThan(0);
+    expect(describeSet(chosen)).toContain("consumers by import scan");
+  });
+
+  it("narrows to the module when the changed file is importable, and says which set it printed", () => {
+    const narrowed = projectsFor(["packages/utils/order-status.ts"], projects);
+    const whole = projectsFor(["packages/utils/package.json"], projects);
+    expect(narrowed.length).toBeLessThan(whole.length);
+    expect(describeSet(narrowed)).toContain("(consumers by import scan)");
+  });
+
+  it("falls back to the package scan for a module the package re-exports through its index", () => {
+    // packages/error-handler/generic-messages.ts is named directly by nobody: the
+    // services import the package and its index re-exports the module at line 5. The
+    // module-level needle dropped seven services for that file, so the rule is the
+    // reason rather than the mechanism - a module a consumer names can be traced by the
+    // needle, a module the package re-exports is reached through the package.
+    const throughBarrel = projectsFor(["packages/error-handler/generic-messages.ts"], projects);
+    const configs = throughBarrel.map((project: { config: string }) => project.config);
+    expect(configs).toContain("packages/error-handler/tsconfig.json");
+    expect(configs.filter((config: string) => config.startsWith("apps/")).length).toBeGreaterThan(5);
+    // A module that is not re-exported still narrows, so the fallback did not undo it.
+    const narrowed = projectsFor(["packages/utils/order-status.ts"], projects);
+    expect(narrowed.length).toBeLessThan(throughBarrel.length);
+  });
+
+  it("reads both re-export spellings, including the .js specifier no index uses yet", () => {
+    // The reviewer flagged this as a latent gap rather than a live one: a `from "./x.js"`
+    // re-export does not match the plain form, so the module narrows again and the set
+    // silently loses the services it should have chosen - the failure shape of every gate
+    // failure today. The reader is injected because there is no .js re-export in the tree
+    // to point at, and a branch with no example is a branch nothing tests.
+    expect(reExportedByIndex("packages/x", "y", () => 'export * from "./y";')).toBe(true);
+    expect(reExportedByIndex("packages/x", "y", () => 'export { a } from "./y.js";')).toBe(true);
+    expect(reExportedByIndex("packages/x", "y", () => 'export * from "./z";')).toBe(false);
+    expect(reExportedByIndex("packages/x", "y", () => null)).toBe(false);
+    // And the real package still resolves through its own index, both ways it is written.
+    const throughBarrel = projectsFor(["packages/error-handler/generic-messages.ts"], projects);
+    expect(throughBarrel.map((project: { config: string }) => project.config)).toContain("packages/error-handler/tsconfig.json");
+    expect(throughBarrel.filter((project: { config: string }) => project.config.startsWith("apps/")).length).toBeGreaterThan(5);
+  });
+});
+
+// tsc's own line format, because the parse is part of what is being tested: the regex
+// reads `file(line,col): error TSxxxx: message` and nothing else.
+function parse(...lines: string[]) {
+  const { parseErrors } = require("../../scripts/typecheck-specs");
+  return parseErrors(lines.join("\n"));
+}

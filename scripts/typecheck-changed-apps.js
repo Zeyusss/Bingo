@@ -1,0 +1,387 @@
+#!/usr/bin/env node
+// Type-check the app and package projects a branch touches, before the push.
+//
+// The gap, measured twice on 2026-12-13: a cut in apps/admin-ui gave its row type
+// two `createdAt` fields, and another in apps/order-service imported `unset` a second
+// time. Both were TS2300 duplicates. Jest strips types, scripts/typecheck-changed-specs.js
+// compiles spec files only, and eslint keeps no-unused-vars at "warn", so every gate
+// either lane ran was green and honest while neither could see an interface. `npm run
+// typecheck` covers all sixteen projects and is the right check; it is not what a lane
+// runs before a push, and a green that names a set it did not measure is how a
+// duplicate declaration reaches master.
+//
+//     node --max-old-space-size=2048 scripts/typecheck-changed-apps.js [--base origin/master] [--files a.ts,b.ts]
+//
+// What it does, in order: the changed paths (committed against the base, the working
+// tree, and untracked files), the projects that cover them, then one `tsc --noEmit` per
+// project at the same 2048 MB cap the other two type-check gates use. The chosen set is
+// printed before the compiler runs, always, including when it is empty: "nothing to
+// check" is a fact worth reading in the log, and a green that does not name its set is
+// the defect this file exists to close.
+//
+// The comparison is by file, not by count. An error in a file this branch touched is a
+// finding; an error anywhere else in the same project is counted and printed and fails
+// nothing. A count would make one new error invisible behind a pre-existing one -
+// order-service reports errors against a stale generated client on some checkouts, and
+// "25 errors" reads the same before and after a cut adds the twenty-sixth.
+//
+// The project list is not a second copy. scripts/typecheck-lib.js owns it (planFor) and
+// this file only decides which of those projects a path belongs to, so a project added
+// to CI is covered here without an edit. A path under apps/ or packages/ that belongs to
+// no project is refused rather than skipped: an unmapped path is a gap in this script,
+// not a clean project, and the one thing it must not do is report a green for it.
+//
+// Exit codes: 0 nothing to check, or every error is in a file the branch did not touch;
+// 1 an error in a file the branch touched, named with file and code; 2 the check could
+// not run - git failed, a changed path under apps/ or packages/ maps to no project, or
+// the compiler did not finish. Never 0 for a check that did not happen.
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { parseErrors } = require("./typecheck-specs.js");
+const { planFor } = require("./typecheck-lib.js");
+
+const ROOT = path.join(__dirname, "..");
+const HEAP = ["--max-old-space-size=2048"];
+const COVERED_DIRS = ["apps/", "packages/"];
+// The generated client every project compiles against.
+const PRISMA_DIR = "prisma/";
+
+// {0 clean, 2 errors reported} is a finished compiler run; anything else - 1 from a
+// config it could not read, 134 from a heap abort, null from a signal - is no result.
+// The measurement is the same one scripts/typecheck-changed-specs.js records, and it
+// is repeated here rather than imported because that file's copy is not exported.
+const FINISHED = new Set([0, 2]);
+const compilerDidNotFinish = (status) => !FINISHED.has(status);
+
+class CannotRun extends Error {}
+
+const git = (args) => {
+  const result = spawnSync("git", args, { cwd: ROOT, encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new CannotRun(`git ${args.join(" ")} failed: ${(result.stderr || result.stdout || "").trim()}`);
+  }
+  return result.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+};
+
+/** Every project CI type-checks, from the one list that defines them. */
+const plan = () => {
+  const services = fs
+    .readdirSync(path.join(ROOT, "apps"), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  return planFor(services).checked;
+};
+
+/**
+ * The owner directory of a project: apps/<name> or packages/<name>.
+ *
+ * A path belongs to the project whose owner directory contains it. Longest prefix
+ * wins, so a nested directory that also has a config cannot be shadowed by a parent.
+ */
+const ownerOf = (config) => config.split("/").slice(0, 2).join("/");
+
+/**
+ * A package with its own tsconfig that planFor does not name.
+ *
+ * planFor covers the sixteen steps CI runs. packages/error-handler and
+ * packages/middleware are compiled through the services that import them, so they are
+ * not steps of their own - but a change there still has a project that can check it,
+ * and picking it is better than reporting that nothing covers the path.
+ */
+const fallbackProject = (dir, projects) => {
+  if (projects.some((project) => ownerOf(project.config) === dir)) return null;
+  const config = `${dir}/tsconfig.json`;
+  return fs.existsSync(path.join(ROOT, config)) ? { kind: "package", name: dir, config } : null;
+};
+
+/**
+ * Whether a project's own sources mention a shared package.
+ *
+ * A change to a shared package breaks the apps that compile it, not the package's own
+ * project: renaming an export in packages/utils reports nothing under
+ * packages/utils/tsconfig.browser.json and two errors under
+ * apps/seller-service/tsconfig.app.json. So the consumers are chosen too, and they are
+ * found the way a reader would find them - by looking for the import - rather than
+ * from a list that would go stale the first time a new service imported the package.
+ */
+const mentions = (dir, needles) => {
+  const stack = [path.join(ROOT, dir)];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules" && entry.name !== ".next" && entry.name !== "dist") stack.push(full);
+        continue;
+      }
+      if (!/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry.name)) continue;
+      let text;
+      try {
+        text = fs.readFileSync(full, "utf8");
+      } catch {
+        continue;
+      }
+      if (needles.some((needle) => text.includes(needle))) return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Every app or service project whose sources name a module of this package.
+ *
+ * Narrowed to the module where the change allows it: a change to
+ * packages/utils/order-status.ts chooses the apps that name
+ * `@packages/utils/order-status`, not every app that names `@packages/utils`, because
+ * the wider scan cost 15 projects and 66 seconds for one file. A change to a file that
+ * cannot be imported by name (package.json, a tsconfig, an index) falls back to the
+ * package-level scan, which is the safe direction.
+ */
+const consumersOf = (owner, projects, { module } = {}) => {
+  const needles = module ? [`@${owner}/${module}`, `${owner}/${module}`] : [`@${owner}`, `${owner}/`];
+  return projects.filter(
+    (project) => project.config.startsWith("apps/") && mentions(ownerOf(project.config), needles),
+  );
+};
+
+/**
+ * The projects that cover the changed paths, plus the paths no project covers.
+ *
+ * Three rules, and each one is a way the obvious version reported a green over
+ * something it had not compiled:
+ *
+ *   - a path under apps/ or packages/ belongs to its owner's project, and a package
+ *     that has its own tsconfig but is not a CI step still gets checked - the fallback
+ *     project has to survive the ordering below, or the refusal that depends on it is
+ *     dead code that prints "nothing to check" instead;
+ *   - a change to a shared package also chooses the projects that import it, because
+ *     the breakage is downstream of the package and the package's own project cannot
+ *     see it;
+ *   - a change under prisma/ chooses every project: the generated client is what all
+ *     of them compile against, so it is the one path outside apps/ and packages/ that
+ *     can break all of them at once.
+ *
+ * A path outside all three is not a gap: docs, scripts and tests belong to no project,
+ * and the spec gate covers the spec tree.
+ */
+const projectsFor = (changed, projects, { consumers = consumersOf } = {}) => {
+  const chosen = new Map();
+  const extra = [];
+  const unmapped = [];
+  let all = false;
+  let scanned = false;
+  for (const file of changed) {
+    if (file.startsWith(PRISMA_DIR)) {
+      all = true;
+      continue;
+    }
+    if (!COVERED_DIRS.some((dir) => file.startsWith(dir))) continue;
+    const owner = file.split("/").slice(0, 2).join("/");
+    const own = projects.find((candidate) => ownerOf(candidate.config) === owner) ?? fallbackProject(owner, projects);
+    if (!own) {
+      unmapped.push(file);
+      continue;
+    }
+    if (!chosen.has(own.config)) chosen.set(own.config, own);
+    // Any package is shared: the plan names two as browser packages and the rest are
+    // compiled through their importers, and all of them break downstream first.
+    if (owner.startsWith("packages/")) {
+      scanned = true;
+      const named = importableName(file, owner);
+      // A module the package's own index re-exports is reached through the package:
+      // packages/error-handler/generic-messages.ts is named directly by nobody, and
+      // the module-level needle dropped seven services when it was used for it.
+      const module = named && !reExportedByIndex(owner, named) ? named : null;
+      for (const consumer of consumers(owner, projects, { module })) {
+        if (!chosen.has(consumer.config)) chosen.set(consumer.config, consumer);
+      }
+    }
+  }
+  if (unmapped.length > 0) {
+    throw new CannotRun(
+      `no project covers ${unmapped.length} changed path(s) under apps/ or packages/: ${unmapped.join(", ")}. That is a gap in this script, not a clean project, so nothing was type-checked.`,
+    );
+  }
+  if (all) return [...projects];
+  // Whether a consumer scan contributed: the printed line says so, because the scan is a
+  // substring search and the set is a lower bound rather than a proof of completeness.
+  // Plan order first, so the same set reads the same in every log; a fallback package
+  // is not in the plan and is appended after it, by config.
+  const ordered = projects.filter((project) => chosen.has(project.config));
+  const fallbacks = [...chosen.values()]
+    .filter((project) => !projects.includes(project))
+    .sort((left, right) => left.config.localeCompare(right.config));
+  const result = [...ordered, ...fallbacks, ...extra];
+  Object.defineProperty(result, "consumerScan", { value: scanned, enumerable: false });
+  return result;
+};
+
+/** The line that names what was measured. Printed even when the answer is "nothing". */
+const describeSet = (chosen) => {
+  if (chosen.length === 0) return "nothing to check: no changed path under apps/ or packages/";
+  const how = chosen.consumerScan ? " (consumers by import scan)" : "";
+  return `chosen ${chosen.length} project(s)${how}: ${chosen.map((project) => project.config).join(", ")}`;
+};
+
+/**
+ * The name a changed file is imported by, when it has one.
+ *
+ * `packages/utils/order-status.ts` is imported as `@packages/utils/order-status`, and
+ * that is the needle that finds the apps a change to it breaks. A file that is not
+ * named in an import - package.json, a tsconfig, an index - returns null and the caller
+ * falls back to the package-level scan.
+ */
+const readIndex = (owner) => {
+  try {
+    return fs.readFileSync(path.join(ROOT, owner, "index.ts"), "utf8");
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Whether the package's own index re-exports this module.
+ *
+ * Both spellings the tree can use: `from "./x"` and `from "./x.js"`. The second is not in
+ * any package index today and the reviewer asked for it anyway, because the failure it
+ * would cause is silent - the module narrows again, the set loses the services it should
+ * have chosen, and a type error lands in a service the gate did not compile.
+ *
+ * The reader is injectable so the case can prove both spellings without a .js re-export
+ * existing in the tree, which is the only way to test the branch that has no example.
+ */
+const reExportedByIndex = (owner, module, read = readIndex) => {
+  const text = read(owner);
+  if (text === null) return false;
+  const escaped = module.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // `export * from "./x"`, `export { a } from "./x"`, and the bare `from "./x"` an index
+  // uses when it imports and re-exports in one line, with or without a .js specifier.
+  return new RegExp(`from ["']\\./${escaped}(?:\\.js)?["']`).test(text);
+};
+
+const importableName = (file, owner) => {
+  const rest = file.slice(owner.length + 1);
+  const match = /^(.*?)(?:\.d)?\.(?:ts|tsx|js|jsx|mjs|cjs)$/.exec(rest);
+  if (!match) return null;
+  if (match[1].endsWith("/index")) return null;
+  return match[1];
+};
+
+const changedPaths = ({ base, files, git: run = git }) => {
+  if (files) {
+    const rejected = files.filter((file) => !fs.existsSync(path.join(ROOT, file)));
+    if (rejected.length > 0) {
+      throw new CannotRun(`--files names ${rejected.length} path(s) that are not on disk: ${rejected.join(", ")}. Nothing was type-checked.`);
+    }
+    return files;
+  }
+  const committed = run(["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`]);
+  // The working tree as well as the commits: a lane edits a file and runs this before
+  // committing it, and that file is in neither the branch diff nor the untracked list.
+  const working = run(["diff", "--name-only", "--diff-filter=d", "HEAD"]);
+  const untracked = run(["ls-files", "--others", "--exclude-standard"]);
+  return [...new Set([...committed, ...working, ...untracked])].sort();
+};
+
+/** Errors in a file the branch touched are findings; the rest are counted, never compared. */
+const verdict = ({ changed, errors }) => {
+  const inScope = new Set(changed);
+  const scoped = errors.filter((error) => inScope.has(error.file));
+  return { added: scoped, scoped, outside: errors.length - scoped.length };
+};
+
+const tscBin = () => {
+  try {
+    return path.join(path.dirname(require.resolve("typescript/package.json")), "bin", "tsc");
+  } catch {
+    throw new CannotRun("typescript is not installed, so nothing could be compiled");
+  }
+};
+
+const generate = () => {
+  const cli = path.join(ROOT, "node_modules/prisma/build/index.js");
+  if (!fs.existsSync(cli)) {
+    throw new CannotRun("node_modules/prisma is not installed, so the generated client these projects need cannot be produced");
+  }
+  const result = spawnSync(process.execPath, [cli, "generate"], { cwd: ROOT, encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new CannotRun(`prisma generate failed (exit ${result.status}): ${(result.stderr || result.stdout || "").trim().slice(0, 400)}`);
+  }
+};
+
+const compile = (config) => {
+  const result = spawnSync(process.execPath, [...HEAP, tscBin(), "-p", config, "--noEmit"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  if (compilerDidNotFinish(result.status)) {
+    throw new CannotRun(
+      `${config}: the compiler exited ${result.status ?? "null (killed by a signal)"}, which is not a finished run (0 is clean, 2 is errors reported). A heap abort looks exactly like this. Run it alone, with --max-old-space-size=2048.`,
+    );
+  }
+  const errors = parseErrors(output);
+  if (result.status === 2 && errors.length === 0) {
+    throw new CannotRun(`${config}: the compiler reported errors (exit 2) and printed no error line, so there is nothing to compare.`);
+  }
+  return errors;
+};
+
+const parseArgs = (argv) => {
+  const options = { base: "origin/master", files: null };
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (flag === "--base") options.base = argv[(index += 1)];
+    else if (flag === "--files") options.files = argv[(index += 1)].split(",").map((file) => file.trim()).filter(Boolean);
+    else throw new CannotRun(`unknown argument ${flag}; see the header for the two it takes`);
+  }
+  return options;
+};
+
+const main = () => {
+  const { base, files } = parseArgs(process.argv.slice(2));
+  const changed = changedPaths({ base, files });
+  const chosen = projectsFor(changed, plan());
+  console.log(describeSet(chosen));
+  if (chosen.length === 0) return 0;
+
+  generate();
+  const findings = [];
+  let outside = 0;
+  for (const project of chosen) {
+    const errors = compile(project.config);
+    const result = verdict({ changed, errors });
+    outside += result.outside;
+    findings.push(...result.added);
+  }
+  if (outside > 0) console.log(`${outside} error(s) in files this branch did not change were not compared`);
+
+  if (findings.length === 0) {
+    console.log(`clean: ${chosen.length} project(s), no error in a changed file`);
+    return 0;
+  }
+  for (const entry of findings) {
+    console.error(`  NEW_ERROR  ${entry.file}  ${entry.code} ${entry.message}`);
+  }
+  console.error(`${findings.length} error(s) in ${new Set(findings.map((entry) => entry.file)).size} changed file(s), across ${chosen.length} project(s).`);
+  return 1;
+};
+
+if (require.main === module) {
+  try {
+    process.exitCode = main();
+  } catch (error) {
+    console.error(error instanceof CannotRun ? `CANNOT RUN: ${error.message}` : error?.stack ?? String(error));
+    process.exitCode = 2;
+  }
+}
+
+module.exports = { changedPaths, projectsFor, describeSet, verdict, plan, ownerOf, reExportedByIndex, compilerDidNotFinish, CannotRun };
