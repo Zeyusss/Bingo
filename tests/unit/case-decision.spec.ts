@@ -1,4 +1,5 @@
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
+import { REFUND_OUTCOME_TITLES, refundOutcomeBody } from "../../apps/order-service/src/utils/refund-notifications";
 import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 // The decision path, tested for the things that would cost money if they broke:
 // a decision is made once, a failed provider call does not mark a case decided,
@@ -326,7 +327,7 @@ describe("a bad amount never reaches a provider", () => {
     expect(resolveProvider).not.toHaveBeenCalled();
     // The claim is given back, so the case is not left locked out.
     expectClaimReleased();
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
   });
 });
 
@@ -342,7 +343,7 @@ describe("a provider that answers that nothing moved is a failure, not a decisio
     }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expectClaimReleased();
   });
@@ -355,7 +356,7 @@ describe("a provider that answers that nothing moved is a failure, not a decisio
     });
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: false, code: 400, reason: "unknown_method" });
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
   });
 });
 
@@ -1138,7 +1139,7 @@ describe("a cash refund holds its amount from the decision", () => {
     expect(result).toMatchObject({ ok: false, code: 409, reason: "nothing_left" });
     expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
   });
 
   it("answers a refused cash decision with the cap's own sentence, not a write conflict", async () => {
@@ -1263,9 +1264,101 @@ describe("a provider failure leaves the case recoverable", () => {
     });
     expect(prisma.order_cases.update).not.toHaveBeenCalled();
     expect(prisma.case_events.create).not.toHaveBeenCalled();
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expectClaimReleased();
+  });
+});
+
+// The failure record claims the case's notice stamp, so "no case write at all" is no longer true on
+// those arms. What must stay true is that nothing here moves the case's status a second time - and,
+// on an arm where the record ran, that the claim actually happened: an `every` over an empty set is
+// true, so a helper that only quantified over the writes would stay green with the stamp removed.
+const onlyNoticeStampClaims = () => {
+  const writes = prisma.__tx.order_cases.updateMany.mock.calls;
+  const recordRan = prisma.__tx.case_events.create.mock.calls.length > 0;
+  if (!recordRan) return writes.length === 0;
+  return (
+    writes.length > 0 &&
+    writes.every((call: any[]) => Object.keys(call[0]?.data ?? {}).join(",") === "refundOutcomeNotifiedAt")
+  );
+};
+
+describe("an admin is told when a refund attempt ends without a confirmed payout", () => {
+  // The gate is the case's own stamp, claimed inside the transaction that records the outcome. The
+  // send hangs off that claim's count and nothing else, so these two cases are the two answers the
+  // claim can give: one run of one attempt is told, and a run whose claim misses says nothing.
+  const claimAnswer = (count: number) =>
+    prisma.__tx.order_cases.updateMany.mockImplementation(async (args: any) =>
+      Object.keys(args?.data ?? {}).join(",") === "refundOutcomeNotifiedAt" ? { count } : { count: 1 },
+    );
+
+  it("tells one admin, once, when this run is the one that claimed the case's stamp", async () => {
+    claimAnswer(1);
+    // The row carries its type, because the notice names the case the way the queue does and an
+    // order can carry two cases. Without the type on this fixture the wiring is unpinned: the call
+    // site could pass null and every case here would still pass.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, type: "not_received" });
+    provider(async () => {
+      throw new Error("socket hang up");
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    const notices = prisma.notifications.create.mock.calls.map((call: any[]) => call[0]?.data);
+    const mine = notices.filter((data: any) => data?.title === REFUND_OUTCOME_TITLES.unverified);
+    expect(mine).toHaveLength(1);
+    // Whose problem it is, and what can be done: the case can be decided again, and nothing counts
+    // as refunded until the provider confirms.
+    expect(mine[0].message).toContain("not received case for order order-1");
+    expect(mine[0].message).toContain("could not be confirmed");
+    expect(mine[0].message).toContain("can be decided again");
+    expect(mine[0].redirect_link).toBe("/dashboard/cases");
+    // The claim's where carries the once-per-case refusal. Without this line the suite is green
+    // with the unset arm deleted, because the two cases answer the claim rather than running it.
+    const claimCall = prisma.__tx.order_cases.updateMany.mock.calls.find(
+      (call: any[]) => Object.keys(call[0]?.data ?? {}).join(",") === "refundOutcomeNotifiedAt",
+    );
+    expect(claimCall?.[0]?.where).toMatchObject({ id: "case-1", refundStatus: "unverified" });
+    expect(claimCall?.[0]?.where?.AND).toEqual([
+      { OR: [{ refundOutcomeNotifiedAt: null }, { refundOutcomeNotifiedAt: { isSet: false } }] },
+    ]);
+    // The sentence names the order, so the row is findable in the queue the link lands on.
+    expect(mine[0].message).toContain("order order-1");
+  });
+
+  it("says nothing when the claim finds the stamp already set", async () => {
+    // A retry, a replay, or a second run of the same attempt: the stamp is set, the claim misses,
+    // and the admin is not told twice. Removing the stamp write makes this case see a notice.
+    claimAnswer(0);
+    provider(async () => {
+      throw new Error("socket hang up");
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    const titles = prisma.notifications.create.mock.calls.map((call: any[]) => call[0]?.data?.title);
+    expect(titles).not.toContain(REFUND_OUTCOME_TITLES.unverified);
+    expect(titles).not.toContain(REFUND_OUTCOME_TITLES.failed);
+  });
+
+  it("gives the two arms two titles, and they are not the same string", async () => {
+    // Pinned as strings and as different, because the failure this guards is someone tidying a
+    // switch and collapsing them: "the provider could not be read" printed over a provider that
+    // answered no is a false record, and "the provider refused" printed over a call that threw is
+    // the same lie the other way round.
+    expect(REFUND_OUTCOME_TITLES.unverified).toBe("The provider could not be read");
+    expect(REFUND_OUTCOME_TITLES.failed).toBe("The provider refused the refund");
+    expect(REFUND_OUTCOME_TITLES.unverified).not.toBe(REFUND_OUTCOME_TITLES.failed);
+    // And each body says what the next step is, which differs by arm.
+    expect(refundOutcomeBody("unverified", "x", "o1")).toContain("can be decided again");
+    // The case names itself the way the queue does: order and type, because an order can carry two
+    // cases and two notices naming only the order cannot be told apart.
+    expect(refundOutcomeBody("unverified", "x", "o1", "not_received")).toContain("the not received case for order o1");
+    expect(refundOutcomeBody("failed", "x", "o1")).toContain("a person has to send it");
+    // Neither title nor body is written for a buyer: both name the provider as the party that could
+    // not be read or refused, and the next step is an admin action.
+    expect(refundOutcomeBody("unverified", "x", "o1")).toContain("order o1");
   });
 });
 
@@ -1593,7 +1686,7 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(result).toMatchObject({ ok: false, code: 409, reason: "order_refund_blocked" });
     expect(result.message).toContain("bank dispute");
     expect(result.message).toContain("still open");
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 
@@ -1617,7 +1710,7 @@ describe("a refunding decision refuses money that already moved outside the case
     // The one exit the suffix offers on every other blocked row is the one the hand-payout guard
     // refuses here, so this sentence does not offer it.
     expect(result.message).not.toContain("settle the payment by hand");
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
 
     // The exit the sentence names has to work, or the sentence is the second dead end in the
@@ -2014,7 +2107,7 @@ describe("the claim is re-checked and extended before the provider is called", (
     // Resolving the provider is not calling it: no money moved.
     expect(refund).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
   });
 
   it("stops before the provider when the claim cannot be extended", async () => {
@@ -3144,7 +3237,7 @@ describe("a chargeback outranks a refunding decision", () => {
 
     expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
     expect(refund).not.toHaveBeenCalled();
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expectClaimReleased();
   });
@@ -3248,7 +3341,7 @@ describe("a chargeback outranks a refunding decision", () => {
     expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
     // What the transaction did, not that it threw: nothing.
     expect(refund).not.toHaveBeenCalled();
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
     expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expectClaimReleased();
@@ -3316,7 +3409,7 @@ describe("the lost-chargeback close reads the count of every write it guards", (
 
     expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_not_recorded" });
     expect(String((result as any).message)).toContain("No refund was sent");
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(onlyNoticeStampClaims()).toBe(true);
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expectClaimReleased();
   });

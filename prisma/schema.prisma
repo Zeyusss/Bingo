@@ -1338,6 +1338,20 @@ model order_cases {
   // at the head of an unordered 25-row page forever, starving every case behind it.
   sweepAttemptedAt  DateTime?
   sweepAttempts     Int?
+  // When the admins were told that this case's refund attempt ended without a confirmed payout.
+  //
+  // The failure record (case-decision.ts) writes the case's status and its event and no order
+  // field, so the refund queue - which filters the ORDER's refundStatus - never lists that row,
+  // and the outcome was readable only by opening the case and scrolling its timeline. The stamp
+  // is per case rather than per order on purpose: one order can carry more than one case over its
+  // life, and an order-level stamp would silence the second case's notice, which is the failure
+  // where the notice exists and never fires. Optional, so rows written before it simply lack it.
+  //
+  // Once per case rather than once per attempt: an admin who retries and meets a second refusal is
+  // told once, because the retry was their own action and the second copy would tell them nothing
+  // they had not just done. And the stamp is claimed before the send, so if no admin account can be
+  // resolved the notice is lost with a warning rather than sent later - nothing re-sends it.
+  refundOutcomeNotifiedAt DateTime?
   // Set when the sweep asked for a full refund and the answer cannot change by
   // asking again (order_refund_blocked, nothing_left).
   //

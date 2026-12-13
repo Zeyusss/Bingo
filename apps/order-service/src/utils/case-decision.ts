@@ -34,7 +34,7 @@ import {
 import { captureStateAtProvider } from "./payment-capture";
 import prisma from "@packages/libs/prisma";
 import { buyerRefundCopy, refundMethodFor } from "./buyer-refund-copy";
-import { notifyAdminRefundNeedsManual } from "./refund-notifications";
+import { notifyAdminRefundNeedsManual, notifyAdminsRefundOutcomeUnconfirmed } from "./refund-notifications";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
@@ -1896,12 +1896,22 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // of throwing (cron-lock.ts:85-98), so it cannot mask the database error this path is
       // carrying out. The database error still propagates - 502 is returned only when the pair
       // commits.
+      // Set when this run's committed transaction is the one that recorded the outcome, so the
+      // notice below is sent by exactly one run of exactly one attempt. The stamp is the case's
+      // own (refundOutcomeNotifiedAt), not the order's: this path writes no order field at all,
+      // and one order can carry more than one case over its life.
+      let recordedOutcomeThisRun = false;
       try {
         await prisma.$transaction(async (tx: any) => {
           await tx.order_cases.update({
             where: { id: input.caseId },
             data: { refundStatus: recordedStatus, refundError: message, refundProvider: providerName },
           });
+          const claimedNotice = await tx.order_cases.updateMany({
+            where: { id: input.caseId, refundStatus: recordedStatus, AND: [unset("refundOutcomeNotifiedAt")] },
+            data: { refundOutcomeNotifiedAt: now },
+          });
+          recordedOutcomeThisRun = claimedNotice?.count === 1;
           await tx.case_events.create({
             data: {
               caseId: input.caseId,
@@ -1922,6 +1932,21 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         });
       } finally {
         await release();
+      }
+      if (recordedOutcomeThisRun) {
+        // After the commit, and never inside it: a notice that fails must not undo the record of
+        // an outcome the provider already produced.
+        await notifyAdminsRefundOutcomeUnconfirmed({
+          db: prisma as any,
+          caseId: input.caseId,
+          orderId: existing.orderId,
+          // The queue identifies a row by order, case type and opened date, not by id: an order can
+          // carry two cases, and two notices naming only the order are two notices an admin cannot
+          // tell apart.
+          caseType: (existing as { type?: string | null }).type ?? null,
+          arm: refused ? "failed" : "unverified",
+          message,
+        });
       }
       return {
         ok: false,
