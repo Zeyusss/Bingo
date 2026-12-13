@@ -28,6 +28,9 @@ const FAILED = refundLineFor("failed");
 const stateWith = (moneyState: MoneyFactState): DerivedOrderState => ({
   status: "Paid",
   deliveryStatus: "Delivered",
+  // Required on the derived state, and false here is the truthful value: this order was never
+  // cancelled, so its ending is not the log's.
+  wasCancelled: false,
   moneyState,
   headline: "delivered",
   paymentTerms: "prepaid",

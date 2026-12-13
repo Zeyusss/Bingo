@@ -1278,7 +1278,20 @@ await check("a paid order cancelled refunds through the provider and settles", a
 
   const settled = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(settled.status === "Cancelled", `order status is ${settled.status}`);
-  expect(settled.deliveryStatus === "Cancelled", `delivery status is ${settled.deliveryStatus}`);
+  // The ending is asserted on the order's own axis, not on the parcel's column. `wasCancelled`
+  // exists because the status column can be overwritten by a later refund, and `orderAxisOf`
+  // answers "cancelled" from it first - so the axis is the thing that fails if the ending is
+  // lost anywhere, where pinning `status === "Cancelled"` would pass on a tree where it had
+  // stopped surviving. This flow used to assert the column instead; that is the behaviour
+  // #1688 removes.
+  // The row stores `wasCancelled` but not `headline` - that is derived when the order is read -
+  // so the axis is asserted where the page gets it: the buyer's own detail payload.
+  const detail = await call("GET", `/order/api/get-order-details/${order.id}`, { jar: userJar });
+  expectStatus(detail, [200], "read the cancelled order");
+  const stage = detail.json?.order?.orderStage;
+  expect(stage === "cancelled", `the order's stage is ${JSON.stringify(stage)}`);
+  // And the column keeps its own step: a cancellation no longer writes "Cancelled" into it.
+  expect(settled.deliveryStatus !== "Cancelled", `delivery status is ${settled.deliveryStatus}`);
   expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
 
   const back = await prisma.products.findUnique({ where: { id: product.id } });
