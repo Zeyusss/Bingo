@@ -152,6 +152,28 @@ export const settleConfirmText = (
         : "Have you already sent this refund? This marks the order refunded and takes it off the queue.";
 
 /**
+ * The order's own note, when it adds something the title does not.
+ *
+ * The header above says what the two lines are for: the title is the queue's explanation and the
+ * note underneath is the order's own detail, "what a person needs to act". On a manual row the note
+ * can be the very sentence the title already printed - the provider's refusal, copied word for word
+ * - and then the row says one thing twice and reads as machine-written. So the detail line is
+ * dropped when it repeats the title and kept whenever it differs: suppress, do not rewrite, because
+ * the note is real content on the rows where it says something new.
+ */
+export const refundQueueDetail = (row: RefundQueueRow): string | null => {
+  const note = (row.refundNote ?? "").trim();
+  if (!note) return null;
+  // A blocked row's note is the "send it by hand" instruction, and the title above it is the
+  // server's sentence saying it cannot happen. That line is dropped for the reason the table's own
+  // comment gives, not because it repeats anything.
+  if (row.handPayoutBlocked) return null;
+  // Whitespace is not a difference: a note wrapped differently is the same sentence.
+  const normalise = (text: string) => text.replace(/\s+/g, " ").trim();
+  return normalise(note) === normalise(refundReason(row)) ? null : note;
+};
+
+/**
  * What the row's button offers, in the row's own words.
  *
  * Two jobs share one queue: paying a buyer the provider never paid, and confirming a

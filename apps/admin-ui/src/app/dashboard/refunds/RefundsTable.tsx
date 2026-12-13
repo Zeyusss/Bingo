@@ -8,6 +8,7 @@ import { formatEgp } from "../../../utils/format-currency";
 import {
   recordOwedWouldBeRead,
   refundOutstanding,
+  refundQueueDetail,
   refundReason,
   settleActionLabel,
   waitedFor,
@@ -89,6 +90,8 @@ const RefundsTable = ({
     ) : (
       rows.map((row) => {
         const owed = refundOutstanding(row);
+        // The order's own detail, or null when it would repeat the title above it.
+        const detail = refundQueueDetail(row);
         return (
           <li
             key={row.id}
@@ -111,12 +114,10 @@ const RefundsTable = ({
                 ) : null}
               </div>
               <p className="mt-1.5 text-gray-900">{refundReason(row)}</p>
-              {/* Not on a blocked row: the note is the order's own "it has to be sent
-                  by hand", and a sentence inviting the transfer under the reason it
-                  cannot happen is the same defect one line down. */}
-              {row.refundNote && !row.handPayoutBlocked && (
-                <p className="mt-1 text-xs text-gray-500 break-words">{row.refundNote}</p>
-              )}
+              {/* The order's own note as the detail under the explanation - unless it is the
+                  explanation, which on a manual row it can be word for word. Not on a blocked row
+                  either: the note there invites the transfer under the reason it cannot happen. */}
+              {detail && <p className="mt-1 text-xs text-gray-500 break-words">{detail}</p>}
             </div>
             {/* One column below `lg`, and this block is the right-hand column only where
                 there are two: in one column it is the full width of the card, so

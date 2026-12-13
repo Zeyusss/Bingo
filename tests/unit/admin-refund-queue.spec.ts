@@ -839,6 +839,48 @@ describe("the refund queue table", () => {
     expect(recordOwedNeedsAFigure("25000")).toBeNull();
   });
 
+  it("prints the row's explanation once when the order's note is the same sentence", () => {
+    // The defect: a manual row whose order note carries the provider's refusal word for word
+    // printed the title and then the identical sentence in grey under it, so the queue read as
+    // machine-written. Suppress the repeat, do not rewrite the note - it is real content on the
+    // rows where it says something the title does not.
+    const repeated = {
+      ...row,
+      refundStatus: "manual",
+      settleKind: undefined,
+      refundNote: refundReason({ ...row, refundStatus: "manual", settleKind: undefined } as any),
+    };
+    const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [repeated] }));
+    const title = refundReason(repeated as any);
+    expect(title.length).toBeGreaterThan(20);
+    // Once, not twice: the count is what pins it. A case that only asserted "the sentence appears"
+    // would pass with the detail line deleted everywhere, which is the wrong fix.
+    expect(html.split(title).length - 1).toBe(1);
+  });
+
+  it("keeps the detail when it says something the explanation does not", () => {
+    // The other half: a note that differs is the detail the queue is for, and dropping it is the
+    // wrong fix wearing the right test.
+    const withDetail = {
+      ...row,
+      refundStatus: "manual",
+      settleKind: undefined,
+      refundNote: "The buyer asked for the money on their wallet instead of the card.",
+    };
+    const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [withDetail] }));
+    expect(html).toContain("The buyer asked for the money on their wallet instead of the card.");
+    expect(html).toContain(refundReason(withDetail as any).slice(0, 40));
+    // And the repeat rule ignores whitespace: the same sentence wrapped differently is the same
+    // sentence.
+    const wrapped = {
+      ...withDetail,
+      refundNote: refundReason(withDetail as any).replace(/ /g, "  "),
+    };
+    const wrappedHtml = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [wrapped] }));
+    // Once: the title itself, with the wrapped repeat suppressed.
+    expect(wrappedHtml.split(refundReason(withDetail as any)).length - 1).toBe(1);
+  });
+
   it("shows the order, the money still owed, why it is there and the provider's reason", () => {
     const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
 
