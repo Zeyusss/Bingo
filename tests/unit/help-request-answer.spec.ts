@@ -19,7 +19,7 @@ const prisma: any = {
     count: jest.fn(),
     updateMany: jest.fn(),
   },
-  orders: { findMany: jest.fn() },
+  orders: { findMany: jest.fn(), findUnique: jest.fn(async () => ({ orderNumber: "ORD-1045" })) },
   conversationGroup: { findFirst: jest.fn(), create: jest.fn() },
   participant: { createMany: jest.fn(), deleteMany: jest.fn() },
   message: { create: jest.fn() },
@@ -109,6 +109,9 @@ beforeEach(() => {
   prisma.help_requests.updateMany.mockResolvedValue({ count: 1 });
   prisma.help_requests.count.mockResolvedValue(1);
   prisma.orders.findMany.mockResolvedValue([]);
+  // The number the answer line names the order by: the buyer's page prints it and search
+  // resolves it, where the hex fragment matches nothing.
+  prisma.orders.findUnique.mockResolvedValue({ orderNumber: "ORD-1045" });
   prisma.conversationGroup.findFirst.mockResolvedValue({ id: "conv-1" });
   prisma.message.create.mockResolvedValue({ id: "msg-1" });
   prisma.notifications.create.mockResolvedValue({ id: "note-1" });
@@ -135,7 +138,10 @@ it("writes an accept as a system line in the pair's chat and stamps the answer",
   expect(written.senderId).not.toBe("seller-1");
   // One string read by both sides, so it names the seller rather than saying "you".
   expect(written.content).toContain("The seller agreed to help");
-  expect(written.content).toContain("#B9C0D1");
+  // The number, not the fragment: this line is a sentence the buyer may paste back into
+  // search, and the fragment matches nothing there.
+  expect(written.content).toContain("ORD-1045");
+  expect(written.content).not.toContain("#B9C0D1");
   expect(written.content).toContain("it arrived damaged");
 
   // The stamp is the claim the answer was written under, and what the case
@@ -161,7 +167,10 @@ it("writes a decline as its own line: silence is not an answer", async () => {
   const written = prisma.message.create.mock.calls[0][0].data;
   expect(written.kind).toBe("system");
   expect(written.content).toContain("The seller declined to help");
-  expect(written.content).toContain("#B9C0D1");
+  // The number, not the fragment: this line is a sentence the buyer may paste back into
+  // search, and the fragment matches nothing there.
+  expect(written.content).toContain("ORD-1045");
+  expect(written.content).not.toContain("#B9C0D1");
   // Declining stamps too: an answered request and an ignored one are different.
   expect(prisma.help_requests.updateMany).toHaveBeenCalledTimes(1);
   expect(prisma.help_requests.updateMany.mock.calls[0][0].data.sellerFirstReplyAt).toBeInstanceOf(Date);

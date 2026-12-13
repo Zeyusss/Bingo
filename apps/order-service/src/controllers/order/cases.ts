@@ -548,6 +548,15 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       userId: helpRequest.userId,
       sellerId: String(sellerId),
     });
+    // The order's number, read here because both the chat line and the notice below name the
+    // order, and this is the sentence a buyer may paste back into search: the hex fragment it
+    // used to carry matches nothing there (order-number.ts:35 takes "ORD-1042", "ord1042" or
+    // "1042"). One column on one read, before the transaction that writes the answer.
+    const answeredOrder = await prisma.orders.findUnique({
+      where: { id: helpRequest.orderId },
+      select: { orderNumber: true },
+    });
+    const answeredOrderNumber = answeredOrder?.orderNumber ?? null;
 
     // The claim, the line and the notice are one write. The claim used to be a
     // write of its own, and the release below it existed to undo a stamp that
@@ -578,6 +587,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
         });
         if (claim.count === 0) return null;
         const answered = await recordHelpAnswer(tx, {
+          orderNumber: answeredOrderNumber,
           helpRequest: {
             id: helpRequest.id,
             orderId: helpRequest.orderId,
@@ -651,6 +661,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       messageId: written.messageId,
       content: helpAnswerLine({
         orderId: helpRequest.orderId,
+        orderNumber: answeredOrderNumber,
         type: helpRequest.type,
         answer,
       }),

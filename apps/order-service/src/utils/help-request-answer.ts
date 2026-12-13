@@ -52,17 +52,26 @@ export const orderRef = (orderId: string, orderNumber?: string | null): string =
 
 export const helpAnswerLine = (input: {
   orderId: string;
+  /**
+   * The order's short number, when the caller has read the order row. It is the word the
+   * buyer's page prints and the one support searches by, and this line is the sentence a
+   * buyer may paste back into search - so a caller that holds the order must pass it. The
+   * fallback is the hex fragment, which the search cannot match at all.
+   */
+  orderNumber?: string | null;
   type: string;
   answer: HelpAnswer;
 }): string => {
   const problem = HELP_TYPE_LABELS[input.type] ?? "a problem was reported";
+  const ref = orderRef(input.orderId, input.orderNumber);
   return input.answer === "accept"
-    ? `The seller agreed to help with the problem reported on order ${orderRef(input.orderId)} (${problem}).`
-    : `The seller declined to help with the problem reported on order ${orderRef(input.orderId)} (${problem}).`;
+    ? `The seller agreed to help with the problem reported on order ${ref} (${problem}).`
+    : `The seller declined to help with the problem reported on order ${ref} (${problem}).`;
 };
 
 export const helpAnswerNotification = (input: {
   orderId: string;
+  orderNumber?: string | null;
   type: string;
   answer: HelpAnswer;
   conversationId: string;
@@ -146,6 +155,13 @@ export async function recordHelpAnswer(
     answer: HelpAnswer;
     /** The pair's conversation, resolved by the caller before its transaction. */
     conversation: { id: string };
+    /**
+     * The order's short number, read by the caller before its transaction. The line this
+     * function writes is the sentence the buyer reads in the chat and may paste back into
+     * search, so it names the order the way search knows it. The fallback is the hex
+     * fragment, which the number arm cannot match.
+     */
+    orderNumber?: string | null;
     now?: Date;
   },
 ): Promise<{ conversationId: string; messageId: string }> {
@@ -154,6 +170,7 @@ export async function recordHelpAnswer(
 
   const content = helpAnswerLine({
     orderId: input.helpRequest.orderId,
+    orderNumber: input.orderNumber ?? null,
     type: input.helpRequest.type,
     answer: input.answer,
   });
@@ -179,6 +196,7 @@ export async function recordHelpAnswer(
     data: {
       ...helpAnswerNotification({
         orderId: input.helpRequest.orderId,
+        orderNumber: input.orderNumber ?? null,
         type: input.helpRequest.type,
         answer: input.answer,
         conversationId: conversation.id,
