@@ -27,7 +27,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 }));
 
 import RefundsNeedingAttentionPage from "../../apps/admin-ui/src/app/dashboard/refunds/page";
-import { refundOwedMinorFromEgp } from "../../apps/admin-ui/src/utils/refund-queue";
+import { refundOwedMinorFromEgp } from "../../apps/admin-ui/src/utils/record-owed";
 
 afterEach(cleanup);
 
