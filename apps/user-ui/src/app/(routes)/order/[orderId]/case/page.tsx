@@ -202,6 +202,11 @@ const page = () => {
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // A case read that failed is its own state, not the absence of a case. Folding it into
+  // orderCase = null is what let the page fall through to the ask arms and tell a buyer with
+  // a case that they had never asked the seller - the sentence this screen exists to stop
+  // saying. Measured live: a 500, a 429 and a 404 all rendered that sentence.
+  const [caseLoadError, setCaseLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [opening, setOpening] = useState(false);
   // The photos uploaded for the case the buyer is about to open. They go up before the
@@ -215,6 +220,7 @@ const page = () => {
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
+    setCaseLoadError(null);
     // The two reads are taken together and the case fetch is decided afterwards. In a chain
     // of two independent promises the decision depended on which one resolved first, and the
     // order's own support answer - which is the one that knows a case exists, because it is
@@ -276,8 +282,20 @@ const page = () => {
           try {
             const caseRes = await axiosInstance.get(`/order/api/cases/${orderId}`);
             if (!cancelled) setOrderCase(caseRes.data?.case ?? null);
-          } catch {
-            if (!cancelled) setOrderCase(state.openCase);
+          } catch (error: any) {
+            if (cancelled) return;
+            const status = error?.response?.status;
+            // A 404 on its own says the case the request named is gone, and the request's own
+            // copy of it is the best this page has. Everything else is a read that failed -
+            // including a 404 behind a support answer that says a case exists, because then
+            // the two reads disagree and the page cannot say which one to believe. A failed
+            // read says so; it never falls through to the ask arms, whose sentences are about
+            // a state nobody read.
+            if (status === 404 && !supportSaysCase && state.openCase) {
+              setOrderCase(state.openCase);
+            } else {
+              setCaseLoadError("We could not load your case. Try again.");
+            }
           }
         } else if (!cancelled) {
           setOrderCase(null);
@@ -401,8 +419,13 @@ const page = () => {
   return (
     <div className="max-w-3xl mx-auto px-4 py-8">
       <div className="mb-6 flex items-center justify-between">
-        {/* The heading follows the state: before a case exists this is a request. */}
-        <h1 className="text-2xl font-semibold text-gray-800">{orderCase ? "Your case" : "Your request"}</h1>
+        {/* The heading follows the state: before a case exists this is a request. A case read
+            that FAILED is not "no case" - saying "Your request" over "We could not load your
+            case" would tell a buyer their case does not exist, which is the same accusation the
+            body sentence was fixed to stop making. So the failed read keeps the case's word. */}
+        <h1 className="text-2xl font-semibold text-gray-800">
+          {orderCase || caseLoadError ? "Your case" : "Your request"}
+        </h1>
         <Link href={`/order/${orderId}`} className="text-sm text-blue-600 underline">
           Back to the order
         </Link>
@@ -415,6 +438,19 @@ const page = () => {
         </div>
       ) : loadError ? (
         <p className="text-sm text-red-600">{loadError}</p>
+      ) : caseLoadError ? (
+        // Before the case card and before every ask arm: the one thing this screen must not do
+        // with a read it could not make is describe the state it failed to read.
+        <div className="rounded-lg border border-gray-200 bg-white p-4">
+          <p className="text-sm text-red-600">{caseLoadError}</p>
+          <button
+            type="button"
+            onClick={() => setReloadKey((key) => key + 1)}
+            className="mt-3 text-sm text-blue-600 underline"
+          >
+            Try again
+          </button>
+        </div>
       ) : orderCase ? (
         <div className="rounded-lg border border-gray-200 bg-white p-4">
           <p className="text-sm text-gray-800">
