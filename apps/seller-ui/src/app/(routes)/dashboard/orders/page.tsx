@@ -18,16 +18,50 @@ import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/ut
 import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 
+// The items on an order that carry personalization, which is what the row's panel prints and what
+// the "View" column used to open a modal for.
+const personalizedItems = (order: any): any[] =>
+  (order.items ?? []).filter(
+    (item: any) => item.personalizationData && Object.keys(item.personalizationData).length > 0
+  )
+
 const fetchOrders = async (queryString: string) => {
   const res = await axiosInstance.get(`/order/api/get-seller-orders?${queryString}`)
   return res.data
 }
 
+// The status sentence and its refund detail, in the buyer's words. One implementation, rendered in
+// two places: inside the status column from md up, and on the row's own line below md, because a
+// money sentence that has to wrap seven times inside a narrow cell is a sentence nobody reads.
+const HeadlineSentences = ({ headline }: { headline: OrderHeadlineView }) => (
+  <>
+    {headline.sentence && (
+      <p className="mt-1 text-sm text-gray-600">
+        {headline.buyerUpdate && (
+          <>
+            <span className="text-xs font-medium">Buyer update:</span>{" "}
+          </>
+        )}
+        <span data-testid="order-headline-sentence">{headline.sentence}</span>
+      </p>
+    )}
+    {headline.refundDetail && (
+      <p className="mt-1 text-sm text-gray-600">
+        {headline.refundDetail.buyerUpdate && (
+          <>
+            <span className="text-xs font-medium">Buyer update:</span>{" "}
+          </>
+        )}
+        {headline.refundDetail.sentence}
+      </p>
+    )}
+  </>
+)
+
 const OrdersTable = () => {
-  const [personalizationModal, setPersonalizationModal] = useState({
-    isOpen: false,
-    data: null as any
-  })
+  // Which row is open. One at a time: the row's own panel is where the columns that do not fit
+  // at 390 live, and two open panels on a phone-length page is a list a seller scrolls past twice.
+  const [openRowId, setOpenRowId] = useState<string | null>(null)
 
   const {
     limit,
@@ -66,6 +100,7 @@ const OrdersTable = () => {
     {
       accessorKey: "id",
       header: "Order ID",
+      meta: { cellClass: "text-left whitespace-nowrap" },
       cell: ({ row }: any) => (
         <span className="text-gray-900 text-sm truncate">
           {shortOrderId(row.original)}
@@ -75,23 +110,18 @@ const OrdersTable = () => {
     {
       id: "orderHeadline",
       header: "Order status",
+      meta: { cellClass: "text-left" },
       cell: ({ row }: any) => {
         const headline: OrderHeadlineView = row.original.orderHeadline ?? ORDER_HEADLINE_UNAVAILABLE;
         return (
-          <div data-testid="order-headline" className="min-w-[14rem] lg:min-w-[22rem] whitespace-normal text-left text-gray-900">
+          <div data-testid="order-headline" className="whitespace-normal break-words text-left text-gray-900">
             <p className="font-semibold">{headline.label}</p>
-            {headline.sentence && (
-              <p className="mt-1 text-sm text-gray-600">
-                {headline.buyerUpdate && <><span className="text-xs font-medium">Buyer update:</span>{" "}</>}
-                <span data-testid="order-headline-sentence">{headline.sentence}</span>
-              </p>
-            )}
-            {headline.refundDetail && (
-              <p className="mt-1 text-sm text-gray-600">
-                {headline.refundDetail.buyerUpdate && <><span className="text-xs font-medium">Buyer update:</span>{" "}</>}
-                {headline.refundDetail.sentence}
-              </p>
-            )}
+            {/* At a phone's width this sentence is printed on its own line under the row instead,
+                where it has the row's whole width. In a 154px cell it wrapped to seven lines and
+                was not read; here, from md up, the column has room for it. */}
+            <div className="hidden md:block">
+              <HeadlineSentences headline={headline} />
+            </div>
           </div>
         );
       },
@@ -99,6 +129,7 @@ const OrdersTable = () => {
     {
       accessorKey: "user.name",
       header: "Buyer",
+      meta: { cellClass: "hidden md:table-cell whitespace-nowrap" },
       cell: ({ row }: any) => (
         <div className="flex items-center space-x-2">
           {row.original.user?.avatar?.url && (
@@ -114,7 +145,7 @@ const OrdersTable = () => {
               and "Guest" told the seller a category instead of a gap. The rest
               of the tree says "N/A" for a value it does not have. */}
           <span className="text-gray-900 font-[Work Sans]">
-            {row.original.user?.name ?? "N/A"}
+            {(row.original as any).user?.name ?? "N/A"}
           </span>
         </div>
       )
@@ -122,7 +153,8 @@ const OrdersTable = () => {
     {
       accessorKey: "total",
       header: "Total",
-      cell: ({ row }: any) => <span className="font-medium text-gray-900 font-[Work Sans]">{formatEgp(row.original.total)}</span>
+      meta: { cellClass: "hidden md:table-cell whitespace-nowrap" },
+      cell: ({ row }: any) => <span className="font-medium text-gray-900 font-[Work Sans]">{formatEgp((row.original as any).total)}</span>
     },
     // The two columns that used to stand here - the stored payment token as "Payment record",
     // and the delivery column as "Delivery" - are gone. The headline above already answers both:
@@ -133,54 +165,69 @@ const OrdersTable = () => {
     {
       accessorKey: "createdAt",
       header: "Date",
+      meta: { cellClass: "hidden md:table-cell whitespace-nowrap" },
       cell: ({ row }: any) => {
         return (
           <span className="text-gray-700 text-sm">
-            {formatDay(row.original.createdAt)}
+            {formatDay((row.original as any).createdAt)}
           </span>
         )
       },
     },
+    // Personalization and Actions used to stand here as columns, and they were the two the card
+    // could not hold: at 1280 the Actions button was cut at the card's edge and both needed a
+    // sideways scroll, and at 390 neither was on the card at all. A column that is only reachable
+    // by scrolling is not a column on a phone. Both live in the row's own panel now, behind one
+    // affordance that is on the card at every width.
     {
-      header: "Personalization",
+      id: "rowActions",
+      // Labelled for a screen reader rather than blank: every other column has a name, and an
+      // empty header cell is a gap in the header band that says nothing to anyone.
+      header: () => <span className="sr-only">Row details</span>,
+      meta: { cellClass: "text-right whitespace-nowrap" },
       cell: ({ row }: any) => {
-        const hasPersonalization = row.original.items?.some((item: any) => 
-          item.personalizationData && Object.keys(item.personalizationData).length > 0
-        );
-        
-        return hasPersonalization ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="text-blue-600 hover:text-blue-800 border-blue-200 hover:bg-blue-50 rounded-full font-[Work Sans] font-medium"
-            onClick={() => setPersonalizationModal({
-              isOpen: true,
-              data: row.original.items.filter((item: any) => 
-                item.personalizationData && Object.keys(item.personalizationData).length > 0
-              )
-            })}
+        const open = openRowId === row.original.id;
+        return (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={`order-panel-${row.original.id}`}
+            aria-label={open ? "Hide order details" : "Show order details"}
+            data-testid="row-affordance"
+            onClick={(event) => {
+              // The row toggles too, so this must not toggle twice.
+              event.stopPropagation();
+              setOpenRowId(open ? null : row.original.id);
+            }}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-orange-200 text-orange-600 hover:bg-orange-50 font-[Work Sans]"
           >
-            View
-          </Button>
-        ) : (
-          <span className="text-gray-500 text-sm">None</span>
+            <svg
+              className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
         );
       },
     },
-    {
-      header: "Actions",
-      cell: ({ row }: any) => (
-        <Button
-          variant="outline"
-          size="sm"
-          className="text-orange-600 hover:text-orange-800 border-orange-200 hover:bg-orange-50 rounded-full font-[Work Sans] font-medium"
-          onClick={() => (window.location.href = `/order/${row.original.id}`)}
-        >
-          Update Status
-        </Button>
-      ),
-    },
-  ], [])
+  ], [openRowId])
+
+  // Widths, per column, and which of them are on the card at a phone's width. Buyer, Total and Date
+  // are hidden below md and printed in the row's panel instead: a column that only exists past a
+  // sideways scroll is not on the card, and the seller reading a phone gets those three by opening
+  // the row rather than by dragging the table.
+  // Each column carries its own classes, because the table derives an id from the accessor and a
+  // key that depends on that spelling is a rule nobody can read. The three money and identity
+  // columns are hidden below md and printed in the row's panel instead: a column that only exists
+  // past a sideways scroll is not on the card.
+  const cellClass = (column: any): string => column?.columnDef?.meta?.cellClass ?? "text-center";
 
   const table = useReactTable({
     data: orders,
@@ -196,8 +243,8 @@ const OrdersTable = () => {
             <h1 className="text-3xl font-bold text-gray-900 font-[Poppins]">Orders Management</h1>
             <p className="text-lg text-gray-600 mt-2 font-[Work Sans]">Manage and track all your orders</p>
           </div>
-          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
-            <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} {pagination.total === 1 ? 'order' : 'orders'}</span>
+          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm shrink-0">
+            <span className="whitespace-nowrap text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} {pagination.total === 1 ? 'order' : 'orders'}</span>
           </div>
         </div>
 
@@ -250,7 +297,7 @@ const OrdersTable = () => {
                 headerGroup.headers.map(header => (
                   <TableHead
                     key={header.id}
-                    className={`${header.column.id === "orderHeadline" ? "text-left" : "text-center"} font-semibold text-gray-800 font-[Poppins]`}
+                    className={`${cellClass(header.column)} font-semibold text-gray-800 font-[Poppins]`}
                   >
                     {flexRender(header.column.columnDef.header, header.getContext())}
                   </TableHead>
@@ -286,13 +333,114 @@ const OrdersTable = () => {
               </TableRow>
             ) : (
               table.getRowModel().rows.map(row => (
-                <TableRow key={row.id} className="hover:bg-orange-50/30 transition-colors">
-                  {row.getVisibleCells().map(cell => (
-                    <TableCell key={cell.id} className="text-center font-[Work Sans]">
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
+                <React.Fragment key={row.id}>
+                  <TableRow
+                    className={`cursor-pointer transition-colors ${
+                      openRowId === (row.original as any).id
+                        ? "bg-orange-50/60 hover:bg-orange-50/60"
+                        : "hover:bg-orange-50/30"
+                    }`}
+                    onClick={() =>
+                      setOpenRowId(openRowId === (row.original as any).id ? null : (row.original as any).id)
+                    }
+                  >
+                    {row.getVisibleCells().map(cell => (
+                      <TableCell
+                        key={cell.id}
+                        className={`${cellClass(cell.column)} align-top font-[Work Sans]`}
+                      >
+                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                  {(() => {
+                    const headline: OrderHeadlineView =
+                      (row.original as any).orderHeadline ?? ORDER_HEADLINE_UNAVAILABLE;
+                    if (!headline.sentence && !headline.refundDetail) return null;
+                    return (
+                      <TableRow className="md:hidden hover:bg-transparent">
+                        <TableCell
+                          colSpan={table.getVisibleLeafColumns().length}
+                          className="pt-0 pb-3 text-left align-top font-[Work Sans]"
+                        >
+                          {/* What a seller scans a list for: what it is worth and how long it has
+                              sat. Both were columns at 1280 and both are hidden below md, so they
+                              are printed here rather than behind the affordance - a row that has
+                              to be opened to learn its value and its age turns a scan into a
+                              serial read. */}
+                          <p className="mb-2 text-sm text-gray-700" data-testid="row-value-and-age">
+                            {formatEgp((row.original as any).total)}
+                            <span className="mx-1 text-gray-400">·</span>
+                            {formatDay((row.original as any).createdAt)}
+                          </p>
+                          <HeadlineSentences headline={headline} />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })()}
+                  {openRowId === row.original.id && (
+                    <TableRow
+                      id={`order-panel-${row.original.id}`}
+                      className="bg-orange-50/40 hover:bg-orange-50/40"
+                    >
+                      <TableCell
+                        colSpan={table.getVisibleLeafColumns().length}
+                        className="text-left align-top font-[Work Sans]"
+                      >
+                        {/* The three columns this width does not have room for. */}
+                        {/* The buyer only: value and age are on the row's own line, where a scan
+                            finds them without opening anything. */}
+                        <dl className="mb-3 grid grid-cols-2 gap-x-4 gap-y-1 text-sm md:hidden">
+                          <dt className="text-gray-500">Buyer</dt>
+                          <dd className="text-gray-900">{(row.original as any).user?.name ?? "N/A"}</dd>
+                        </dl>
+                        <p className="text-sm font-medium text-gray-700">Personalization</p>
+                        {personalizedItems(row.original as any).length === 0 ? (
+                          <p className="mt-1 text-sm text-gray-500">None on this order.</p>
+                        ) : (
+                          personalizedItems(row.original as any).map((item: any, index: number) => (
+                            // Read-only content: a rounded, white, bordered box holding grey text
+                            // reads as a field with something typed in it, and a seller's instinct
+                            // on seeing a field is to click into it. An accent bar and a tint say
+                            // "this is a record", and the labels carry the structure instead of a
+                            // container.
+                            <div
+                              key={index}
+                              className="mt-2 border-l-2 border-orange-300 bg-orange-50/50 py-1 pl-3"
+                            >
+                              {item.personalizationData?.instructions && (
+                                <>
+                                  <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                                    Instructions given to the customer
+                                  </p>
+                                  <p className="text-sm text-gray-900">
+                                    {item.personalizationData.instructions}
+                                  </p>
+                                </>
+                              )}
+                              <p className="mt-1 text-xs font-medium uppercase tracking-wide text-gray-500">
+                                Customer&apos;s details
+                              </p>
+                              <p className="break-words text-sm text-gray-900">
+                                {item.personalizationData?.text || "No personalization text provided"}
+                              </p>
+                            </div>
+                          ))
+                        )}
+                        {/* Filled, and 40px tall: it is the only action in the panel now, and it
+                            was a 22px ghost outline that read as the least important thing here. */}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="mt-3 min-h-10 border-transparent bg-orange-600 px-4 text-white hover:bg-orange-700 hover:text-white rounded-full font-[Work Sans] font-medium"
+                          onClick={() => (window.location.href = `/order/${row.original.id}`)}
+                        >
+                          Update Status
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </React.Fragment>
               ))
             )}
           </TableBody>
@@ -311,81 +459,6 @@ const OrdersTable = () => {
         />
       </div>
 
-      {/* Product Personalization Modal */}
-      {personalizationModal.isOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl border border-orange-100 shadow-2xl max-w-2xl w-full mx-4 max-h-[80vh] overflow-hidden">
-            {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-orange-100 bg-orange-50">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-gray-900 font-[Poppins]">
-                  Product Personalization Details
-                </h3>
-                <button
-                  onClick={() => setPersonalizationModal({ isOpen: false, data: null })}
-                  className="text-gray-400 hover:text-gray-600 transition-colors"
-                >
-                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            {/* Modal Body */}
-            <div className="px-6 py-4 max-h-96 overflow-y-auto">
-              {personalizationModal.data && personalizationModal.data.length > 0 ? (
-                <div className="space-y-4">
-                  {personalizationModal.data.map((item: any, index: number) => (
-                    <div key={index} className="p-4 border border-gray-200 rounded-lg bg-gray-50">
-                      <h4 className="font-semibold text-gray-900 mb-2 font-[Work Sans]">
-                        Product Item #{index + 1}
-                      </h4>
-                      
-                      {/* Display personalization instructions if available */}
-                      {item.personalizationData?.instructions && (
-                        <div className="mb-3">
-                          <p className="text-sm font-medium text-gray-700 mb-1">Instructions provided to customer:</p>
-                          <p className="text-sm text-gray-600 bg-white p-2 rounded border-l-4 border-orange-400">
-                            {item.personalizationData.instructions}
-                          </p>
-                        </div>
-                      )}
-                      
-                      {/* Display customer's personalization text */}
-                      <div>
-                        <p className="text-sm font-medium text-gray-700 mb-1">Customer's personalization details:</p>
-                        <div className="bg-white p-3 rounded border">
-                          <p className="text-gray-900 font-[Work Sans]">
-                            {item.personalizationData?.text || 'No personalization text provided'}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-center py-8">
-                  <p className="text-gray-500 font-[Work Sans]">No personalization data found</p>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="px-6 py-4 border-t border-orange-100 bg-gray-50">
-              <div className="flex justify-end">
-                <Button
-                  variant="outline"
-                  onClick={() => setPersonalizationModal({ isOpen: false, data: null })}
-                  className="text-gray-600 hover:text-gray-800 border-gray-300 hover:bg-gray-100 font-[Work Sans]"
-                >
-                  Close
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
