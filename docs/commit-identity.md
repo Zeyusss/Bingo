@@ -4,17 +4,71 @@ Every commit on `master` carries **Zeyad  Ali \<dght839@gmail.com\>** as both au
 committer, and a subject that ends in `(#<pr number>)` so GitHub links it to its pull
 request.
 
-`scripts/check-commit-identity.js` enforces that before a push:
+`scripts/check-commit-identity.js` enforces that in CI and before a push:
 
 ```
 node scripts/check-commit-identity.js            # origin/master..HEAD
 node scripts/check-commit-identity.js <range>
+node scripts/check-commit-identity.js --ci       # the range the CI event owns
 ```
 
 It refuses a commit whose author or committer is not that identity, whose subject does not
 end in a PR number, whose body carries a `co-authored-by` trailer, or that names an agent
 as an author in its subject or on a trailer-shaped line. Prose may describe how a commit
 came to carry the wrong identity; attribution may not claim one.
+
+## The CI gate
+
+`ci.yml`'s `identity` job runs the same check on both events that workflow already handles: a head
+that fails it is red before a landing while the merge protocol below is followed, and a commit that
+lands anyway is red on master instead of silent. The range is different for each event, and each one
+is a range the default above gets wrong:
+
+| event | the range the job reads | what the default would do |
+| --- | --- | --- |
+| pull request | the merge base of the base branch and the head, up to the head - the commits the pull request adds | refuse a clean head: a pull-request run checks out the merge ref, and its synthetic merge commit is stamped `GitHub <noreply@github.com>` as committer, so `origin/master..HEAD` contains a commit that is never going to land |
+| push to `master` | `github.event.before..after`, which is exactly what the push added | read nothing and pass: `origin/master..HEAD` is empty when a fast-forward landing moves master to a commit that is already its tip, and an empty range prints `nothing in ... ok` and exits 0 |
+| push that creates `merge/pr-<n>` | the merge base with master, up to the head - the cut's own commits | `before` is all zeros for a branch the push created, so there is no previous tip to measure from |
+
+The check resolves those ranges itself, as `--ci`, rather than a shell expression in the
+workflow: the range and the rules stay in one file with one spec, and a range it cannot resolve
+exits 2 rather than reading something else and passing. The pull-request range is the one
+`pr-verdict.yml` reads, fetched to the same two ref names, so both gates judge the same commits.
+An empty range is exit 2 in `--ci`, whatever the event. The default prints `nothing in ... ok`,
+because a lane with nothing to push has nothing to answer for; a gate on a runner that resolved no
+commits has measured nothing, and reporting that as clean is the sentence the script's own header
+says exit 2 exists for. The push that creates `master` is where this happens - `before` is all zeros
+and the merge base with master is the tip - so that one run goes red on a range it could not read.
+`tests/unit/commit-identity-gate.spec.ts` holds both halves - that the job is in the pipeline, and
+that each event's range reads the commits it claims, including the empty one.
+
+**Why a job of its own.** A step inside `main` would reach the check only after `npm ci`, a Prisma
+generate, a Redis install, the unit suite and lint, so a head that failed any of those would leave
+its identity status unknown rather than clean - the argument that moved `typecheck` out into its own
+job. Not inside the `verdict` job either: `pr-verdict.yml` runs on a pull request only, and never on
+a push, so the landing would carry no identity check at all; it also says of itself that it reports
+rather than blocks until it is a required status check. The cost is one checkout and a few seconds,
+with no `npm ci`, because the check is git and node builtins.
+
+**Why the landed range is re-checked.** A fast-forward landing is a push to `master`, and that push
+is the only run that tests the sha as master carries it. Checking it there covers the path that put
+`67b69abe` on master - a landing whose pull-request run carried no identity step - and it covers a
+head pushed straight to master with no pull request at all, which the pull-request range cannot see.
+It cannot prevent a landing: nothing on master can undo a push. What it can do is refuse on the
+exact commits that landed, so the hole is a red master run rather than a silence, and the commits
+stay where they are - the rule on history is forward-only.
+
+**What it does not do.** It does not make itself a required status check. The repository's required
+checks are `main`, `typecheck` and `CodeQL` (as `ui-e2e.yml` records), and adding a fourth is a
+repository setting, not a file. It would not be what blocks a bad landing in any case: master takes
+a direct fast-forward push, and a required check does not refuse a push. What blocks is the merge
+protocol below, which requires green on the sha that lands - so the job is named `identity` there.
+If `identity` is ever added to the required list, the comment in `ui-e2e.yml` that names the three
+has to move with it. The one push it cannot measure is the one that creates `master` itself: `before`
+is all zeros, the merge base with master is the tip, and the range between them is empty - so it exits
+2 and goes red rather than reporting a range it never read. And it is not a hook:
+the push that carries a commit happens before the job that reads it, so the read-back before a push
+is still the lane's own step, not something CI has taken over.
 
 ## A replay rewrites the committer
 
@@ -34,6 +88,14 @@ The four variables are not optional. `--reset-author` on its own takes both fiel
 machine's config, so the same amend without them ends with `Instinct Agent` as the author as well - a
 worse commit than the one it was meant to fix, and the reason the command above sets all four rather
 than showing the flag on its own.
+
+A patch does not preserve the author either, whatever its `From:` line says. Measured on 2026-12-13
+on a patch cut from a branch whose `From:` line carried `Zeyad  Ali <dght839@gmail.com>`: `git am`
+wrote the author as `Zeyad Ali <dght839@gmail.com>`, one space instead of two, and the machine as
+committer - so the check refused both fields on a commit that had been correct before it was shipped
+as a patch. A bundle carries the commit object itself and keeps both. The amend above sets both, and
+it does not move the patch-id, which is hashed over the diff: an identity or subject amend leaves a
+reviewer's patch-id signature standing.
 
 `scripts/check-commit-identity.js` refuses the commit if this is skipped. It refused one on
 2026-12-12, which is the gate doing its job - the step above is what keeps it from having to.
@@ -62,12 +124,18 @@ and pushed, which is why the check reads both fields rather than only the author
 | sha | subject | pull request | patch-id |
 | --- | --- | --- | --- |
 | `125e2f4a` | `fix(order): a reservation counts the refund it commits, not the whole amount` | #1557 | `09d67d8b` |
+| `67b69abe` | `Hand back a refund a chargeback closed, when the dispute is won` | #1632 | `2f792207` |
 
 That subject was amended three times to settle the cut's patch-id, and the PR number was never put
 back once the pull request existed - so the check below was run against a subject that carried no
 number and passed a commit it would otherwise refuse. It is not rewritten: it is history. The row is
 here so `git log` alone is not the only route from the commit to the review that signed it, and so
 the next landing reads it as a hole in the check's range rather than as a rule that does not exist.
+
+`67b69abe` landed on 2026-12-13 by fast-forward from a head whose subject was the pull request's own
+title. Nothing mechanical refused it: the check was a step a person ran, no workflow named it, and
+the push that landed it carried no identity step. That is the hole the `identity` job closes from
+both sides - the pull-request range before a landing, and `github.event.before..after` at it.
 
 ## The merge protocol
 
@@ -88,8 +156,8 @@ appears twice on `master`.
    landing owes and the only thing steps 4 and 5 are for. Two ways to establish it:
    - **Read it.** Immediately before the landing, read the head at origin and require it to equal
      the sha being merged, then read the check runs on that sha and require `main`, `typecheck`,
-     `CodeQL` and `verdict` each to be completed success on it. The read must establish both halves:
-     that the sha merged is the sha at origin, and that the green run is that sha's own.
+     `identity`, `CodeQL` and `verdict` each to be completed success on it. The read must establish
+     both halves: that the sha merged is the sha at origin, and that the green run is that sha's own.
    - **Push it.** Push that same sha to `merge/pr-<number>` and wait for the push run on that branch
      to be green. A push event runs on the exact sha, where a pull-request run can test the merge
      ref instead of the head, so this is the stronger form when the commit's own runs are not

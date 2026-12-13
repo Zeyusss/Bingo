@@ -26,6 +26,12 @@ Two spaces between the names. That is the account's spelling, not a typo.
   The script exits non-zero on the wrong identity, a subject with no `(#<n>)`, a `co-authored-by`
   trailer, or a tool named as an author. It is the gate; the `git log` read is how you see the two
   fields it is judging.
+- CI refuses it too. `ci.yml`'s `identity` job runs the same script on the range a pull request would
+  land and on the range a push landed: a head that fails it is red before a landing while the merge
+  protocol is followed, and a commit that lands anyway is red on master instead of silent
+  (`docs/commit-identity.md`). It is not one of the branch's required checks, so it is the protocol
+  that refuses the landing, not the check. That job reads the push, so it runs after the commit has
+  been sent: it is not a substitute for the read-back above.
 - A machine's git config is not your identity. `/etc/gitconfig` here says `Instinct Agent`, so set
   the four variables on the commit itself:
 
