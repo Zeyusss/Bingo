@@ -1265,7 +1265,10 @@ await check("a paid order cancelled refunds through the provider and settles", a
       paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-refund`,
-      shippingAddressId: "addr",
+      // No address row: `getOrderDetails` reads `address` by this id when it is set, and a
+      // placeholder string is not an ObjectId, so the detail read would answer 400 before the
+      // payload this flow asserts is ever built. The snapshot below is the address the page shows.
+      shippingAddressId: null,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
@@ -1278,18 +1281,40 @@ await check("a paid order cancelled refunds through the provider and settles", a
 
   const settled = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(settled.status === "Cancelled", `order status is ${settled.status}`);
-  // The ending is asserted on the order's own axis, not on the parcel's column. `wasCancelled`
-  // exists because the status column can be overwritten by a later refund, and `orderAxisOf`
-  // answers "cancelled" from it first - so the axis is the thing that fails if the ending is
-  // lost anywhere, where pinning `status === "Cancelled"` would pass on a tree where it had
-  // stopped surviving. This flow used to assert the column instead; that is the behaviour
+  // The ending is asserted where the buyer's page is told it. `wasCancelled` exists because the
+  // status column can be overwritten by a later refund and `orderAxisOf` answers "cancelled" from
+  // it first, and the detail endpoint derives `state` from the order's own history and carries
+  // `state.wasCancelled` - so that is the boundary a buyer reads. The stored column facts below
+  // are the other side of it. This flow used to assert the column alone; that is the behaviour
   // #1688 removes.
-  // The row stores `wasCancelled` but not `headline` - that is derived when the order is read -
-  // so the axis is asserted where the page gets it: the buyer's own detail payload.
+  // What this pins and what it does not: the boundary pins what the page is told and the row pins
+  // what is stored. The axis's *output* inside the service - that `orderStageOf` answers
+  // "cancelled" from the log alone - is pinned by its own unit case, which goes red when that arm
+  // is deleted. A green here is not coverage of it.
   const detail = await call("GET", `/order/api/get-order-details/${order.id}`, { jar: userJar });
   expectStatus(detail, [200], "read the cancelled order");
-  const stage = detail.json?.order?.orderStage;
-  expect(stage === "cancelled", `the order's stage is ${JSON.stringify(stage)}`);
+  const payload = detail.json?.order ?? {};
+  // Printed so the run log records which fields this payload really carries. Two reviews
+  // disagreed about whether `orderStage` is on it; it is not (it is built only in the list
+  // handler), and the log is the evidence rather than either reading.
+  console.log(`  [detail] order keys: ${Object.keys(payload).join(", ")}`);
+  console.log(`  [detail] state: ${JSON.stringify(payload.state)}`);
+  // Named `detailState` because `state` in this file is the run's fixture state, and a
+  // `const state` here would shadow it for the whole flow - the reads above it would throw.
+  const detailState = payload.state;
+  expect(
+    detailState?.wasCancelled === true,
+    `the detail's state says wasCancelled=${JSON.stringify(detailState?.wasCancelled)}`,
+  );
+  // The same fact as the word the page prints: `headlineOf` asks the axis first, so a cancelled
+  // order says "cancelled" even though its money was refunded.
+  expect(
+    detailState?.headline === "cancelled",
+    `the detail's state headline is ${JSON.stringify(detailState?.headline)}`,
+  );
+  // `state` is null for an order with no rows in its log, which is a different fact from an
+  // order whose axis says cancelled - so the payload's own word for "there is a state here".
+  expect(payload.stateKnown === true, `the detail says stateKnown=${JSON.stringify(payload.stateKnown)}`);
   // And the column keeps its own step: a cancellation no longer writes "Cancelled" into it.
   expect(settled.deliveryStatus !== "Cancelled", `delivery status is ${settled.deliveryStatus}`);
   expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
