@@ -534,11 +534,21 @@ function ProfileContent() {
   };
 
   const OrderCard = ({ order }: any) => {
-    // The same words the orders table prints for this order, from the one place that
-    // decides them. This card printed the delivery chip alone, so an order the table
-    // showed as "Refund issued" read here as delivered with nothing said about the
-    // money - two answers about one payment on one screen.
-    const refundWords = refundWordsFor(order);
+    // The status word is the order's own headline, from the same field of the same payload
+    // the orders table below prints. This card led with the delivery chip and put the refund
+    // word under it, so one order read "Ordered" here and "Payment disputed" in the table
+    // beside it - the contradiction #1634 removed, still standing three inches away. The
+    // headline's label is the whole answer now, and the derived refund word is dropped where
+    // it exists: printing both would be the same word twice.
+    const deliveryWord = deliveryLabelOf(order.deliveryStatus);
+    const headline = order?.orderHeadline ?? null;
+    const statusWord = headline?.label ?? deliveryWord;
+    // The chip keeps its delivery colour only while it is still saying a delivery word. A
+    // money or problem word in a green "Delivered" chip would be the same mistake in colour.
+    const chipClass = statusWord === deliveryWord
+      ? deliveryClassOf(order.deliveryStatus)
+      : 'bg-gray-100 text-gray-700 border-gray-200';
+    const refundWords = headline ? null : refundWordsFor(order);
     return (
     <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors">
       <div className="flex items-center gap-4">
@@ -556,11 +566,14 @@ function ProfileContent() {
       </div>
       <div className="text-right">
         <p className="font-semibold text-gray-900 mb-1">{formatEgp(order.total?.toFixed(2) || '0.00')}</p>
-        {/* The word and the colour come from the shared maps, so a Packed order
-            says Packed in its own colour and a row with no status says Ordered
-            rather than a state the server never set (row 893). */}
-        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${deliveryClassOf(order.deliveryStatus)}`}>
-          {deliveryLabelOf(order.deliveryStatus)}
+        {/* One word for the order, the headline's. The delivery colour still comes from the
+            shared map, so a Packed order says Packed in its own colour and a row with no
+            status says Ordered rather than a state the server never set (row 893). */}
+        <span
+          data-testid="recent-order-status"
+          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${chipClass}`}
+        >
+          {statusWord}
         </span>
         {refundWords && (
           <p className="text-xs text-gray-600 mt-1">{refundWords}</p>

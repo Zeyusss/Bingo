@@ -28,6 +28,16 @@ import { orderReferenceOf } from "@packages/utils/order-number";
  */
 const headlineOf = (order: any): OrderHeadlineView => order?.orderHeadline ?? ORDER_HEADLINE_UNAVAILABLE;
 
+// The Date column collapses to nothing below xl, where its share goes to the other four and
+// the Order cell prints the same date one line lower.
+//
+// Its cells stay in the row. Hiding a <td> with `hidden` removes it from the row, and the
+// cells after it then fall into the wrong columns: the Actions cell took the Date column's
+// zero width and its label was painted outside its own box. So the cell keeps its place with
+// no padding, and only the content inside it is hidden.
+const cellClassOf = (columnId: string): string =>
+    columnId === "createdAt" ? " p-0 xl:px-2 xl:py-2" : " px-2 py-2";
+
 // The refund words for a row come from the shared module, not from here: the
 // profile card's recent-orders row prints the same words, and two lists deciding
 // for themselves is how they came to disagree about one order.
@@ -49,7 +59,18 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
             // The short number, or the old six-character fragment for a row written before
             // the numbers existed: the same helper the order page and the two consoles use,
             // so one order cannot be named two ways on two screens.
-            cell : (info:any) => orderReferenceOf(info.row.original),
+            //
+            // Below xl the date moves under it. The card the table sits in gives it 414px at
+            // 1024, and five columns do not fit in that: the Date column's own minimum is
+            // 71px of text plus its padding, and taking it out of the row is cheaper than
+            // squeezing the four that are left. It is the same value, from the same helper,
+            // printed one line lower - not a second reading of the order.
+            cell : (info:any) => (
+                <div className='flex flex-col'>
+                    <span>{orderReferenceOf(info.row.original)}</span>
+                    <span className='text-xs text-gray-500 xl:hidden'>{formatDay(info.row.original.createdAt)}</span>
+                </div>
+            ),
         },{
             accessorKey : "status",
             header : "Status",
@@ -81,28 +102,38 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
         },{
             accessorKey:"total",
             header: "Total (EGP)",
-            // One line: the column is fixed, so an amount that wrapped read as two numbers.
-            cell : (info:any) => <span className="whitespace-nowrap">{formatEgp(info.getValue())}</span>,
+            // The column is a share of the card, not a fixed width, so at the narrow end the
+            // amount wraps inside its own cell. It used to be nowrap: under a fixed layout a
+            // nowrap cell cannot grow and cannot break, so at 1024 the amount left its cell and
+            // printed against the date with no gap at all - "1,250.50 EGP2 Dec 2026".
+            cell : (info:any) => <span className="break-words">{formatEgp(info.getValue())}</span>,
 
         },
         {
             accessorKey: "createdAt",
-            header : "Date",
-            // One line, always. A status column that widens squeezes this one, and "20",
-            // "Dec", "2026" on three lines made every row in the list taller for a date that
-            // reads fine on one.
-            cell : (info:any) => <span className="whitespace-nowrap">{formatDay(info.getValue())}</span>
+            // The header's word is hidden rather than the header cell, for the reason above.
+            header : () => <span className='hidden xl:inline'>Date</span>,
+            // Shown from xl only, where the card gives the table 542px and this column's 18%
+            // is 97px against a 71px date. Below that the date is printed under the order
+            // number instead of being squeezed into a column of its own - see the Order cell.
+            // One line while it is here, so a date cannot stack into three.
+            cell : (info:any) => <span className="hidden whitespace-nowrap xl:inline">{formatDay(info.getValue())}</span>
         },{
             id:"actions",
             header : "Actions",
             cell: ({row})=>(
                 <button
                 onClick={()=>router.push(`/order/${row.original.id}`)}
-                // One line: the label is fixed, and a wrapped "Track / Order" made every
-                // row in the list a line taller than it needed to be.
-                className='text-blue-600 hover:underline text-xs flex items-center gap-1 whitespace-nowrap'
+                // No nowrap: at the narrow end this column is 79px and the label is 78, and a
+                // label that cannot break leaves the cell instead of taking a second line.
+                className='text-blue-600 hover:underline text-xs flex items-center gap-1'
                 >
-                Track Order <ArrowUpRight className='w-3 h-3'/>
+                {/* "Track" alone below xl: this column is 23% of a 414px table at 1024, and
+                    "Track Order" plus the arrow is 78px of a 72px cell - which is a cell
+                    spilling into the one beside it, the defect this pass is fixing. */}
+                <span className='xl:hidden'>Track</span>
+                <span className='hidden xl:inline'>Track Order</span>
+                <ArrowUpRight className='w-3 h-3 shrink-0'/>
                 </button>
             )
         }
@@ -168,12 +199,20 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
     {/* Percentages, not lengths: they add up to the table's own width at any card width,
         so the columns cannot push it past its container. Lengths summing to the card's
         width today would overflow it the moment the card is narrower - which is exactly
-        how this arrived the first time. */}
+        how this arrived the first time. Padding is 8px a side rather than 12 for the same
+        reason at a smaller scale: five columns at 540px do not fit with 120px of the width
+        spent on padding, and the 40px it frees is what keeps the status label on one line
+        at 1280 instead of two. */}
     <colgroup>
-    <col className='w-[17%]' />
-    <col className='w-[26%]' />
-    <col className='w-[20%]' />
-    <col className='w-[18%]' />
+    <col className='w-[22%] xl:w-[16%]' />
+    <col className='w-[34%] xl:w-[26%]' />
+    <col className='w-[25%] xl:w-[20%]' />
+    {/* Zero below xl, where the cells in it are not rendered and the date prints under the
+        order number. Its share is given to the other four rather than left unallocated: the
+        five shares add up to 100% at both breakpoints, so every column has a box of its own.
+        Left over, the share became space the browser put past the last column, and the
+        Actions cell measured 0px wide with its label painted outside it. */}
+    <col className='w-0 xl:w-[19%]' />
     <col className='w-[19%]' />
     </colgroup>
     <thead>
@@ -185,7 +224,7 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
     {headerGroup.headers.map((header)=>(
         <th
         key={header.id}
-        className='py-2 px-3 font-semibold text-gray-700'
+        className={`${cellClassOf(header.column.id)} font-semibold text-gray-700`}
         >
         {flexRender(
             header.column.columnDef.header,
@@ -205,7 +244,7 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
             {row.getVisibleCells().map((cell)=>(
                 <td
                 key={cell.id}
-                className='py-2 px-3'
+                className={cellClassOf(cell.column.id)}
                 >
                 {flexRender(cell.column.columnDef.cell,cell.getContext())}
                 </td>

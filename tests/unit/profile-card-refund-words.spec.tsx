@@ -114,10 +114,15 @@ it("tells the card and the table the same thing about a delivered order that was
 
   renderPage();
 
-  // The card: the refund, and the delivery that did happen.
+  // The card: one word for the order, the headline's. It used to print the delivery chip
+  // with the refund word under it, so the same order read "Delivered" here and "Refund
+  // issued" in the table beside it.
   const cardWords = await screen.findByText("Refund issued");
   expect(cardWords).toBeTruthy();
-  expect(screen.getByText("Delivered")).toBeTruthy();
+  expect(screen.getByTestId("recent-order-status").textContent).toBe("Refund issued");
+  // The delivery word is gone from the card rather than sitting beside the headline's: two
+  // words for one order is the defect this comparison exists to catch.
+  expect(screen.queryByText("Delivered")).toBeNull();
 
   openOrdersTable();
 
@@ -234,4 +239,102 @@ it("prints the money word on a shipped row whose payment was taken back, with on
     // row a paragraph and cost the list half its density. The card and the order's page keep it.
     expect(cell.textContent).not.toContain("It has left the shop.");
   });
+});
+
+it("leads the recent-orders card with the headline's word, not the delivery step", async () => {
+  // The frame that found this: ORD-1042 read "Ordered" on the card with "Payment disputed"
+  // under it, while the table on the same screen printed "Payment disputed" as the label.
+  // This case records that shape. It is not the pin for where the word comes from: on this
+  // row the card's own derivation would also say "Payment disputed", so agreement here
+  // cannot tell a read of the payload from a derivation that happens to match. The case
+  // below is the pin.
+  serve([
+    {
+      ...delivered,
+      deliveryStatus: "Ordered",
+      refundStatus: "disputed",
+      orderHeadline: { label: "Payment disputed", sentence: "It has left the shop.", buyerUpdate: false },
+    },
+  ]);
+
+  renderPage();
+
+  const cardStatus = await screen.findByTestId("recent-order-status");
+  expect(cardStatus.textContent).toBe("Payment disputed");
+  // Not the delivery step, and not the refund word printed a second time underneath it.
+  expect(screen.queryByText("Ordered")).toBeNull();
+  expect(screen.getAllByText("Payment disputed")).toHaveLength(1);
+
+  openOrdersTable();
+  const cells = await screen.findAllByTestId("order-list-headline");
+  cells.forEach((cell) => {
+    expect(cell.textContent).toContain(cardStatus.textContent as string);
+    expect(cell.textContent).not.toContain("Ordered");
+  });
+});
+
+it("takes the card's word from the payload, not from the row's own columns", async () => {
+  // The pin. The row is shipped, its refundStatus is null and no case decided anything, so
+  // the card's own reading of these columns can only ever say "Shipped" - refundViewOf has
+  // nothing to say about a row with no refund fact on it. "Refund by hand" is a label the
+  // server does produce, for a row whose refund is owed and paid by hand (refundStatus
+  // "manual"), and it is impossible to derive from these columns. So a card that reads the
+  // payload prints it and a card that derives prints "Shipped": the assertion tells the two
+  // apart instead of holding only while they agree.
+  serve([
+    {
+      ...delivered,
+      deliveryStatus: "Shipped",
+      refundStatus: null,
+      orderHeadline: {
+        label: "Refund by hand",
+        sentence: "Our team pays these back by hand rather than through your payment method.",
+        buyerUpdate: true,
+      },
+    },
+  ]);
+
+  renderPage();
+
+  const cardStatus = await screen.findByTestId("recent-order-status");
+  expect(cardStatus.textContent).toBe("Refund by hand");
+  // The chip's colour is a second rule and it is pinned beside the word: the delivery
+  // colour belongs to a delivery word only, and this one is a money word, so the chip is
+  // neutral. Forcing the chip back to deliveryClassOf would paint it shipped-blue here.
+  expect(cardStatus.className).toContain("bg-gray-100");
+  expect(cardStatus.className).toContain("text-gray-700");
+  expect(cardStatus.className).not.toContain("bg-blue-100");
+  expect(cardStatus.className).not.toContain("text-blue-800");
+  // And the delivery word is nowhere on the card.
+  expect(screen.queryByText("Shipped")).toBeNull();
+
+  openOrdersTable();
+  const cells = await screen.findAllByTestId("order-list-headline");
+  cells.forEach((cell) => {
+    expect(cell.textContent).toContain("Refund by hand");
+    expect(cell.textContent).not.toContain("Shipped");
+  });
+});
+
+it("keeps the delivery colour while the word is still a delivery word", async () => {
+  // The other half of the chip rule, pinned so the conditional is measured rather than
+  // described. A delivered order's headline says "Delivered", which is the delivery word
+  // itself, so the chip is the green one the page has always used. Without this case the
+  // neutral-chip assertion above would pass just as well if the conditional were deleted.
+  serve([
+    {
+      ...delivered,
+      deliveryStatus: "Delivered",
+      refundStatus: null,
+      orderHeadline: { label: "Delivered", sentence: "It arrived.", buyerUpdate: false },
+    },
+  ]);
+
+  renderPage();
+
+  const cardStatus = await screen.findByTestId("recent-order-status");
+  expect(cardStatus.textContent).toBe("Delivered");
+  expect(cardStatus.className).toContain("bg-green-100");
+  expect(cardStatus.className).toContain("text-green-800");
+  expect(cardStatus.className).not.toContain("bg-gray-100");
 });
