@@ -285,11 +285,24 @@ export const cancelOrderClaim = async (
               refundStatus: "pending",
               // Why it is pending, so a refund that gets stuck reaches the
               // queue with a reason instead of a blank line.
+              //
+              // The card arms used to say "the refund is with the payment provider and has not
+              // settled yet", and the queue printed that directly under its own sentence: "whether
+              // the payment provider already sent this refund is not known from the order". Two
+              // sentences on one row, the first saying the provider's state cannot be read and the
+              // second asserting it - on the screen where being wrong costs money, and on rows
+              // whose own refund attempt answered "no-provider" (a payment method the platform
+              // cannot refund through), where the confident sentence was simply false.
+              //
+              // This write cannot know what the provider will do next either: it runs before the
+              // automatic attempt. So it says what it does know - who ended the order, and that a
+              // person is owed the money - and leaves the provider's state unsaid rather than
+              // guessed. The cash arm already worked this way; the card arms now match it.
               refundNote: isCashOnDeliveryOrder(order.paymentMethod)
                 ? "The buyer paid in cash, so a person has to hand the cash back and record it."
                 : options.asAdmin
-                  ? `An operator cancelled this order: ${options.operatorReason ?? ""}. The refund is with the payment provider and has not settled yet.`
-                  : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
+                  ? `An operator cancelled this order: ${options.operatorReason ?? ""}. The refund needs a person. Whether the payment provider has already sent it is not recorded here.`
+                  : "The buyer cancelled: the refund needs a person. Whether the payment provider has already sent it is not recorded here.",
               // What a person would owe if the retries stop helping.
               refundOwedMinor: Math.max(
                 0,
