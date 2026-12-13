@@ -1,6 +1,5 @@
 "use client";
 import { Facebook, Instagram, Youtube, X } from "lucide-react";
-import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
@@ -133,54 +132,15 @@ const Footer = () => {
           </div>
         </div>
 
-        {/* Contact & App */}
-        <div className="space-y-6">
-          <div>
-            <h4 className="text-lg font-semibold mb-4 text-orange-400">Contact Info</h4>
-            <div className="space-y-2 text-sm text-gray-300">
-              {/* No email and no phone: the address that was printed here
-                  received no mail and the number was a placeholder, and a
-                  shorter footer is better than one that sends people to a
-                  mailbox nobody reads. The contact form is the channel. */}
-              <p>📍 Cairo, Egypt</p>
-            </div>
-          </div>
-          
-          <div>
-            <h4 className="text-lg font-semibold mb-4 text-orange-400">
-              Download Our App
-            </h4>
-            <p className="text-sm text-gray-300 mb-4">
-              Get 15% off your first purchase
-            </p>
-            <div className="flex flex-col gap-3">
-              <Link
-                href="https://play.google.com/store/apps"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:scale-105 transition-transform duration-200"
-              >
-                <Image
-                  src="/assets/Footer/google-play.svg"
-                  alt="Google Play"
-                  width={140}
-                  height={42}
-                />
-              </Link>
-              <Link
-                href="https://apps.apple.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:scale-105 transition-transform duration-200"
-              >
-                <Image
-                  src="/assets/Footer/app-store.svg"
-                  alt="App Store"
-                  width={140}
-                  height={42}
-                />
-              </Link>
-            </div>
+        {/* Contact */}
+        <div>
+          <h4 className="text-lg font-semibold mb-4 text-orange-400">Contact Info</h4>
+          <div className="space-y-2 text-sm text-gray-300">
+            {/* No email and no phone: the address that was printed here
+                received no mail and the number was a placeholder, and a
+                shorter footer is better than one that sends people to a
+                mailbox nobody reads. The contact form is the channel. */}
+            <p>📍 Cairo, Egypt</p>
           </div>
         </div>
       </div>

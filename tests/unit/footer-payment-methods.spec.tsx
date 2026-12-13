@@ -30,3 +30,8 @@ it("shows no payments image and names no method checkout cannot take", () => {
     expect(html).not.toContain(name);
   }
 });
+
+it("keeps contact information without advertising an app or an app-only discount", () => {
+  expect(html).toContain("Contact Info");
+  expect(html).not.toMatch(/Download Our App|Get 15% off your first purchase|play\.google\.com|apps\.apple\.com/);
+});
