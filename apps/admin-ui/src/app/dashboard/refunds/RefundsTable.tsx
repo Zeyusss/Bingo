@@ -49,18 +49,17 @@ const RefundsTable = ({
   // the text side 28px wide, one word per line, and the order link overflowed onto
   // the figure.
   //
-  // `lg`, not a measured pixel threshold. The dashboard aside is w-[280px] with
-  // min-w-[250px] and max-w-[300px] and carries no breakpoint classes, so it is the
-  // same width at every viewport - which is what makes a viewport breakpoint behave
-  // like a container query on this list, and that is also the one fact that would
-  // have to change for this to be wrong. A hard-coded threshold copied from the
-  // aside's width would silently go stale if the aside or the content padding moved;
-  // the token degrades instead. The price is a narrow band just below `lg`, where a
-  // row stacks although two columns would just have fitted. Named as the rule rather
-  // than as pixels, so it cannot go stale when the threshold moves.
-  //
-  // Do not reach for a collapsing sidebar to explain this: the aside never collapses
-  // in the dashboard layout, whatever the toast provider's comment says about it.
+  // `lg`, not a measured pixel threshold. From 768 up the dashboard aside is 280px and
+  // in the flow, so the row's width is the viewport minus a constant and a viewport
+  // breakpoint behaves like a container query on this list. Below 768 the aside is a
+  // drawer and the row has the whole viewport, where the two-column layout is wrong
+  // anyway - the right block is auto-sized and took 28px off the text side at 366.
+  // Either way the rule holds while the aside keeps one width above the breakpoint,
+  // which is the one fact that would have to change for this to be wrong. A hard-coded
+  // threshold copied from the aside's width would silently go stale if the aside or the
+  // content padding moved; the token degrades instead. The price is a narrow band just
+  // below `lg`, where a row stacks although two columns would just have fitted. Named as
+  // the rule rather than as pixels, so it cannot go stale when the threshold moves.
   <ul className="divide-y divide-gray-100">
     {loading ? (
       <li className="px-4 py-8 text-center text-gray-500">Reading the queue...</li>

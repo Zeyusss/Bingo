@@ -1,7 +1,7 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import SidebarWrapper from "../shared/components/sidebar";
+import AdminShell from "../shared/components/AdminShell";
 import { QueryProvider } from "../shared/components/providers/QueryProvider";
 import useAdmin, { isAdminAuthFailure } from "../../hooks/useAdmin";
 
@@ -67,42 +67,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
  
   return (
     <QueryProvider>
-      <div
-        className="flex h-full min-h-screen"
-        style={{ background: "var(--background)" }}
-      >
-        <aside
-          className="w-[280px] min-w-[250px] max-w-[300px]"
-          style={{
-            borderRight: "1px solid var(--border)",
-            background: "var(--background)",
-            padding: "var(--sidebar-padding)",
-            boxShadow: "2px 0 8px 0 rgba(175,18,57,0.04)",
-            zIndex: 10,
-          }}
-        >
-          <div className="sticky top-0">
-            <SidebarWrapper />
-          </div>
-        </aside>
-        {/* min-w-0: a flex child defaults to min-width: auto, so it grows to fit
-            the widest table inside it and the whole document scrolls sideways.
-            With this, a wide table scrolls inside its own card and the page
-            stays the width of the viewport. */}
-        <main className="flex-1 min-w-0">
-          <div
-            className="overflow-auto"
-            style={{
-              padding: "var(--content-padding)",
-              background: "rgba(175,18,57,0.02)",
-              minHeight: "100vh",
-              borderRadius: "1.25rem 0 0 1.25rem",
-            }}
-          >
-            {children}
-          </div>
-        </main>
-      </div>
+      <AdminShell>{children}</AdminShell>
     </QueryProvider>
   );
 };

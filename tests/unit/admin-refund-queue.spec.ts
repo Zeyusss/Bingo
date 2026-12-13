@@ -2032,8 +2032,11 @@ describe("the dashboard frame and the settle failure", () => {
     require("fs").readFileSync(require("path").join(__dirname, "../../apps/admin-ui/src/app", p), "utf8");
 
   it("lets the table scroll inside its card instead of the whole document", () => {
-    // A flex child defaults to min-width: auto and grows to fit the table.
-    expect(read("dashboard/layout.tsx")).toContain("flex-1 min-w-0");
+    // A flex child defaults to min-width: auto and grows to fit the table. The frame moved out
+    // of layout.tsx into AdminShell when it gained the phone drawer, so this reads both: the
+    // layout still draws the frame, and the frame still keeps the column shrinkable.
+    expect(read("dashboard/layout.tsx")).toContain("<AdminShell>");
+    expect(read("shared/components/AdminShell.tsx")).toContain("flex-1 min-w-0");
   });
 
   it("gives a failed settlement its own line, so the footer does not claim the read failed", () => {
