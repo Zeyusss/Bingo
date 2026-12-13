@@ -4,6 +4,7 @@ import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import {
   NET_MONEY_SELECT,
   atRiskOf,
+  connectedAccountLossOf,
   netRevenueOf,
   reportedRevenueOf,
   netSaleOrderWhere,
@@ -231,6 +232,8 @@ export async function fetchShopStats(sellerId: string) {
       ordersToday: 0,
       totalRevenue: 0,
       refundsTotal: 0,
+      atRiskTotal: 0,
+      connectedAccountLossTotal: 0,
       conversionRate: 0,
       shopHiddenReason: null,
     };
@@ -339,6 +342,19 @@ export async function fetchShopStats(sellerId: string) {
     .filter((order) => order.refundStatus === "disputed" && !chargebackLossRecorded(order))
     .reduce((sum, order) => sum + atRiskOf(order), 0);
 
+  // The part of the deduction the seller's wallet never carried. A destination charge paid
+  // the seller's own connected account at capture, so the bank took the loss there and the
+  // ledger correctly writes no debit for it - but `reportedRevenueOf` subtracts it from this
+  // total all the same, because the seller did lose the money. Without this figure the drop
+  // is explained against a balance that never moved, which reads as a bug in the balance or a
+  // bug in the revenue and is neither. It is carried, not recomputed on the client, for the
+  // same reason every other figure here is: one rule, in order-status.ts, and a screen that
+  // says it only when there is something to say.
+  const connectedAccountLossTotal = revenueRows.reduce(
+    (sum, order) => sum + connectedAccountLossOf(order),
+    0,
+  );
+
   return {
     totalProducts,
     activeListings,
@@ -346,6 +362,7 @@ export async function fetchShopStats(sellerId: string) {
     totalRevenue,
     refundsTotal,
     atRiskTotal,
+    connectedAccountLossTotal,
     conversionRate,
     averageRating: shopWithRating?.ratings || 0,
     shopHiddenReason: hiddenReason,

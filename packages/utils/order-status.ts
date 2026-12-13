@@ -170,6 +170,17 @@ export const NET_MONEY_SELECT = {
   // Row 1267: what a person recorded the bank took, read by the seller's reported
   // revenue. `netRevenueOf` must not net it - see the note there.
   chargebackLostMinor: true,
+  // Who held the buyer's money, which decides whether a loss was the wallet's to carry.
+  // `connectedAccountLossOf` reads it, and a projection that left it out answers `undefined`
+  // for every row - and that reader tests `!== "seller"`, so the answer would be 0 on every
+  // order and the card's line would go missing on every order that has one, rather than going
+  // wrong on one. A figure that silently disappears is the harder failure to notice, which is
+  // why the column is stated here instead of arriving by accident.
+  //
+  // The sharper version of this hazard belongs to a different select: the ledger's arm tests
+  // `!== "platform"`, so a column dropped there would fall through to a wrong answer rather
+  // than a missing one. That select says so where it lives (seller-ledger-write.ts).
+  fundsHeldBy: true,
 } as const;
 
 /**
@@ -276,6 +287,30 @@ export const reportedRevenueOf = (order: {
   if (priced <= 0) return priced;
   const lost = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0))) / 100;
   return Math.max(0, priced - lost);
+};
+
+/**
+ * The recorded loss that came out of the seller's own connected account, in EGP.
+ *
+ * A destination charge paid the seller at capture, so the money never entered this
+ * marketplace's wallet: the ledger's chargeback debit correctly returns null for that
+ * order (seller-ledger.ts, `chargebackEntryFor`), because taking the loss out of a
+ * balance that never held the money would charge the seller twice for one dispute.
+ * `reportedRevenueOf` subtracts the loss anyway, and it is right to: the seller did lose
+ * that money. What was missing is the other side of it - a figure a screen can name, so
+ * the drop is not left to be worked out against a balance that never moved.
+ *
+ * Only "seller" answers here. A row that does not say who held the funds is a different
+ * claim - the wallet was not debited either, but nothing says where the loss landed -
+ * and that one is recorded as a ledger refusal (`chargeback-holder-unknown`) rather than
+ * printed on a seller's screen as a fact about their bank account.
+ */
+export const connectedAccountLossOf = (order: {
+  fundsHeldBy?: string | null;
+  chargebackLostMinor?: number | null;
+}): number => {
+  if (order.fundsHeldBy !== "seller") return 0;
+  return Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0))) / 100;
 };
 
 /**

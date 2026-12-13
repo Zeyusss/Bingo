@@ -109,10 +109,25 @@ export const MetricsOverview: React.FC = () => {
           : stats?.refundsTotal
             ? `All time, net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees`
             : "All time, after refunds, before fees",
-      // Beside the revenue, not inside it: a chargeback has taken nothing yet.
-      note: stats?.atRiskTotal
-        ? `${formatEgp(stats.atRiskTotal)} at risk in open chargebacks`
-        : undefined,
+      // Two statements, each shown only when it is true of this shop, because a warning
+      // every seller sees about a thing that never happened to them is how a real one
+      // becomes wallpaper.
+      //
+      // The first is beside the revenue, not inside it: a chargeback has taken nothing
+      // yet (row 840). The second explains a gap that has no other explanation on either
+      // screen: on a destination charge the seller's own connected account was paid at
+      // capture, so when the bank takes that order's money the loss lands there and no
+      // ledger row debits a balance that never held it - while the figure above subtracts
+      // the loss anyway, because the seller did lose it. Said in the seller's terms, so it
+      // reads as where the money went rather than as plumbing.
+      notes: [
+        stats?.atRiskTotal
+          ? `${formatEgp(stats.atRiskTotal)} at risk in open chargebacks`
+          : "",
+        stats?.connectedAccountLossTotal
+          ? `${formatEgp(stats.connectedAccountLossTotal)} of this came out of your connected account, so it does not appear in your balance here`
+          : "",
+      ].filter(Boolean),
       icon: <Banknote className="h-5 w-5" />,
     },
     {
@@ -163,7 +178,7 @@ export const MetricsOverview: React.FC = () => {
             title={metric.title}
             value={metric.value}
             description={metric.description}
-            note={metric.note}
+            notes={metric.notes}
             icon={metric.icon}
             isLoading={isLoading}
           />

@@ -10,10 +10,13 @@ interface MetricCardProps {
   title: string;
   value: string | number;
   description?: string;
-  // A second, conditional line under the description: the revenue card uses it
-  // for money that is at risk rather than earned, which must not read as part of
-  // the description's sentence (row 840).
-  note?: string;
+  // Conditional lines under the description, each its own statement: the revenue
+  // card uses them for money that is at risk rather than earned (row 840) and for
+  // the part of the deduction that came out of the seller's own connected account
+  // rather than this wallet. They are a list rather than one string because they are
+  // separate facts - joining them into a sentence would read as one claim - and each
+  // has to be able to appear alone.
+  notes?: string[];
   icon?: React.ReactNode;
   isLoading?: boolean;
   className?: string;
@@ -35,7 +38,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   title,
   value,
   description,
-  note,
+  notes,
   icon,
   isLoading,
   className,
@@ -92,9 +95,11 @@ export const MetricCard: React.FC<MetricCardProps> = ({
           {description && (
             <p className="text-xs text-gray-500">{description}</p>
           )}
-          {note && (
-            <p className="text-xs font-medium text-amber-700">{note}</p>
-          )}
+          {(notes ?? []).filter(Boolean).map((line) => (
+            <p key={line} className="text-xs font-medium text-amber-700">
+              {line}
+            </p>
+          ))}
         </div>
       </CardContent>
     </Card>

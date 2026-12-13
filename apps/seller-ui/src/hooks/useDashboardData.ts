@@ -85,6 +85,13 @@ export interface ShopStatsData {
   // revenue, never subtracted from it (row 840). Absent from an older server, so
   // the card treats a missing value as "nothing at risk to name".
   atRiskTotal?: number;
+  // The part of the deduction above that came out of the seller's own connected
+  // account rather than this wallet: a destination charge paid the seller at capture, so
+  // the bank took that loss there and no ledger row here debits it, while the revenue
+  // figure subtracts it all the same. Carried so the card can say why the figure is lower
+  // than a balance that never moved. Absent from an older server, and a missing value is
+  // "no such loss to name", not zero of them.
+  connectedAccountLossTotal?: number;
   conversionRate: number;
   averageRating: number;
   // Why the storefront does not show this shop - the seller is blocked, not

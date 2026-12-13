@@ -1783,6 +1783,14 @@ model ledger_refusals {
   // chargeback-per-order-loss is a different thing and must not be summed with it: money the
   // wallet already paid under the per-order key, on an order that now carries more than one
   // dispute, recorded because no dispute can be named for it - not a loss the platform carries.
+  // chargeback-held-by-seller: a destination charge paid the seller's own connected account at
+  // capture, so the money never entered this wallet, the debit is correctly not written, and
+  // the loss is recorded here because the seller's reported revenue subtracts it all the same.
+  // Neither the platform's loss nor a movement that is stuck: the seller already carried it,
+  // and this row is where a person can see that it happened. chargeback-holder-unknown is the
+  // same gap on an order that does not say who held the funds, and it is a separate reason
+  // because "the seller's own account took it" and "nobody wrote down who took it" are
+  // different claims.
   reason      String
   // Why, in words a person can act on.
   detail      String

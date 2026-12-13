@@ -188,7 +188,26 @@ export type LedgerRefusal = {
      * `chargeback-exceeds-earning`: it records that the split is the app's own arithmetic,
      * because nothing in the event says which item was disputed.
      */
-    | "chargeback-payment-split";
+    | "chargeback-payment-split"
+    /**
+     * A loss the wallet never held: the order was paid to the seller's own connected
+     * account, so the bank took the money there and no row here can debit it. It is not
+     * `chargeback-exceeds-earning` and must not be summed with it - that reason says the
+     * platform carries a loss the wallet could not cover, and this one says the seller
+     * already carried it. It is recorded because `reportedRevenueOf` subtracts the loss
+     * from what the seller's screens report whatever the holder, so without this row the
+     * seller's revenue drops by a figure that no ledger row anywhere explains.
+     */
+    | "chargeback-held-by-seller"
+    /**
+     * The same gap with nobody's name on it: the order does not say who held the funds
+     * (paid before the column existed, or a write that never landed), so the wallet was
+     * not debited and nothing says where the loss landed. Separate from the reason above
+     * because "the seller's own account took it" and "nobody wrote down who took it" are
+     * different claims, and a person summing the collection would otherwise be summing two
+     * different things under one word.
+     */
+    | "chargeback-holder-unknown";
   detail: string;
 };
 
@@ -839,6 +858,74 @@ export const syncSellerLedgerForOrder = async (
           written.push(credit.idempotencyKey);
         }
       }
+    }
+  }
+
+  // A loss this wallet never held, recorded where a person can read it.
+  //
+  // Everything above plans a debit out of the seller's wallet, and the planner refuses one
+  // for an order the platform did not collect: a destination charge paid the seller's
+  // connected account at capture, so the money never entered this wallet and taking the
+  // loss back here would charge the seller twice for one dispute. That refusal is right and
+  // is not what this arm changes.
+  //
+  // What was missing is its other side. `reportedRevenueOf` subtracts `chargebackLostMinor`
+  // from what the seller's screens report whatever `fundsHeldBy` says, and it should: the
+  // seller did lose the money. But on an order whose funds the platform never held, no row
+  // anywhere said the loss happened, so the seller saw a revenue lower than a balance that
+  // was never touched, with nothing on either screen to explain the gap - and a person
+  // reading the ledger found no entry for a loss the business had already taken.
+  //
+  // The row is not a debit and carries no money: it names the order, the key the debit would
+  // have carried, the figure a person recorded, and where the money was taken instead. The
+  // amount is `chargebackLostMinor`, the same column the screens subtract, so the record and
+  // the sentence a seller reads cannot state different numbers.
+  //
+  // The holder comes from this file's own select (ORDER_LEDGER_SELECT, `fundsHeldBy`), and the
+  // test below is the wider one on purpose: an order that does not say who held the funds is
+  // not the platform's, so it is recorded rather than debited. Here a projection that dropped
+  // the column would fall through to a wrong answer rather than a missing one - `undefined` is
+  // not "platform", so every card order would get a holder-unknown row - which is why the
+  // column is in that select and not left to arrive by accident.
+  const holder = order.fundsHeldBy;
+  const recordedLossMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
+  // What says a loss happened: a figure a person recorded, the stamp they left with it, or
+  // the provider's own word that the payment was pulled back. Any of the three, because a
+  // dispute that took money nobody priced is still a loss the wallet was not the place for.
+  const lossSaidSo =
+    recordedLossMinor > 0 || Boolean(order.chargebackLostAt) || order.refundStatus === "disputed";
+  if (holder !== "platform" && lossSaidSo) {
+    // One row per movement, keyed exactly as the debit above would have been: a redelivery
+    // of the same dispute writes nothing new, and a second dispute on the same order is a
+    // second loss rather than one already recorded.
+    const openDisputes = disputes.filter((dispute) => dispute.state !== "won");
+    const lossKeys = openDisputes.length
+      ? openDisputes.map((dispute) => chargebackDisputeKeyOf(order.id, dispute.disputeId))
+      : [legacyChargebackKeyOf(order.id)];
+    // Two claims, two sentences. "The seller's own account took it" is a fact about where the
+    // money was; "nobody wrote down who held it" is the absence of that fact, and a reader who
+    // cannot tell the two apart cannot act on either.
+    const detail =
+      holder === "seller"
+        ? recordedLossMinor > 0
+          ? `a person recorded that ${recordedLossMinor} minor units were taken on this order, which was paid to the seller's own connected account, so nothing here debits it and the seller's balance does not show the loss`
+          : `this order is marked as a loss and carries no amount, and it was paid to the seller's own connected account, so nothing here debits it and the loss cannot be priced from this record`
+        : recordedLossMinor > 0
+          ? `a person recorded that ${recordedLossMinor} minor units were taken on this order, and it does not say who held the funds, so nothing here debits it and nothing here says where the loss landed`
+          : `this order is marked as a loss and carries no amount, and it does not say who held the funds, so neither the amount nor the place is recorded`;
+    for (const movementKey of lossKeys) {
+      refusals.push(
+        await recordRefusal({
+          orderId: order.id,
+          shopId,
+          movementKey,
+          entryType: SELLER_ENTRY.chargeback,
+          amountMinor: recordedLossMinor,
+          ...(recordedLossMinor > 0 ? {} : { amountUnknown: true }),
+          reason: holder === "seller" ? "chargeback-held-by-seller" : "chargeback-holder-unknown",
+          detail,
+        }, client),
+      );
     }
   }
 
