@@ -85,8 +85,8 @@ const insertEarning = async (shopId: string, orderId: string, amountMinor = 5000
   });
 };
 
-/** The debit the bank's chargeback left, keyed the way the ledger keyed them before disputes
- *  carried their own identity. */
+/** The debit the bank's chargeback left, keyed per order: the shape the writer still writes
+ *  when an order carries a chargeback marker and has no dispute row yet. */
 const insertLegacyDebit = async (shopId: string, orderId: string, amountMinor = 45000) => {
   const now = new Date();
   await insert("ledger_entries", {
@@ -291,6 +291,17 @@ describe("a chargeback debit keyed per order", () => {
     expect(all.filter((row: any) => row.entryType === "sale_earning")).toHaveLength(1);
     expect(result.earningRowsWritten - beforePass.earningRowsWritten).toBe(1);
     expect(result.chargebackCreditsWritten - beforePass.chargebackCreditsWritten).toBe(1);
+
+    // And a second pass on the same shape adds nothing, which is the reason keeping the whole
+    // sync is safe at all: the order now holds its earning key and its credit key, so the sync
+    // cannot credit a second earning and the arm finds the credit it wrote. Without this the
+    // count above would only prove the first pass reported what it wrote, not that a repeated
+    // pass leaves the seller's money where the first one put it.
+    await repairSellerLedger();
+    const afterSecond = await prisma.ledger_entries.findMany({ where: { orderId }, orderBy: { createdAt: "asc" } });
+    expect(afterSecond.map((row: any) => row.id).sort()).toEqual(all.map((row: any) => row.id).sort());
+    expect(afterSecond.filter((row: any) => row.entryType === "sale_earning")).toHaveLength(1);
+    expect(creditsOf(await chargebackRows(orderId))).toHaveLength(1);
   }, 60000);
 
   it("counts the reversal its own sync wrote for a refund the wallet had not reversed", async () => {

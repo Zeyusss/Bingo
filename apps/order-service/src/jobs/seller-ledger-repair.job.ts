@@ -382,10 +382,12 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
   // chargeback debits is small by nature. The debit row carries the dispute id in its
   // idempotency key, so the credit is derivable without reading the dispute collection.
   //
-  // A debit written before chargebacks carried their dispute's identity is keyed per order
-  // (`order:<id>:chargeback`), so the row itself cannot say whether its dispute was won. The
-  // dispute collection can: every dispute on the order carries `state`, and only a won one
-  // owes the seller anything. So those rows are judged by their order's disputes.
+  // A debit keyed per order (`order:<id>:chargeback`) cannot say whether its dispute was won.
+  // Those rows are not only old ones: the writer mints this key whenever an order carries a
+  // chargeback marker and has no dispute row yet, which is any order a person records a loss on
+  // before the provider reports the dispute. The dispute collection can say: every dispute on
+  // the order carries `state`, and only a won one owes the seller anything. So those rows are
+  // judged by their order's disputes.
   //
   // Two things keep that judgment from moving money it should not. Every dispute on the order
   // must be won: the debit is one chargeback's worth, and while any dispute on the order is
@@ -444,6 +446,14 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
               where: { idempotencyKey: legacyCreditKey },
             });
             if (existingLegacyCredit) return;
+            // The whole order sync rather than a chargeback-only write, and it has no settle
+            // window here because that window belongs to the earning arms. That is deliberate: an
+            // order that also needs its earning row would keep its legacy debit uncorrected if
+            // this arm wrote only the credit. The money cannot double - a second earning under
+            // the order's earning key is refused by the unique index, and the credit is sized
+            // against what the wallet already holds back - and countWhatTheSyncWrote reports the
+            // earning row when this sync is the one that wrote it, which is the count a pass used
+            // to miss while it wrote the row.
             const legacySync = await syncSellerLedgerForOrder(row.orderId);
             countWhatTheSyncWrote(result, row.orderId, legacySync.written);
             if (legacySync.written.includes(legacyCreditKey)) {

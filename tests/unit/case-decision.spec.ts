@@ -3102,8 +3102,8 @@ describe("the seller's loss on a lost chargeback", () => {
     expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
     expect(chargebacks()).toHaveLength(1);
     // The row it found is the one the handler wrote, under the same key this arm would
-    // write: that is what makes it "once", and it is the legacy key, because the debit
-    // was written before the dispute record existed.
+    // write: that is what makes it "once". It is the per-order key, the shape the writer uses
+    // whenever the order has no dispute row yet, so the two writers agree on it.
     expect(chargebacks()[0].idempotencyKey).toBe("order:order-1:chargeback");
     expect(balance()).toBe(0);
   });

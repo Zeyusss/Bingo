@@ -541,8 +541,10 @@ export const syncSellerLedgerForOrder = async (
   // and the wallet carried it once), and the single credit the old key allowed was
   // sized from whatever debit the order held, which on a second dispute is the first
   // dispute's - so a win on the second handed back money the bank had kept on the
-  // first. An order with no dispute record keeps the old arm: its rows predate the
-  // identity, and the keys they were written under stay valid.
+  // first. An order with no dispute record keeps the per-order arm, and that arm still mints
+  // the per-order key: a person who records a loss on an order before the provider reports the
+  // dispute gets `order:<id>:chargeback` on an order that is days old, so these rows are not a
+  // historical population and the keys written under that shape stay valid.
   const refusals: LedgerRefusal[] = [];
   const disputes = (await client.chargeback_disputes.findMany({
     where: { orderId: order.id },
