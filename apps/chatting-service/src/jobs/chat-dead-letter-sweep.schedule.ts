@@ -32,6 +32,7 @@ const LOCK_MS = 15 * 60 * 1000;
 // Two replicas sweeping at once would be safe anyway, which is why the claim is enough here: the
 // work is one idempotent deleteMany, so the second run deletes nothing. If redis is unreachable the
 // claim fails open and both replicas sweep - still deleting nothing twice.
+// max-gap: 1h
 export const chatDeadLetterSweepJob = scheduleJob(DEAD_LETTER_JOB_ID, "17 * * * *", async () => {
   if (!(await acquireCronLock(DEAD_LETTER_JOB_ID, LOCK_MS))) return;
   const startedAt = new Date().toISOString();

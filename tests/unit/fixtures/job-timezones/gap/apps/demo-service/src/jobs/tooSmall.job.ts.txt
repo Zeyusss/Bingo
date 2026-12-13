@@ -1,0 +1,7 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// Declares a day and fires three days apart for most of the month.
+// max-gap: 1d
+export const tooSmallJob = scheduleJob("demo-gap-small", "0 14 */3 * *", async () => {
+  return undefined;
+}, { timezone: "UTC" });

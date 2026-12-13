@@ -1,10 +1,12 @@
 import { scheduleJob } from "@packages/libs/lifecycle";
 
+// max-gap: 1d
 export const fineJob = scheduleJob("demo-fine", "0 3 * * *", async () => {
   return undefined;
 }, { timezone: "UTC" });
 
 // Minute-level work does not care about the clock.
+// max-gap: 15m
 export const minutesJob = scheduleJob("demo-minutes", "*/15 * * * *", async () => {
   return undefined;
 });

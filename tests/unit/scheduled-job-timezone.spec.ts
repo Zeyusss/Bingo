@@ -24,6 +24,10 @@ import {
   splitArgs,
   jobFilesOnDisk,
   unreadJobFiles,
+  declaredGap,
+  gapWalk,
+  WALK_FROM,
+  WALK_TO,
 } from "../../scripts/check-job-timezones";
 
 const ROOT = path.join(__dirname, "../..");
@@ -203,5 +207,120 @@ describe("an empty scan is a failure", () => {
     const unread = unreadJobFiles(ROOT, files.filter((file: string) => file !== dropped));
 
     expect(unread).toEqual([dropped.split(path.sep).join("/")]);
+  });
+});
+
+// The second half of the rule: naming a clock says when a job runs, not how far
+// apart its runs may fall. "0 14 */3 * *" is the shape that made this necessary -
+// a step in the day-of-month field reads as "every three days" and fires one day
+// apart at every month end - and the numbers below are what the walk actually
+// finds, not what the expression looks like it says.
+describe("the gap a schedule declares", () => {
+  it("measures the expression rather than its name", () => {
+    expect(gapWalk("0 14 */3 * *").worstMinutes).toBe(72 * 60);
+    expect(gapWalk("0 14 */2 * *").worstMinutes).toBe(48 * 60);
+    expect(gapWalk("0 14 * * 1,4").worstMinutes).toBe(96 * 60);
+    expect(gapWalk("0 4 1 * *").worstMinutes).toBe(31 * 24 * 60);
+    expect(gapWalk("0 10 * * *").worstMinutes).toBe(24 * 60);
+    expect(gapWalk("*/15 * * * *").worstMinutes).toBe(15);
+  });
+
+  it("refuses an expression it cannot expand instead of guessing at it", () => {
+    expect(gapWalk("0 10 * *")).toBeNull();
+    expect(gapWalk("0 10 * * 1-9")).toBeNull();
+    expect(gapWalk("0 10 * * */0")).toBeNull();
+  });
+
+  it("reads the declaration in the comment block above the call", () => {
+    const text = ["// a note", "// max-gap: 2d", "const job = scheduleJob(", "  'id', '0 14 */2 * *'"].join("\n");
+
+    expect(declaredGap(text, 3)).toBe(2 * 24 * 60);
+    expect(declaredGap(["const job = scheduleJob(", "  'id', '0 10 * * *'"].join("\n"), 1)).toBeNull();
+    // A declaration separated from the call by anything but a comment is not
+    // beside the call: a blank line ends the block, and so does code.
+    expect(declaredGap(["// max-gap: 1d", "", "const job = scheduleJob("].join("\n"), 3)).toBeNull();
+  });
+
+  it("fails a schedule that declares no gap", () => {
+    const lines: string[] = [];
+    const code = report(materialise("gap"), (line: string) => lines.push(line), (line: string) => lines.push(line));
+
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("declares no maximum gap");
+    expect(lines.join("\n")).toContain("noDeclaration.job.ts");
+  });
+
+  it("fails a schedule that fires further apart than it declares", () => {
+    const lines: string[] = [];
+    report(materialise("gap"), (line: string) => lines.push(line), (line: string) => lines.push(line));
+
+    expect(lines.join("\n")).toContain("fires at worst every 3d, and declares 1d");
+    expect(lines.join("\n")).toContain("tooSmall.job.ts");
+  });
+
+  it("fails a schedule that never fires, instead of reading its silence as a zero gap", () => {
+    // "0 0 30 2 *" fires in no month at all. The walk has no gap to measure, and a
+    // zero is inside every declaration, so this passed every check until the empty
+    // set was asked about directly.
+    const lines: string[] = [];
+    const code = report(materialise("gap"), (line: string) => lines.push(line), (line: string) => lines.push(line));
+
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("never fires between");
+    expect(lines.join("\n")).toContain("neverFires.job.ts");
+    expect(gapWalk("0 0 30 2 *").fires).toBe(0);
+    // One fire is the same defect wearing a different count, and the widened window is
+    // what made it reachable: leap day fires exactly once inside it.
+    expect(gapWalk("0 0 29 2 *").fires).toBe(1);
+    expect(lines.join("\n")).toContain("oneFire.job.ts");
+    expect(lines.join("\n")).toContain("fires once between");
+  });
+
+  it("walks a window that holds both a 28-day and a 29-day February", () => {
+    // The comment on WALK_FROM claimed both and the window stopped on 2028-01-01,
+    // one month short of the leap February it named.
+    const span = (from: number, to: number) => {
+      const days: string[] = [];
+      for (let d = from; d < to; d += 24 * 60 * 60 * 1000) days.push(new Date(d).toISOString().slice(0, 7));
+      return days;
+    };
+    const months = span(WALK_FROM, WALK_TO);
+    expect(months).toContain("2027-02");
+    expect(months).toContain("2028-02");
+    // Seventeen months from 2026-11 to 2028-03, so every month end is crossed at least
+    // twice inside the walk. The earlier line here asserted December has 31 days, which
+    // says nothing about the window at all.
+    expect(new Set(months).size).toBe(17);
+    expect(months[0]).toBe("2026-11");
+    expect(months[months.length - 1]).toBe("2028-03");
+  });
+
+  it("keeps every job's lock shorter than the period it guards", () => {
+    // A lock longer than its period is a schedule that skips a fire whenever a run
+    // dies holding the lease, and the effective gap becomes two periods. The cart
+    // follow-up kept 71 hours from its old 72-hour period after the period became 48,
+    // which made a four-day gap against a two-day declaration.
+    const source = fs.readFileSync(
+      path.join(ROOT, "apps/product-service/src/jobs/cart-abandonment.job.ts"),
+      "utf8"
+    );
+    const lock = source.match(/acquireCronLock\('cart-followup-reminder',\s*([0-9]+)\s*\*\s*60\s*\*\s*60\s*\*\s*1000\)/);
+    expect(lock).not.toBeNull();
+    const lockHours = Number(lock![1]);
+    expect(lockHours).toBeLessThan(48);
+  });
+
+  it("every schedule in this repository declares a gap it stays inside", () => {
+    const { undeclared, overruns, calls, neverFires } = scanJobTimezones(ROOT);
+
+    expect(undeclared).toEqual([]);
+    expect(overruns).toEqual([]);
+    expect(neverFires).toEqual([]);
+    // A scan that read no calls would satisfy both lines above for the wrong
+    // reason, so the number of schedules it actually walked is held here too.
+    expect(calls.length).toBeGreaterThanOrEqual(20);
+    // Annotated because `calls` comes from a JavaScript module: the parameter would
+    // otherwise be an implicit any, which typecheck-changed-specs refuses.
+    expect(calls.every((call: { declared: number | null }) => call.declared !== null)).toBe(true);
   });
 });

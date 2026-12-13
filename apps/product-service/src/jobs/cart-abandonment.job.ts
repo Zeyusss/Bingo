@@ -40,7 +40,8 @@ const cronAuditLog = (jobName: string, action: string, details: any, success: bo
 };
 
 // ===== JOB 1: DAILY EMAIL REMINDERS =====
-// Runs daily at 10:00 AM UTC to send reminder emails for recently abandoned carts
+// Runs daily at 10:00 AM UTC to send reminder emails for recently abandoned carts.
+// max-gap: 1d
 const dailyReminderJob = scheduleJob('cart-daily-reminder', '0 10 * * *', async () => {
   if (!(await acquireCronLock('cart-daily-reminder', 23 * 60 * 60 * 1000))) return;
   const startTime = Date.now();
@@ -77,9 +78,28 @@ const dailyReminderJob = scheduleJob('cart-daily-reminder', '0 10 * * *', async 
 });
 
 // ===== JOB 2: FOLLOW-UP EMAIL REMINDERS =====
-// Runs every 3 days at 2:00 PM UTC for follow-up emails
-const followUpReminderJob = scheduleJob('cart-followup-reminder', '0 14 */3 * *', async () => {
-  if (!(await acquireCronLock('cart-followup-reminder', 71 * 60 * 60 * 1000))) return;
+// A second attempt at the sweep JOB 1 runs, at 2:00 PM UTC every second day.
+//
+// It calls processAbandonedCarts(), the same function JOB 1 calls with the same
+// arguments, so it adds no work JOB 1 does not do. What it adds is another chance
+// for the sweep to run on a day when the 10:00 one did not: a deploy in that
+// window, a lock still held, a restart. A cart is mailed once per 24 hours, so a
+// second run on a day that already swept costs a query and sends nothing twice.
+//
+// It used to be '0 14 */3 * *', described as "every 3 days". A step in the
+// day-of-month field is days 1, 4, 7 and so on to 31, so it fired three days apart
+// for most of the month and one day apart at every month end, and the description
+// was true of neither. Two days is a schedule whose worst gap is the two days this
+// comment says, on every day of every month, and the guard in
+// scripts/check-job-timezones.js walks the expression to hold it to that.
+// max-gap: 2d
+const followUpReminderJob = scheduleJob('cart-followup-reminder', '0 14 */2 * *', async () => {
+  // Under the period, not over it. The lock was 71 hours against the old 72-hour
+  // period, and the period is 48 hours now: a run that died holding a 71-hour lease
+  // would skip the next fire and make the worst gap 96 hours, four days against the
+  // "max-gap: 2d" four lines up. Every other job in the tree keeps its lock just
+  // under its period (23h/24h, 6d/7d, 27d/31d, 50m/60m, 25m/30m, 10m/15m).
+  if (!(await acquireCronLock('cart-followup-reminder', 47 * 60 * 60 * 1000))) return;
   const startTime = Date.now();
   const jobId = `followup_${Date.now()}`;
   
@@ -115,6 +135,7 @@ const followUpReminderJob = scheduleJob('cart-followup-reminder', '0 14 */3 * *'
 
 // ===== JOB 3: WEEKLY CLEANUP (7+ DAYS OLD) =====
 // Runs every Sunday at 3:00 AM UTC to delete carts abandoned for more than 7 days
+// max-gap: 7d
 const weeklyCleanupJob = scheduleJob('cart-weekly-cleanup', '0 3 * * 0', async () => {
   if (!(await acquireCronLock('cart-weekly-cleanup', 6 * 24 * 60 * 60 * 1000))) return;
   const startTime = Date.now();
@@ -215,6 +236,7 @@ const weeklyCleanupJob = scheduleJob('cart-weekly-cleanup', '0 3 * * 0', async (
 
 // ===== JOB 4: MONTHLY DEEP CLEANUP (30+ DAYS OLD) =====
 // Runs on the 1st of every month at 4:00 AM UTC to delete any remaining carts older than 30 days
+// max-gap: 31d
 const monthlyDeepCleanupJob = scheduleJob('cart-monthly-cleanup', '0 4 1 * *', async () => {
   if (!(await acquireCronLock('cart-monthly-cleanup', 27 * 24 * 60 * 60 * 1000))) return;
   const startTime = Date.now();

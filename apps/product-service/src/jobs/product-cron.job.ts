@@ -294,6 +294,7 @@ export const runProductCleanup = async (
     }
 };
 
+// max-gap: 1h
 scheduleJob("product-deletion-cleanup", "0 * * * *", async () => {
     if (!(await acquireCronLock("product-deletion-cleanup", 50 * 60 * 1000))) return;
     await runProductCleanup();

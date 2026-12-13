@@ -561,7 +561,7 @@ jobs:
       - name: Every caller of a guarded write sends the token
         run: node scripts/check-csrf-callers.js
 
-      - name: Every fixed-hour job names its clock
+      - name: Every fixed-hour job names its clock, and every schedule fires inside the gap it declares
         run: node scripts/check-job-timezones.js
 
       # This one reads the deploy environment, so the step hands it a valid one.

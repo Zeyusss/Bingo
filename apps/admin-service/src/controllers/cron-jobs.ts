@@ -114,8 +114,8 @@ const JOB_DISPLAY: Record<string, JobDisplay> = {
   },
   abandoned_cart_followup_reminder: {
     name: "Abandoned Cart Follow-up Reminders",
-    description: "Send follow-up reminder emails every 3 days for abandoned carts",
-    frequency: "Every 3 days at 2:00 PM UTC",
+    description: "Send follow-up reminder emails every 2 days for abandoned carts",
+    frequency: "Every 2 days at 2:00 PM UTC",
     category: "Email Marketing",
   },
   abandoned_cart_weekly_cleanup: {

@@ -19,6 +19,7 @@ import { releaseClosedCaseOrders, releaseSweepRunOutcome } from "../utils/case-r
 const logger = createLogger("order-service");
 const LOCK_MS = 15 * 60 * 1000;
 
+// max-gap: 30m
 export const caseReleaseSweepJob = scheduleJob("case-release-sweep", "*/30 * * * *", async () => {
   // One sweep at a time. Two would be safe, because the guard is the database's,
   // but two sets of counters describing the same work is not a record anyone reads.

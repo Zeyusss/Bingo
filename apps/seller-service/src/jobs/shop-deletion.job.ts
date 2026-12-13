@@ -117,6 +117,7 @@ export const runShopDeletion = async (
     }
 };
 
+// max-gap: 1h
 scheduleJob("shop-deletion-processing", "0 * * * *", async () => {
     if (!(await acquireCronLock("shop-deletion-processing", 50 * 60 * 1000))) return;
     await runShopDeletion();

@@ -37,7 +37,7 @@ describe("the cadence a registered expression runs at", () => {
     ["37 * * * *", HOUR],
     ["0 10 * * *", DAY],
     ["0 3 * * *", DAY],
-    ["0 14 */3 * *", 3 * DAY],
+    ["0 14 */2 * *", 2 * DAY],
     ["0 3 * * 0", 7 * DAY],
     ["0 4 1 * *", 31 * DAY],
   ])("%s is a %i ms gap", (expression, intervalMs) => {

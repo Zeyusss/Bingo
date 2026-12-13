@@ -1,0 +1,8 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// Leap day: one fire inside the walk window, so there is no distance between two runs
+// for the declaration to describe - and a one-minute declaration that nothing can check.
+// max-gap: 1m
+export const oneFireJob = scheduleJob("demo-gap-once", "0 0 29 2 *", async () => {
+  return undefined;
+}, { timezone: "UTC" });

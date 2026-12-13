@@ -10,6 +10,7 @@ import { repairSellerLedger } from "./seller-ledger-repair.job";
 
 const LOCK_MS = 15 * 60 * 1000;
 
+// max-gap: 30m
 export const sellerLedgerRepairJob = scheduleJob("seller-ledger-repair", "*/30 * * * *", async () => {
   // One instance at a time: two sweeps over the same missing row are safe, because the
   // ledger's key is the database's, but two sets of counters describing the same work

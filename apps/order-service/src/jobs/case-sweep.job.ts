@@ -384,6 +384,7 @@ export const runCaseSweep = async (input: {
 
 // Every fifteen minutes: the seller's clock is measured in hours, so a tighter
 // tick buys nothing, and each run is a handful of reads when nothing is due.
+// max-gap: 15m
 export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () => {
   if (!(await acquireCronLock("case-sweep", LOCK_MS))) return;
   const startedAt = new Date().toISOString();
@@ -423,6 +424,7 @@ export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () =
 
 // Every hour. A queued payment is escalated once it is an hour old, and once a
 // day after that, until Stripe says the money is back or was never taken.
+// max-gap: 1h
 export const reconciliationSweepJob = scheduleJob("reconciliation-sweep", "0 * * * *", async () => {
   if (!(await acquireCronLock("reconciliation-sweep", LOCK_MS))) return;
   const startedAt = new Date().toISOString();
@@ -535,6 +537,7 @@ export async function retryHelpRequestNotifications(now: Date = new Date()) {
   return { notified, noSeller, failed, skipped, ageMs: HELP_NOTIFY_RETRY_AFTER_MS };
 }
 
+// max-gap: 10m
 export const helpNotifySweepJob = scheduleJob("help-notify-sweep", "*/10 * * * *", async () => {
   if (!(await acquireCronLock("help-notify-sweep", LOCK_MS))) return;
   const startedAt = new Date().toISOString();

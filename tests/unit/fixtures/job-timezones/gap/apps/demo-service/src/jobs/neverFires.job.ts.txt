@@ -1,0 +1,8 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// 30 February: the day exists in no month, so this schedule never runs and its
+// declaration is a promise about nothing.
+// max-gap: 1d
+export const neverFiresJob = scheduleJob("demo-gap-silent", "0 0 30 2 *", async () => {
+  return undefined;
+}, { timezone: "UTC" });

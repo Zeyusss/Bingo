@@ -26,6 +26,7 @@ const LOCK_MS = 30 * 60 * 1000;
 // unreadable log entry, and the count is what tells the reader it is a backlog.
 const NAMED_IN_LOG = 10;
 
+// max-gap: 1d
 export const orderEventsReplayJob = scheduleJob(
   "order-events-replay",
   // Nightly, after the refund and settlement jobs have had their evening. The

@@ -707,12 +707,14 @@ export const sweepAbandonedOrders = async () => {
   }
 };
 
+// max-gap: 15m
 const markAbandonedJob = scheduleJob('order-mark-abandoned', '*/15 * * * *', trackedRun('order_mark_abandoned', sweepAbandonedOrders));
 
 // ─── Job 2: Send recovery emails for abandoned orders ────────────────────────
 // Runs every 30 minutes. Finds abandoned orders where no recovery email has been
 // sent yet and the order has been abandoned for at least 1 hour.
 // Fetches product details for the email template, sends the email, marks sentAt.
+// max-gap: 30m
 const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *', trackedRun('order_recovery_emails', async () => {
   try {
     if (!(await acquireCronLock('order-recovery-emails', 25 * 60 * 1000))) return { skipped: true as const };
@@ -934,6 +936,7 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
 // cron lock, the schedule wrapper and a database - and where the two arms that keep a buyer
 // who was never asked from being auto-confirmed are written down once.
 
+// max-gap: 1h
 export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered', '17 * * * *', trackedRun('order_confirm_delivered', async () => {
   try {
     if (!(await acquireCronLock('order-confirm-delivered', 50 * 60 * 1000))) return { skipped: true as const };
@@ -1133,6 +1136,7 @@ export const alertRefundJobFailure = async (message: string) => {
 };
 
 
+// max-gap: 30m
 export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 * * * *', trackedRun('order_reconcile_refunds', async () => {
   try {
     if (!(await acquireCronLock('order-reconcile-refunds', 25 * 60 * 1000))) return { skipped: true as const };
@@ -1356,6 +1360,7 @@ export const runDisputeStampSweepJob = async (
   }
 };
 
+// max-gap: 20m
 export const disputeStampSweepJob = scheduleJob(
   'order-dispute-stamp-sweep',
   '*/20 * * * *',
@@ -1413,6 +1418,7 @@ export const runDisputeWritesSweepJob = async (
   }
 };
 
+// max-gap: 15m
 export const disputeWritesSweepJob = scheduleJob(
   'order-dispute-writes-sweep',
   '*/15 * * * *',
@@ -1421,6 +1427,7 @@ export const disputeWritesSweepJob = scheduleJob(
   )
 );
 
+// max-gap: 1d
 const cleanupAbandonedOrdersJob = scheduleJob(
   'order-cleanup-abandoned',
   '0 3 * * *',
@@ -1510,6 +1517,7 @@ export const refreshStaleRatings = async (deps: RatingsRefreshDeps = {}) => {
   return { refreshed, since, watermark, hitCap };
 };
 
+// max-gap: 15m
 export const refreshStaleRatingsJob = scheduleJob('order-refresh-ratings', '*/15 * * * *', trackedRun('order_refresh_ratings', async () => {
   try {
     if (!(await acquireCronLock('order-refresh-ratings', 10 * 60 * 1000))) return { skipped: true as const };
@@ -1587,6 +1595,7 @@ export const runCouponUsageReconcile = async ({
   return result;
 };
 
+// max-gap: 1h
 export const reconcileCouponUsageJob = scheduleJob('order-reconcile-coupon-usage', '23 * * * *', trackedRun('order_reconcile_coupon_usage', async () => {
   if (!(await acquireCronLock('order-reconcile-coupon-usage', 50 * 60 * 1000))) {
     return { skipped: true as const };
@@ -1650,6 +1659,7 @@ export const runReservedStockReconcile = async ({
   return result;
 };
 
+// max-gap: 1h
 export const reconcileReservedStockJob = scheduleJob('order-reconcile-reserved-stock', '41 * * * *', trackedRun('order_reconcile_reserved_stock', async () => {
   if (!(await acquireCronLock('order-reconcile-reserved-stock', 50 * 60 * 1000))) {
     return { skipped: true as const };
@@ -1667,4 +1677,5 @@ export const checkCardDelivery = async () => {
   if (!(await acquireCronLock('order-card-delivery', 50 * 60 * 1000))) return { skipped: true as const };
   return { details: await reportUndeliveredCardOrders(prisma, logger) };
 };
+// max-gap: 1h
 export const cardDeliveryJob = scheduleJob('order-card-delivery', '37 * * * *', trackedRun('order_card_delivery', checkCardDelivery));

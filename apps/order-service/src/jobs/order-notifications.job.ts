@@ -516,6 +516,7 @@ export const runOrderNotifications = async (deps: NotifyDeps) => {
 
 // Every two minutes: a buyer waiting on a confirmation should not wait longer
 // than that, and the work is a handful of reads when nothing is due.
+// max-gap: 2m
 export const orderNotificationsJob = scheduleJob('order-notifications', '*/2 * * * *', async () => {
   if (!(await acquireCronLock('order-notifications', LOCK_MS))) return;
   const startedAt = new Date().toISOString();

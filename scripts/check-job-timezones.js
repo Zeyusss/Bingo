@@ -201,6 +201,128 @@ const expression = (call) => {
   return value;
 };
 
+// ─── The gap a schedule is allowed to leave ─────────────────────────────────
+//
+// Naming a clock says when a job runs; it does not say how far apart its runs may
+// fall. The two are different questions and the second one is the one a schedule
+// gets wrong quietly: "0 14 */3 * *" reads as every three days, fires on days 1, 4
+// and 7 through 31, and so runs one day apart at every month end. Nothing in the
+// expression says which of those was intended, and nothing in the repo said how
+// stale a job's work was allowed to get.
+//
+// So each schedule declares its worst gap, in the comment block immediately above
+// the call:
+//
+//   // max-gap: 1d
+//   const dailyJob = scheduleJob('id', '0 10 * * *', handler, { timezone: 'UTC' });
+//
+// The declaration is a claim the job's author makes, and the walk below tests it
+// against the expression. It is a comment beside the schedule rather than a table
+// in this file because a table here drifts: the person changing a cron does not
+// open this script, and the schedule they changed carries no statement of what it
+// promises. It is not derived from the expression either, because a number read
+// back out of the cron agrees with any cron, including the one that is wrong.
+//
+// A schedule with no declaration fails the run. Skipping it would make the guard
+// decide only for the schedules that opted in, which is the same silence as not
+// having it - the one job someone forgot to annotate is exactly the one nobody
+// has looked at.
+const DECLARATION = /max-gap:\s*(\d+)\s*([mhd])\b/;
+const UNIT_MINUTES = { m: 1, h: 60, d: 24 * 60 };
+
+const declaredGap = (text, callLine) => {
+  const lines = text.split("\n");
+  for (let i = callLine - 2; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith("//")) break;
+    const found = DECLARATION.exec(line);
+    if (found) return Number(found[1]) * UNIT_MINUTES[found[2]];
+  }
+  return null;
+};
+
+// One field of a five-field expression: a list of values, ranges and steps, which
+// is everything this repo writes. Anything else returns null so the caller reports
+// the cron as unreadable rather than expanding a schedule nobody wrote.
+const parseField = (raw, min, max) => {
+  const values = new Set();
+  for (const part of raw.split(",")) {
+    const [range, stepText] = part.split("/");
+    const step = stepText === undefined ? 1 : Number(stepText);
+    if (!Number.isInteger(step) || step < 1) return null;
+    let lo = min;
+    let hi = max;
+    if (range !== "*") {
+      const [loText, hiText] = range.split("-");
+      lo = Number(loText);
+      hi = hiText === undefined ? (stepText === undefined ? lo : max) : Number(hiText);
+      if (!Number.isInteger(lo) || !Number.isInteger(hi)) return null;
+      if (lo < min || hi > max || lo > hi) return null;
+    }
+    for (let v = lo; v <= hi; v += step) values.add(v);
+  }
+  return values;
+};
+
+// A fixed window rather than "the next twelve months": a guard whose answer
+// depends on the day it runs is one that fails on a month end nobody touched. This
+// span carries two of every month end, a 28-day February (2027) and a 29-day one
+// (2028), so every shape the day-of-month and day-of-week fields can take is inside
+// it. The end moved from 2028-01-01 to 2028-04-01 for the second February: the
+// earlier window claimed the 29-day case in this comment and stopped before it.
+const WALK_FROM = Date.UTC(2026, 10, 1);
+const WALK_TO = Date.UTC(2028, 3, 1);
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// The longest stretch between two consecutive fires, in minutes, over the window.
+// Fires are walked in order and the gap is taken as each one arrives, so nothing
+// proportional to the number of fires is kept: "*/2 * * * *" is a quarter of a
+// million fires in this span and it costs one loop.
+const gapWalk = (cron) => {
+  const fields = String(cron).trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const minutes = parseField(fields[0], 0, 59);
+  const hours = parseField(fields[1], 0, 23);
+  const days = parseField(fields[2], 1, 31);
+  const months = parseField(fields[3], 1, 12);
+  const weekdays = parseField(fields[4], 0, 7);
+  if (!minutes || !hours || !days || !months || !weekdays) return null;
+  // Both spellings of Sunday, as cron allows.
+  if (weekdays.has(7)) weekdays.add(0);
+  // A restricted day-of-month and a restricted day-of-week are an OR in cron, not
+  // an AND: "0 3 1 * 0" runs on the first and on every Sunday.
+  const domStar = fields[2] === "*";
+  const dowStar = fields[4] === "*";
+  const mins = [...minutes].sort((a, b) => a - b);
+  const hrs = [...hours].sort((a, b) => a - b);
+  let last = null;
+  let worst = 0;
+  let fires = 0;
+  for (let day = WALK_FROM; day < WALK_TO; day += DAY_MS) {
+    const at = new Date(day);
+    if (!months.has(at.getUTCMonth() + 1)) continue;
+    const domOk = days.has(at.getUTCDate());
+    const dowOk = weekdays.has(at.getUTCDay());
+    const dayOk = domStar && dowStar ? true : domStar ? dowOk : dowStar ? domOk : domOk || dowOk;
+    if (!dayOk) continue;
+    for (const h of hrs) {
+      for (const m of mins) {
+        const t = day + h * 60 * 60 * 1000 + m * 60 * 1000;
+        fires += 1;
+        if (last !== null && t - last > worst) worst = t - last;
+        last = t;
+      }
+    }
+  }
+  return { worstMinutes: worst / (60 * 1000), fires };
+};
+
+const humanGap = (minutes) => {
+  if (minutes % (24 * 60) === 0) return `${minutes / (24 * 60)}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+};
+
 const scanJobTimezones = (root) => {
   const files = jobFiles(root);
   const calls = [];
@@ -209,10 +331,12 @@ const scanJobTimezones = (root) => {
     const re = /scheduleJob\s*\(/g;
     let match;
     while ((match = re.exec(text)) !== null) {
+      const line = text.slice(0, match.index).split("\n").length;
       calls.push({
         file: path.relative(root, file),
-        line: text.slice(0, match.index).split("\n").length,
+        line,
         args: splitArgs(text, text.indexOf("(", match.index)),
+        declared: declaredGap(text, line),
       });
     }
   }
@@ -241,7 +365,45 @@ const scanJobTimezones = (root) => {
       const zone = zoneOf(call);
       return `${call.file}:${call.line} ${String(expression(call))}${typeof zone === "string" ? ` (${zone})` : ""}`;
     });
-  return { files: files.map((f) => path.relative(root, f)), calls, offenders, unresolved };
+  const undeclared = [];
+  const overruns = [];
+  const neverFires = [];
+  for (const call of calls) {
+    const cron = expression(call);
+    // An unreadable cron is already a finding above, and a call whose timezone is
+    // an expression has nothing to walk; both are reported where they are found.
+    if (typeof cron !== "string") continue;
+    const walk = gapWalk(cron);
+    if (!walk) {
+      unresolved.push(`${call.file}:${call.line} cron "${cron}" is not a shape this walk can expand`);
+      continue;
+    }
+    // A walk with fewer than two fires in it has no gap to measure, and a zero gap is
+    // inside every declaration: "0 0 30 2 *" (30 February) and "0 0 31 2,4,6,9,11 *"
+    // passed every check here while never running at all, and "0 0 29 2 *" - the
+    // ordinary way to write leap day - fires exactly once inside this window and
+    // passed the same way. The declaration is a promise about the distance between
+    // runs, so a schedule with no two runs to measure cannot keep it.
+    if (walk.fires < 2) {
+      const from = new Date(WALK_FROM).toISOString().slice(0, 10);
+      const to = new Date(WALK_TO).toISOString().slice(0, 10);
+      const runs = walk.fires === 0 ? "never fires" : "fires once";
+      neverFires.push(
+        `${call.file}:${call.line} ${cron} ${runs} between ${from} and ${to}, so there is no distance to hold its declaration to`
+      );
+      continue;
+    }
+    if (call.declared === null) {
+      undeclared.push(`${call.file}:${call.line} ${cron} declares no maximum gap (add "// max-gap: 1d" above the call)`);
+      continue;
+    }
+    if (walk.worstMinutes > call.declared) {
+      overruns.push(
+        `${call.file}:${call.line} ${cron} fires at worst every ${humanGap(walk.worstMinutes)}, and declares ${humanGap(call.declared)}`
+      );
+    }
+  }
+  return { files: files.map((f) => path.relative(root, f)), calls, offenders, unresolved, undeclared, overruns, neverFires };
 };
 
 // The exit code, so the spec can assert that an unreadable cron fails the run
@@ -257,7 +419,7 @@ const scanJobTimezones = (root) => {
 // product-service's two job files still reported 9 files and 14 calls, above the
 // 8 and 12 such a floor would ask for.
 const report = (root, out = console.log, err = console.error) => {
-  const { files, calls, offenders, unresolved } = scanJobTimezones(root);
+  const { files, calls, offenders, unresolved, undeclared, overruns, neverFires } = scanJobTimezones(root);
   const unread = unreadJobFiles(root, files);
   out(
     `job timezones: ${files.length} job files, ${calls.length} scheduled calls, ${files.length} of ${files.length + unread.length} job files on disk read`
@@ -287,14 +449,36 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${unresolved.length} call(s) this scan could not decide, so the check cannot pass:`);
     for (const u of unresolved) err(`  ? ${u}`);
   }
-  if (offenders.length || unresolved.length || readNothing || unread.length) return 1;
-  out("every fixed-hour job names its clock");
+  if (undeclared.length) {
+    err(`${undeclared.length} scheduled job(s) declare no maximum gap:`);
+    for (const u of undeclared) err(`  ${u}`);
+  }
+  if (overruns.length) {
+    err(`${overruns.length} scheduled job(s) fire further apart than they declare:`);
+    for (const o of overruns) err(`  ${o}`);
+  }
+  if (neverFires.length) {
+    err(`${neverFires.length} scheduled job(s) fire fewer than twice inside the window, so nothing holds them to what they declare:`);
+    for (const n of neverFires) err(`  ${n}`);
+  }
+  if (
+    offenders.length ||
+    unresolved.length ||
+    undeclared.length ||
+    overruns.length ||
+    neverFires.length ||
+    readNothing ||
+    unread.length
+  )
+    return 1;
+  out("every fixed-hour job names its clock, and every schedule fires inside the gap it declares");
   return 0;
 };
 
 module.exports = {
   scanJobTimezones, report, splitArgs, fixedHour, namesAClock, zoneOf, isValidZone, expression, codeOnly, UNRESOLVED,
   jobFilesOnDisk, unreadJobFiles,
+  declaredGap, gapWalk, parseField, humanGap, DECLARATION, UNIT_MINUTES, WALK_FROM, WALK_TO,
 };
 
 if (require.main === module) {

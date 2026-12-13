@@ -1,0 +1,6 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// max-gap: 1d
+export const fineJob = scheduleJob("demo-gap-fine", "0 10 * * *", async () => {
+  return undefined;
+}, { timezone: "UTC" });

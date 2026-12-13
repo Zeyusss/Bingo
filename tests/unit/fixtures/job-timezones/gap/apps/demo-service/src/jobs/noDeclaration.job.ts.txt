@@ -1,0 +1,5 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+export const silentJob = scheduleJob("demo-gap-silent", "0 10 * * *", async () => {
+  return undefined;
+}, { timezone: "UTC" });
