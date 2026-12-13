@@ -18,7 +18,7 @@ jest.mock("@packages/libs/prisma", () => {
     // The cancel-refund resolution asks whether a decided case still stands against the money
     // moving, on the transaction client it writes with (order-cancel-decision.ts). Nothing
     // decided here, which is what every case in this file is about.
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
   };
   // The cancel path claims the order and restocks in one transaction; the mock

@@ -65,7 +65,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn(async () => ({ id: "shop-1" })) },
     notifications: { create: jest.fn(async () => ({})) },
     order_items: { findMany: jest.fn(async () => []) },
-    order_cases: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
     products: { updateMany: jest.fn(async () => ({ count: 1 })) },
     coupon_redemptions: { findMany: jest.fn(async () => []), deleteMany: jest.fn(async () => ({ count: 1 })) },
     coupon_user_usage: { updateMany: jest.fn(async () => ({ count: 1 })) },

@@ -167,6 +167,26 @@ it("names the decision in the sentence the buyer reads", () => {
   }
 });
 
+it("names the case decided last, not the row created last", async () => {
+  // Two decided cases on one order, and their creation order is the reverse of their decision
+  // order: each help request opens its own row, and the second row can be decided before the
+  // first. The row read is the one decided last - the decision that stands is the latest one -
+  // and the rows arrive newest-created first, so a read that ordered by the row would name
+  // `case-2` and its "replacement" sentence instead.
+  const c = client(
+    [
+      decided({ id: "case-2", decisionOutcome: "replacement", decidedAt: new Date("2026-12-01T09:00:00Z") }),
+      decided({ id: "case-1", decisionOutcome: "full_refund", decidedAt: new Date("2026-12-15T09:00:00Z") }),
+    ],
+    [],
+  );
+
+  expect(await standingDecisionRefusal(c, ORDER_ID)).toEqual({
+    caseId: "case-1",
+    message: cancelRefusedByDecisionSentence("full_refund"),
+  });
+});
+
 it("does not refuse a cancel for a case that is merely open", async () => {
   // The other direction of the same predicate: an open case has no standing decision, so the
   // cancel proceeds. A predicate that counted every row as decided would refuse every cancel

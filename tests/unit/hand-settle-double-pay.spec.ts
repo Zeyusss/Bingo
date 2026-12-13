@@ -43,7 +43,7 @@ jest.mock("@packages/libs/prisma", () => {
     abandoned_carts: { findUnique: jest.fn(), upsert: jest.fn() },
     notifications: { create: jest.fn(), findFirst: jest.fn() },
     ledger_entries: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
-    order_cases: { findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn() },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn() },
     coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
     coupon_user_usage: { updateMany: jest.fn() },
     discount_codes: { updateMany: jest.fn(), findUnique: jest.fn() },

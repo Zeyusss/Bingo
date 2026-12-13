@@ -19,7 +19,7 @@ const tx = {
   discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
   coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 
-  order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
   ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -34,7 +34,7 @@ jest.mock("@packages/libs/prisma", () => ({
     // carry no events, so an empty log is the answer a real empty log gives.
     order_events: { findMany: jest.fn().mockResolvedValue([]) },
 
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },},
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));

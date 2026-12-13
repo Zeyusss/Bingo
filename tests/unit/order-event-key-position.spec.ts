@@ -20,7 +20,7 @@ const liveTx = (row: any) => {
   const tx = {
     // The cancel claim asks the order's decided cases and the ledger whether one still stands
     // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
-    order_cases: { findMany: async () => [] },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: async () => [] },
     ledger_entries: { findFirst: async () => null },
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot

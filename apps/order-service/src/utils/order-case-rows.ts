@@ -168,5 +168,26 @@ export const readDecidedCases = async (
   isDecided: (row: Record<string, any>) => boolean,
 ): Promise<Record<string, any>[]> => {
   const rows = await readOrderCases(client, orderId);
-  return rows.filter(isDecided);
+  // Ordered by the decision, not by the row. The two typed reads this replaced asked the
+  // database for `decidedAt: desc`, and a caller that takes the first row is naming a case:
+  // the reinstatement re-prices it, the cancel puts it in a refusal. `_id` order is creation
+  // order, and those differ on an order holding two decided rows - each help request opens its
+  // own row, and the second can be decided before the first. Sorted here, after the predicate,
+  // so this is a fact about decided rows rather than about the fetch.
+  return rows.filter(isDecided).sort((a, b) => {
+    const left = decidedAtMillis(a);
+    const right = decidedAtMillis(b);
+    if (left === right) return 0;
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return right - left;
+  });
+};
+
+/** `decidedAt` as a comparable number, or `null` when the row does not carry one. */
+const decidedAtMillis = (row: Record<string, any>): number | null => {
+  const value = row.decidedAt;
+  if (value === null || value === undefined) return null;
+  const millis = value instanceof Date ? value.getTime() : new Date(value).getTime();
+  return Number.isNaN(millis) ? null : millis;
 };

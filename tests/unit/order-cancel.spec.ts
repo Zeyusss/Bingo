@@ -3,7 +3,7 @@
 // and a claim, so restocking it adds units nobody sold; a Paid order's units are committed, so
 // skipping the restock strands them.
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },} }));
 
 import { cancelOrderClaim } from "../../apps/order-service/src/utils/order-cancel";
@@ -58,7 +58,7 @@ const fakeTx = (options: { redemptions?: any[] } = {}) => {
       },
     },
 
-  order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
   ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
   return { tx, calls };
 };
@@ -233,7 +233,7 @@ const liveRow = (fields: Record<string, any>) => {
     openCaseId: null,
     ...fields,
 
-  order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
   ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
   const calls: any[] = [];
   const tx = {
@@ -262,7 +262,7 @@ const liveRow = (fields: Record<string, any>) => {
     coupon_user_usage: { updateMany: async () => ({ count: 1 }) },
     discount_codes: { updateMany: async () => ({ count: 1 }) },
 
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
   return { row, calls, tx };
 };

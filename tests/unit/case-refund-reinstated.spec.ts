@@ -1050,6 +1050,23 @@ describe("handing back a refund a chargeback closed", () => {
     });
   });
 
+  it("re-prices the case decided last, not the row created last", async () => {
+    // Two decided cases on one order whose creation order is the reverse of their decision
+    // order. The reinstatement re-prices the decision that stands - the latest one - and the
+    // rows arrive newest-created first, so a read that ordered by the row would put the
+    // earlier decision back and reserve the wrong amount.
+    const { db } = makeDb({ caseRow: closedByChargeback({ decisionAmountMinor: 4200 }) });
+    db.order_cases.aggregateRaw.mockImplementation(async () => [
+      { ...closedByChargeback({ decisionAmountMinor: 9900 }), _id: { $oid: "case-2" }, decidedAt: { $date: "2026-12-01T09:00:00.000Z" } },
+      { ...closedByChargeback({ decisionAmountMinor: 4200 }), _id: { $oid: "case-1" }, decidedAt: { $date: "2026-12-15T09:00:00.000Z" } },
+    ]);
+    mockPrisma.db = db;
+
+    const result = await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([{ orderId: "o1", caseId: "case-1", amountMinor: 4200 }]);
+  });
+
   it("picks the order's decided case, not a newer row that was never decided", async () => {
     // The predicate asks for a decidedAt, and the row order matters: the newest row on this
     // order is open and undecided, the decided one is older. A predicate that took any row

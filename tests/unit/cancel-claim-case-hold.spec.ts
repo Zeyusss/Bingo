@@ -252,10 +252,11 @@ describe("the cancellation claim against an order a case opened on", () => {
     expect(live.row.status).toBe("Paid");
     expect(live.row.refundStatus).toBeNull();
     // And it asked the order's decided cases before it wrote, by the order it is claiming: the
-    // question this cut added, asked in the claim and not only in the route above it.
-    expect(tx.order_cases.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ orderId: read.id }) }),
-    );
+    // question this cut added, asked in the claim and not only in the route above it. The read
+    // is the raw one now, so the assertion is the match it built: both types of the column, on
+    // the id the caller is claiming.
+    const match = tx.order_cases.aggregateRaw.mock.calls.map(([args]: any[]) => args?.pipeline?.[0]?.$match);
+    expect(match).toContainEqual({ orderId: { $in: [{ $oid: read.id }, read.id] } });
   });
 
   it("loses the claim on the arms the expiry door passes", async () => {

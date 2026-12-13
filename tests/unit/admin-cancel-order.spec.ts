@@ -39,7 +39,7 @@ const tx = {
   discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
   coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 
-  order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
   ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -56,7 +56,7 @@ jest.mock("@packages/libs/prisma", () => ({
     notifications: { create: jest.fn().mockResolvedValue({}) },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
 
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },},
 }));
 const processRefund = jest.fn();

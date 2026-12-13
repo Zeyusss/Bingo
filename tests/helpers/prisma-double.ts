@@ -166,6 +166,91 @@ const clone = <T,>(value: T): T => {
   return out as T;
 };
 
+/**
+ * Extended JSON, unwrapped for the raw path.
+ *
+ * `aggregateRaw` is the one read that can express a column holding two types: the match is
+ * `{ $in: [{ $oid: ... }, "<the same id as a string>"] }`, which is Extended JSON and is only
+ * a literal in a `$runCommandRaw` pipeline. This double answers that pipeline against its
+ * rows, and the rows hold plain values, so the wrappers come off here - `{ $oid }` to its
+ * string, `{ $date }` to a Date. Anything else under a `$` is a BSON value the double does
+ * not model, and it says so rather than matching every row.
+ */
+const unwrapExtendedJson = (value: any): any => {
+  if (Array.isArray(value)) return value.map(unwrapExtendedJson);
+  if (!value || typeof value !== "object" || value instanceof Date) return value;
+  const keys = Object.keys(value);
+  if (keys.length === 1) {
+    const [key] = keys;
+    if (key === "$oid" && typeof value.$oid === "string") return value.$oid;
+    if (key === "$date") {
+      const inner = value.$date;
+      const date = new Date(typeof inner === "object" && inner ? inner.$numberLong : inner);
+      if (Number.isNaN(date.getTime())) fail(`the double cannot read the $date ${JSON.stringify(inner)}`);
+      return date;
+    }
+    // Any other single-key `$` wrapper is either a query operator (`$in`, `$gt`) whose
+    // operand still has to be unwrapped, or a BSON value the double does not model. The
+    // operator's operand is an object or an array; a scalar under an unmodelled `$` name is
+    // the value case, and it says so rather than matching every row.
+    if (key.startsWith("$")) {
+      if (value[key] !== null && typeof value[key] === "object") return { [key]: unwrapExtendedJson(value[key]) };
+      fail(`the double does not model the BSON value ${key}; add it before a read depends on it.`);
+    }
+  }
+  const out: Record<string, any> = {};
+  for (const [key, inner] of Object.entries(value)) out[key] = unwrapExtendedJson(inner);
+  return out;
+};
+
+/**
+ * A raw `$match` as the Prisma-shaped `where` the rest of this double already evaluates.
+ *
+ * The raw pipeline spells its operators with a `$` (`$in`, `$gt`) and Prisma spells them
+ * without, so the names are translated here rather than in a second matcher: one place that
+ * decides what a filter means is the reason this helper exists. An operator with no
+ * translation refuses, the way every unimplemented filter does.
+ */
+const MONGO_OPERATORS: Record<string, string> = {
+  $in: "in",
+  $nin: "notIn",
+  $eq: "equals",
+  $ne: "not",
+  $gt: "gt",
+  $gte: "gte",
+  $lt: "lt",
+  $lte: "lte",
+};
+
+const mongoMatchToWhere = (match: any): any => {
+  if (!match || typeof match !== "object") return match;
+  const out: Record<string, any> = {};
+  for (const [field, condition] of Object.entries(match)) {
+    if (field === "$and" || field === "$or") {
+      const clauses = (condition as any[]).map(mongoMatchToWhere);
+      out[field === "$and" ? "AND" : "OR"] = clauses;
+      continue;
+    }
+    if (field.startsWith("$")) fail(`the double does not implement the aggregate match operator ${field}.`);
+    if (condition && typeof condition === "object" && !Array.isArray(condition)) {
+      const translated: Record<string, any> = {};
+      for (const [operator, operand] of Object.entries(condition as Record<string, any>)) {
+        if (!operator.startsWith("$")) {
+          translated[operator] = operand;
+          continue;
+        }
+        const name = MONGO_OPERATORS[operator];
+        if (!name) fail(`the double does not implement the aggregate match operator ${operator} on \`${field}\`.`);
+        translated[name] = operand;
+      }
+      out[field] = translated;
+      continue;
+    }
+    out[field] = condition;
+  }
+  return out;
+};
+
 const fail = (message: string): never => {
   const error = new Error(message);
   error.name = "PrismaClientValidationError";
@@ -466,6 +551,46 @@ export const prismaDouble = (
         if (typeof args?.skip === "number" && args.skip > 0) found = found.slice(args.skip);
         if (typeof args?.take === "number") found = found.slice(0, args.take);
         return found.map((r) => project(r, args?.select));
+      },
+      // The raw path. A caller reads a two-typed column with `{ $in: [{ $oid }, string] }`,
+      // which only a raw pipeline can express, so the double evaluates the pipeline the
+      // caller built rather than answering whatever it is asked: the `$match` is applied to
+      // the rows with the Extended JSON unwrapped, and the `$sort` orders them the way the
+      // server would. A read that asks the wrong arm finds nothing here, as it finds nothing
+      // in the database - which is the whole point of the reader this exists to test.
+      aggregateRaw: async (args: any = {}) => {
+        entry("aggregateRaw", args);
+        const pipeline = Array.isArray(args?.pipeline) ? args.pipeline : [];
+        let found = table();
+        for (const stage of pipeline) {
+          const [name] = Object.keys(stage ?? {});
+          if (name === "$match") {
+            const where = mongoMatchToWhere(unwrapExtendedJson(stage.$match));
+            checkFields(model, where, "where");
+            found = found.filter((r) => matches(r, where));
+          } else if (name === "$sort") {
+            const order = Object.entries(stage.$sort) as Array<[string, 1 | -1]>;
+            found = [...found].sort((a, b) => {
+              for (const [field, direction] of order) {
+                const av = a[field];
+                const bv = b[field];
+                if (av === bv) continue;
+                // A row with no value sorts last in either direction, which is what the
+                // server does for a missing field; anything else here would order a null
+                // decision ahead of a real one and read as a decided case.
+                const missing = av === null || av === undefined || bv === null || bv === undefined;
+                const cmp = av === null || av === undefined ? 1 : bv === null || bv === undefined ? -1 : av > bv ? 1 : -1;
+                // A missing value sorts last in either direction, so the direction is applied
+                // only to the comparison between two present values.
+                return missing ? cmp : direction === -1 ? -cmp : cmp;
+              }
+              return 0;
+            });
+          } else if (name) {
+            fail(`the double does not implement the aggregate stage ${name}; add it before a read depends on it.`);
+          }
+        }
+        return found.map((r) => clone(r));
       },
       count: async (args: any = {}) => {
         checkQueryArgs(args, "count");

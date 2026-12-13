@@ -29,7 +29,7 @@ const tx = {
   discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
   coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 
-  order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
   ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -45,7 +45,7 @@ jest.mock("@packages/libs/prisma", () => ({
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
 
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },},
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));

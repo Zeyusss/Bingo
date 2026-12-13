@@ -40,7 +40,7 @@ const coupon = { id: "code-1", discountCode: "SAVE10", usedCount: 5, maxUses: nu
 const tx = {
   // The cancel claim asks the order's decided cases and the ledger whether one still stands
   // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
-  order_cases: { findMany: jest.fn(async () => []) },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []) },
   ledger_entries: { findFirst: jest.fn(async () => null) },
   order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({}) },
   orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn().mockResolvedValue({ stateVersion: 0, stateProjection: null }) },
@@ -116,7 +116,7 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: jest.fn((fn: any) => fn(tx)),
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
-    order_cases: { findMany: jest.fn(async () => []) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []) },
     ledger_entries: { findFirst: jest.fn(async () => null) },
     shops: {
       findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }),

@@ -411,3 +411,54 @@ describe("a transaction that throws", () => {
     expect(db.rows.orders[0].status).toBe("refunded");
   });
 });
+
+describe("the raw path, which is how a two-typed column is read", () => {
+  const rawSchema = {
+    order_cases: ["id", "orderId", "status", "decidedAt"],
+  };
+  const rawSeed = () => ({
+    order_cases: [
+      // The column holds two types: one row is found by the ObjectId arm, one by the string
+      // arm. A double that answered the read without looking at the match would find both for
+      // either question, and the reader this exists to test would look correct while missing
+      // exactly the rows it was written for.
+      { id: "case-hex", orderId: "6512a1b2c3d4e5f60718293a", status: "decided", decidedAt: new Date("2026-12-01T00:00:00Z") },
+      { id: "case-str", orderId: "order-as-a-string", status: "decided", decidedAt: new Date("2026-12-05T00:00:00Z") },
+    ],
+  });
+
+  it("matches the ObjectId arm and the string arm separately", async () => {
+    const db = prismaDouble(rawSchema, rawSeed());
+    const ids = async (pipeline: any[]) =>
+      (await db.client.order_cases.aggregateRaw({ pipeline })).map((row: any) => row.id);
+    // Each arm on its own: the ObjectId arm finds the row whose column holds an ObjectId, the
+    // string arm finds the row whose column holds a string. A double that answered either
+    // question with the whole table would pass a reader that never built the match at all.
+    expect(await ids([{ $match: { orderId: { $in: [{ $oid: "6512a1b2c3d4e5f60718293a" }] } } }])).toEqual(["case-hex"]);
+    expect(await ids([{ $match: { orderId: { $in: ["order-as-a-string"] } } }])).toEqual(["case-str"]);
+    // And the reader's own shape, both forms of one id, finds the row whichever type it holds.
+    expect(
+      await ids([{ $match: { orderId: { $in: [{ $oid: "6512a1b2c3d4e5f60718293a" }, "6512a1b2c3d4e5f60718293a"] } } }]),
+    ).toEqual(["case-hex"]);
+  });
+
+  it("sorts by the field it was given, and a missing value last", async () => {
+    const db = prismaDouble(rawSchema, rawSeed());
+    const sorted = await db.client.order_cases.aggregateRaw({
+      pipeline: [{ $sort: { decidedAt: -1 } }],
+    });
+    expect(sorted.map((row: any) => row.id)).toEqual(["case-str", "case-hex"]);
+    db.rows.order_cases[0].decidedAt = null;
+    const withNull = await db.client.order_cases.aggregateRaw({ pipeline: [{ $sort: { decidedAt: -1 } }] });
+    expect(withNull.map((row: any) => row.id)).toEqual(["case-str", "case-hex"]);
+  });
+
+  it("refuses a stage it does not implement instead of ignoring it", () => {
+    // A stage answered as absent changes which rows come back, and the case that depended on
+    // it would pass for the wrong reason.
+    const db = prismaDouble(rawSchema, rawSeed());
+    return expect(
+      db.client.order_cases.aggregateRaw({ pipeline: [{ $group: { _id: "$orderId" } }] }),
+    ).rejects.toThrow(/does not implement the aggregate stage \$group/);
+  });
+});

@@ -12,7 +12,7 @@
 // These cases pin that it says what it knows - who ended the order, that a person is owed the money
 // - and leaves the provider's state unsaid.
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },} }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
@@ -47,7 +47,7 @@ const noteWrittenFor = async (options: Record<string, any>, order: Record<string
       },
       findUnique: jest.fn(async () => ({ stateVersion: 1 })),
     },
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
   };
   const result = await cancelOrderClaim(tx as any, order as any, [], {
