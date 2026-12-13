@@ -53,6 +53,10 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: {
       findUnique: jest.fn(),
       findMany: jest.fn(async () => [{ id: "case-1" }]),
+      // The decision cap reads every case on the order through the both-types reader, so the
+      // plain client answers the raw path too. Its default is the same case the typed read
+      // used to answer, because that is the case whose earlier decision the cap subtracts.
+      aggregateRaw: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]),
       update: jest.fn(),
       updateMany: jest.fn(),
     },

@@ -14,7 +14,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import { cancelRefusedByDecisionSentence } from "../../apps/order-service/src/utils/case-rules";
 import { standingDecisionRefusal } from "../../apps/order-service/src/utils/order-cancel-decision";
-import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
+import { caseRowsAggregateRaw, encodeCaseRow } from "./helpers/order-case-rows-double";
 
 const ORDER_ID = "6512a1b2c3d4e5f60718293a";
 
@@ -165,6 +165,26 @@ it("names the decision in the sentence the buyer reads", () => {
   for (const outcome of ["no_refund", "replacement", null]) {
     expect(cancelRefusedByDecisionSentence(outcome)).not.toMatch(/packed|delivered|parcel/i);
   }
+});
+
+it("breaks a same-millisecond tie by the row, not by the order it was handed", async () => {
+  // The tie is the one thing the decision order cannot answer, so the reader answers it: `_id`
+  // descending, newest-created first. The client below hands the rows back OLDEST-created first,
+  // past the double's own `$sort`, which is what makes this case about the comparator: with the
+  // tie-break deleted the stable sort keeps this order and the case reds, and with the double's
+  // sort in the way both answers would look the same.
+  const same = new Date("2026-12-15T09:00:00Z");
+  const rows = [
+    decided({ id: "case-1", decisionOutcome: "full_refund", decidedAt: same }),
+    decided({ id: "case-2", decisionOutcome: "replacement", decidedAt: same }),
+  ].map((row) => encodeCaseRow({ ...row, orderId: ORDER_ID }));
+  const c = client([], []);
+  c.order_cases = { aggregateRaw: async () => rows };
+
+  expect(await standingDecisionRefusal(c, ORDER_ID)).toEqual({
+    caseId: "case-2",
+    message: cancelRefusedByDecisionSentence("replacement"),
+  });
 });
 
 it("names the case decided last, not the row created last", async () => {

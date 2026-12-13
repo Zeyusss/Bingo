@@ -81,7 +81,7 @@ import {
   releaseOrderMoneyIfLastCaseClosed,
 } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
-import { countOrderCasesWhere } from "./order-case-rows";
+import { countOrderCasesWhere, readOrderCases } from "./order-case-rows";
 
 const logger = createLogger("order-service");
 
@@ -842,12 +842,17 @@ export const settleManualRefund = async (input: {
         }),
       );
       if (paidByHand) {
-        // The ledger row names the order, not the case it paid, so it can only speak
-        // for the first case on it. With a settled case already there, this one
-        // cannot be closed as "already paid" without asserting which case that
-        // transfer paid, and the row cannot tell. A person is asked instead, and the
-        // amounts are deliberately not compared: a guess that balances on the day the
-        // figures line up is worse than no check.
+        // The read above matches the payout by order and entry type, not by the case it paid,
+        // so it can only say that this order was paid by hand - not which of its cases that
+        // transfer settled. With a settled case already there, this one cannot be closed as
+        // "already paid" without asserting which case the transfer paid. A person is asked
+        // instead, and the amounts are deliberately not compared: a guess that balances on the
+        // day the figures line up is worse than no check.
+        //
+        // The row does carry a caseId when this route writes it, so the question could be put
+        // to the ledger by filtering on it. That is not done here: allowing a second hand
+        // payout on one order is a decision about money, not a tidying, and the refusal it
+        // would replace costs a person one read of the other case.
         // Both types: a settled case the typed read cannot see is one this close would call unpaid.
         const settledElsewhere = await countOrderCasesWhere(tx, orderCase.orderId, (row) =>
           row.id !== input.caseId && row.refundStatus === "manual_settled",
@@ -856,7 +861,7 @@ export const settleManualRefund = async (input: {
           refusal = {
             reason: "hand_payout_second_case",
             message:
-              "This order already has a case settled with a hand payout, and the ledger cannot say which case that money paid. Closing this one as already paid would record one transfer against two cases. Nothing was written: read the other case on this order before paying anything.",
+              "This order already has a case settled with a hand payout, and this check matches that payout to the order rather than to the case it settled. Closing this one as already paid would record one transfer against two cases. Nothing was written: read the other case on this order before paying anything.",
           };
           return;
         }
@@ -1676,10 +1681,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       where: { orderId: existing.orderId },
       select: { id: true, productId: true, quantity: true, price: true },
     });
-    const cases = await prisma.order_cases.findMany({
-      where: { orderId: existing.orderId },
-      select: { id: true, reopenedAt: true },
-    });
+    // Every case on the order, in both types the column holds: a case stored with a plain
+    // string orderId is invisible to the typed filter, and its absence is silent in two
+    // places at once - its id never reaches the case_events read below, so the allocation
+    // its decision made is not subtracted from the cap, and its reopenedAt never reaches the
+    // fold, so a round it killed still counts. Either way the next decision on this order can
+    // give the same lines back a second time.
+    const cases = await readOrderCases(prisma, existing.orderId);
     const earlierDecisions = cases.length
       ? await prisma.case_events.findMany({
           where: {

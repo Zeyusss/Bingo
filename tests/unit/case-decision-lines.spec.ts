@@ -34,7 +34,7 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: { create: jest.fn() },
   };
   const prisma: any = {
-    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), aggregateRaw: jest.fn() },
     // The decision touches the order row after its transaction, so a cancel and a decision
     // conflict; the assertions here are about the release inside the transaction, which is
     // the `__tx` client.
@@ -116,6 +116,11 @@ beforeEach(() => {
   prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+  // The decision cap reads the order's cases on the raw path now; the same case, so its
+  // earlier decision is subtracted from the cap exactly as it was before.
+  prisma.order_cases.aggregateRaw.mockImplementation(
+    caseRowsAggregateRaw([{ id: "case-1", orderId: "order-1" }]),
+  );
   prisma.orders.findUnique.mockResolvedValue({ ...order });
   prisma.order_items.findMany.mockResolvedValue([lineA, lineB]);
   prisma.case_events.findMany.mockResolvedValue([]);
@@ -260,6 +265,46 @@ describe("what a decision refuses before it reaches the provider", () => {
 
     expect(result).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
     expect(result.message).toContain("450.00");
+    expect(resolveProvider).not.toHaveBeenCalled();
+  });
+
+  it("caps the second decision at what a case with a string orderId already took", async () => {
+    // The order holds two cases, and the earlier decision sits on the one whose orderId is a
+    // plain string - the shape the typed filter cannot see. The cap is built from the ids the
+    // case read returns, so a read that missed this row would also miss its decision event,
+    // read no allocation at all, and let the second decision give the same 500 back again.
+    prisma.order_cases.aggregateRaw.mockImplementation(
+      caseRowsAggregateRaw([
+        { id: "case-str", orderId: "order-1" },
+        { id: "case-1", orderId: "order-1" },
+      ]),
+    );
+    const decisions = [
+      {
+        caseId: "case-str",
+        kind: "decision",
+        at: new Date("2026-12-01T09:00:00Z"),
+        metadata: { lines: [{ lineId: "line-a", productId: "product-a", amountMinor: 500_00 }] },
+      },
+    ];
+    // The event read is keyed by the ids the case read returned: that key is the link between
+    // the two reads, and a double that answered every event would hide a missing case.
+    prisma.case_events.findMany.mockImplementation(async (args: any) => {
+      const asked: string[] = args?.where?.caseId?.in ?? [];
+      return decisions.filter((row) => asked.includes(row.caseId));
+    });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 500_00, refundStatus: "refunded" });
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 100_00,
+      lineIds: ["line-a"],
+    });
+
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
+    expect(result.message).toContain("nothing left");
     expect(resolveProvider).not.toHaveBeenCalled();
   });
 

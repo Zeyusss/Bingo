@@ -22,7 +22,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn(async () => null) },
   };
   const prisma: any = {
-    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), aggregateRaw: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     order_items: { findMany: jest.fn() },
     case_events: { create: jest.fn(), findMany: jest.fn() },
@@ -108,6 +108,9 @@ beforeEach(() => {
     { id: "line-1", productId: "product-1", quantity: 1, price: 80 },
   ]);
   prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+  prisma.order_cases.aggregateRaw.mockImplementation(
+    caseRowsAggregateRaw([{ id: "case-1", orderId: "order-1" }]),
+  );
   prisma.case_events.findMany.mockResolvedValue([]);
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });

@@ -177,10 +177,14 @@ export const readDecidedCases = async (
   return rows.filter(isDecided).sort((a, b) => {
     const left = decidedAtMillis(a);
     const right = decidedAtMillis(b);
-    if (left === right) return 0;
-    if (left === null) return 1;
-    if (right === null) return -1;
-    return right - left;
+    if (left !== right) {
+      if (left === null) return 1;
+      if (right === null) return -1;
+      return right - left;
+    }
+    // Same millisecond: `_id` descending, the newest-created row first. Ids are compared as
+    // strings because that is how they sort in the pipeline this replaced.
+    return String(b._id ?? b.id ?? "").localeCompare(String(a._id ?? a.id ?? ""));
   });
 };
 

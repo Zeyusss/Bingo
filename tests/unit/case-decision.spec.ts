@@ -249,6 +249,12 @@ beforeEach(() => {
     { id: "line-1", productId: "product-1", quantity: 1, price: 80 },
   ]);
   prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+  // The same case, on the raw path the cap now reads: its id is what the earlier-decision
+  // read below is keyed on, so a double that answered nothing would let every case refund
+  // as though it were the order's first decision.
+  prisma.order_cases.aggregateRaw.mockImplementation(
+    caseRowsAggregateRaw([{ id: "case-1", orderId: "order-1" }]),
+  );
   prisma.case_events.findMany.mockResolvedValue([]);
   // the guarded increment reads the order inside the transaction
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
