@@ -11,7 +11,7 @@
 // enumerated here, in code, with an entry that names each site and why it writes.
 //
 // What this protects: the property "every write to orders.refundStatus is a known write".
-// Not "there is one writer" - there are twenty-one - but "a twenty-second cannot appear
+// Not "there is one writer" - there are twenty - but "a twenty-first cannot appear
 // without someone deciding it should". That is the property the row was actually after,
 // and it is the one a snapshot list of cases cannot hold.
 //
@@ -118,12 +118,12 @@ const ALLOW = [
   },
   {
     rule: "RS1",
-    file: "apps/order-service/src/controllers/order/cases.ts",
-    fn: "clearUnattributedRefund",
+    file: "apps/order-service/src/utils/order-refund-record.ts",
+    fn: "refundStatusPromotion",
     stmt:
-      "await tx.orders.updateMany({ where: { id: order.id, refundedMinor: refundedTotal, OR: [ { refundStatus: { notIn: REFUND_DECIDED_STATES } }, { refundStatus: { isSet: false } }, ], }, data: { refundStatus: promotion.refundStatus, refundOwedMinor: promotion.refundOwedMinor ?? null, refundSettledBaseMinor: promotion.refundSettledBaseMinor ?? null, refundNote: promotion.refundNote ?? null, updatedAt: now, }, });",
+      "export const refundStatusPromotion = (input: { orderId: string; /** The committed figure the transaction just left on the order. */ refundedTotalMinor: number; /** True when the money is committed and the provider has not confirmed it. */ pending?: boolean; }) => ({ where: { id: input.orderId, refundedMinor: input.refundedTotalMinor, OR: [ { refundStatus: { notIn: REFUND_DECIDED_STATES } }, { refundStatus: { isSet: false } }, ], }, data: { refundStatus: input.pending ? \"pending\" : \"refunded\" }, });",
     reason:
-      "The unattributed clear's promotion writes the status the case's own decision computed, guarded on the committed figure and on the row not already carrying a decided state, with the amount, the base and the note moving in the same write so the queue's row and the order's state stay one fact. Note what this entry is and is not: the route's subject is a different field - it clears the unattributed mark - and the refund status moves as a side effect of that clear, carrying whatever the case decided. So this is not the site that decides a refund's state, and a reader looking for who decides it should not land here.",
+      "The promotion both money-recording routes write through: a case decision's own recovery (case-decision.ts) and the admin clear of an unattributed refund (cases.ts). They used to spell this clause out inline at each site, so the same guard existed twice and the copy that goes stale is the one nobody reads; the descriptor is returned rather than performed because the two callers add different fields around it (the clear carries the amount, the base and the note), and the clause they must agree on is the where. Two things in it are the rule and not decoration. The figure is pinned to the committed total that transaction just wrote, so a row that moved underneath matches nothing. And the absence arm is load-bearing: refundStatus is optional on this collection, Prisma on Mongo does not match a negated literal against an absent column, and `{ notIn: [...] }` alone would silently skip every order created before checkout wrote the field - the exact population a promotion is for. The value is the caller's own outcome: pending when the money is committed and the provider has not confirmed it, refunded otherwise. Neither caller writes a part, because the seven RefundStatus states have none - partly_refunded is a money state folded from the log, not a column value - and a decision that returns part of the money writes the ledger and the settled marker and leaves this column alone.",
   },
   {
     rule: "RS1",
@@ -218,12 +218,21 @@ const ALLOW = [
   },
   {
     rule: "RS1",
+    file: "apps/order-service/src/controllers/order/cases.ts",
+    fn: "clearUnattributedRefund",
+    stmt:
+      "await tx.orders.updateMany({ where: statusPromotion.where, data: { refundStatus: statusPromotion.data.refundStatus, refundOwedMinor: promotion.refundOwedMinor ?? null, refundSettledBaseMinor: promotion.refundSettledBaseMinor ?? null, refundNote: promotion.refundNote ?? null, updatedAt: now, }, });",
+    reason:
+      "The unattributed clear's promotion: the money this route attributed brought the order to its total, so its own status now says so. The where and the status value come from refundStatusPromotion - the clause this and a case decision's recovery must agree on - and the amount, the base and the note are this route's own, written in the same statement so the queue's row and the order's state stay one fact. The status is named here rather than spread from the descriptor on purpose: a spread status is a non-write to this census and an unprovable pair to the count guard, so the write would be watched by neither. Note what this entry is and is not: the route's subject is a different field - it clears the unattributed mark - and the refund status moves as a side effect of that clear, carrying whatever the case decided. So this is not the site that decides a refund's state, and a reader looking for who decides it should not land here.",
+  },
+  {
+    rule: "RS1",
     file: "apps/order-service/src/utils/case-decision.ts",
     fn: "decideCase",
     stmt:
-      "const promoted = await tx.orders.updateMany({ where: { id: existing.orderId, refundedMinor: recorded.refundedTotal, OR: [ { refundStatus: { notIn: REFUND_DECIDED_STATES } }, { refundStatus: { isSet: false } }, ], }, data: { refundStatus: refundStatus === \"pending\" ? \"pending\" : \"refunded\" }, });",
+      "const promoted = await tx.orders.updateMany({ where: promotionWhere, data: { refundStatus: promotionData.refundStatus }, });",
     reason:
-      "Promotes a row whose committed figure now equals the recorded total: pending stays pending because the provider still holds it, and anything else becomes refunded; the guard refuses the decided states.",
+      "Promotes a row whose committed figure now equals the recorded total: pending stays pending because the provider still holds it, and anything else becomes refunded; the guard refuses the decided states. The clause and the value come from refundStatusPromotion, bound to locals before the call and named in the data, because both guards that watch this column read the statement - a call as the argument is an unreadable write to the count guard, and a spread status is a non-write to this census. The rule stays in one place; only the spelling is here.",
   },
   {
     rule: "RS1",

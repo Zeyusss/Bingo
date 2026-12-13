@@ -56,11 +56,10 @@ import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case
 import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
-import { orderTotalMinor, refundRecord, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
+import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
 import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
-import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import {
   heldMinorForShop,
   reservedRefundHoldMinorForShop,
@@ -2258,8 +2257,8 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           // row a case, a dispute or the refund path already owns is left to them: a miss
           // here is that guard working, not a fault.
           //
-          // The guard is the shared REFUND_DECIDED_STATES list and not the three values
-          // the webhook's own promotion names. The two are not the same question: the
+          // The guard is refundStatusPromotion's: the shared REFUND_DECIDED_STATES list, not the
+          // three values the webhook's own promotion names. The two are not the same question: the
           // webhook's promotion fires on the event that settled the refund the row was
           // waiting for, so overwriting "pending" there is the event closing its own
           // loop. This route attributes money that arrived outside the row's own refund,
@@ -2272,17 +2271,19 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           // just guarded on.
           if (refundedTotal >= orderTotalMinor(order.total)) {
             const promotion = refundRecord(true);
+            const statusPromotion = refundStatusPromotion({
+              orderId: order.id,
+              refundedTotalMinor: refundedTotal,
+            });
+            // The status is named rather than spread, and that is deliberate: a spread status
+            // is a non-write to the one-writer census and an unprovable pair to the count
+            // guard, so the write would be guarded by neither. The value still comes from the
+            // descriptor, so the rule that decides it stays in one place; only the field name
+            // is spelled here, where the guards can read it.
             await tx.orders.updateMany({
-              where: {
-                id: order.id,
-                refundedMinor: refundedTotal,
-                OR: [
-                  { refundStatus: { notIn: REFUND_DECIDED_STATES } },
-                  { refundStatus: { isSet: false } },
-                ],
-              },
+              where: statusPromotion.where,
               data: {
-                refundStatus: promotion.refundStatus,
+                refundStatus: statusPromotion.data.refundStatus,
                 refundOwedMinor: promotion.refundOwedMinor ?? null,
                 refundSettledBaseMinor: promotion.refundSettledBaseMinor ?? null,
                 refundNote: promotion.refundNote ?? null,

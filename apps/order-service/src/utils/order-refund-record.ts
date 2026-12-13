@@ -18,6 +18,7 @@ import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 
 /**
  * A filter term that matches the figure a request read, in both shapes that figure takes:
@@ -84,6 +85,45 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
   // where refundOwedMinor is the amount a person pays and refundNote is why it is
   // there, so clearing on that arm would change what a settle click pays out.
   ...(refunded ? { refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null } : {}),
+});
+
+/**
+ * The write that lets an order's own status say what happened to its money, when the money a
+ * route recorded brought the order to its total.
+ *
+ * One function because two routes write it - a case decision's own recovery
+ * (case-decision.ts) and the admin clear of an unattributed refund (cases.ts) - and the clause
+ * they share is the one that must not drift: the figure is pinned to what that transaction just
+ * wrote, and the status is written only where no decided state is already there. Two copies of
+ * that clause are two answers to one question, and the copy that goes stale is the one nobody
+ * reads.
+ *
+ * The absence arm is not decoration. `refundStatus` is optional on this collection, and Prisma
+ * on Mongo does not match a negated literal against an absent column (packages/libs/mongo/unset.ts),
+ * so `{ notIn: [...] }` on its own silently misses every order created before checkout wrote the
+ * field - which is exactly the population a promotion is for. Both shapes are spelled once here.
+ *
+ * The value is the caller's own outcome, never a guess: a route whose money is committed but not
+ * yet confirmed passes `pending` rather than calling the order refunded. No caller writes a part
+ * here, because the seven RefundStatus states have none - `partly_refunded` is a money state
+ * folded from the log, not a column value.
+ */
+export const refundStatusPromotion = (input: {
+  orderId: string;
+  /** The committed figure the transaction just left on the order. */
+  refundedTotalMinor: number;
+  /** True when the money is committed and the provider has not confirmed it. */
+  pending?: boolean;
+}) => ({
+  where: {
+    id: input.orderId,
+    refundedMinor: input.refundedTotalMinor,
+    OR: [
+      { refundStatus: { notIn: REFUND_DECIDED_STATES } },
+      { refundStatus: { isSet: false } },
+    ],
+  },
+  data: { refundStatus: input.pending ? "pending" : "refunded" },
 });
 
 /**

@@ -148,9 +148,13 @@ describe("the refund-status check", () => {
 
   it("holds the real tree's entries to the statements they name, one per occurrence", () => {
     const declared = ALLOW.reduce((sum: number, entry: any) => sum + (entry.count ?? 1), 0);
-    // The tree's twenty writes, each with an argument. A change to any of them makes its
+    // The tree's twenty-two writes, each with an argument. A change to any of them makes its
     // entry dead and the strict run red, which is the point of keying on the statement.
-    expect(declared).toBe(21);
+    // Twenty-two and not twenty-one since the shared promotion landed: the descriptor is a
+    // write here, and both callers name their own status field rather than spreading it,
+    // because a spread status is a non-write to this census and an unreadable pair to the
+    // count guard. Spelling it costs one entry per caller and keeps both guards reading.
+    expect(declared).toBe(22);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");

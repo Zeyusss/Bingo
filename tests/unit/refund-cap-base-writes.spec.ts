@@ -122,6 +122,23 @@ describe("a write that records a cap records the marker it is measured from", ()
   // the same instant as the cap. case-decision.ts is not held to this: its cap is the
   // decision's amount, not a column of a loaded row, and its base is read inside the
   // transaction that writes it.
+  // The promotion of the order's refund status is one descriptor with two callers, and the
+  // one-writer census counts statements rather than callers - so a third caller would leave
+  // the census unchanged and would not red anything. This names the set, which is the only
+  // way the set can be wrong loudly: a new route that promotes the column has to come here
+  // and say so, and a caller that quietly stops calling it is the same edit.
+  it("has exactly two callers of the status promotion, and names them", () => {
+    const helper = "apps/order-service/src/utils/order-refund-record.ts";
+    const callers = sources()
+      .filter(({ file, flat }) => file !== helper && /refundStatusPromotion\s*\(/.test(flat))
+      .map(({ file }) => file)
+      .sort();
+    expect(callers).toEqual([
+      "apps/order-service/src/controllers/order/cases.ts",
+      "apps/order-service/src/utils/case-decision.ts",
+    ]);
+  });
+
   it("prices every cap in orders.ts from the marker on the row it already holds", () => {
     const orders = sources().filter(({ file }) => file.endsWith("controllers/order/orders.ts"));
     expect(orders).toHaveLength(1);

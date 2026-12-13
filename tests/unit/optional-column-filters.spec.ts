@@ -80,8 +80,10 @@ const providerRefundWrite = (input: Parameters<typeof providerRefundWriteRaw>[0]
 import { cancelRefundPriceArms } from "../../apps/order-service/src/utils/order-cancel";
 import {
   refundRecordWhere,
+  refundStatusPromotion,
   sameNumberAsRead,
 } from "../../apps/order-service/src/utils/order-refund-record";
+import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { sellerLedgerReversalWhere } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 import {
   feeUnknownWithoutIntentWhere,
@@ -138,6 +140,39 @@ describe("the refund clause the lost-webhook claim carries", () => {
       { refundStatus: { isSet: false } },
     ]);
     expect(bareNullArms(refundDecidedAtAll)).toEqual([]);
+  });
+});
+
+describe("the promotion an order's own status is written through", () => {
+  // Both writers of this clause - a case decision's recovery and the admin clear of
+  // an unattributed refund - used to spell it out inline, so the two could answer the
+  // same question differently. The absent arm is the half that goes missing: a row
+  // written before checkout wrote refundStatus has the column absent, `notIn` does not
+  // match an absent field on this client, and the promotion then silently skips the
+  // one population it exists for.
+  it("pins the figure it read and asks for a decided state or an absent column", () => {
+    const promotion = refundStatusPromotion({ orderId: "order-1", refundedTotalMinor: 5000 });
+
+    expect(promotion.where).toEqual({
+      id: "order-1",
+      refundedMinor: 5000,
+      OR: [
+        { refundStatus: { notIn: REFUND_DECIDED_STATES } },
+        { refundStatus: { isSet: false } },
+      ],
+    });
+    expect(bareNullArms(promotion.where)).toEqual([]);
+  });
+
+  // The value is the caller's own outcome: a route whose money is committed but not
+  // confirmed says so rather than calling the order refunded.
+  it("writes refunded, and pending only when the caller says the money has not settled", () => {
+    expect(refundStatusPromotion({ orderId: "order-1", refundedTotalMinor: 5000 }).data).toEqual({
+      refundStatus: "refunded",
+    });
+    expect(
+      refundStatusPromotion({ orderId: "order-1", refundedTotalMinor: 5000, pending: true }).data,
+    ).toEqual({ refundStatus: "pending" });
   });
 });
 

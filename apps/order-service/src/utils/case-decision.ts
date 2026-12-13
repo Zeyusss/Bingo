@@ -21,7 +21,7 @@ import {
 } from "@packages/utils/case-refund-close-reason";
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
-import { caseHandRefundPrice, REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { caseHandRefundPrice } from "@packages/utils/order-status";
 import {
   HAND_PAYOUT_REFERENCE_REQUIRED,
   handPayoutReference,
@@ -67,6 +67,7 @@ import {
   orderTotalMinor as orderTotalMinorOf,
   recordRefundedMinor,
   refundedMinorRefusal,
+  refundStatusPromotion,
   settledMarkerFor,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
@@ -1023,7 +1024,14 @@ export const settleManualRefund = async (input: {
     // Reachable through the product, not only by hand: a decision leaves the order `manual_pending`
     // with its reservation pooled, the sweep releases the freeze because the case is decided, and a
     // second case opens - `orderOpenForACaseArms` refuses a refund status of "pending" and keeps
-    // every other state open on purpose, and a decision writes no order status at all.
+    // every other state open on purpose, so `manual_pending` is exactly the state it lets through.
+    // A decision writes the order's status only where the money it recorded reached the total
+    // (refundStatusPromotion, the same function the admin clear of an unattributed refund writes
+    // through); a decision that returns part of the money writes the ledger and the settled marker
+    // and leaves the column alone, because the seven RefundStatus states have no partial -
+    // `partly_refunded` is a money state folded from the log, not a column value. This count is the
+    // reader that has to hold for both: a reservation on another case is what makes the figure
+    // unattributable, whether or not the order's own column ever learned about it.
     const otherHolding = await tx.order_cases.count({
       where: {
         orderId: orderCase.orderId,
@@ -2585,11 +2593,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // and manual_settled is written only by the lost-chargeback arm of decideCase,
             // where refunds is false.
             //
-            // Guarded exactly as the admin clear of an unattributed refund guards its own
-            // promotion (cases.ts): REFUND_DECIDED_STATES from @packages/utils/order-status,
-            // so a status a case, a dispute or the refund path already owns - or a row where
-            // one was written at all - is the winner's and is left alone. The figure is pinned
-            // to what this transaction just wrote, so a row that moved underneath is untouched.
+            // Guarded by refundStatusPromotion, the one function this recovery and the admin
+            // clear of an unattributed refund (cases.ts) both write through: REFUND_DECIDED_STATES
+            // from @packages/utils/order-status, so a status a case, a dispute or the refund path
+            // already owns - or a row where one was written at all - is the winner's and is left
+            // alone. The figure is pinned to what this transaction just wrote, so a row that moved
+            // underneath is untouched.
             //
             // This path cannot enter manual_pending: moneyMovedByRefundStatus admits only
             // refunded, manual_settled and pending, so the recovery never writes the state the
@@ -2601,16 +2610,19 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               orderTotalMinorOf(order.total) > 0 &&
               recorded.refundedTotal >= orderTotalMinorOf(order.total)
             ) {
+              // Bound to a variable before the call, and the field named in the data, because
+              // both guards that watch this column read the statement: an argument that is a
+              // call is an unreadable write to the count guard, and a spread status is a
+              // non-write to the one-writer census. The clause and the value still come from
+              // refundStatusPromotion, so the rule stays in one place.
+              const { where: promotionWhere, data: promotionData } = refundStatusPromotion({
+                orderId: existing.orderId,
+                refundedTotalMinor: recorded.refundedTotal,
+                pending: refundStatus === "pending",
+              });
               const promoted = await tx.orders.updateMany({
-                where: {
-                  id: existing.orderId,
-                  refundedMinor: recorded.refundedTotal,
-                  OR: [
-                    { refundStatus: { notIn: REFUND_DECIDED_STATES } },
-                    { refundStatus: { isSet: false } },
-                  ],
-                },
-                data: { refundStatus: refundStatus === "pending" ? "pending" : "refunded" },
+                where: promotionWhere,
+                data: { refundStatus: promotionData.refundStatus },
               });
               if (promoted?.count === 0) {
                 // A miss is the winner's answer, not a fault: the row moved under this write,
