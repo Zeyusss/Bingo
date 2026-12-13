@@ -991,6 +991,46 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         return orderCase;
       });
 
+    // One answer for the two doors that can meet a case somebody else opened, so the same fact
+    // is not answered two ways. The discriminator is the ask: `order_cases.helpRequestId` is
+    // unique (schema.prisma:1256) and the buyer's request is resolved before the transaction, so
+    // a case carrying THIS request's id means this request landed - a double click, a retry, or
+    // this attempt losing a race to its own twin - and a case carrying another request's id means
+    // a different ask met an open case. Handing that buyer the existing case would tell them their
+    // case was filed when it was not, which is the failure the 409 protects against.
+    //
+    // Answers true when it has written the response, false when neither case is visible yet, and
+    // the caller answers that for itself.
+    const answerWithTheOpenCase = async (): Promise<boolean> => {
+      const mine = await prisma.order_cases.findFirst({ where: { helpRequestId: helpRequest!.id } });
+      if (mine) {
+        // This request landed. The photos this attempt uploaded duplicate the ones the winning
+        // attempt attached, so they are given back rather than attached twice.
+        await discardUploadedPhotos();
+        res.status(200).json({ case: withoutCloseReason(mine) });
+        return true;
+      }
+      const openOnOrder = await prisma.order_cases.findFirst({
+        where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
+        orderBy: { openedAt: "asc" },
+      });
+      if (openOnOrder) {
+        // A different ask met an open case. The sentence names it and says plainly what happened
+        // to this request's uploads, because they were discarded rather than attached to it.
+        await discardUploadedPhotos();
+        const openedAt = openOnOrder.openedAt ? new Date(openOnOrder.openedAt) : null;
+        const openedOn =
+          openedAt && !Number.isNaN(openedAt.getTime()) ? openedAt.toISOString().slice(0, 10) : "";
+        sendApiError(
+          res,
+          409,
+          `This order already has a case open${openedOn ? `, opened on ${openedOn}` : ""}, and the photos you just uploaded were not attached to it. Add them to that case instead.`,
+        );
+        return true;
+      }
+      return false;
+    };
+
     let created: any;
     try {
       try {
@@ -1005,7 +1045,15 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       }
     } catch (error: any) {
       if (error instanceof CaseAlreadyClaimed) {
-        return refuse(409, "This order already has a case open.");
+        // The claim matched nothing: either this request was claimed before (this request landed)
+        // or the order's mark was taken (a different ask has a case open). The helper reads which
+        // one from the rows rather than guessing, and answers 200 or the naming 409.
+        if (await answerWithTheOpenCase()) return;
+        // Claimed with no case visible: the winner is mid-flight and this attempt filed nothing.
+        return refuse(
+          409,
+          "This request is already being opened, so nothing was filed twice. If no case appears on the order, send it again.",
+        );
       }
       if (isWriteConflict(error)) {
         // Conflicted twice, so the document is being written right now by someone
@@ -1016,24 +1064,39 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         // losing request. readAnswerState is the same wait the seller's answer uses
         // on the same document, for the same reason: three reads a few milliseconds
         // apart, and a read that finds nothing is what makes a failure safe to report.
-        const after = await readAnswerState(prisma, helpRequest!.id);
-        if (after?.caseOpenedAt) {
-          return refuse(409, "This order already has a case open.");
+        // The wait first, then the rows. Whether this request landed or a different ask took the
+        // order, the case row's helpRequestId says which, and the two answers differ - so it is
+        // read rather than assumed from the flag alone.
+        await readAnswerState(prisma, helpRequest!.id);
+        if (await answerWithTheOpenCase()) return;
+        // Nothing is visible yet: the winner rolled back, or it has not committed. One more
+        // attempt is sound rather than lucky, and the claim is what decides it. The claim is an
+        // atomic `unset("caseOpenedAt")` predicate on this request (cases.ts:926), so a winner
+        // that committed makes it match nothing and a winner still in flight makes this attempt's
+        // write conflict; and `order_cases.helpRequestId` is unique (schema.prisma:1256), so no
+        // interleaving can leave two case rows for one ask.
+        try {
+          created = await openOnce();
+        } catch (retryError: any) {
+          if (retryError instanceof CaseAlreadyClaimed || isWriteConflict(retryError)) {
+            if (await answerWithTheOpenCase()) return;
+            // Neither a case nor a claim is visible, so the only thing known is that this
+            // request filed nothing. Said without a word about the photos, because on this
+            // branch nobody can say whether the other attempt attached them or rolled back.
+            return refuse(
+              409,
+              "Another request was being written on this order at the same moment, so nothing was filed by this one. Send it again.",
+            );
+          }
+          throw retryError;
         }
-        // The winner can also have claimed the order through a different ask of it:
-        // the request flag covers one ask, and the buyer asked about the order. The
-        // question this answers is "is there a case on my order", which is the one
-        // the buyer asked, not "did this particular request get claimed".
-        const openOnOrder = await prisma.order_cases.findFirst({
-          where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
-          orderBy: { openedAt: "asc" },
-        });
-        if (openOnOrder) {
-          // The winner claimed the order through the buyer's other ask, so no case here
-          // holds these photos either.
-          return refuse(409, "This order already has a case open.");
-        }
-        throw error;
+        // The extra attempt opened it, so this request is the one that filed the case: its
+        // photos are its evidence and the answer is the ordinary 201. Returning here rather
+        // than falling through is not a style choice - the fall-through would reach the
+        // `throw error` at the end of this catch and hand the buyer the conflict it just
+        // recovered from.
+        photosKept = true;
+        return res.status(201).json({ case: withoutCloseReason(created) });
       }
       // Two unique constraints can refuse this create, and they are not the same
       // answer. helpRequestId is unique per ask, so a second open for the same ask is
@@ -1045,17 +1108,11 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       // order and is theirs - so it answers with that case, in the shape a first open
       // gets, rather than an error over a case they already have.
       if (String(error?.code) === "P2002") {
-        const existing = await prisma.order_cases.findFirst({
-          where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
-          orderBy: { openedAt: "asc" },
-        });
-        // No case was created here, so the photos this request uploaded are nobody's
-        // evidence: the winner's case carries its own. Give them back before either
-        // answer leaves, because both are a return and neither reaches the catch below.
-        if (existing) {
-          await discardUploadedPhotos();
-          return res.status(200).json({ case: withoutCloseReason(existing) });
-        }
+        // The same two answers as the conflict arm, from the same read: the index refusing this
+        // create is a fact about which ask already has a case, not about who won a race, and the
+        // helper tells the buyer's own retry (200 with that case) from a different ask meeting an
+        // open one (409 naming it, with this request's uploads given back rather than attached).
+        if (await answerWithTheOpenCase()) return;
         await discardUploadedPhotos();
         return sendApiError(res, 409, "This order already has a case open.");
       }

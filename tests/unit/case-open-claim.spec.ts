@@ -296,10 +296,21 @@ it("answers 409 when the winner claimed the order through the buyer's other ask"
   // read and must answer none, the next one is the conflict path and finds the winner.
   let openReads = 0;
   prisma.order_cases.findFirst.mockImplementation(async (args: any) => {
+    // This request never landed: the winner is the buyer's OTHER ask, so the read keyed on
+    // this request's helpRequestId finds nothing and the one keyed on the order finds it.
+    if (args?.where?.helpRequestId) return null;
     const statuses: string[] = args?.where?.status?.in ?? [];
     if (statuses.includes("decided") || statuses.includes("closed")) return null;
     openReads += 1;
-    return openReads === 1 ? null : { id: "case-winner", status: "awaiting_seller" };
+    return openReads === 1
+      ? null
+      : {
+          id: "case-winner",
+          orderId: "order-1",
+          status: "awaiting_seller",
+          helpRequestId: "help-other-ask",
+          openedAt: new Date("2026-12-10T09:00:00Z"),
+        };
   });
 
   const remove = deleteCasePhoto as jest.Mock;
@@ -308,9 +319,13 @@ it("answers 409 when the winner claimed the order through the buyer's other ask"
   await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
-  expect(res.json.mock.calls[0][0].message).toContain("already has a case open");
-  // The winner claimed the order through the other ask, so no case here holds these
-  // photos: they go back like every other refusal's.
+  // The sentence names the case that is open and says plainly that this request's photos
+  // were not attached to it, because the alternative - handing back a case from a different
+  // ask - tells the buyer their case was filed when it was not.
+  const message = String(res.json.mock.calls[0][0].message);
+  expect(message).toContain("already has a case open");
+  expect(message).toContain("opened on 2026-12-10");
+  expect(message).toContain("were not attached to it");
   expect(remove).toHaveBeenCalledWith("f1");
   // The read this test is about, not the eligibility read above it: only the conflict
   // path asks for the order's cases oldest-first.
@@ -319,17 +334,41 @@ it("answers 409 when the winner claimed the order through the buyer's other ask"
   );
 });
 
-it("hands a second conflict on an unclaimed request to the error middleware", async () => {
-  // Conflicted twice with nothing claimed: this is not the buyer's answer to
-  // give, and pretending it is a refusal would hide a real failure.
+it("opens on the extra attempt when the conflicts left nothing visible", async () => {
+  // Two conflicts and neither a case for this request nor an open case on the order: the winner
+  // rolled back, so the request is free and the third attempt is the one that opens it. Safe
+  // rather than lucky - a winner that had committed would have made the claim match nothing
+  // (cases.ts:926), and a winner still in flight would conflict on the same document again.
+  let attempts = 0;
+  prisma.$transaction.mockImplementation(async (fn: any) => {
+    attempts += 1;
+    if (attempts <= 2) throw conflict();
+    return fn(tx);
+  });
+  const res = makeRes();
+
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(res.status).toHaveBeenCalledWith(201);
+  expect(prisma.$transaction).toHaveBeenCalledTimes(3);
+});
+
+it("answers that nothing was filed when a conflict leaves no case visible, instead of a 500", async () => {
+  // Every attempt conflicts and neither a case for this request nor an open case on the order
+  // is visible: the winner rolled back or has not committed. What is known is only that this
+  // request filed nothing, so that is all the sentence says - and nothing about the photos,
+  // because on this branch nobody can say whether the other attempt attached them or rolled back.
   prisma.$transaction.mockRejectedValue(conflict());
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest });
 
   const res = makeRes();
   await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
 
-  expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: "P2034" }));
-  expect(res.status).not.toHaveBeenCalled();
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(409);
+  const message = String(res.json.mock.calls[0][0].message);
+  expect(message).toContain("nothing was filed by this one");
+  expect(message.toLowerCase()).not.toContain("photo");
 });
 
 describe("one order, two asks", () => {
@@ -341,6 +380,26 @@ describe("one order, two asks", () => {
     // The interleaving: this open read "no open case" before the other committed,
     // and by the time it writes, the order's frozen mark is taken.
     tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    // The mark belongs to the other ask's case, so there is an open case to name once the
+    // eligibility reads above the transaction have answered "none".
+    let openReads = 0;
+    prisma.order_cases.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.helpRequestId) return null;
+      // The eligibility read for a decided case answers none: this order has an OPEN case, which
+      // is the fact the test is about, and a decided one would refuse the open before the claim.
+      const statuses: string[] = args?.where?.status?.in ?? [];
+      if (statuses.includes("decided") || statuses.includes("closed")) return null;
+      openReads += 1;
+      return openReads === 1
+        ? null
+        : {
+            id: "case-other-ask",
+            orderId: "order-1",
+            status: "awaiting_seller",
+            helpRequestId: "help-other-ask",
+            openedAt: new Date("2026-12-10T09:00:00Z"),
+          };
+    });
     const res = makeRes();
 
     await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] } } as any, res, next);
@@ -388,10 +447,13 @@ describe("one order, two asks", () => {
   // raised here as Prisma raises it; the index itself is proved against a real server
   // in tests/integration/open-case-index-live.spec.ts.
   it("answers with the case that won when the order's open-case index refuses the create", async () => {
+    // The case that won is THIS request's: helpRequestId is what tells a retry of one request
+    // from a different ask meeting an open case, so the fixture carries it.
     const won = {
       id: "case-won",
       orderId: "order-1",
       status: "awaiting_seller",
+      helpRequestId: helpRequest.id,
       refundCloseReason: "chargeback_closed_without_payout",
     };
     tx.order_cases.create.mockRejectedValue(Object.assign(new Error("E11000 duplicate key"), { code: "P2002" }));
@@ -409,17 +471,27 @@ describe("one order, two asks", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     // The row's close reason is not this route's to send: only the seller's order detail reads
     // it, and only behind the order's own loss check.
+    // The row the route hands back, minus the close reason it keeps to itself. helpRequestId
+    // travels with it because the row carries it and this route does not strip it; the field is
+    // what made this the buyer's own case rather than another ask's.
     expect(res.json.mock.calls[0][0].case).toEqual({
       id: "case-won",
       orderId: "order-1",
       status: "awaiting_seller",
+      helpRequestId: helpRequest.id,
     });
-    // The lookup is the order's open case, not the ask's: the ask's own uniqueness is
-    // the other constraint and it has no case to return.
+    // The lookup is the ask's own case: this request landed, and that is what the buyer is
+    // handed back.
     expect(prisma.order_cases.findFirst.mock.calls.at(-1)[0].where).toEqual({
-      orderId: "order-1",
-      status: { in: ["open", "awaiting_seller"] },
+      helpRequestId: helpRequest.id,
     });
+    // And the order was still asked, so the helper can tell a request's own case from another
+    // ask's: the read exists whether or not it answers.
+    expect(
+      prisma.order_cases.findFirst.mock.calls.some((call: any[]) =>
+        JSON.stringify(call[0]?.where?.status ?? null).includes("awaiting_seller"),
+      ),
+    ).toBe(true);
   });
 
   it("gives the uploaded photos back when the refused create answers with the winner's case", async () => {
