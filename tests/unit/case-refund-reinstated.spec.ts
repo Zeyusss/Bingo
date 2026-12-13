@@ -11,6 +11,14 @@
 // does. Mocking the writer instead would prove that this file calls a function.
 const mockPrisma: { db: any } = { db: null };
 
+// The logger the notice reports to. Mocked so the case can assert what it says, not only that the
+// notice was not sent: the finding behind the missing-userId branch was that a buyer who is never
+// told leaves no trace, and an unpinned trace is one the next tidy-up deletes with nothing going red.
+const mockLog = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => mockLog,
+}));
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -42,6 +50,10 @@ import {
 // The queue's own list, which the arm reads rather than restates: one constant, so a third state
 // added for the queue cannot leave this arm silent about a row the queue lists.
 import { REFUND_QUEUE_STATUSES } from "../../apps/order-service/src/utils/refund-queue-statuses";
+import {
+  MANUAL_REFUND_PROMISE_BUYER,
+  REINSTATED_REFUND_TITLE,
+} from "@packages/utils/refund-copy";
 
 type OrderRow = {
   id: string;
@@ -55,6 +67,9 @@ type OrderRow = {
   refundOwedMinor?: number | null;
   refundNote?: string | null;
   refundLastAttemptAt?: Date | null;
+  /** Who the buyer's notice goes to, and the stamp that keeps it to one. */
+  userId?: string | null;
+  refundNotifiedAt?: Date | null;
 };
 
 type CaseRow = {
@@ -103,6 +118,7 @@ const makeDb = (state: State = {}) => {
     refundSettledBaseMinor: null,
     refundSettledAt: null,
     chargebackLostAt: null,
+    userId: "buyer-1",
     ...(state.order ?? {}),
   };
   const reads = { order: 0, case: 0 };
@@ -121,6 +137,14 @@ const makeDb = (state: State = {}) => {
       }),
       updateMany: jest.fn(async (args: any) => {
         const data = args?.data ?? {};
+        // The notice's claim: one atomic update that only matches while the stamp is unset, so a
+        // redelivery finds it set and writes nothing. Modelled here because the case that matters
+        // is the second delivery, and a fake that always answers count 1 cannot show it.
+        if (data.refundNotifiedAt !== undefined && Array.isArray(args?.where?.AND)) {
+          if (order.refundNotifiedAt != null) return { count: 0 };
+          order.refundNotifiedAt = data.refundNotifiedAt;
+          return { count: 1 };
+        }
         if (data.refundedMinor && typeof data.refundedMinor === "object" && "increment" in data.refundedMinor) {
           order.refundedMinor = Number(order.refundedMinor ?? 0) + Number(data.refundedMinor.increment);
         } else if (typeof data.refundedMinor === "number") {
@@ -133,6 +157,7 @@ const makeDb = (state: State = {}) => {
         return { ...order };
       }),
     },
+    notifications: { create: jest.fn(async () => ({})) },
     order_cases: {
       findFirst: jest.fn(async () => state.caseRow ?? null),
       // The precondition's own read of the case, answered per call for the same reason. The
@@ -215,6 +240,118 @@ const decidedCase = (over: Partial<CaseRow> = {}): CaseRow => ({
 
 beforeEach(() => {
   mockPrisma.db = null;
+});
+
+describe("the buyer is told when a won dispute hands their refund back", () => {
+  it("says the reversal was undone and the refund is owed again, in the shared promise's words", async () => {
+    const { db, order } = makeDb({
+      caseRow: decidedCase({ refundStatus: "manual_settled", refundCloseReason: "chargeback_closed_without_payout" }),
+    });
+    mockPrisma.db = db;
+
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    const sent = db.notifications.create.mock.calls.map((call: any[]) => call[0]?.data);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].receiverId).toBe("buyer-1");
+    // The decision's amount, not the order's total: on a partly-refunded order those differ, and
+    // the sentence prints a figure.
+    expect(sent[0].message).toContain("100.00 EGP");
+    expect(sent[0].message).not.toContain("250.00 EGP");
+    expect(sent[0].message).toContain("decided for the shop");
+    // What the path actually does: the refund is owed again and a person settles it from the queue.
+    // The sentence therefore carries the shared manual-refund promise rather than claiming the money
+    // is already coming from the shop, and the sender is "our team", whose queue it is.
+    expect(sent[0].message).toContain("is owed to you again");
+    expect(sent[0].message).toContain(MANUAL_REFUND_PROMISE_BUYER);
+    expect(sent[0].message).not.toContain("is now refunding");
+    expect(sent[0].message).not.toContain("from the shop rather than from your bank");
+    expect(sent[0].title).toBe(REINSTATED_REFUND_TITLE);
+    expect(sent[0].title).not.toContain("being paid by the shop");
+    expect(order.refundNotifiedAt).not.toBeNull();
+  });
+
+  it("prints the figure through the shared formatter, thousands separator and all", async () => {
+    // The hand-rolled version this replaces printed (minor / 100).toFixed(2), so a 1,500.00 refund
+    // read "1500.00 EGP" here and "1,500.00 EGP" on every other screen. The case above uses 100.00,
+    // which reads the same either way - which is why the formatter went unnoticed.
+    const { db } = makeDb({
+      // A 2,000.00 order so the 1,500.00 decision fits inside it: the arm refuses a reservation that
+      // would go past the order's total, which is a different case's subject.
+      order: { total: 2000 },
+      caseRow: decidedCase({
+        refundStatus: "manual_settled",
+        refundCloseReason: "chargeback_closed_without_payout",
+        decisionAmountMinor: 150000,
+      }),
+    });
+    mockPrisma.db = db;
+
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    const sent = db.notifications.create.mock.calls.map((call: any[]) => call[0]?.data);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].message).toContain("1,500.00 EGP");
+    expect(sent[0].message).not.toContain("1500.00 EGP");
+  });
+
+  it("tells them once when the same reinstatement is delivered twice", async () => {
+    // The stamp the decision path claims (case-decision.ts:2482): the second delivery finds it set
+    // and says nothing. One notice is also what zero notices would answer, which is why the case
+    // above asserts the first delivery does send it.
+    const { db } = makeDb({
+      caseRow: decidedCase({ refundStatus: "manual_settled", refundCloseReason: "chargeback_closed_without_payout" }),
+    });
+    mockPrisma.db = db;
+
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("says nothing on a row the decision path already notified", async () => {
+    // Not a redelivery: a row that ARRIVES already manual_pending with the stamp set, because the
+    // decision path wrote it when it told the buyer their refund needed a person
+    // (case-decision.ts:2482). The claim here is that same one, so the restore finds the stamp and
+    // sends nothing - one notice per entry into manual_pending, or the buyer gets two sentences
+    // about one refund.
+    //
+    // The deletion this case exists to catch is the claim's own arm: drop
+    // `AND: [unset("refundNotifiedAt")]` from manualRefundNoticeClaimWhere (case-order-filters.ts)
+    // and the double's updateMany stops recognising the claim, the stamp is written over the one
+    // already there, and this row is told a second time. A case that only delivered twice would
+    // not see that, because the second delivery is refused by the row it just wrote.
+    const { db } = makeDb({
+      order: { refundNotifiedAt: new Date("2026-12-02T10:00:00Z") },
+      caseRow: decidedCase({ refundStatus: "manual_settled", refundCloseReason: "chargeback_closed_without_payout" }),
+    });
+    mockPrisma.db = db;
+
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("logs why a row with no buyer is not told, so the silence leaves a trace", async () => {
+    // The one path in the notice that sends nothing and has no row to show for it. Without this line
+    // the reinstate leaves the order stamped, the reservation written, and no record anywhere that a
+    // buyer was owed a sentence - which is exactly the state nobody notices until someone asks.
+    const { db } = makeDb({
+      order: { userId: null },
+      caseRow: decidedCase({ refundStatus: "manual_settled", refundCloseReason: "chargeback_closed_without_payout" }),
+    });
+    mockPrisma.db = db;
+    mockLog.warning.mockClear();
+
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(db.notifications.create).not.toHaveBeenCalled();
+    expect(mockLog.warning).toHaveBeenCalledTimes(1);
+    const line = String(mockLog.warning.mock.calls[0][0]);
+    expect(line).toContain("o1");
+    expect(line).toContain("no buyer");
+  });
 });
 
 describe("re-pricing a case's hand refund a reinstated loss released", () => {

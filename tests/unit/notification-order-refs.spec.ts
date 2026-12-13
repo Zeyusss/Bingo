@@ -381,7 +381,10 @@ describe("the register in the tree", () => {
     // The count is the row's fact: a same-line grep found six, one level into the reads found
     // seventeen, and the bodies built from a shorthand `message` made twenty. A body added or
     // fixed without the register is the next finding, not a silent regression.
-    expect(bodies.length).toBe(20);
+    // 21 with the buyer's reinstated-refund notice (#1664): it names the order in its redirect link
+    // and its sentence names the amount, so it is one more body and one more register entry rather
+    // than a fixed one - the restore's read of the order does not select its number.
+    expect(bodies.length).toBe(21);
     expect(bodies.filter((body: any) => body.resolved).length).toBe(14);
   });
 

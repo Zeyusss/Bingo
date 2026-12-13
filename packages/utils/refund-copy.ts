@@ -1,3 +1,5 @@
+import { formatEgp } from "./currency";
+
 // One sentence per refund state a buyer can be shown, in one place.
 //
 // The buyer's order page and the order list both read from here. The set is every
@@ -208,6 +210,23 @@ export const MANUAL_REFUND_PROMISE_BUYER =
 // so: the card line talks about a statement and the manual line says the refund is still owed,
 // which stops being true the moment it is handed over. A case row marks that with manual_settled.
 export const MANUAL_REFUND_PAID_BUYER = "Our team has paid this refund to you.";
+
+/**
+ * What the buyer is told when a chargeback closed their refund and the dispute was won.
+ *
+ * The money is owed again and a person settles it from the refund queue, which is exactly the
+ * state MANUAL_REFUND_PROMISE_BUYER already describes - so the promise is the sentence's second
+ * half rather than a second promise, and the only thing added is what changed for the buyer: the
+ * bank's reversal was undone because the dispute was decided for the shop. It says "our team"
+ * rather than "the shop", because the queue that sends it is ours to work, and it promises no
+ * notification and no hand-over this path does not perform. The figure goes through formatEgp, so
+ * a 1,500.00 refund reads "1,500.00 EGP" here as it does on every other screen.
+ */
+export const reinstatedRefundSentence = (amountMinor: number): string =>
+  `The bank's reversal on this order has been undone because the dispute was decided for the shop, so the ${formatEgp(Math.max(0, Math.round(amountMinor)) / 100)} refund is owed to you again. ${MANUAL_REFUND_PROMISE_BUYER}`;
+
+/** The title of that notice. It says the refund is owed, not that it is on its way. */
+export const REINSTATED_REFUND_TITLE = "The refund for this order is owed to you again";
 
 /**
  * The five refund words a case row carries, which are not the order's three.

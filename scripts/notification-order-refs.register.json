@@ -36,6 +36,12 @@
       "match": "helpNotificationBody(input), creatorId: input.userId, receiverId: shop.sellerId, // Where the seller can answer it (row 484): the notice used to point",
       "needs": "helper",
       "why": "The body is `helpNotificationBody(input)`, and `input` carries the help request's order id, not the order's number. The caller would have to read the order row before building the notice."
+    },
+    {
+      "file": "apps/order-service/src/utils/refund-notifications.ts",
+      "match": "reinstatedRefundSentence(amountMinor), creatorId: String(userId), receiverId: String(userId), redirect_link: `/order/${orderId}`, }, })",
+      "needs": "read",
+      "why": "The buyer's reinstated-refund notice names the order only in its redirect link, and the sentence names the amount the bank's reversal took back. The restore's own read of the order selects the refund fields and the buyer this notice goes to (case-refund-reinstated.ts, repriceForClearedLoss), not the order's number, so naming it by short number needs that column on a read the arm already does. The sentence cannot take the number as a parameter the way a helper's can: it is built in the shared copy module (packages/utils/refund-copy.ts) from the amount alone, and adding an order reference to it would put an order id in the buyer's refund copy for every future caller of the shared copy."
     }
   ]
 }
