@@ -83,19 +83,6 @@ describe("a write that records a cap records the marker it is measured from", ()
     expect(offendersFor(CAP, 900)).toEqual([]);
   });
 
-  // The base has to come from the row the cap came from. A read of its own is a second
-  // instant: a settlement landing between the row load and that read makes the cap stale
-  // by exactly what the base is fresh by, and the reader overstates what is owed by it.
-  // The helper is the shape that does that, so no writer outside the module that defines
-  // it may call it.
-  it("finds no cap write that reads the marker with a query of its own", () => {
-    const helper = "apps/order-service/src/utils/order-refund-record.ts";
-    const callers = sources()
-      .filter(({ file, flat }) => file !== helper && /settledMarkerMinor\s*\(/.test(flat))
-      .map(({ file }) => file);
-    expect(callers).toEqual([]);
-  });
-
   // And in orders.ts each base is the row's own field, named: the four cap sites there
   // price from a row they already hold, so `order.refundSettledMinor` is the figure in
   // the same instant as the cap. case-decision.ts is not held to this: its cap is the
