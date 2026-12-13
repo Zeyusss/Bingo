@@ -468,6 +468,22 @@ describe("a not-received case needs a promise and a parcel that is not still mov
     expect(result.reason).toBe("no_estimate");
   });
 
+  it("does not refuse a damaged claim because the parcel was delivered", () => {
+    // The other side of the not-received arm above: a parcel that arrived is not a reason to
+    // refuse a claim about what arrived. What this pins is that the delivered status does not
+    // refuse - not that day ten sits inside a window. The row it builds carries no deliveredAt and
+    // no createdAt, so the window has nothing to measure from and answers null, and the window
+    // check never runs: RETURN_WINDOW_DEFAULT_DAYS set to 1 and CASE_WINDOW_DAYS set to 5 both
+    // leave this case green, measured. A case about a window needs a fixture that would refuse if
+    // the window were consulted, and this is not that case.
+    const result = caseEligibility({
+      order: { ...base, estimatedDeliveryAt: at("2026-03-01T12:00:00Z") },
+      helpRequest: { ...help, type: "damaged" },
+      now: at("2026-03-11T09:00:00Z"),
+    });
+    expect(result.allowed).toBe(true);
+  });
+
   it.each(["Shipped", "Out for Delivery"])("refuses while the carrier still has it (%s)", (deliveryStatus) => {
     const result = caseEligibility({
       // The estimate has passed, so the date alone would let it open.
