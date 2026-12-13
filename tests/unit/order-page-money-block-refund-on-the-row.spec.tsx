@@ -176,7 +176,7 @@ it("silences the paid sentence on the same rule the figures use", () => {
   const state = { moneyState: "paid" as const, headline: "placed" as const, paymentTerms: "prepaid" as const };
 
   expect(
-    paymentLineOf(state, {
+    paymentLineOf({ ...state, delivery: "not_arrived" }, {
       refundView: { kind: "status", status: "refunded" },
       settledMinor: 15000,
       totalMajor: 500,
@@ -184,7 +184,7 @@ it("silences the paid sentence on the same rule the figures use", () => {
   ).toBe(PAYMENT_LINE.paidInProgress);
 
   expect(
-    paymentLineOf(state, {
+    paymentLineOf({ ...state, delivery: "not_arrived" }, {
       refundView: { kind: "status", status: "refunded" },
       settledMinor: 50000,
       totalMajor: 500,
@@ -375,4 +375,136 @@ describe("a partial that came back by hand carries no statement window", () => {
     expect(card.kind).toBe("partial");
     expect(card.kind === "partial" && card.note).not.toBeNull();
   });
+});
+
+// A cash-on-delivery order, in the two shapes the block can meet it in: with a folded state to
+// speak for the money, and without one. The total is deliberately not a round number, because a
+// case that asserts a wildcard around the amount passes just as well against a hardcoded figure.
+const CASH_TOTAL = 437.25;
+
+const cashOrderWithoutState = (deliveryStatus: string | null) => ({
+  id: mockOrderId,
+  status: "Pending",
+  deliveryStatus,
+  paymentMethod: "Cash on Delivery",
+  total: CASH_TOTAL,
+  refundStatus: null,
+  refundSettledMinor: 0,
+  items: [],
+  createdAt: CREATED_AT,
+  state: null,
+});
+
+const cashOrderWithState = (deliveryStatus: string | null) => ({
+  ...cashOrderWithoutState(deliveryStatus),
+  state: {
+    status: "Pending",
+    deliveryStatus,
+    moneyState: "unpaid",
+    headline: "placed",
+    paymentTerms: "cod",
+    problemOpen: false,
+    problemResolved: false,
+    caseOpen: false,
+    refundedMinor: 0,
+    unknownKinds: [],
+  },
+});
+
+it("tells a cash buyer the exact figure while the parcel is still coming", async () => {
+  // The no-state arm. The exact string, so a hardcoded "250.00 EGP" or a dropped formatter reds
+  // here rather than reading as a pass against a wildcard.
+  route(cashOrderWithoutState("Ordered"));
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  expect(paragraphs("money-block")).toContain("You'll pay the courier 437.25 EGP when it arrives.");
+});
+
+it("says the cash was not recorded as collected when the parcel has already arrived", async () => {
+  // The same arm, one column different: the page reads `deliveryStatus === "Delivered"` itself,
+  // so replacing that expression with a fixed "not_arrived" has to red this case.
+  route(cashOrderWithoutState("Delivered"));
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  expect(paragraphs("money-block")).toContain(
+    "The 437.25 EGP cash payment has not been recorded as collected.",
+  );
+});
+
+it("claims nothing about arrival on the arm with a state, when no event says where the parcel is", async () => {
+  // The arm with a folded state maps a null deliveryStatus to `unknown`, and unknown takes the
+  // sentence that claims nothing about the parcel. Flipping that mapping to "not_arrived" would
+  // print the courier promise on an order nobody can say has not arrived, and reds this case.
+  route(cashOrderWithState(null));
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  // The block prefixes the sentence with its own label, so the assertion names the line whole.
+  // `unknown` has its own sentence: it names the figure and the term and says nothing about the
+  // parcel, which is neither the courier promise nor "not recorded as collected".
+  expect(paragraphs("money-block")).toContain(
+    "Payment You'll pay 437.25 EGP in cash on delivery.",
+  );
+  expect(paragraphs("money-block").join(" ")).not.toContain("when it arrives");
+  expect(paragraphs("money-block").join(" ")).not.toContain("not been recorded as collected");
+});
+
+it("prints both when the headline carries no code, because not comparable is not a match", async () => {
+  // A headline the server sent has no code, so the page cannot tell whether the block's sentence
+  // is the same statement. Dropping one on a guess would be a missing sentence, which reads as
+  // fine; printing both is the only answer that cannot hide one.
+  route({
+    ...cashOrderWithState("Ordered"),
+    orderHeadline: { label: "Order placed", sentence: "You pay when it arrives." },
+  });
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  expect(paragraphs("money-block")).toContain("Payment You'll pay the courier 437.25 EGP when it arrives.");
+  expect(screen.getByTestId("order-headline-sentence").textContent).toContain("You pay when it arrives.");
+});
+
+it("names the net of a settled refund, not the order's gross", async () => {
+  // 437.25 major against 12345 minor settled: 313.80 is what the courier collects. Passing zero
+  // here - the shape a page that reached for the wrong column would have - reds this case.
+  route({ ...cashOrderWithoutState("Ordered"), refundSettledMinor: 12345 });
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  // The exact figure string is pinned at the selector, where formatting is decided; here the
+  // assertion is that the page hands over the settled column at all, which is what makes the
+  // difference between 313.8 and 437.25 visible.
+  expect(paragraphs("money-block").join(" ")).toMatch(/pay the courier 313\.8/);
+  expect(paragraphs("money-block").join(" ")).not.toContain("437.25 EGP when it arrives");
+});
+
+it("prints no cash line when a settled refund covers the whole order", async () => {
+  // Nothing left to collect is no sentence, not a sentence naming zero and not a negative one.
+  route({ ...cashOrderWithoutState("Ordered"), refundSettledMinor: 43725 });
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  expect(paragraphs("money-block").join(" ")).not.toContain("pay the courier");
+  expect(paragraphs("money-block").join(" ")).not.toContain("cash payment");
+});
+
+it("claims nothing about arrival on the page's own arm when no event says where the parcel is", async () => {
+  // The arm gated on status "Pending" reads the same column, and a null there is "no event says".
+  // Both sentences are true of a pending order, which is why a hardcoded not_arrived survived
+  // until this case existed - but the arm still must not make a claim about a parcel it cannot see.
+  route(cashOrderWithoutState(null));
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  expect(paragraphs("money-block")).toContain("You'll pay 437.25 EGP in cash on delivery.");
+  expect(paragraphs("money-block").join(" ")).not.toContain("when it arrives");
 });

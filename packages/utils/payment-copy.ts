@@ -80,8 +80,9 @@ const refundCameBackInFull = (
 export const PAYMENT_LINE = {
   /** No payment event at all, and the order is still waiting for one. */
   nothingCharged: "Nothing has been charged yet.",
-  /** A cash order: nothing has been paid, and the money is collected on delivery. */
-  cashOnDelivery: "You pay when it arrives.",
+  // A cash order's sentence is not here: it carries the figure the buyer has to hand over and
+  // it changes once the parcel has arrived, so it comes from cashOwedLineFor below. A constant
+  // could only say one of those two things.
   /** The money is in, and the order is still on its way through the shop. */
   paidInProgress: "The shop has your payment and is getting the order ready.",
   /** The order closed without a payment, so the buyer owes nothing and gets nothing. */
@@ -107,7 +108,34 @@ const IN_PROGRESS_HEADLINES = ["placed", "packed"];
  * speak for is a state where another line on the page is already the answer.
  */
 export const paymentLineOf = (
-  state: Pick<DerivedOrderState, "moneyState" | "headline" | "paymentTerms"> | null | undefined,
+  state: Parameters<typeof paymentLineEntryOf>[0],
+  opts: Parameters<typeof paymentLineEntryOf>[1],
+): string | null => paymentLineEntryOf(state, opts)?.sentence ?? null;
+
+/**
+ * The identity of the sentence the block would print, or null when it prints nothing. The page
+ * compares this with the headline's own code instead of comparing the two sentences' text.
+ */
+export const paymentLineKeyOf = (
+  state: Parameters<typeof paymentLineEntryOf>[0],
+  opts: Parameters<typeof paymentLineEntryOf>[1],
+): string | null => paymentLineEntryOf(state, opts)?.key ?? null;
+
+/**
+ * The sentence and its identity, from one place: the two cannot disagree because the branch that
+ * chooses the words chooses the code beside them. A caller that has its own sentence compares
+ * codes rather than copy, so a wording change does not silently stop the comparison.
+ */
+const paymentLineEntryOf = (
+  // `delivery` is required, and that is the point of it: the cash sentence is a claim about
+  // the parcel, so a caller that cannot see the parcel has to say `unknown` instead of leaving
+  // a field out and silently getting the "when it arrives" arm.
+  state:
+    | (Pick<DerivedOrderState, "moneyState" | "headline" | "paymentTerms"> & {
+        delivery: "arrived" | "not_arrived" | "unknown";
+      })
+    | null
+    | undefined,
   opts: {
     /**
      * Where the buyer's money is, from moneyOutcomeOf. The block states a money fact, so it
@@ -128,7 +156,7 @@ export const paymentLineOf = (
     settledMinor?: number | null;
     totalMajor?: number | string | null;
   } = {}
-): string | null => {
+): { key: string; sentence: string } | null => {
   if (!state) return null;
 
   // The bank has the money. Every sentence this block can print on a paid order says the
@@ -148,7 +176,7 @@ export const paymentLineOf = (
   // sets the status to abandoned on a payment that abandoned *after* it settled, and
   // "nothing was charged" over that order would be false.
   if (state.headline === "closed_unpaid") {
-    return state.moneyState === "paid" ? null : PAYMENT_LINE.closedUnpaid;
+    return state.moneyState === "paid" ? null : { key: "closed_unpaid", sentence: PAYMENT_LINE.closedUnpaid };
   }
 
   if (state.moneyState === "unpaid") {
@@ -161,8 +189,20 @@ export const paymentLineOf = (
     // Cash next: a cash order is `unpaid` for its whole life, so the awaiting-payment
     // sentence would be true of it and useless - the buyer's question is when they pay,
     // not whether they have.
-    if (state.paymentTerms === "cod") return PAYMENT_LINE.cashOnDelivery;
-    if (state.headline === "awaiting_payment") return PAYMENT_LINE.nothingCharged;
+    if (state.paymentTerms === "cod") {
+      // The sentence carries the figure, and it changes once the parcel has arrived: "when it
+      // arrives" is false on a delivered order whose cash was never collected, which is what
+      // this arm printed there. An order the payload cannot price gets no sentence rather than
+      // a sentence with no number in it.
+      const sentence = cashOwedLineFor({
+        totalMajor: opts.totalMajor,
+        refundSettledMinor: opts.settledMinor,
+        delivery: state.delivery,
+      });
+      // The one code a headline can also carry, which is what the page compares.
+      return sentence ? { key: "cash_instruction", sentence } : null;
+    }
+    if (state.headline === "awaiting_payment") return { key: "nothing_charged", sentence: PAYMENT_LINE.nothingCharged };
     return null;
   }
 
@@ -170,7 +210,7 @@ export const paymentLineOf = (
     state.moneyState === "paid" &&
     IN_PROGRESS_HEADLINES.includes(state.headline)
   ) {
-    return PAYMENT_LINE.paidInProgress;
+    return { key: "paid_in_progress", sentence: PAYMENT_LINE.paidInProgress };
   }
 
   return null;
@@ -395,4 +435,79 @@ export const paymentFiguresOf = ({
   }
 
   return figures;
+};
+
+/**
+ * What a cash-on-delivery buyer still has to hand over.
+ *
+ * Two arms of the money block talk about cash, and before this they did not say the same
+ * thing: the arm with a folded state printed "You pay when it arrives." with no figure, and
+ * the arm with no folded state printed nothing at all. The sentence a buyer needs is the same
+ * in both - how much, and when - so it is one selector, and each arm answers only the
+ * question it can: whether cash is still owed.
+ *
+ * The figure is the order's own, never a literal, and a total the payload cannot price, or a
+ * zero total, is no sentence rather than a sentence with no number in it.
+ *
+ * The two answers are not one sentence: before the parcel arrives the buyer will pay the
+ * courier, which is a reassurance; after it has arrived, "you will pay when it arrives" is
+ * false, and what is true is that no collection is recorded - a fact about the record, not an
+ * accusation about the buyer.
+ */
+export const cashOwedLineFor = ({
+  totalMajor,
+  refundSettledMinor,
+  delivery,
+}: {
+  totalMajor?: number | string | null;
+  /**
+   * The money that has actually gone back to the buyer, in minor units - the column the order
+   * row carries, not the fold's reservation. A reservation is money the buyer still owes and
+   * gets back separately, so it does not reduce what the courier collects; a settled refund
+   * does, because it left against this order's price.
+   */
+  refundSettledMinor?: number | null;
+  /**
+   * Where the parcel is, from the column the page's other gates read. Three values, and the
+   * third is not an omission: a caller that cannot see the parcel has to say `unknown` rather
+   * than leave the field out, because the default for a missing value would be a sentence that
+   * claims something about a parcel the caller cannot see.
+   */
+  delivery: "arrived" | "not_arrived" | "unknown";
+}): string | null => {
+  // The subtraction happens in minor units and converts once. `totalMajor` is major and
+  // `refundSettledMinor` is minor: subtracting across the two is the hundred-fold class where
+  // every intermediate magnitude stays plausible, so nothing downstream refuses it.
+  //
+  // Why subtracting this column is right here, and what would break it. The column is not a price
+  // reduction by construction: `recordRefundedMinor`'s money-moved arm deliberately records money
+  // past the order total, and `settledMarkerFor` does not clamp, so the figure can exceed the
+  // price. On a cash-on-delivery order it is a price reduction anyway, because a cash order has no
+  // provider payment - every provider-side writer is unreachable on it - and the only writer left
+  // is the case-decision hand payout, which is bounded by the order's own lines. So the invariant
+  // this subtraction relies on is the order's shape, not the column's. If a non-refund writer ever
+  // reaches a cash order, or a provider payment ever exists on one, this needs the payout's kind
+  // and becomes a subtraction over a filtered subset. The floor below is what keeps the over-total
+  // shapes that cannot reach a cash order from printing a negative if they ever do.
+  const totalMinor = toMinorUnits(Number(totalMajor));
+  if (totalMinor === null || !Number.isFinite(totalMinor)) return null;
+  const settledMinor = Number.isFinite(Number(refundSettledMinor)) ? Math.max(0, Number(refundSettledMinor)) : 0;
+  // Floored at zero: a settled figure above the total leaves nothing to collect, and a negative
+  // sentence would ask the buyer for money the shop owes them.
+  const owedMinor = Math.max(0, totalMinor - settledMinor);
+  // Nothing left to collect is no sentence, not a sentence naming zero.
+  if (owedMinor <= 0) return null;
+  const figure = formatEgp(owedMinor / 100);
+  if (delivery === "arrived") {
+    // The net, not the gross: the refund line under this block already names what came back, and
+    // naming the gross here would leave the buyer to do the subtraction the block exists to do.
+    return `The ${figure} cash payment has not been recorded as collected.`;
+  }
+  if (delivery === "unknown") {
+    // Names the figure and the term, and says nothing about the parcel: this is the arm a caller
+    // lands in when it cannot see the delivery, and it must not make the strongest claim on the
+    // screen while claiming to know the least.
+    return `You'll pay ${figure} in cash on delivery.`;
+  }
+  return `You'll pay the courier ${figure} when it arrives.`;
 };

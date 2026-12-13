@@ -376,9 +376,12 @@ describe("the payment block", () => {
       }),
     });
 
-    // Once, not twice: the status sentence says it and the payment block does not
-    // repeat it.
-    expect(screen.getAllByText("You pay when it arrives.")).toHaveLength(1);
+    // Once, not twice, and the copy that prints is the one with the figure: the headline's
+    // figure-less sentence and the block's are the same statement, so the page keeps the block's
+    // and drops the headline's. A text comparison could not do this - the strings differ by the
+    // figure - which is why the two are matched by code.
+    expect(screen.getAllByText(/You'll pay the courier .* EGP when it arrives\./)).toHaveLength(1);
+    expect(screen.queryByText("You pay when it arrives.")).toBeNull();
     expect(screen.getByText("Order total")).toBeTruthy();
   });
 
@@ -622,8 +625,11 @@ describe("the cancel itself", () => {
 
     render(<OrderPage />);
     await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
-    // The frame before the cancel, so the case can see the change it makes.
-    expect(screen.getByText("You pay when it arrives.")).toBeTruthy();
+    // The frame before the cancel, so the case can see the change it makes. The money block's
+    // line carries the figure the courier will collect, and the headline's figure-less copy of
+    // the same statement is suppressed beside it.
+    expect(screen.getByText(/You'll pay the courier .* EGP when it arrives\./)).toBeTruthy();
+    expect(screen.queryByText("You pay when it arrives.")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Cancel Order/i }));
 

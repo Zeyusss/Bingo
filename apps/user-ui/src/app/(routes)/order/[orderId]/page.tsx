@@ -28,7 +28,7 @@ import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-n
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { moneyStatementForStatus, orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
-import { PAYMENT_LINE, paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
+import { PAYMENT_LINE, cashOwedLineFor, paymentFiguresOf, paymentLineKeyOf, paymentLineOf } from "@packages/utils/payment-copy";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
@@ -194,6 +194,24 @@ const page = () => {
   })();
 
   const cashOrder = order ? isCashOnDelivery(order.paymentMethod) : false;
+  // What a cash-on-delivery buyer still has to hand over, for the arm of the block that has no
+  // folded state to speak for the money. Both arms take the sentence from the same selector and
+  // both read a null deliveryStatus as `unknown`: the column means "no event says where the
+  // parcel is", and neither arm may turn that into a claim about arrival.
+  const cashOwedLine = order && cashOrder && order.status === "Pending"
+    ? cashOwedLineFor({
+        totalMajor: order.total,
+        // The column that means money actually moved. `refundedMinor` is a reservation the buyer
+        // still owes the cash against, so subtracting it would understate what is collected.
+        refundSettledMinor: order.refundSettledMinor ?? 0,
+        delivery:
+          order.deliveryStatus === "Delivered"
+            ? "arrived"
+            : order.deliveryStatus
+              ? "not_arrived"
+              : "unknown",
+      })
+    : null;
   // Where the buyer's money is, decided once. The card's stage line, its refund sentence and
   // the figures under it each used to infer this from a different column, and on a
   // chargeback-lost row two of the three were false: the log says the order was placed and
@@ -608,6 +626,54 @@ const page = () => {
   // The service's common headline wins. The old view still supplies the detail lines
   // and is the fallback during a rolling deploy with an older service.
   const orderHeadline: Pick<OrderHeadlineView, "label" | "sentence"> = order.orderHeadline ?? statusView ?? ORDER_HEADLINE_UNAVAILABLE;
+  // The code of the sentence the page is actually rendering, by provenance rather than by text:
+  // the status view carries a code when it knows which sentence it set, and a headline the server
+  // sent does not - so that case is "not comparable" and the block prints its own line.
+  const orderHeadlineKey: string | undefined = order.orderHeadline ? undefined : statusView?.key;
+  const paymentLineKey = order?.state
+    ? paymentLineKeyOf(
+        { ...order.state, delivery: order.deliveryStatus === "Delivered" ? "arrived" : order.deliveryStatus ? "not_arrived" : "unknown" },
+        {
+          moneyOutcome,
+          refundView,
+          settledMinor: order?.refundSettledMinor ?? 0,
+          totalMajor: order?.total,
+        },
+      )
+    : null;
+  const paymentLine = order?.state
+    ? paymentLineOf(
+        {
+          ...order.state,
+          // The parcel's place, said explicitly: the fold's column is the same one the page's
+          // other gates read, and a null there is "no event says", which is not the same as
+          // "not delivered".
+          delivery:
+            order.deliveryStatus === "Delivered"
+              ? "arrived"
+              : order.deliveryStatus
+                ? "not_arrived"
+                : "unknown",
+        },
+        {
+        moneyOutcome,
+        refundView,
+        // The same two figures the block's own arithmetic is given, so the sentence and the
+        // figures judge "the whole refund came back" with one rule rather than two.
+          settledMinor: order?.refundSettledMinor ?? 0,
+          totalMajor: order?.total,
+        },
+      )
+    : null;
+  // One comparison, used twice: it decides whether the block prints its own sentence, and it
+  // suppresses the headline's copy of it. Two callers of one comparison cannot disagree.
+  const sameSentenceKey =
+    paymentLineKey !== null && orderHeadlineKey !== undefined && paymentLineKey === orderHeadlineKey;
+  // Same code and the same words: one statement, and the headline already renders it above the
+  // block. Same code with different words is the cash case - the block's copy carries the figure
+  // - so the block prints and the headline's figure-less copy is suppressed instead.
+  const sameStatement = sameSentenceKey && paymentLine !== null && paymentLine === orderHeadline.sentence;
+
   const specificStatusLine = order.orderHeadline && !orderHeadline.sentence && statusView?.sentence &&
     orderHeadline.label === statusView.label &&
     statusView.sentence !== orderHeadline.sentence
@@ -707,7 +773,12 @@ const page = () => {
     moneyOutcome.kind !== "taken_back_by_bank" && moneyOutcome.kind !== "disputed_open";
   const headlineSentence = lateUnshippedHeadline
     ? "This order is past its estimated delivery date and has not shipped yet."
-    : orderHeadline.sentence;
+    : sameSentenceKey && !sameStatement
+      ? // The block prints this same statement with the figure in it; two copies on one screen is
+        // two voices for one fact, and the one with the figure is the one that answers the buyer.
+        // When the words are identical the block stands down instead and this line keeps printing.
+        ""
+      : orderHeadline.sentence;
   // The two dates the window gives, and the 180-day limit when it gives none: the server
   // answers them from the same rule the case route refuses on, so this page cannot name a
   // day the app would not honour, and it omits them for a used window or an unknown read.
@@ -759,16 +830,6 @@ const page = () => {
   // when the state has no sentence for it - the status headline and the refund line
   // have already answered in those states. Without a log it keeps the column, which
   // is the only truth an order without a history has.
-  const paymentLine = order?.state
-    ? paymentLineOf(order.state, {
-        moneyOutcome,
-        refundView,
-        // The same two figures the block's own arithmetic is given, so the sentence and the
-        // figures judge "the whole refund came back" with one rule rather than two.
-        settledMinor: order?.refundSettledMinor ?? 0,
-        totalMajor: order?.total,
-      })
-    : null;
   // Money arrived at some point in every money state except unpaid, so the figure is
   // labelled from the log rather than from the column's `status === "Paid"`.
   const moneyArrived = order?.state
@@ -1125,7 +1186,16 @@ const page = () => {
           // status sentence is already the payment answer - a cash order, an order
           // that closed without payment - the same sentence would render twice on one
           // screen, which is two voices for one fact even when both are true.
-          paymentLine && paymentLine !== orderHeadline.sentence &&
+          // Compared by identity, not by text: the block's cash sentence carries the figure, so a
+          // text comparison stopped matching the moment the figure went in and the page printed
+          // both. An absent key on either side is not comparable, and not comparable prints both:
+          // dropping a sentence because it could not be identified reads as fine and is not.
+          //
+          // A matching code with the same words is one statement the headline already prints;
+          // a matching code with different words is the block's richer copy, which prints while
+          // the headline's is suppressed from the same comparison.
+          paymentLine &&
+          !sameStatement &&
           (!lateUnshippedHeadline || paymentLine !== PAYMENT_LINE.paidInProgress) ? (
             <p>
               <span className="font-semibold">Payment</span>{" "}
@@ -1157,6 +1227,8 @@ const page = () => {
                 </span>
               </p>
             ) : null}
+            {/* The cash this buyer still has to hand over, in the order's own figure. */}
+            {cashOwedLine ? <p className="text-gray-700">{cashOwedLine}</p> : null}
           </>
         )}
         {/* Not "Total Paid" while nothing has been paid: the raw status token said

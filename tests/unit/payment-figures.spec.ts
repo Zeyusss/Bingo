@@ -6,7 +6,7 @@
 // subtraction the page should have done. These cases pin the three figures, the
 // conversion between the column's major units and the log's minor ones, and the
 // figures that must not print when the number behind them is missing.
-import { paymentFiguresOf } from "@packages/utils/payment-copy";
+import { cashOwedLineFor, paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
 
 const figures = (rows: { label: string; value: string }[]) =>
   rows.map((row) => `${row.label}: ${row.value}`);
@@ -311,5 +311,127 @@ describe("the figure that names the bank on a chargeback loss", () => {
       "Refunded: 150.00 EGP",
       "Not yet back: 4,850.00 EGP",
     ]);
+  });
+});
+
+describe("what a cash-on-delivery buyer still has to hand over", () => {
+  // The money block's cash sentence used to be a constant: "You pay when it arrives.", with no
+  // figure, printed on a delivered order whose cash was never collected - a sentence that is
+  // false once the parcel has arrived. It carries the order's own figure now and changes with
+  // the delivery, so both arms are pinned here, and so is the arm that must print nothing.
+
+  it("names the figure the courier will collect while the parcel is still coming", () => {
+    expect(cashOwedLineFor({ totalMajor: 250, delivery: "not_arrived" })).toBe(
+      "You'll pay the courier 250.00 EGP when it arrives.",
+    );
+  });
+
+  it("says no collection is recorded once the parcel has arrived, and still names the figure", () => {
+    // Not "you pay when it arrives": on a delivered order that sentence is false, and what is
+    // true is a fact about the record rather than an accusation about the buyer.
+    expect(cashOwedLineFor({ totalMajor: 250, delivery: "arrived" })).toBe(
+      "The 250.00 EGP cash payment has not been recorded as collected.",
+    );
+  });
+
+  it("claims nothing about arrival when the caller cannot see the parcel", () => {
+    // The arm a caller lands in when it has no delivery information. It names the figure and the
+    // term and says nothing about the parcel: neither the courier promise nor "not recorded as
+    // collected", which would be the strongest claim on the screen from the arm that knows least.
+    expect(cashOwedLineFor({ totalMajor: 250, delivery: "unknown" })).toBe(
+      "You'll pay 250.00 EGP in cash on delivery.",
+    );
+  });
+
+  it("prints no sentence when the payload cannot price the order", () => {
+    // No figure is better than a sentence with no number in it, and a zero total owes nothing.
+    expect(cashOwedLineFor({ totalMajor: null, delivery: "not_arrived" })).toBeNull();
+    expect(cashOwedLineFor({ totalMajor: 0, delivery: "arrived" })).toBeNull();
+    expect(cashOwedLineFor({ totalMajor: undefined, delivery: "not_arrived" })).toBeNull();
+  });
+});
+
+describe("the block's cash sentence comes from the selector, not from a constant", () => {
+  // The arm that has a folded state used to return the figure-less constant. These two cases
+  // are that arm: the same selector answers it, so the two arms cannot describe one cash order
+  // two ways, and the delivered row stops saying "when it arrives".
+  const codState = (over: Record<string, any> = {}) => ({
+    moneyState: "unpaid" as const,
+    paymentTerms: "cod" as const,
+    headline: "placed" as const,
+    delivery: "not_arrived" as const,
+    ...over,
+  });
+
+  it("carries the order's figure on the arm with a folded state", () => {
+    expect(paymentLineOf(codState(), { totalMajor: 250 })).toBe(
+      "You'll pay the courier 250.00 EGP when it arrives.",
+    );
+  });
+
+  it("says the cash was not recorded as collected on a delivered order", () => {
+    expect(paymentLineOf(codState({ delivery: "arrived" as const }), { totalMajor: 250 })).toBe(
+      "The 250.00 EGP cash payment has not been recorded as collected.",
+    );
+  });
+
+  it("takes the unknown arm through the folded state too, and claims nothing about arrival", () => {
+    expect(paymentLineOf(codState({ delivery: "unknown" as const }), { totalMajor: 250 })).toBe(
+      "You'll pay 250.00 EGP in cash on delivery.",
+    );
+  });
+
+  it("subtracts the settled figure on the arm with a folded state, not only on the page's own line", () => {
+    // The folded arm is the one that carries the money on a cash order with a log, and nothing
+    // rendered it with a settled figure: passing zero there left every suite green.
+    expect(paymentLineOf(codState({ delivery: "arrived" as const }), { totalMajor: 250, settledMinor: 10000 })).toBe(
+      "The 150.00 EGP cash payment has not been recorded as collected.",
+    );
+  });
+
+  it("prints nothing through the folded arm when the settled figure covers the order", () => {
+    // The floor decides silence, and silence is a sentence the buyer never gets: a negative or a
+    // zero here would be the arm telling them something about money that is not owed.
+    expect(paymentLineOf(codState({ delivery: "arrived" as const }), { totalMajor: 250, settledMinor: 30000 })).toBeNull();
+    expect(paymentLineOf(codState(), { totalMajor: 250, settledMinor: 25000 })).toBeNull();
+  });
+
+  it("says nothing on a cash order the payload cannot price", () => {
+    expect(paymentLineOf(codState(), { totalMajor: null })).toBeNull();
+  });
+});
+
+describe("what the courier collects is the net of a settled refund", () => {
+  // `order.total` is major and `refundSettledMinor` is minor, so the subtraction has to happen in
+  // one unit and convert once: a subtraction across the two leaves every intermediate magnitude
+  // plausible, which is why nothing downstream refuses it. The cases pin both units at once by
+  // using a total and a settled figure that would read correctly under the wrong arithmetic.
+
+  it("subtracts a settled refund from the total, in minor units, and converts once", () => {
+    // 437.25 major is 43725 minor; 12345 minor settled leaves 31380 minor, which is 313.80.
+    // Reading 12345 as major would print nothing; reading 437.25 as minor would print 437.24.
+    expect(cashOwedLineFor({ totalMajor: 437.25, refundSettledMinor: 12345, delivery: "not_arrived" })).toBe(
+      "You'll pay the courier 313.80 EGP when it arrives.",
+    );
+    expect(cashOwedLineFor({ totalMajor: 437.25, refundSettledMinor: 12345, delivery: "arrived" })).toBe(
+      "The 313.80 EGP cash payment has not been recorded as collected.",
+    );
+  });
+
+  it("prints nothing when a settled refund covers the total, rather than a negative", () => {
+    expect(cashOwedLineFor({ totalMajor: 250, refundSettledMinor: 25000, delivery: "not_arrived" })).toBeNull();
+    // And when it exceeds it, which a hand payout on a stale figure can leave behind: the floor
+    // is what stops a sentence asking the buyer for money the shop owes them.
+    expect(cashOwedLineFor({ totalMajor: 250, refundSettledMinor: 30000, delivery: "arrived" })).toBeNull();
+  });
+
+  it("does not subtract a reservation, only money that moved", () => {
+    // The caller passes the settled column. This case states the contract at the selector: what
+    // is handed in is subtracted as-is, and a caller that passed `refundedMinor` would be
+    // subtracting a reservation - the buyer still owes that cash and gets the reservation back
+    // separately. The page passes `refundSettledMinor`, pinned in its own spec.
+    expect(cashOwedLineFor({ totalMajor: 250, refundSettledMinor: 0, delivery: "not_arrived" })).toBe(
+      "You'll pay the courier 250.00 EGP when it arrives.",
+    );
   });
 });

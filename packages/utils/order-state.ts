@@ -1170,6 +1170,13 @@ export type OrderStatusContext = {
 export type OrderStatusView = {
   /** The one status line. */
   label: string;
+  /**
+   * A stable code for the sentence, not its text: what the sentence *is*, so a caller that has
+   * its own sentence can tell whether the two say the same thing without comparing copy. Absent
+   * means the producer did not name it, and a caller must treat that as "not comparable" rather
+   * than as a match or a mismatch.
+   */
+  key?: string;
   /** The sentence under it. */
   sentence: string;
   /** The sentence directly addresses the buyer. */
@@ -1311,6 +1318,9 @@ export const orderStatusView = (
   };
 
   let sentence = "";
+  // Set only by the branch that knows which sentence it is setting. Left absent everywhere else
+  // on purpose: a caller comparing keys must be able to tell "no code" from "a code".
+  let key: string | undefined;
   let buyerUpdate = false;
   // Set when the status sentence itself says the bank took this payment back. The money
   // line has its own wording of the same cause, and printing both on one card is one fact
@@ -1361,6 +1371,9 @@ export const orderStatusView = (
         // is at least true about the past, and it is the honest answer until these
         // states get words of their own: `disputed` and `refund_pending` print it
         // today, and their own copy belongs with the problems copy, not here.
+        // The same sentence the payment block can print for a paid order, so it carries the same
+        // code: the page suppresses one of the two by comparing codes, not copy.
+        key = "paid_in_progress";
         sentence = "The shop has your payment and is getting the order ready.";
       } else if (
         // Cash, and the log does not say paid: the sentence says when the money moves.
@@ -1371,6 +1384,9 @@ export const orderStatusView = (
         (state.paymentTerms === null && ctx.cashOnDelivery)
       ) {
         buyerUpdate = true;
+        // The one place that knows this sentence is the cash instruction, so the code is set
+        // here rather than re-derived by a caller that cannot see this branch.
+        key = "cash_instruction";
         sentence = "You pay when it arrives.";
       } else {
         // No paid state in the log, and the caller's flag does not make one. The flag
@@ -1437,6 +1453,8 @@ export const orderStatusView = (
                   : "This order was cancelled.";
       break;
     case "closed_unpaid":
+      // The same sentence the payment block prints for this state, so it carries the same code.
+      key = "closed_unpaid";
       sentence = "This order closed without payment. Nothing was charged.";
       break;
   }
@@ -1493,5 +1511,11 @@ export const orderStatusView = (
     push(REFUNDED_BEFORE_DELIVERY_LINE);
   }
 
-  return { label: ORDER_HEADLINE_LABEL[state.headline], sentence, buyerUpdate, lines };
+  return {
+    label: ORDER_HEADLINE_LABEL[state.headline],
+    ...(key ? { key } : {}),
+    sentence,
+    buyerUpdate,
+    lines,
+  };
 };
