@@ -176,7 +176,16 @@ export const DESTINATION_TYPE_INFO: Record<DestinationType, DestinationTypeInfo>
     identifierHint:
       "The mobile number you registered with your bank's wallet.",
   }),
-  bank_card: live("Bank card", "bank_account"),
+  // Paymob's own channel is called "Bank Card" and takes a card, an account number or an IBAN:
+  // its disbursement-channel page asks for "a card or account number, a bank code, and the
+  // recipient's full name". The name promised a card and the field under it asked for an
+  // account number, so the seller chose one thing and was asked for another. The name now
+  // carries the second form it accepts, and the hint says all three, because the bank code
+  // beside it is required for every one of them.
+  bank_card: live("Bank card or account", "bank_account", "last_four", {
+    identifierHint:
+      "A card number, an account number, or an IBAN. Whichever you enter, the bank code below is what tells us which bank to send it to.",
+  }),
   instant_bank: live("Instant bank transfer", "bank_account"),
   // A national ID is the most sensitive identifier on the list, so it is never shown as its
   // last four anywhere: its last four are a date of birth.
