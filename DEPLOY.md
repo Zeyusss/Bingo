@@ -357,9 +357,10 @@ depending on the one it was pointed at.
 Nothing seeds a staff account. The one thing that writes on boot is the
 gateway's `initializeSiteConfig`, which creates the `site_config` singleton and
 the category tree; every other admin row is created from an endpoint only an
-admin may call. On a brand-new database there is therefore no path to the first
-one, and until it exists nobody can open the dashboard, verify a seller or edit
-a category.
+admin may call. So on a brand-new database there is no path to the first admin
+through the product, and until it exists nobody can open the dashboard, verify a
+seller or edit a category. The script below is that path: it is ops tooling, run
+once by whoever stands the database up.
 
 **Boot order.** Start the stack once and let the gateway come up, so
 `initializeSiteConfig` writes `site_config` and the categories. Then create the
@@ -367,39 +368,39 @@ admin against that database. The row itself does not depend on the site config;
 the order is so the dashboard has something to render the first time it is
 opened.
 
-**Hash the password with bcrypt at cost 10**, the cost every route in
-auth-service writes (`PASSWORD_HASH_COST` in
-`apps/auth-service/src/utils/password-hash.ts`). Another cost still logs in -
-the first successful sign-in rewrites the hash at 10 - but a hash at a
-different cost makes that login's timing differ from a miss, which is what the
-dummy compare in `loginAdmin` exists to hide. Read the password without putting
-it in your shell history:
+**Create it with the script, not with an insert.**
 
-    read -rs ADMIN_PASSWORD
-    node -e "console.log(require('bcryptjs').hashSync(process.argv[1], 10))" "$ADMIN_PASSWORD"
+    read -rs ADMIN_PASSWORD            # typed, never on the command line
+    ADMIN_PASSWORD="$ADMIN_PASSWORD" node scripts/create-admin.mjs --email admin@example.com --name "Site admin"
 
-**Insert the row.**
+The password is read from `ADMIN_PASSWORD` or from stdin (`--password-stdin`), never
+as an argument: an argument lands in the shell history and in the process list, and
+this is the one account whose password opens everything. The script has no default
+credential - with no password it refuses and says how to pass one.
 
-    use bingo                      # the database named in DATABASE_URL
-    db.users.insertOne({
-      _id: ObjectId(),
-      name: "Site admin",
-      email: "admin@example.com",
-      password: "<the hash printed above>",
-      role: "admin",
-      isBlocked: false,
-      isDeleted: false,
-      deletedAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
+It writes the whole `users` document through Prisma, so every non-nullable field is
+real, and it hashes at bcrypt cost 10 - the cost every route in auth-service writes
+(`PASSWORD_HASH_COST` in `apps/auth-service/src/utils/password-hash.ts`). Another
+cost still logs in (the first successful sign-in rewrites the hash at 10), but it
+makes that login's timing differ from a miss, which is what the dummy compare in
+`loginAdmin` exists to hide. The password must satisfy the product's own rule: 8 to
+128 characters with an uppercase letter, a lowercase letter and a number.
 
-`users.email` is unique, so a second insert with the same address fails on the
-duplicate key. That is the guard against overwriting an account that already
-exists, not a step to work around; there is no update path here on purpose.
+It refuses, with a sentence, when the address is not an address, when the password
+would be refused at sign-up, and when an account with that email already exists - it
+never changes an existing account's role. After writing, it reads the row back the
+way `loginAdmin` reads it (the whole document, no `select`), so a row the sign-in
+form would answer 500 to is reported here instead of a day later at the form.
 
-**What silently fails if a field is wrong.** None of these answer with an error
-at write time.
+**Why that read matters.** `loginAdmin` loads the document with
+`prisma.users.findUnique({ where: { email } })` and no `select`. Prisma validates
+every non-nullable field on the way out, so a hand-written row whose `createdAt` is
+null throws P2032 inside the login handler and the route answers 500 - the form says
+the product is broken rather than that the row is incomplete. Writing through Prisma
+is what keeps every field real.
+
+**What silently fails if a field is wrong.** None of these answer with an error at
+write time, which is why the script writes them all.
 
 - `role` left at `user`, or `password` stored as plain text: `loginAdmin` runs
   `bcrypt.compare` against whatever the column holds and answers the same

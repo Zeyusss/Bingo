@@ -21,6 +21,7 @@
     "test:pr-verdict": "node scripts/check-pr-verdict-gate.mjs",
     "test:parse-gate": "node scripts/check-spec-parse-gate.mjs",
     "backfill:sale-price": "node scripts/backfill-sale-price.js",
+    "admin:create": "node scripts/create-admin.mjs",
     "test:integration": "jest -c jest.integration.config.js",
     "test:integration:mongo": "node scripts/integration-with-mongo.js",
     "typecheck": "node scripts/typecheck.js",
