@@ -13,7 +13,7 @@ import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterC
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
 import { formatDay } from "@packages/utils/date";
-import { DELIVERY_STATUSES, deliveryClassOf } from "@packages/utils/delivery-status";
+import { DELIVERY_STATUSES } from "@packages/utils/delivery-status";
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
@@ -124,41 +124,12 @@ const OrdersTable = () => {
       header: "Total",
       cell: ({ row }: any) => <span className="font-medium text-gray-900 font-[Work Sans]">{formatEgp(row.original.total)}</span>
     },
-    {
-      accessorKey: "status",
-      // "Status" and "Order Status" side by side named neither column for what
-      // it holds: the one headed "Status" is the money, and the one headed
-      // "Order Status" is the delivery. Each header now says its subject.
-      header: "Payment record",
-      cell: ({ row }: any) => (
-        <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
-          row.original.status === "Paid"
-            ? "bg-green-100 text-green-800"
-            : "bg-yellow-100 text-yellow-800"
-        }`}>
-          {orderStatusLabel(row.original.status)}
-        </span>
-      ),
-    },
-    {
-      accessorKey: "deliveryStatus",
-      header: "Delivery",
-      cell: ({ row }: any) => (
-        // The colour is the shared map's answer, not a second one built here
-        // (row 216): this cell had its own chain, and it disagreed with
-        // DELIVERY_CLASS in three arms - Shipped purple against blue, Packed
-        // yellow against indigo, Out for Delivery blue against orange - so the
-        // same delivery read one way in this table and another everywhere else.
-        <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${deliveryClassOf(row.original.deliveryStatus)}`}>
-          {/* "Cancelled" in the payment column already says the order was
-              cancelled; a delivery cell printing the same word beside it read
-              as one fact twice. The delivery word now names what it is. */}
-          {row.original.deliveryStatus === "Cancelled"
-            ? "Delivery cancelled"
-            : row.original.deliveryStatus}
-        </span>
-      ),
-    },
+    // The two columns that used to stand here - the stored payment token as "Payment record",
+    // and the delivery column as "Delivery" - are gone. The headline above already answers both:
+    // it is folded from the order's own log, and its precedence puts a money fact over a delivery
+    // step and a problem over the step it was raised on. Three answers in a row for one order is
+    // the shape this row exists to remove, and the seller is the last surface that still had it.
+    // The filters below still read `status` and `deliveryStatus`; those are queries, not answers.
     {
       accessorKey: "createdAt",
       header: "Date",

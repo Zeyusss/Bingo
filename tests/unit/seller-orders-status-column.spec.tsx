@@ -68,7 +68,6 @@ jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrdersTable from "../../apps/seller-ui/src/app/(routes)/dashboard/orders/page";
-import { DELIVERY_CLASS } from "@packages/utils/delivery-status";
 
 afterEach(() => {
   cleanup();
@@ -78,57 +77,48 @@ afterEach(() => {
   ]);
 });
 
-describe("seller order list status column", () => {
-  it("says the checkout is waiting for payment, not the token", () => {
+// The two columns this file was written for - the payment record pill and the delivery
+// badge - were removed with the cut that made the seller's list print one answer per order:
+// the headline already carries both facts with the precedence the fold decides, so the row
+// printed three answers for one order. The cases below pin the removal, and the pin is the
+// row rather than the header list: a header can be absent while a stray cell still prints the
+// word, which is the shape this row keeps producing.
+describe("seller order list reads one answer per order", () => {
+  const disputedShipped = {
+    ...row("aaaaaa111111222233334444", "Paid", "Shipped"),
+    orderHeadline: { label: "Payment disputed", sentence: "", buyerUpdate: false },
+  };
+
+  it("prints the headline and no second word for the money or the delivery", () => {
+    withRows([disputedShipped]);
     render(<OrdersTable />);
 
-    // Scoped to the table: the filter dropdown offers the same word, and both
-    // appearing is the point - the token appears in neither.
     const table = screen.getByRole("table");
-    expect(within(table).getByText("Waiting for payment")).toBeTruthy();
-    expect(within(table).queryByText("pending_payment")).toBeNull();
-    expect(screen.queryByText("pending_payment")).toBeNull();
+    const cell = within(table).getByTestId("order-headline");
+    expect(within(cell).getByText("Payment disputed")).toBeTruthy();
+    // The money word the payment record column printed for this row, and the delivery word
+    // the delivery column printed for it, are both absent from the row now.
+    expect(within(table).queryByText("Paid")).toBeNull();
+    expect(within(table).queryByText("Shipped")).toBeNull();
   });
 
-  it("says a given-up checkout was closed without payment", () => {
+  it("has no payment record and no delivery column", () => {
+    withRows([disputedShipped]);
     render(<OrdersTable />);
 
     const table = screen.getByRole("table");
-    expect(within(table).getByText("Closed without payment")).toBeTruthy();
+    expect(within(table).queryByRole("columnheader", { name: "Payment record" })).toBeNull();
+    expect(within(table).queryByRole("columnheader", { name: "Delivery" })).toBeNull();
+    // The headline's own header stays, so the assertion above is not passing on an empty table.
+    expect(within(table).getByRole("columnheader", { name: "Order status" })).toBeTruthy();
+  });
+
+  it("keeps the raw tokens out of the table", () => {
+    withRows([row("bbbbbb111111222233334444", "abandoned", "Ordered")]);
+    render(<OrdersTable />);
+
+    const table = screen.getByRole("table");
     expect(within(table).queryByText("abandoned")).toBeNull();
-    expect(screen.queryByText("abandoned")).toBeNull();
-  });
-});
-
-// Row 216. The Delivery cell built its own colour chain, and it disagreed with
-// the shared map in three arms. This asserts the class the shared map gives,
-// rather than a colour name copied out of the page: a spec that repeated the
-// page's own literals would agree with the bug.
-describe("seller order list delivery column", () => {
-  it("takes each delivery state's colour from the shared map", () => {
-    withRows([
-      row("cccccc111111222233334444", "Paid", "Shipped"),
-      row("dddddd111111222233334444", "Paid", "Packed"),
-      row("eeeeee111111222233334444", "Paid", "Out for Delivery"),
-      row("ffffff111111222233334444", "Paid", "Delivered"),
-      row("gggggg111111222233334444", "Cancelled", "Cancelled"),
-    ]);
-    render(<OrdersTable />);
-
-    const table = screen.getByRole("table");
-    const cases: [string, keyof typeof DELIVERY_CLASS][] = [
-      ["Shipped", "Shipped"],
-      ["Packed", "Packed"],
-      ["Out for Delivery", "Out for Delivery"],
-      ["Delivered", "Delivered"],
-      ["Delivery cancelled", "Cancelled"],
-    ];
-
-    for (const [word, status] of cases) {
-      const cell = within(table).getByText(word);
-      expect(cell.className).toBe(
-        `px-2.5 py-0.5 rounded-full text-xs font-semibold ${DELIVERY_CLASS[status]}`,
-      );
-    }
+    expect(within(table).queryByText("pending_payment")).toBeNull();
   });
 });
