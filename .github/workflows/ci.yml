@@ -490,6 +490,26 @@ jobs:
       - name: The settled refund marker is written in one place
         run: node scripts/check-settled-marker-one-way.js --strict
 
+      # The other money column that had no single writer, and the one that grew: two paths
+      # wrote `orders.refundStatus` when the row was filed on 2026-12-10, and twenty write it
+      # today. A hand count of that set was wrong by about a fifth, which is why the set is
+      # enumerated in the script rather than in a list of cases.
+      #
+      # It reads source rather than tests, and it is scoped to the `orders` model rather than
+      # to the name: `order_cases.refundStatus` is a different column that shares the name,
+      # with five writers of its own, and a rule keyed on the name would police both. A
+      # returned view of a row, a returned where clause and a select are not writes and are
+      # counted rather than reported - that count is what stops the rule from crying wolf.
+      #
+      # The allow-list holds every write in the tree, keyed on the file, the enclosing
+      # function and the whole normalised statement, one entry per occurrence, so a new
+      # writer is a finding the day it is added and an edit to an existing one makes its
+      # entry dead. What it cannot see is in the script's header: a patch built in one file
+      # and spread into a write in another, a helper that builds the data object itself, and
+      # computed keys.
+      - name: Every write to the order's refund status is a known write
+        run: node scripts/check-refund-status-one-writer.js --strict
+
       # Required, not advisory. The defect this catches is exactly the one that
       # bit us with CONTACT_INBOX_EMAIL: the code refuses to run without the
       # variable and neither .env.example nor DEPLOY.md mentions it, so a fresh

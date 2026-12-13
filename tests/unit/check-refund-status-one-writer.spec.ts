@@ -1,0 +1,145 @@
+// The refund-status rule is proved by fixtures, not by the tree it reads.
+//
+// Each tree under fixtures/refund-status-one-writer is a shape the check has to get right:
+// either it must report the write, or it must say why the write is out of scope. The
+// fixtures carry a .txt suffix on top of their real extension so the real scan never reads
+// them - every caught tree here is deliberately a write that must not exist, and a finding
+// inside one is the rule working.
+//
+// The out-of-scope trees are the half that keeps the rule usable: a returned view of a row,
+// a returned where clause and a write to order_cases are the shapes a name-based rule
+// reports and a person then learns to ignore. They are asserted to produce no findings.
+//
+// The last cases are about the allow-list rather than about a write: an entry that matches
+// nothing fails the run, one entry does not cover a second write in the same function, and
+// the entries the real tree carries are held to the statements they name, so an edit to any
+// of the twenty writes shows up as a dead entry instead of as silence.
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+const { scan, report, ALLOW, FIELD, MODEL } = require("../../scripts/check-refund-status-one-writer");
+
+const FIXTURES = path.join(__dirname, "fixtures/refund-status-one-writer");
+
+function materialise(name: string): string {
+  const from = path.join(FIXTURES, name);
+  const to = fs.mkdtempSync(path.join(os.tmpdir(), `refund-status-${name}-`));
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name);
+    const target = path.join(to, entry.name.endsWith(".ts.txt") ? entry.name.slice(0, -4) : entry.name);
+    fs.copyFileSync(source, target);
+  }
+  return to;
+}
+
+function run(name: string, allow: any[] = []) {
+  return scan({ rootDir: materialise(name), roots: ["."], allow });
+}
+
+const REASON =
+  "A second writer would let two paths decide a refund's state, which is how the column and the event log drift apart.";
+
+function entryFor(finding: any, extra: any = {}) {
+  return { rule: finding.rule, file: finding.file, fn: finding.fn, stmt: finding.stmt, reason: REASON, ...extra };
+}
+
+describe("the refund-status check", () => {
+  it("reads the column and the model it is named for, so a rename cannot leave it scanning nothing", () => {
+    expect(FIELD).toBe("refundStatus");
+    expect(MODEL).toBe("orders");
+    expect(ALLOW.length).toBeGreaterThan(0);
+    for (const entry of ALLOW) {
+      expect(entry.file).toMatch(/^apps\//);
+      expect(entry.reason.length).toBeGreaterThan(80);
+    }
+  });
+
+  it("reports a status written in the data of an orders write", () => {
+    const result = run("caught-orders-write");
+    expect(result.problems).toEqual([]);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].how).toBe("updateMany via data");
+    expect(result.findings[0].fn).toBe("promote");
+    expect(result.ignored).toEqual([]);
+  });
+
+  it("reports a patch object built first and spread into an orders write", () => {
+    const result = run("caught-object-bound");
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].how).toBe("updateMany via data");
+  });
+
+  it("reports a returned write descriptor, because the caller performs that write", () => {
+    const result = run("caught-write-descriptor");
+    expect(result.findings).toHaveLength(2);
+    for (const finding of result.findings) expect(finding.how).toBe("returned write descriptor");
+    expect(result.findings[0].fn).toBe("providerRefundWrite");
+  });
+
+  it("does not report a write to order_cases, which is a different column with the same name", () => {
+    const result = run("out-of-scope-case-column");
+    expect(result.findings).toEqual([]);
+  });
+
+  it("does not report a returned view of a row", () => {
+    const result = run("out-of-scope-returned-view");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toHaveLength(1);
+  });
+
+  it("does not report a returned where clause", () => {
+    const result = run("out-of-scope-where");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toHaveLength(1);
+  });
+
+  it("does not report a select", () => {
+    const result = run("out-of-scope-select");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toEqual([]);
+  });
+
+  it("allows the caught write once an entry names it", () => {
+    const scanned = run("caught-orders-write");
+    const result = run("caught-orders-write", [entryFor(scanned.findings[0])]);
+    expect(result.problems).toEqual([]);
+    expect(result.findings[0].allow).toBeTruthy();
+    expect(report(result, { strict: true })).toBe(0);
+  });
+
+  it("fails on an entry that names a statement no write matches", () => {
+    const result = run("caught-orders-write", [
+      { rule: "RS1", file: "sample.ts", fn: "promote", stmt: "nothing like this", reason: REASON },
+    ]);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("matches no write");
+    expect(report(result, { strict: true })).toBe(1);
+  });
+
+  it("fails when one entry covers a second write in the same function", () => {
+    const scanned = run("caught-two-identical-writes");
+    expect(scanned.findings).toHaveLength(2);
+    // Two writes, one entry: the second must not be absorbed by the first's argument.
+    const result = run("caught-two-identical-writes", [entryFor(scanned.findings[0])]);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("declares 1");
+  });
+
+  it("lets one entry declare the two occurrences of a statement it covers", () => {
+    const scanned = run("caught-two-identical-writes");
+    const result = run("caught-two-identical-writes", [entryFor(scanned.findings[0], { count: 2 })]);
+    expect(result.problems).toEqual([]);
+    expect(result.findings.filter((finding: any) => finding.allow)).toHaveLength(2);
+  });
+
+  it("holds the real tree's entries to the statements they name, one per occurrence", () => {
+    const declared = ALLOW.reduce((sum: number, entry: any) => sum + (entry.count ?? 1), 0);
+    // The tree's twenty writes, each with an argument. A change to any of them makes its
+    // entry dead and the strict run red, which is the point of keying on the statement.
+    expect(declared).toBe(20);
+    const doubled = ALLOW.filter((entry: any) => entry.count);
+    expect(doubled).toHaveLength(1);
+    expect(doubled[0].fn).toBe("closeLostChargeback");
+  });
+});

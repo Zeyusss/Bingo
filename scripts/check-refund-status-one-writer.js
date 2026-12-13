@@ -1,0 +1,602 @@
+#!/usr/bin/env node
+// The order's refund status has one writer per arm and nothing else writes the column.
+//
+// `orders.refundStatus` is the money state a refund sits in: the queue that pays a hand
+// refund reads it, the ledger decides a hold from it, and the wallet refuses to count an
+// order whose refund is undecided because of it. It is written by many paths today, and
+// that is the finding this check records rather than the thing it pretends away: after
+// the order-event writer took `status` and `deliveryStatus`, this column was left with no
+// single writer, and the count grew from two to twenty in the time it took to file the
+// row. A hand count of a growing set is wrong by about a fifth, which is why the set is
+// enumerated here, in code, with an entry that names each site and why it writes.
+//
+// What this protects: the property "every write to orders.refundStatus is a known write".
+// Not "there is one writer" - there are twenty - but "a twenty-first cannot appear
+// without someone deciding it should". That is the property the row was actually after,
+// and it is the one a snapshot list of cases cannot hold.
+//
+// SCOPE, and it is a decision rather than an exemption: the rule is scoped to the
+// `orders` model, not to the name. `order_cases.refundStatus` is a different column - the
+// case's own decision state, with five writers of its own - and it shares the name only.
+// A rule keyed on the name would police both and be wrong about one, so a write through
+// `order_cases` is out of scope here and named in the header rather than allow-listed:
+// an allow-list entry for it would read as an exemption from a rule that never applied.
+//
+// What is a write, and what only looks like one:
+//   RS1  a property assignment named `refundStatus` that writes the column - it sits under
+//        a data-shaped key of a write call on the `orders` model (`data`, `create`,
+//        `update`, `u`, `$set`, `$inc`, `updates`, `$unset`), or it is bound to a variable
+//        that reaches such a call in the same file, passed or spread.
+//
+// A select (`refundStatus: true`) is a read. A returned object that spreads a row
+// (`{ ...subject, refundStatus: "refunded" }`) is a view of that row, and a returned where
+// clause is a query: neither writes, and flagging them is how a check teaches the next
+// reader to ignore it. A returned literal that carries the column under a `data` key is a
+// write descriptor the caller performs, so it is reported at the function that decides it.
+//
+// NOT COVERED, deliberately rather than left implied:
+//  - a patch object built in one file and spread into a write in another. `refundRecord`
+//    in order-refund-record.ts is that shape: it names the statuses, and the callers that
+//    spread it into their own `data` are in other files. Following it needs a resolver
+//    this check does not have.
+//  - a write through a helper that takes the field as an argument and builds the data
+//    object itself: the assignment is in the helper, which this reads, but the decision to
+//    write is not visible here.
+//  - computed keys, which no site uses.
+//  - the value itself: this says where the column may be written, not what may be written
+//    to it. A wrong status at an allowed site is the money guard's business.
+//
+// When this fires: a new site is writing orders.refundStatus. Read it, decide whether the
+// write belongs to a path that should have one, and add an entry naming the file, the
+// enclosing function, the whole normalised statement and why that write is the right one
+// there. If the write is in a path that already had a writer, it is the defect: two paths
+// that both decide a refund's state is how the column and the log drift apart.
+//
+// Advisory by default; --strict exits 1 on an unlisted write. Run from the repo root:
+//   node scripts/check-refund-status-one-writer.js [--strict] [--json]
+
+const fs = require("fs");
+const path = require("path");
+const ts = require("typescript");
+const { normalise } = require("./count-guard-check");
+
+const RULE = "RS1";
+const FIELD = "refundStatus";
+const DEFAULT_ROOTS = ["apps", "packages"];
+// The model this rule is scoped to. See the header: order_cases shares the name and is a
+// different column, so a write through it is out of scope by the rule rather than by an
+// allow-list entry.
+const MODEL = "orders";
+
+const WRITE_CALLEES = new Set([
+  "update",
+  "updateMany",
+  "updateOne",
+  "create",
+  "createMany",
+  "upsert",
+  "findOneAndUpdate",
+  "findOneAndReplace",
+  "$runCommandRaw",
+]);
+
+const WRITE_KEYS = new Set(["data", "create", "update", "u", "$set", "$inc", "updates", "$unset"]);
+
+const OPERATORS = /^(decrement|increment|set|multiply|divide|push)$/;
+
+const ALLOW = [
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/cases.ts",
+    fn: "reopenCase",
+    stmt:
+      "const cleared = await tx.orders.updateMany({ where: { id: orderCase.orderId, refundStatus: \"manual_pending\" }, data: { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null }, });",
+    reason:
+      "Reopening a case takes its own reservation back off the order: the where matches only the status the reservation left, and the data clears the status with the amount, the base and the note in one write, so the order stops saying a refund is owed before the case decides again.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/cases.ts",
+    fn: "clearUnattributedRefund",
+    stmt:
+      "await tx.orders.updateMany({ where: { id: order.id, refundedMinor: refundedTotal, OR: [ { refundStatus: { notIn: REFUND_DECIDED_STATES } }, { refundStatus: { isSet: false } }, ], }, data: { refundStatus: promotion.refundStatus, refundOwedMinor: promotion.refundOwedMinor ?? null, refundSettledBaseMinor: promotion.refundSettledBaseMinor ?? null, refundNote: promotion.refundNote ?? null, updatedAt: now, }, });",
+    reason:
+      "The unattributed clear's promotion writes the status the case's own decision computed, guarded on the committed figure and on the row not already carrying a decided state, with the amount, the base and the note moving in the same write so the queue's row and the order's state stay one fact.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "createOrder",
+    stmt:
+      "const marked = await tx.orders.updateMany({ where: { id: order.id, AND: [{ OR: [ { refundStatus: { notIn: [\"refunded\", \"disputed\"] } }, { refundStatus: { isSet: false } }, ], }], }, data: { refundStatus: \"refunded\", // The queue now prices a pending row, so a refund that lands here // after it was priced would keep an amount to send on a row that // owes nothing. Cleared the way the settle route and the case path // clear it. refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, updatedAt: new Date(), }, });",
+    reason:
+      "A provider refund that landed marks the order refunded and clears the owed amount, base and note in the same write, so a row the queue priced before the refund landed cannot keep an amount to send; the where refuses a row already refunded or disputed.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "createOrder",
+    stmt:
+      "const result = await prisma.orders.updateMany({ where: { id: order.id, AND: [{ OR: [ // \"manual_pending\" is a case decision's own state: the case holds // the agreed amount and its own settle route, and its write is // guarded on that exact status. Rewriting the row here moved it out // from under the case, which then matched nothing when it went to // settle and recorded a settlement it had not written - and a // provider refund that later failed left the full total payable by // hand on top of the refund the case had already decided. { refundStatus: { notIn: [\"refunded\", \"disputed\", \"manual_pending\", \"unverified\"] } }, { refundStatus: { isSet: false } }, ], }], }, data: { refundStatus: watchedByTheJob ? \"pending\" : \"manual\", // The \"confirm it at the provider\" tail is for a refund that is still on its // way. A refund that did not go through has nothing at the provider to // confirm, so it gets the sentence that names what will actually happen to it. refundNote: failedStatuses.length > 0 ? failedWhy(watchedByTheJob) : watchedByTheJob ? why : `${why} A person has to confirm it at the payment provider before this order is settled.`, ...(owesNothingYet ? { refundOwedMinor: Math.max( 0, orderMinor - Math.round(Number(order.refundedMinor ?? 0)) ), // The marker this cap is measured from, taken from the same row the // cap's own refundedMinor came from (row 1300). A separate read is a // second instant: a settlement landing between the row load and that // read leaves the cap priced on one figure and the base recording // another, and the reader then overstates what is owed by exactly that // settlement. This row's read selects refundSettledMinor, so the two // figures are from one instant and no extra query is needed. refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))), } : {}), updatedAt: new Date(), }, });",
+    reason:
+      "A provider refund that failed or was cancelled promotes the row to pending when the job watches it and to manual when a person has to confirm it at the provider; the guard refuses refunded, disputed, manual_pending and unverified, so this write cannot take a row out from under a case that holds it.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "settleManualOrderRefund",
+    stmt:
+      "const marked = await tx.orders.updateMany({ // The status it read: a sweep that moved the row meanwhile loses here. where: { id: orderId, refundStatus: order.refundStatus as string }, data: { refundStatus: \"refunded\", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, }, });",
+    reason:
+      "The manual settle marks the row refunded under the status it read, so a sweep that moved the row meanwhile loses the write instead of settling a state it did not price.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "settleManualOrderRefund",
+    stmt:
+      "const settled = await tx.orders.updateMany({ // The status it read, so a row that moved (a live pending refund the // job settled meanwhile) is left alone - and the three figures the payout // was priced from, so a settlement that lands without moving the status // cannot be paid at a price taken before it. where: { id: orderId, refundStatus: order.refundStatus as string, AND: pricedAsRead }, data: { refundStatus: \"refunded\", // refundedMinor already carries the committed amount, written by // whichever path put this order in the queue. Adding it again here // would record one payout twice. Absent is not zero: the cancel path // queues a row with refundOwedMinor and no amount, because at pending // time nothing had gone back yet - so an absent amount is filled in // below, from what has gone back once this payout lands, and a present // one is left alone. // The cap and the base go together, and the base stays null here as a // decision rather than an omission. A base is the marker a cap was written // beside, so a reader can tell money that settled since the cap from money // that settled before it; clearing the cap leaves no committed decision for a // base to be a base of. Carrying the old one forward, or writing this row's // marker into it, would tell a later reader that a cap was written at a figure // no cap ever saw. A later cap sets its own base from the marker it reads. refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, // The money moved by hand, so the marker that says how much has moved records // it here, in the write that moves the status: raised by what this payout sent, // never assigned to the decision's figure, so a provider partial that landed // earlier is added to instead of replaced (row 1303). Nothing owed means no // money moved, and the stamp is left as it was. ...(owedMinor > 0 ? settledMarkerFor({ currentMarker: order.refundSettledMinor ?? null, statusBefore: order.refundStatus, amountMovedMinor: owedMinor, committedTotalAfterMinor: goneBackMinor, now: new Date(), }) : {}), }, });",
+    reason:
+      "The same settle's second write carries the figures the payout was priced from, so a settlement that landed without moving the status cannot be paid at a price taken before it.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/payment.ts",
+    fn: "placeOrders",
+    stmt:
+      "placed = await tx.orders.create({ data: { userId, shopId, // The number the buyer reads out, written with the row it belongs to. See // prisma/schema.prisma for why it is a label and never a key. orderNumber: orderNumbers[shopIndex], total: orderTotal, status: \"pending_payment\", sessionId, // The abandonment cron uses this instead of createdAt, so a // buyer who keeps the checkout page open keeps their hold. checkoutExpiresAt: new Date(Date.now() + RESERVATION_MS), deliveryStatus: \"Ordered\", // Written as null so the field exists; the review rules also // accept it absent for orders created before this. deliveryDisputedAt: null, refundStatus: null, shippingAddressId: selectedAddressId || null, shippingAddressSnapshot, couponCode: shopDiscount > 0 ? validatedCoupon!.code : null, discountAmount: shopDiscount, items: { create: shopItems.map((item) => ({ productId: item.id, quantity: item.quantity, price: item.sale_price, selectedOptions: item.selectedOptions as Prisma.InputJsonValue, personalizationData: item.personalizationData || null, // Recorded so a line can be told from its sibling size, // and so the cart clearing below can find the exact line // that was bought. variantKey: item.variantKey || null, })), }, }, });",
+    reason:
+      "The create writes the row's first refund state with the order it belongs to: an order is born with no refund decision, and the column is written at the insert rather than left to a reader to assume absent.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/reconciliation.ts",
+    fn: "closeLostChargeback",
+    count: 2,
+    stmt:
+      "const closed = await tx.orders.updateMany({ where: closeWhere, data: { needsReconciliationAt: null, reconciliationClearedAt: now, reconciliationClearedBy: req.user.id, reconciliationClearedReason: reason.slice(0, 500), chargebackLostMinor: amountMinor, chargebackLostAt: now, // The queued refund ends here. Nothing is sent and nothing is owed: the // provider holds no refund on this payment, and the buyer's money came back // through the bank. Left behind, the status would keep the row in the refund // queue asking a person to pay money the bank already returned. ...(abandonedRefund ? { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, // The committed figure ends at what the marker says actually moved - the // invariant this file states above the reservation arm: after a release, // refundedMinor equals refundSettledMinor, and only money that really went // back stays recorded as refunded. Assigning the marker is that invariant by // construction, where subtracting a reservation would not be: there is no base // to price from here, because this same write nulls the base the reservation // arm prices its release from. An absent marker means no refunded money is on // record and the figure goes with it; a marker at zero says the same thing // written down; a marker above zero is the money that moved, and it stays. refundedMinor: order.refundSettledMinor === null || order.refundSettledMinor === undefined ? null : Math.max(0, Math.round(Number(order.refundSettledMinor))), refundNote: `The refund queued on this order was not sent: the bank took the payment back through a chargeback and the payment provider shows no refund on it. Abandoned by the reconciliation close: ${reason}`.slice( 0, 500, ), } : {}), // The reservation arm ends the same way and for the same reason. A hand refund // the chargeback cancelled is not a refund anybody will send: the bank already // returned the buyer's money. Left on the row, manual_pending keeps // reservedRefundHoldMinorForShop reading a live reservation, so the seller's // available figure stays reduced for a payout that will never happen. // // The refund queue will not pay this row: it excludes a row carrying a loss // (settle-pending-refund.ts:243). The case's own close releases a reservation on // the case path instead (case-decision.ts:579), so this close is not the only // writer that releases one. // // The note is the one order-cancel's loss branch writes, so every loss path says // the same sentence about the same event. ...(reservationRefund ? { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: CHARGEBACK_LOSS_NO_REFUND_NOTE, } : {}), }, });",
+    reason:
+      "A reconciliation close that ends a queued refund writes the loss stamp and, in the abandoned-refund and reservation arms, clears the status with its amount, base and note. Two arms of one close, each matching only the rows the close read - hence two entries, one per occurrence of the same statement.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/reconciliation.ts",
+    fn: "closeLostChargeback",
+    stmt:
+      "const unstamped = await tx.orders.updateMany({ where: { id: order.id, refundStatus: \"disputed\" }, data: { refundStatus: null }, });",
+    reason:
+      "Unstamps a disputed row after the close: the where matches only refundStatus disputed and writes null, so a row that moved on is left alone.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "settleManualRefund",
+    stmt:
+      "const released = await tx.orders.updateMany({ where: { id: orderCase.orderId, refundedMinor: reserved, ...sameNumberAsRead(\"refundSettledMinor\", fresh?.refundSettledMinor), refundStatus: reservationHoldingStatusClause(fresh?.refundStatus), }, // The status moves with the figures, so the order stops carrying a stale // `manual_pending` token. It is not a queue leak: the order-side queue arm excludes // a recorded loss (`chargebackLossAbsentWhere`, orders.ts:5898-5912), and the case // arm drops the row the moment this transaction writes the case `manual_settled`. // What the stale token does is misdescribe the order to every other reader of the // column, and it leaves the row in a state the settle and reopen routes both refuse. // On a loss recognised by amount alone, the seller's card reads the held row with no // cap as unpriced and says a person is needed, on a case that is now settled; a row // carrying `chargebackLostAt` takes the card's lost-chargeback arm before it reaches // that, so the narrower shape is the one this names. // // Null is the state the sibling lost-chargeback close leaves, and the honest one // here: nothing is owed to the buyer and nothing was paid by us. It is not // \"refunded\", which would claim a refund we made and would be priced from // `refundedMinor` by readers using netRevenueOf. // // The notice stamp goes in the same write. It is per entry into \"manual_pending\", // and this transaction is the end of that entry: left set, the next entry into // \"manual_pending\" would not notify anyone, because the claim at :2345-2353 only // matches an unset stamp. The hand-payout settle clears it in its own compare-and-set // ahead of its status write (:1001-1016) because that write changes the value the // clear matches on; here the guarded write below is the one that changes it, so one // write covers both. data: { refundedMinor: committedAfterRelease, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, refundStatus: null, refundNotifiedAt: null, }, });",
+    reason:
+      "Releases the case's reservation when the payout is recorded: the where pins the committed figure, the marker and the holding status it read, so a second settle or a concurrent correction matches nothing.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "settleManualRefund",
+    stmt:
+      "const cleared = await tx.orders.updateMany({ where: { id: orderCase.orderId, refundStatus: \"manual_pending\", // The figures this subtraction was computed from, so two settles cannot race one // correction: a row whose committed figure or marker moved since the read is not the row // this priced. ...sameNumberAsRead(\"refundedMinor\", fresh?.refundedMinor), ...sameNumberAsRead(\"refundSettledMinor\", fresh?.refundSettledMinor), }, data: { refundStatus: \"refunded\", // The payout the ledger row above records is money that moved, and // `refundSettledMinor` is the only column that says so: the settle used to leave // it at zero and leave `refundSettledAt` empty, so an order the platform had paid // cash out on claimed nothing had come back and carried no stamp of when it did // (row 1287). Nothing read it wrongly today - every money reader asks the status // first, and a refunded row answers from `refundedMinor` - but four writers price // a base from this marker (case-decision.ts:1715, order-cancel.ts:142, // settle-pending-refund.ts:367, orders.ts:1872) and are safe only because each of // them refuses a refunded order first. This is a record gap the revenue rule masks, // not a live revenue error, and it is closed here rather than left to the order of // two checks in somebody else's code. // // The marker is raised by what moved, never assigned to the decision's figure: a // provider refund that paid part of this decision already raised it, and the // payout here is the remainder. Same write, same transaction, and the one helper // that writes these two columns (order-refund-record.ts:64). ...settledMarkerFor({ currentMarker: fresh?.refundSettledMinor, statusBefore: \"manual_pending\", amountMovedMinor: payoutMinor, committedTotalAfterMinor: reserved, now, }), // The reservation less the part the provider already settled, floored at the marker this // write leaves. See the block above the update for why the floor and why the subtraction // cannot exceed what the reservation added. refundedMinor: committedAfterMinor, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, }, });",
+    reason:
+      "Clears the hand refund once it is paid: the where pins manual_pending and the two figures the subtraction was computed from, so two settles cannot race one correction.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "decideCase",
+    stmt:
+      "const cleared = await tx.orders.updateMany({ where: { id: existing.orderId, refundStatus: refundStatusRead }, data: { refundStatus: null }, });",
+    reason:
+      "The undo arm clears the status the decision read, so a decision taken back cannot overwrite a state that arrived after it.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "decideCase",
+    stmt:
+      "const promoted = await tx.orders.updateMany({ where: { id: existing.orderId, refundedMinor: recorded.refundedTotal, OR: [ { refundStatus: { notIn: REFUND_DECIDED_STATES } }, { refundStatus: { isSet: false } }, ], }, data: { refundStatus: refundStatus === \"pending\" ? \"pending\" : \"refunded\" }, });",
+    reason:
+      "Promotes a row whose committed figure now equals the recorded total: pending stays pending because the provider still holds it, and anything else becomes refunded; the guard refuses the decided states.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/case-refund-reinstated.ts",
+    fn: "repriceForClearedLoss",
+    stmt:
+      "await tx.orders.update({ where: { id: orderId }, data: { refundStatus: \"manual_pending\", refundOwedMinor: decisionMinor, refundSettledBaseMinor: settledBaseMinor, refundNote: OWED_AGAIN_NOTE, refundLastAttemptAt: now, }, });",
+    reason:
+      "Puts a chargeback-closed hand refund back as owed after a won dispute: manual_pending with the decision's amount, the base it is measured from and the note the queue shows, which is the state the settle route will pay.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/chargeback-order-writes.ts",
+    fn: "applyClosedDisputeWrites",
+    stmt:
+      "const changed = await tx.orders.updateMany({ where: { paymentIntentId: intentId, AND: [REFUND_STATE_A_DISPUTE_MUST_NOT_OVERWRITE], }, data: { refundStatus: \"disputed\", updatedAt: now }, });",
+    reason:
+      "A lost dispute stamps the row disputed under the clause that refuses to overwrite a state a dispute must not touch, and a win clears it through the same call's other arm.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/reconciliation-refund-write.ts",
+    fn: "providerRefundWrite",
+    stmt:
+      "return { recordsMoney: false, where: null, // refundOwedMinor is cleared with the status, the way the three sibling // writes do it (case-decision.ts:314, orders.ts:1329, orders.ts:3539): a row // that says the money is back must not still say an amount is owed, and the // admin refund queue's display helper reads that field without the status. data: { refundStatus: REFUND_STATUS_REFUNDED, refundOwedMinor: null, refundSettledBaseMinor: null, ...settled }, };",
+    reason:
+      "The descriptor arm for a refund that records no money: the status still says refunded and the owed amount and base are cleared, because a row that says the money is back must not still say an amount is owed.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/reconciliation-refund-write.ts",
+    fn: "providerRefundWrite",
+    stmt:
+      "return { recordsMoney: true, where: recorded === 0 ? { OR: [...unset(\"refundedMinor\").OR, { refundedMinor: 0 }] } : { refundedMinor: recorded }, data: { refundStatus: REFUND_STATUS_REFUNDED, // Same reason as the arm above: the money is back, so nothing is owed. refundOwedMinor: null, refundSettledBaseMinor: null, refundedMinor: refunded, ...settled, }, };",
+    reason:
+      "The arm that records the money: refunded with the committed figure it wrote, and the owed amount cleared with it for the same reason as the arm above.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/settle-pending-refund.ts",
+    fn: "settlePendingRefund",
+    stmt:
+      "const marked = await db.orders.updateMany({ where: { id: order.id, refundStatus: 'pending' }, // A person owes this money, so the order records the amount committed: a // case must not decide the same total again on top of it. data: { refundStatus: 'manual', refundedMinor: orderTotalMinor(order.total), // Why the queue row exists, written with the status that puts it there. refundOwedMinor: owedMinor, // The marker this cap is measured from, written with it. refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))), // The provider's own last words when there are any: a queue row with a // blank reason is worse than no queue. refundNote: cash ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.' : order.refundNote ? `The refund could not be confirmed for more than a day. ${order.refundNote}` : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.', }, });",
+    reason:
+      "The job's hand-off: a pending row the provider will not settle becomes manual with the amount a person owes and the base it is measured from, so a case cannot decide the same total again on top of it.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/settle-pending-refund.ts",
+    fn: "settlePendingRefund",
+    stmt:
+      "const markedManual = await db.orders.updateMany({ where: { id: order.id, refundStatus: { in: ['pending', 'unverified'] } }, data: { refundStatus: 'manual', ...(cash ? { refundedMinor: orderTotalMinor(order.total), refundOwedMinor: owedMinor, refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))), } : {}), refundNote: cash ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.' : `The payment provider has nothing to refund for this order (${result.message}). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`, }, });",
+    reason:
+      "The same hand-off for a row the job cannot settle: pending or unverified becomes manual, with the committed figure written for a cash order no provider will refund.",
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Reading a file
+// ---------------------------------------------------------------------------
+
+function walkFiles(dir, out) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const next = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name === "dist" || entry.name === "fixtures") continue;
+      walkFiles(next, out);
+    } else if (/\.tsx?$/.test(entry.name) && !/\.(spec|test)\.tsx?$/.test(entry.name)) {
+      out.push(next);
+    }
+  }
+  return out;
+}
+
+const calleeName = (call) => {
+  const expression = call.expression;
+  if (ts.isPropertyAccessExpression(expression)) return expression.name.text;
+  if (ts.isIdentifier(expression)) return expression.text;
+  return "";
+};
+
+// The model a write call targets: `tx.orders.updateMany` -> "orders", `orders.update` ->
+// "orders", `prisma.order_cases.update` -> "order_cases". The rule is scoped to one model,
+// so this is what decides whether a write is in scope at all.
+const calleeModel = (call) => {
+  const expression = call.expression;
+  if (!ts.isPropertyAccessExpression(expression)) return "";
+  const receiver = expression.expression;
+  if (ts.isPropertyAccessExpression(receiver)) return receiver.name.text;
+  if (ts.isIdentifier(receiver)) return receiver.text;
+  return "";
+};
+
+const propKey = (node) =>
+  ts.isIdentifier(node.name) ? node.name.text : ts.isStringLiteral(node.name) ? node.name.text : "";
+
+function enclosingFnName(node) {
+  let current = node.parent;
+  while (current) {
+    if (ts.isFunctionDeclaration(current) && current.name) return current.name.text;
+    if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) {
+      const init = current.initializer;
+      if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return current.name.text;
+    }
+    if (ts.isMethodDeclaration(current) && current.name && ts.isIdentifier(current.name)) {
+      return current.name.text;
+    }
+    current = current.parent;
+  }
+  return "<module>";
+}
+
+function enclosingStatement(node) {
+  let current = node;
+  while (current && !ts.isStatement(current)) current = current.parent;
+  return current;
+}
+
+// The identifier an object literal is bound to, when it is bound to one in this file.
+function boundName(prop) {
+  let current = prop.parent;
+  while (current) {
+    if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) return current.name.text;
+    if (ts.isCallExpression(current) || ts.isStatement(current)) return null;
+    current = current.parent;
+  }
+  return null;
+}
+
+const unwrap = (node) => {
+  let current = node;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression?.(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+};
+
+// Is this property inside an object an arrow function returns as its body?
+function returnedFromArrow(prop) {
+  let literal = prop;
+  while (literal && !ts.isObjectLiteralExpression(literal)) literal = literal.parent;
+  if (!literal) return false;
+  let up = literal.parent;
+  while (up && (ts.isParenthesizedExpression(up) || ts.isAsExpression(up))) up = up.parent;
+  return Boolean(up && ts.isArrowFunction(up) && unwrap(up.body) === literal);
+}
+
+// Is this property inside an expression that a function returns, and does that make it a
+// write or only a view?
+//
+// A returned literal carrying the column under a `data` key is a write descriptor: the
+// caller performs the write and this function decides it, which is providerRefundWrite's
+// shape. A returned object that spreads a row is a view of that row (settledViewOf), a
+// returned where clause is a query (disputeStampSweepWhere), and a returned result object
+// that copies a value off a row is a report (releaseRefundedMinor). None of those write,
+// and a rule that flagged them would be a rule people learn to work around.
+function returnedVerdict(prop) {
+  // The outermost object literal the property sits in, found by climbing until a statement
+  // or a call stops the climb. A property inside a call's argument is not returned even when
+  // the call's own result is (`return tx.orders.updateMany({ data: ... })`), which is the
+  // shape that would otherwise be misread as a write descriptor.
+  let outer = null;
+  let node = prop.parent;
+  while (node && !ts.isStatement(node) && !ts.isCallExpression(node)) {
+    if (ts.isObjectLiteralExpression(node)) outer = node;
+    node = node.parent;
+  }
+  if (!outer) return null;
+  let parent = outer.parent;
+  // Through the wrappers an expression can sit under: parentheses, a cast, and the arm of
+  // a conditional - a view built as `condition ? { ...row, refundStatus } : row` is still
+  // returned, and calling it a write descriptor would be the noise that weakens the rule.
+  while (
+    parent &&
+    (ts.isParenthesizedExpression(parent) ||
+      ts.isAsExpression(parent) ||
+      ts.isSatisfiesExpression?.(parent) ||
+      ts.isConditionalExpression(parent))
+  ) {
+    parent = parent.parent;
+  }
+  // An arrow's concise body can wrap the literal in a conditional, so the test is whether
+  // the body CONTAINS this literal rather than whether it is exactly it.
+  let inArrowBody = false;
+  if (parent && ts.isArrowFunction(parent)) {
+    const body = unwrap(parent.body);
+    let walk = outer;
+    while (walk) {
+      if (walk === body) {
+        inArrowBody = true;
+        break;
+      }
+      walk = walk.parent;
+    }
+  }
+  const returnedAs = Boolean(parent && ts.isReturnStatement(parent)) || inArrowBody;
+  if (!returnedAs) return null;
+  let viaKey = false;
+  let current = prop.parent;
+  while (current && current !== outer) {
+    if (ts.isPropertyAssignment(current) && current !== prop && WRITE_KEYS.has(propKey(current))) viaKey = true;
+    current = current.parent;
+  }
+  return viaKey ? "returned write descriptor" : "returned view or query";
+}
+
+// Does this property assignment write the column where it stands?
+function inlineWrite(prop) {
+  let current = prop.parent;
+  let viaKey = null;
+  while (current) {
+    if (ts.isCallExpression(current)) {
+      const name = calleeName(current);
+      if (!WRITE_CALLEES.has(name) || !viaKey) return null;
+      // In scope only for the model the rule names. A write through order_cases is a
+      // different column that shares the name, and it is out of scope by the rule.
+      if (calleeModel(current) !== MODEL) return null;
+      return `${name} via ${viaKey}`;
+    }
+    if (ts.isPropertyAssignment(current) && current !== prop && WRITE_KEYS.has(propKey(current))) {
+      viaKey = propKey(current);
+    }
+    current = current.parent;
+  }
+  return null;
+}
+
+// Does a write call on the scoped model in this file carry `name` as its data, directly
+// or spread? An object built first and written second is how the reinstatement arm writes
+// its claim, and the decision is in the object literal while the write is a few lines down.
+function reachesWrite(source, name) {
+  let hit = null;
+  const visit = (node) => {
+    if (hit) return;
+    if (ts.isCallExpression(node) && WRITE_CALLEES.has(calleeName(node)) && calleeModel(node) === MODEL) {
+      for (const arg of node.arguments) {
+        if (!ts.isObjectLiteralExpression(arg)) continue;
+        for (const prop of arg.properties) {
+          if (!(ts.isPropertyAssignment(prop) && WRITE_KEYS.has(propKey(prop)))) continue;
+          const value = unwrap(prop.initializer);
+          if (ts.isIdentifier(value) && value.text === name) {
+            hit = `${calleeName(node)} via ${propKey(prop)}`;
+            return;
+          }
+          if (ts.isObjectLiteralExpression(value)) {
+            for (const inner of value.properties) {
+              if (ts.isSpreadAssignment(inner) && ts.isIdentifier(inner.expression) && inner.expression.text === name) {
+                hit = `${calleeName(node)} via ${propKey(prop)} spread`;
+                return;
+              }
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return hit;
+}
+
+function scanFile(file, text) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const findings = [];
+  const ignored = [];
+  const visit = (node) => {
+    if (ts.isPropertyAssignment(node) && propKey(node) === FIELD) {
+      const value = node.initializer;
+      const isSelect = value && value.kind === ts.SyntaxKind.TrueKeyword;
+      if (!isSelect) {
+        let how = returnedVerdict(node);
+        // A returned view, query or result is not a write: recorded as such and not
+        // reported, so the count of ignored shapes is visible without being a finding.
+        if (how === "returned view or query") {
+          ignored.push({ file, fn: enclosingFnName(node), line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+          how = null;
+        }
+        if (!how) how = inlineWrite(node);
+        if (!how) {
+          const name = boundName(node);
+          if (name) how = reachesWrite(source, name);
+        }
+        if (how) {
+          const statement = enclosingStatement(node);
+          findings.push({
+            rule: RULE,
+            file,
+            fn: enclosingFnName(node),
+            stmt: normalise(statement ? statement.getText(source) : node.getText(source)),
+            line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+            how,
+          });
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return { findings, ignored };
+}
+
+// ---------------------------------------------------------------------------
+// Scanning and reporting
+// ---------------------------------------------------------------------------
+
+function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW } = {}) {
+  const files = [];
+  for (const root of roots) {
+    const full = path.join(rootDir, root);
+    if (fs.existsSync(full)) walkFiles(full, files);
+  }
+  const findings = [];
+  const ignored = [];
+  for (const file of files.sort()) {
+    const text = fs.readFileSync(file, "utf8");
+    if (!text.includes(FIELD)) continue;
+    const scanned = scanFile(path.relative(rootDir, file), text);
+    for (const finding of scanned.findings) findings.push(finding);
+    for (const shape of scanned.ignored) ignored.push(shape);
+  }
+
+  const problems = [];
+  const matched = new Map();
+  for (const finding of findings) {
+    const entry = allow.find((candidate) => candidate.file === finding.file && candidate.fn === finding.fn && candidate.stmt === finding.stmt);
+    if (!entry) continue;
+    matched.set(entry, (matched.get(entry) || 0) + 1);
+    finding.allow = entry;
+  }
+  for (const entry of allow) {
+    const hits = matched.get(entry) || 0;
+    // One entry covers one statement. `count` is how an entry states that the same
+    // statement legitimately occurs more than once in one function - the two arms of a
+    // close that each clear a refund - so a third occurrence is still a finding and a
+    // new write is never absorbed by an entry that already exists.
+    const expected = entry.count ?? 1;
+    if (hits === 0) {
+      problems.push(
+        `entry for ${entry.file} in ${entry.fn} matches no write. The statement it names has changed, or the write has gone: re-read the site and update the entry. Nothing about this is silent.`
+      );
+    } else if (hits !== expected) {
+      problems.push(
+        `${hits} writes in ${entry.file} in ${entry.fn} match one entry that declares ${expected}. An entry covers one statement, so another write there needs its own argument - and a second write to this column is the defect this check exists to find.`
+      );
+    }
+  }
+  return { findings, allow, problems, ignored };
+}
+
+function report(result, { strict = false, json = false } = {}) {
+  const unlisted = result.findings.filter((finding) => !finding.allow);
+  const listed = result.findings.filter((finding) => finding.allow);
+  if (json) {
+    console.log(JSON.stringify({ found: result.findings.length, allowListed: listed.length, unlisted: unlisted.length, ignored: result.ignored ?? [], problems: result.problems, findings: result.findings }, null, 2));
+  } else {
+    for (const finding of result.findings) {
+      const where = `${finding.file}:${finding.line} in ${finding.fn} (${finding.how})`;
+      if (finding.allow) {
+        console.log(`  allow-listed  ${where}`);
+      } else {
+        console.log(`  UNLISTED      ${where}`);
+        console.log(`      ${finding.stmt.slice(0, 200)}`);
+      }
+    }
+    for (const problem of result.problems) console.log(`  PROBLEM  ${problem}`);
+    console.log(
+      `orders.refundStatus writes: ${result.findings.length} found, ${listed.length} allow-listed, ${unlisted.length} unlisted`
+    );
+    // The shapes the rule decided are not writes. Printed as a count rather than as
+    // findings: a reader can see the rule looked at them and said no, and a test can hold
+    // the number, without the run looking like it has nineteen problems.
+    if (result.ignored?.length) {
+      console.log(
+        `not writes (out of scope by the rule): ${result.ignored.length} returned view, query or result`
+      );
+    }
+  }
+  if (result.problems.length) return 1;
+  if (strict && unlisted.length) return 1;
+  return 0;
+}
+
+module.exports = { scan, scanFile, report, ALLOW, FIELD, RULE, MODEL, WRITE_CALLEES, WRITE_KEYS };
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  const result = scan();
+  process.exit(report(result, { strict: argv.includes("--strict"), json: argv.includes("--json") }));
+}

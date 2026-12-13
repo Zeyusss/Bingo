@@ -1,0 +1,5 @@
+export const manualRefundNoticeClaimWhere = (orderId: string) => ({
+  id: orderId,
+  refundStatus: "manual_pending",
+  AND: [{ refundNotifiedAt: null }],
+});

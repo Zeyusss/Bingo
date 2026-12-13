@@ -1,0 +1,2 @@
+export const settledViewOf = (subject: any, settled: number) =>
+  settled > 0 ? { ...subject, refundStatus: "refunded", refundedMinor: settled } : subject;

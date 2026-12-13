@@ -1,0 +1,2 @@
+export const readOrder = (db: any, id: string) =>
+  db.orders.findMany({ where: { id }, select: { refundStatus: true, total: true } });

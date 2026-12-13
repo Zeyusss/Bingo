@@ -1,0 +1,4 @@
+export const promote = async (tx: any, orderId: string, status: string) => {
+  const patch = { refundStatus: status, refundNote: "a person has to confirm it" };
+  return tx.orders.updateMany({ where: { id: orderId }, data: patch });
+};

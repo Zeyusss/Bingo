@@ -1,0 +1,6 @@
+export const providerRefundWrite = (recorded: number) => {
+  if (recorded === 0) {
+    return { recordsMoney: false, where: null, data: { refundStatus: "refunded" } };
+  }
+  return { recordsMoney: true, where: { refundedMinor: recorded }, data: { refundStatus: "refunded" } };
+};

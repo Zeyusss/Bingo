@@ -1,0 +1,10 @@
+export const closeLostChargeback = async (tx: any, orderId: string, abandoned: boolean) => {
+  if (abandoned) {
+    const closed = await tx.orders.updateMany({ where: { id: orderId }, data: { refundStatus: null } });
+    if (closed.count !== 1) throw new Error("moved");
+  }
+  if (!abandoned) {
+    const closed = await tx.orders.updateMany({ where: { id: orderId }, data: { refundStatus: null } });
+    if (closed.count !== 1) throw new Error("moved");
+  }
+};
