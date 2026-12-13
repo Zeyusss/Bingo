@@ -80,3 +80,66 @@ describe("a fee of zero", () => {
     });
   });
 });
+
+// The two bounds the report applies before it counts anything, neither of which had a case:
+// a shop with no ledger entries counts nothing, and an order placed before the shop's ledger
+// began is not counted. Both are what the repair's own line now states to an operator, so a
+// sentence about them was true while the behaviour under it could be deleted with every spec
+// mentioning this function still green.
+describe("what the unknown-fee report leaves out", () => {
+  const ledgerStart = new Date("2026-12-05T00:00:00Z");
+
+  // The cases above share these mocks, and a call list that carries their calls is how a case
+  // asserting "it never read the orders" passes or fails for the wrong test. Clear the calls,
+  // keep the implementations each case sets for itself.
+  beforeEach(() => {
+    db.orders.findMany.mockClear();
+    db.ledger_entries.findFirst.mockClear();
+  });
+
+  it("counts nothing for a shop whose ledger has no entries, and does not read its orders at all", async () => {
+    // A shop that has never been credited has no beginning for the report to count from, and
+    // the report says so by returning before it asks for any order. The orders below are what
+    // it would count if that return went away, which is the mutation this case is written for.
+    db.ledger_entries.findFirst.mockResolvedValue(null);
+    db.orders.findMany.mockResolvedValue([
+      { ...order({ platformFeeRecordedAt: null }), id: "o-before-any-ledger" },
+      { ...order({ platformFeeRecordedAt: null }), id: "o-also-before" },
+    ]);
+
+    expect(await feeUnknownForShop("shop-1")).toEqual({ count: 0, orderIds: [] });
+    expect(db.orders.findMany).not.toHaveBeenCalled();
+  });
+
+  it("leaves out an order placed before the shop's ledger began, and names only the rest", async () => {
+    db.ledger_entries.findFirst.mockResolvedValue({ createdAt: ledgerStart });
+    const placed = (id: string, at: string) => ({
+      ...order({ platformFeeRecordedAt: null }),
+      id,
+      createdAt: new Date(at),
+    });
+    const rows = [
+      placed("o-older", "2026-12-01T00:00:00Z"),
+      placed("o-on-the-day", "2026-12-05T00:00:00Z"),
+      placed("o-later", "2026-12-09T00:00:00Z"),
+    ];
+    // The bound lives in the query, so the case reads the query and then answers it: the rows
+    // that come back are the ones the where selects. Dropping the createdAt arm makes every row
+    // eligible here, and the count below then reads 3.
+    db.orders.findMany.mockImplementation(async (args: any) => {
+      const since = args?.where?.createdAt?.gte;
+      return since ? rows.filter((row) => row.createdAt >= since) : rows;
+    });
+
+    expect(await feeUnknownForShop("shop-1")).toEqual({
+      count: 2,
+      orderIds: ["o-on-the-day", "o-later"],
+    });
+    expect(db.orders.findMany.mock.calls[0][0].where).toEqual({
+      shopId: "shop-1",
+      status: "Paid",
+      isDeleted: false,
+      createdAt: { gte: ledgerStart },
+    });
+  });
+});
