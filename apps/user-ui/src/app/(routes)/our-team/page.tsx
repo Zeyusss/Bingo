@@ -1,8 +1,6 @@
 "use client";
 import React from 'react'
-import { useEffect, useState } from 'react';
 import { FaFacebookF, FaLinkedinIn, FaInstagram, FaTwitter } from 'react-icons/fa';
-import { FaPlay } from 'react-icons/fa';
 
 
 type TeamMember = {
@@ -67,18 +65,6 @@ const teamMembers: TeamMember[] = [
 
 
 export default function page() {
-   const [showVideo, setShowVideo] = useState(false);
-
-    useEffect(() => {
-      if (showVideo) {
-        document.body.style.overflow = "hidden";
-      } else {
-        document.body.style.overflow = "auto";
-      }
-      return () => {
-        document.body.style.overflow = "auto";
-      };
-    }, [showVideo]);
   return (
 
 
@@ -210,27 +196,6 @@ SEEMINGLY ELEGANT DESIGN</p>
 
         </section>
         <section className="flex flex-col md:flex-row items-center justify-center gap-10 px-8 py-10  w-[100%] mx-auto ">
-           <div className="relative overflow-hidden rounded-[40px] w-full md:w-1/2">
-            <img
-              src="/assets/w-our-team-video-bg-opt.jpg.webp"
-              alt="Video Preview"
-              width={1200}
-              height={675}
-              className="w-full h-auto object-cover rounded-[40px]"
-            />
-            <div className="absolute inset-0 bg-black/30 flex flex-col justify-center items-center text-white text-center px-4 rounded-[40px]">
-              <p className="text-sm">How we start our business</p>
-              <h3 className="text-2xl font-bold">
-                Bingo HandMade collection
-              </h3>
-              <button
-                onClick={() => setShowVideo(true)}
-                className="mt-4 p-3 bg-white rounded-full shadow text-black hover:scale-105 transition"
-              >
-                <FaPlay className="w-6 h-6" />
-              </button>
-            </div>
-          </div>
         
         
         
@@ -414,28 +379,6 @@ SEEMINGLY ELEGANT DESIGN</p>
           </div>
 
         </section>
-      {showVideo && (
-        <div className="fixed inset-0 bg-black bg-opacity-80 flex items-center justify-center z-[1000]">
-          <div className="relative w-full max-w-4xl mx-4">
-            <div className="relative pb-[56.25%] h-0 overflow-hidden rounded-lg">
-              <iframe
-                src="https://www.youtube.com/embed/cJ61qnMgX4c?autoplay=1"
-                title="YouTube video"
-                frameBorder="0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-                className="absolute top-0 left-0 w-full h-full"
-              />
-            </div>
-            <button
-              onClick={() => setShowVideo(false)}
-              className="absolute -top-12 right-0 text-white hover:bg-black/70 rounded-full p-2 text-2xl leading-none"
-            >
-              &times;
-            </button>
-          </div>
-        </div>
-      )}
 </div>
   );
 };

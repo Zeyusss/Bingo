@@ -1,23 +1,12 @@
 "use client";
 
-import { Play } from "lucide-react";
 import Image from "next/image";
-import React, { useState, useEffect } from "react";
 
+// The video that used to sit in this section was a stranger's monetised YouTube upload,
+// embedded under the heading "Bingo HandMade collection" - a claim about Bingo's own making
+// that the code could not back, on a storefront whose products come from sellers. The section
+// keeps its copy, its list and its photograph; what went is the player and the claim.
 const WhyHandmade = () => {
-  const [showVideo, setShowVideo] = useState(false);
-
-  useEffect(() => {
-    if (showVideo) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "auto";
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-    };
-  }, [showVideo]);
-
   return (
     <section className="py-16 px-4 md:px-20 lg:px-28 relative font-worksans">
       <div className="mx-auto">
@@ -65,53 +54,10 @@ const WhyHandmade = () => {
               </li>
             </ul>
 
-            <div className="relative overflow-hidden rounded-[100px] w-full max-w-xl">
-              <Image
-                src="/assets/whychoosehandmade/choosing-video.webp"
-                alt="Video Preview"
-                width={800}
-                height={500}
-                className="w-full h-auto object-cover"
-              />
-              <div className="absolute inset-0 bg-black/30 flex flex-col justify-center items-center text-white text-center px-4">
-                <p className="text-sm">How choose HandMade</p>
-                <h3 className="text-2xl font-bold">
-                  Bingo HandMade collection
-                </h3>
-                <button
-                  onClick={() => setShowVideo(true)}
-                  className="mt-4 p-3 bg-white rounded-full shadow text-black hover:scale-105 transition"
-                >
-                  <Play className="w-6 h-6" />
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       </div>
 
-      {showVideo && (
-        <div className="fixed inset-0 bg-black bg-opacity-80 flex items-center justify-center z-[1000]">
-          <div className="relative w-full max-w-4xl mx-4">
-            <div className="relative pb-[56.25%] h-0 overflow-hidden rounded-lg">
-              <iframe
-                src="https://www.youtube.com/embed/cJ61qnMgX4c?autoplay=1"
-                title="YouTube video"
-                frameBorder="0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-                className="absolute top-0 left-0 w-full h-full"
-              />
-            </div>
-            <button
-              onClick={() => setShowVideo(false)}
-              className="absolute -top-12 right-0 text-white hover:bg-black/70 rounded-full p-2 text-2xl leading-none"
-            >
-              &times;
-            </button>
-          </div>
-        </div>
-      )}
     </section>
   );
 };
