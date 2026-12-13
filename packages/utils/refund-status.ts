@@ -19,6 +19,7 @@ import {
   UNVERIFIED_CASE_HOLD,
   UNVERIFIED_DISPUTE_STAMP,
   WITH_OUR_TEAM_LABEL,
+  handRefundOverPartialLine,
   noRefundSentence,
   partialRefundNote,
   refundedAmountSentence,
@@ -416,6 +417,35 @@ const MONEY_NOT_BACK_STATES: readonly RefundStatus[] = [
   "failed",
 ];
 
+/** The statuses whose sentence promises a person will pay the rest by hand. */
+const HAND_PAYOUT_STATES: readonly RefundStatus[] = ["manual", "manual_pending"];
+
+/**
+ * The money the order's record says has already come back, when that is a part of the payment
+ * rather than all of it.
+ *
+ * Two sources, because one of them is empty on the shape this exists for. The settled marker is
+ * the money that actually moved, and it is the figure the sentence may quote. A `refund_settled`
+ * event older than `amountMinor` carries no figure, so the fold says `partly_refunded` while the
+ * marker is zero: the amount is unknown, not nothing, and the sentence must say so without
+ * printing a zero the provider never reported (`partialRefundWithoutAmount`'s own rule).
+ *
+ * Null when the record shows no part at all, and null when the whole payment came back - the
+ * arm above answers that shape, and "500.00 of 500.00" is arithmetic on a money line.
+ */
+const partAlreadyBack = (
+  order: OrderRefund,
+): { settledMinor: number; totalMinor: number } | null => {
+  const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+  if (!Number.isFinite(totalMinor) || totalMinor <= 0) return null;
+  const settledMinor = Math.round(Number(order.refundSettledMinor ?? 0));
+  if (Number.isFinite(settledMinor) && settledMinor > 0 && settledMinor < totalMinor) {
+    return { settledMinor, totalMinor };
+  }
+  if (order.state?.moneyState === "partly_refunded") return { settledMinor: 0, totalMinor };
+  return null;
+};
+
 /**
  * The second Refund paragraph a row can carry: an automatic refund that failed to
  * record while the line above says something else about the money.
@@ -516,6 +546,35 @@ export const refundViewOf = (
       line: CHARGEBACK_LOST_LINE,
       caveat: failureCaveat(order, "disputed"),
     };
+  }
+  // A hand payout queued over a record that says part of the money already came back.
+  //
+  // The hand-payout sentence is a whole-order sentence - "The automatic refund did not go
+  // through. It is still owed" - and over a record whose log holds a settled partial refund the
+  // first clause is false for the money that did go back and the second reads as the whole
+  // payment. The row is reachable: a cancel on a partly refunded order wrote "manual" before the
+  // cancel route refused that shape, and a sweep that gives up on a pending refund writes
+  // "manual" over whatever the settled marker already says (row 1981: the buyer was told the
+  // automatic refund failed at the moment one settled). The line names the part and the rest.
+  //
+  // Two shapes and one sentence builder, because the amount is not always recorded: a
+  // `refund_settled` event older than `amountMinor` folds to `partly_refunded` with no figure,
+  // and the sentence then says the part came back without inventing an amount - the split
+  // `partialRefundSentence`/`partialRefundWithoutAmount` already make on the money line.
+  if (status !== null && HAND_PAYOUT_STATES.includes(status)) {
+    const part = partAlreadyBack(order);
+    if (part) {
+      return {
+        kind: "status",
+        status,
+        label: refundLabelFor(status),
+        line: handRefundOverPartialLine(
+          part.settledMinor > 0 ? formatEgp(part.settledMinor / 100) : null,
+          formatEgp(part.totalMinor / 100),
+        ),
+        caveat: failureCaveat(order, status),
+      };
+    }
   }
   // A status saying the money came back over a settled figure that is short of the total is a
   // part, and the sentence has to say how much came back rather than "it has been issued".

@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderReferenceOf } from "@packages/utils/order-number";
-import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { refundCaveatOf, refundFailedLine, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
 import {
   MONEY_STATES_THAT_SAY_THE_FAILURE,
@@ -411,6 +411,13 @@ const page = () => {
     // comes back 409 for every kind nobody named (row 2101: a fully refunded order offered a
     // Cancel the route refused).
     !refundStateRefusesCancel(order?.refundStatus) &&
+    // The same rule asked of the money that has already gone back, where no status records it:
+    // the settled figure and the fold of the order's own log. The route refuses that row with
+    // the same predicate, so the button and the door cannot disagree about it.
+    !refundOnRecordRefusesCancel({
+      refundSettledMinor: order?.refundSettledMinor,
+      moneyState: order?.state?.moneyState,
+    }) &&
     // One screen-only exception, and the only kind this card hides that the route would
     // allow: a lost chargeback keeps no refund status, so the route would cancel it and
     // refund nothing. There is nothing left to cancel on that row, and a control whose only

@@ -48,7 +48,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import { REFUND_STATES } from "../../packages/utils/refund-copy";
 import { MONEY_OUTCOME_KINDS, type MoneyOutcome } from "../../packages/utils/money-outcome";
-import { refundStateRefusesCancel } from "../../packages/utils/cancel-refusal";
+import { refundOnRecordRefusesCancel, refundStateRefusesCancel } from "../../packages/utils/cancel-refusal";
 
 const state = (over: Record<string, any> = {}) => ({
   status: "Paid",
@@ -116,6 +116,35 @@ it.each(REFUND_STATES)("hides the button on a row whose refund status is %s", as
   // change exists to correct is a hidden coupling: these two cases were green while the page told
   // a buyer they had paid money that had come back. The heading is structural, so it survives any
   // rewording of the block. The subject of the case, the hidden button, is unchanged.
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+  expect(button()).toBeNull();
+});
+
+// The two shapes where money has already gone back and no status records it. Both are live:
+// ORD-1205's row (150.00 of 500.00 settled, no status) and ORD-9301981 (the refund only in the
+// log, columns empty). The route refuses both with the same predicate, so the button and the
+// door agree - and this is the pair that used to be backwards, with the button offered on the
+// settled partial and hidden on a pending one.
+it("hides the button on a row whose partial refund has settled", async () => {
+  expect(refundOnRecordRefusesCancel({ refundSettledMinor: 15000, moneyState: "partly_refunded" })).toBe(true);
+
+  route(row({ refundSettledMinor: 15000, state: state({ moneyState: "partly_refunded" }) }));
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+  expect(button()).toBeNull();
+});
+
+it("hides the button on a row whose refund is recorded only in its log", async () => {
+  // The amount is not on the row at all: the fold is the only thing that says money came back.
+  expect(refundOnRecordRefusesCancel({ refundSettledMinor: null, moneyState: "partly_refunded" })).toBe(true);
+  expect(refundOnRecordRefusesCancel({ refundSettledMinor: null, moneyState: "refunded" })).toBe(true);
+  // Not a guard against every row: the paid order with nothing back keeps its button, which is
+  // the case at the top of this file.
+  expect(refundOnRecordRefusesCancel({ refundSettledMinor: 0, moneyState: "paid" })).toBe(false);
+  expect(refundOnRecordRefusesCancel({ refundSettledMinor: null, moneyState: null })).toBe(false);
+
+  route(row({ state: state({ moneyState: "partly_refunded" }) }));
+  render(<OrderPage />);
   await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
   expect(button()).toBeNull();
 });

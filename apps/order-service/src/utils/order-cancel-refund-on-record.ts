@@ -1,0 +1,97 @@
+// Whether money has already gone back on this order, read from the row and from its log.
+//
+// The cancel route refuses a row whose `refundStatus` is set (cancel-refusal.ts), because the
+// claim would set that column to "pending" over a decision that already owns the money. That
+// guard reads a column, and a partial refund leaves the column empty: part of the payment went
+// back and the rest of the order still stands, so there is no status to set. Live, on a clone of
+// ORD-1205's row (500.00 EGP, `refundedMinor: 15000`, `refundSettledMinor: 15000`, no status),
+// the page offered Cancel Order and the route answered 200 - recording a hand payout for the
+// remainder and asking the provider for the order's whole total. And on fixture ORD-9301981
+// (80.00 EGP, one amountless `refund_settled` event, columns empty) the cancel wrote
+// `refundStatus: "manual"` with the whole 80.00 owed by hand on money the log already said had
+// partly come back.
+//
+// So the question this asks is "has money come back on this order", of the two places that can
+// answer it: the settled marker, and the fold of the order's own log. The claim prices the
+// refund it queues as the order total less the committed figure, and the provider request asks
+// for the order total - neither of which can be trusted on an order that has already returned
+// part of the payment, and on the amountless row the part cannot be priced at all. A person can
+// read the payment at the provider, which is the answer `caseHandRefundPrice` gives the same
+// shape on a case row (`unprovable`), so the cancel is refused here and the buyer is told why.
+//
+// Where it is asked: the buyer's route and the admin's, which share `cancelOrder`. The only
+// other caller of the claim is the expiry decision (order-expiry-decision.ts:838), and neither
+// of its cancel landings prices a remainder: an unpaid order (`pending_payment`, `abandoned`)
+// gets no refund columns from the claim at all, and a Paid one is only cancelled there when the
+// decision has already established the money came back in full (`refundKindOf(order) ===
+// "refunded_in_full"`, :465-477), which records the order's whole total rather than a remainder.
+// So the guard sits on the door that can reach the shape, and the buyer's page asks the same
+// predicate of the same two facts, so the button and the door cannot disagree.
+import {
+  deriveOrderState,
+  deriveOrderStateFromProjection,
+  projectionIsCurrent,
+  readOrderStateProjection,
+} from "@packages/utils/order-state";
+import { refundOnRecordRefusesCancel } from "@packages/utils/cancel-refusal";
+import { HEADLINE_EVENT_SELECT, storedHeadlineEvent } from "./order-headline";
+
+/**
+ * What the buyer or the operator is told when money has already gone back on the order.
+ *
+ * It names the fact that decides the answer - a refund is on the order, so this door cannot take
+ * it - and the way forward, without promising a message or a date this path does not send.
+ */
+export const CANCEL_REFUSED_BY_REFUND_ON_RECORD =
+  "This order already has a refund on it, so it cannot be cancelled here. Contact us and our team will finish it for you.";
+
+export type RefundOnRecordRefusal = { message: string } | null;
+
+/**
+ * The log this question needs. Structural rather than the Prisma type, so a spec can hand over
+ * a fake and the route's own client fits without a cast.
+ */
+type Readable = {
+  order_events: { findMany: (args: any) => Promise<any[]> };
+};
+
+/**
+ * The money state the order's own log folds to, or null when there is no log to read.
+ *
+ * The row's snapshot is used when it can prove it folded this log - the same rule every screen
+ * uses (`projectionIsCurrent`) - and the events are folded otherwise. Both readings are the one
+ * fold in order-state.ts, so a snapshot and a log cannot answer this differently.
+ */
+export const logMoneyState = async (
+  client: Readable,
+  order: { id: string; stateProjection?: unknown; stateVersion?: number | null },
+): Promise<string | null> => {
+  const snapshot = readOrderStateProjection(order.stateProjection);
+  if (snapshot && projectionIsCurrent(snapshot, order.stateVersion)) {
+    return deriveOrderStateFromProjection(snapshot).moneyState ?? null;
+  }
+  const events = await client.order_events.findMany({
+    where: { orderId: order.id },
+    orderBy: { seq: "asc" },
+    select: HEADLINE_EVENT_SELECT,
+  });
+  return deriveOrderState(events.map(storedHeadlineEvent))?.moneyState ?? null;
+};
+
+/**
+ * The refusal, or null when nothing has gone back on this order.
+ *
+ * The row's settled figure and the log are both read, because either alone misses a shape that
+ * exists: a settlement that recorded its amount leaves the marker and no status, and a
+ * settlement older than `amountMinor` leaves the log and no marker.
+ */
+export const refundOnRecordRefusal = async (
+  client: Readable,
+  order: { id: string; refundSettledMinor?: number | null; stateProjection?: unknown; stateVersion?: number | null },
+): Promise<RefundOnRecordRefusal> =>
+  refundOnRecordRefusesCancel({
+    refundSettledMinor: order.refundSettledMinor,
+    moneyState: await logMoneyState(client, order),
+  })
+    ? { message: CANCEL_REFUSED_BY_REFUND_ON_RECORD }
+    : null;

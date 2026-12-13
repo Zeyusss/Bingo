@@ -8,6 +8,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import { cancelOrderClaim, cancelRefundPriceArms, cancelSafetyArms } from "../../utils/order-cancel";
@@ -7099,6 +7100,15 @@ export const cancelOrder = async (
         "This order is already being refunded or is under a payment dispute. It cannot be cancelled here.",
       );
     }
+
+    // The same question asked of the two places a refund lives when no status records it: the
+    // settled figure, and the fold of the order's own log. A partial refund sets neither a
+    // status nor, when it is old, a figure - and the claim below would then price a hand payout
+    // and ask the provider for the order's whole total on money part of which has already gone
+    // back (order-cancel-refund-on-record.ts says why neither can be trusted). The buyer's page
+    // asks the same predicate of the same two facts, so the button and the door agree.
+    const refundOnRecord = await refundOnRecordRefusal(prisma, order);
+    if (refundOnRecord) return sendApiError(res, 409, refundOnRecord.message);
 
     // An open case holds this order's money, and its decision is the only path
     // that may refund it. Cancelling here would refund under this route's key

@@ -448,3 +448,23 @@ export const settledReachesTotal = (
   if (!Number.isFinite(total) || total <= 0) return false;
   return settled >= Math.round(total * 100);
 };
+
+/**
+ * The line for a hand payout queued on an order whose record says part of the money already
+ * went back.
+ *
+ * The "manual" sentence is a whole-order sentence: "The automatic refund did not go through. It
+ * is still owed, and our team pays these back by hand." Over a record whose log holds a settled
+ * partial refund, both clauses are wrong for the part that did go back - and the row is
+ * reachable, because a cancel on a partly refunded order used to write "manual" and a sweep
+ * that gives up on a pending refund writes it over whatever the marker already says (row 1981:
+ * a buyer told the automatic refund failed at the moment one settled).
+ *
+ * So the line states what came back and what is left, and keeps the hand-payout promise for the
+ * rest. `settled` is the confirmed figure when the record carries one; null is the shape whose
+ * `refund_settled` event predates `amountMinor`, where the amount is unknown rather than zero -
+ * the same split `partialRefundSentence` and `partialRefundWithoutAmount` make on the money
+ * line, so the two screens cannot describe one record differently.
+ */
+export const handRefundOverPartialLine = (settled: string | null, total: string): string =>
+  `${settled ? partialRefundSentence(settled, total) : partialRefundWithoutAmount(total)} The rest is still owed, and our team pays these back by hand.`;
