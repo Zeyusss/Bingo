@@ -37,6 +37,42 @@ const idOf = (value) => {
 };
 
 /**
+ * A row's `createdAt`, whichever form the driver hands it back in.
+ *
+ * `$runCommandRaw` returns BSON dates as extended JSON - `{ $date: "2026-12-01T01:00:00Z" }` -
+ * and not as Date objects, so `new Date(row.createdAt)` is Invalid Date and `.toISOString()`
+ * throws `RangeError: Invalid time value`. That threw on the line below the plan text, on the
+ * success path only: every refusal returns before it, which is why the refusal was proved live
+ * on a database and the run that actually writes could not run at all.
+ *
+ * `idOf` above unwraps `$oid` for the same reason. This is the date's version of it, and it
+ * takes all three shapes so the same code reads a raw reply and a typed one: extended JSON
+ * (`$date` as a string, or as `{ $numberLong }`), a Date, and an ISO string.
+ */
+const instantOf = (value) => {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  if (typeof value === "string" || typeof value === "number") {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  if (value && typeof value === "object") {
+    const raw = "$date" in value ? value.$date : value;
+    if (raw && typeof raw === "object" && "$numberLong" in raw) {
+      const parsed = new Date(Number(raw.$numberLong));
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+    if (typeof raw === "string" || typeof raw === "number") return instantOf(raw);
+  }
+  return null;
+};
+
+/** The row's placement, printed; a row whose date cannot be read says so rather than throwing. */
+const placedAt = (value) => {
+  const instant = instantOf(value);
+  return instant ? instant.toISOString() : "at a createdAt this run could not read";
+};
+
+/**
  * The highest number on an order, taken NUMERICALLY, and the labels that could not be read.
  *
  * Mongo compares strings, so a `$max` over the label answers ORD-9999 on a database that has
@@ -288,8 +324,8 @@ const runBackfill = async ({
   );
   const oldest = rows[0];
   const newest = rows[rows.length - 1];
-  log(`  oldest: ${idOf(oldest?._id)} placed ${new Date(oldest?.createdAt).toISOString()}`);
-  log(`  newest: ${idOf(newest?._id)} placed ${new Date(newest?.createdAt).toISOString()}`);
+  log(`  oldest: ${idOf(oldest?._id)} placed ${placedAt(oldest?.createdAt)}`);
+  log(`  newest: ${idOf(newest?._id)} placed ${placedAt(newest?.createdAt)}`);
 
   if (!apply) {
     log("Dry run: nothing written. Re-run with --apply to assign them.");
@@ -336,4 +372,4 @@ const runBackfill = async ({
   return assign({ prisma, rows, first: blockStart, count: rows.length, prefix, log: (text, isError) => (isError ? logError(text) : log(text)) });
 };
 
-module.exports = { runBackfill, preflight, readHighWater, highWaterPipeline, rowsWithoutANumber, idOf };
+module.exports = { runBackfill, preflight, readHighWater, highWaterPipeline, rowsWithoutANumber, idOf, instantOf, placedAt };

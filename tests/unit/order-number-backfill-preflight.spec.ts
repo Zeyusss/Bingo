@@ -22,7 +22,7 @@
 // against 9999 passes a block that collides. That is why the pipeline converts, and why the
 // stages are asserted rather than assumed.
 
-const { runBackfill, preflight, highWaterPipeline } = require("../../scripts/lib/order-number-backfill.js");
+const { runBackfill, preflight, highWaterPipeline, instantOf, placedAt } = require("../../scripts/lib/order-number-backfill.js");
 
 const PREFIX = "ORD";
 const START = 1001;
@@ -98,7 +98,9 @@ const fakePrisma = ({ orders = [], counter = null }: any = {}) => {
       commands.push(command);
       if (command.find === "orders") {
         const matched = rows.filter((row: any) => missingNumber(row, command.filter));
-        matched.sort((a: any, b: any) => a.createdAt - b.createdAt);
+        // Sorted the way the server sorts, through the same unwrapping the script uses: a raw
+        // reply carries `createdAt` as `{ $date }`, and subtracting two of those is NaN.
+        matched.sort((a: any, b: any) => instantOf(a.createdAt) - instantOf(b.createdAt));
         return { cursor: { firstBatch: matched } };
       }
       if (command.find === COLLECTION) {
@@ -308,6 +310,57 @@ describe("a counter at or above the high-water", () => {
     expect(result.code).toBe(0);
     expect(fake.commands.some((c: any) => c.find === COLLECTION)).toBe(false);
     expect(fake.writes()).toEqual([]);
+  });
+});
+
+describe("the dates a raw reply carries", () => {
+  // The live positive control died here, on the line below the plan text:
+  // `new Date({ $date: "..." }).toISOString()` throws RangeError: Invalid time value, because
+  // `$runCommandRaw` returns BSON dates as extended JSON. Only the success path reaches it -
+  // every refusal returns above - so a database full of refusals and a green refusal suite said
+  // nothing about whether the run that writes could run at all.
+  it("reads an extended-JSON date, a Date and an ISO string as the same instant", () => {
+    const expected = "2026-12-01T01:00:00.000Z";
+    expect(placedAt({ $date: expected })).toBe(expected);
+    expect(placedAt(new Date(expected))).toBe(expected);
+    expect(placedAt(expected)).toBe(expected);
+    expect(placedAt({ $date: { $numberLong: String(Date.parse(expected)) } })).toBe(expected);
+  });
+
+  it("says so instead of throwing when the date cannot be read", () => {
+    expect(placedAt(undefined)).toBe("at a createdAt this run could not read");
+    expect(placedAt({ $date: "not a date" })).toBe("at a createdAt this run could not read");
+    expect(instantOf(new Date("nope"))).toBeNull();
+  });
+
+  it("prints the plan for rows whose createdAt came back as extended JSON", async () => {
+    const fake = fakePrisma({
+      orders: [
+        { _id: "o1", createdAt: { $date: "2026-12-01T01:00:00Z" }, total: 100, status: "placed" },
+        { _id: "o2", createdAt: { $date: "2026-12-02T01:00:00Z" }, total: 100, status: "placed" },
+      ],
+      counter: { _id: ID, seq: 1042 },
+    });
+    const result = await run(fake);
+
+    expect(result.code).toBe(0);
+    expect(result.said).toContain("would assign ORD-1043 to ORD-1044");
+    expect(result.said).toContain("oldest: o1 placed 2026-12-01T01:00:00.000Z");
+    expect(result.said).toContain("newest: o2 placed 2026-12-02T01:00:00.000Z");
+  });
+
+  it("writes the block for those rows too, rather than dying on the log line", async () => {
+    const fake = fakePrisma({
+      orders: [
+        { _id: "o1", createdAt: { $date: "2026-12-01T01:00:00Z" }, total: 100, status: "placed" },
+        { _id: "o2", createdAt: { $date: "2026-12-02T01:00:00Z" }, total: 100, status: "placed" },
+      ],
+      counter: { _id: ID, seq: 1042 },
+    });
+    const result = await run(fake, { apply: true });
+
+    expect(result.code).toBe(0);
+    expect(fake.rows.map((row: any) => row.orderNumber)).toEqual(["ORD-1043", "ORD-1044"]);
   });
 });
 
