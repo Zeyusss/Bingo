@@ -45,16 +45,50 @@ const sources = () =>
 const CLEAR = /refundOwedMinor: null\b/g;
 const CAP = /refundOwedMinor: (?:Math\.max|owedMinor|check\.amountMinor|refundStatus|refundOutcome)/g;
 
+// A cap figure also appears in what a screen SENDS. A request body is not a write: it has
+// no base to give, and demanding one there is a false positive that a lane answers by
+// renaming the field until the scan stops seeing it - the guard worked around rather than
+// obeyed, and the field left less readable for the next person deciding whether a cap is
+// being written.
+//
+// So a match inside the argument list of a client call is skipped. The test walks back to
+// the parenthesis that encloses the match and asks what it is called; it is not a
+// statement cut and it has no character budget, because both of those leak: a `;` cut
+// misses a write chained onto a request in the same statement, and a fixed lookback misses
+// a `post(` behind a long payload. It is keyed on the call and not on the path, because a
+// Next route handler under a UI app does write to the database and must stay caught.
+const CLIENT_CALL = /(?:^|[^.\w])(?:post|put|patch|fetch|fetchJson|request)\s*$/;
+
+const isClientPayload = (flat: string, index: number) => {
+  let depth = 0;
+  for (let i = index - 1; i >= 0; i--) {
+    const ch = flat[i];
+    if (ch === ")") depth++;
+    else if (ch === "(") {
+      if (depth === 0) return CLIENT_CALL.test(flat.slice(Math.max(0, i - 40), i));
+      depth--;
+    } else if (ch === ";" && depth === 0) {
+      return false;
+    }
+  }
+  return false;
+};
+
 // The window ends at the next `refundOwedMinor`, which is the next write: a plain
 // character count runs past the end of the object literal and finds the base belonging
 // to the statement after it, which is how a block-style clear with the base dropped
 // still passed. `maxWithin` is only a backstop.
-const offendersFor = (pattern: RegExp, maxWithin: number) => {
+const offendersFor = (
+  pattern: RegExp,
+  maxWithin: number,
+  files: { file: string; flat: string }[] = sources(),
+) => {
   const offenders: string[] = [];
-  for (const { file, flat } of sources()) {
+  for (const { file, flat } of files) {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(flat))) {
+      if (isClientPayload(flat, match.index)) continue;
       const next = flat.indexOf("refundOwedMinor", match.index + 1);
       const end = Math.min(next === -1 ? flat.length : next, match.index + maxWithin);
       const window = flat.slice(match.index, end);
@@ -108,5 +142,38 @@ describe("a write that records a cap records the marker it is measured from", ()
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+// The skip is keyed on the call a match sits inside, not on the file's path, and these
+// cases are deliberately the same path: a Next app can hold a page that posts a cap
+// figure and a route handler that writes one, and a scope that stopped seeing the second
+// while skipping the first would be a smaller guard wearing a precise one's clothes.
+describe("a cap figure in a request body is not a write", () => {
+  const file = "apps/admin-ui/src/app/dashboard/refunds/page.tsx";
+
+  it("allows the client payload the admin screen sends", () => {
+    const page = `await post(\`/clear-unattributed\`, { amountMinor: 0, refundOwedMinor: owedMinor }, { requestOptions: { quiet: true } });`;
+    expect(offendersFor(CAP, 900, [{ file, flat: page }])).toEqual([]);
+  });
+
+  it("allows it when the payload is long enough to push the call name out of a lookback", () => {
+    const page = `await post('/clear-unattributed', { note: '${"x".repeat(430)}', refundOwedMinor: owedMinor });`;
+    expect(offendersFor(CAP, 900, [{ file, flat: page }])).toEqual([]);
+  });
+
+  it("still catches a write chained onto a request in the same statement", () => {
+    const chained = `await request({ url: '/x' }).then(() => tx.orders.update({ data: { refundOwedMinor: owedMinor } }));`;
+    expect(offendersFor(CAP, 900, [{ file, flat: chained }])).toHaveLength(1);
+  });
+
+  it("still catches a write in that same file that has no base", () => {
+    const route = `const done = await tx.orders.update({ where: { id: order.id }, data: { refundOwedMinor: owedMinor } });`;
+    expect(offendersFor(CAP, 900, [{ file, flat: route }])).toHaveLength(1);
+  });
+
+  it("still catches a clear in that same file that has no base", () => {
+    const route = `await tx.orders.updateMany({ where: { id: order.id }, data: { refundOwedMinor: null } });`;
+    expect(offendersFor(CLEAR, 160, [{ file, flat: route }])).toHaveLength(1);
   });
 });
