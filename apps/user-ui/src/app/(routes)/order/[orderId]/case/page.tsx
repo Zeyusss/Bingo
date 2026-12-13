@@ -215,16 +215,37 @@ const page = () => {
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
-    axiosInstance
-      .get(`/order/api/get-order-details/${orderId}`)
-      .then((res) => {
-        if (!cancelled) setOrder(res.data?.order ?? null);
-      })
-      .catch(() => {});
-    axiosInstance
-      .get(`/order/api/help-request/${orderId}`)
-      .then(async (res) => {
+    // The two reads are taken together and the case fetch is decided afterwards. In a chain
+    // of two independent promises the decision depended on which one resolved first, and the
+    // order's own support answer - which is the one that knows a case exists, because it is
+    // read from order_cases - arrived too late to be asked.
+    Promise.all([
+      axiosInstance
+        .get(`/order/api/get-order-details/${orderId}`)
+        .then((res) => ({ order: res.data?.order ?? null }))
+        .catch(() => ({ order: null })),
+      axiosInstance
+        .get(`/order/api/help-request/${orderId}`)
+        .then((res) => ({ data: res.data ?? null, error: null as any }))
+        .catch((error: any) => ({ data: null, error })),
+    ])
+      .then(async ([orderRead, helpRead]) => {
         if (cancelled) return;
+        setOrder(orderRead.order);
+        if (helpRead.error) {
+          const status = helpRead.error?.response?.status;
+          setLoadError(
+            status === 401
+              ? "Sign in to see this order."
+              : status === 403
+                ? "This order is not on your account."
+                : status === 404
+                  ? "We could not find this order."
+                  : "Could not load this order. Try again."
+          );
+          return;
+        }
+        const res = { data: helpRead.data };
         const state: HelpState = {
           helpRequest: res.data?.helpRequest ?? null,
           openCase: res.data?.openCase ?? null,
@@ -238,13 +259,20 @@ const page = () => {
           refundLimitAt: res.data?.refundLimitAt ?? null,
         };
         setHelp(state);
-        // The case is read only when the request says one exists, and its own
-        // read is what decides the words: a case that moved on between the two
-        // reads is described by the later one.
-        // A decided or closed case is not in the route's openCase (that read only
-        // matches open and awaiting_seller), but the request carries caseOpenedAt,
-        // so the case is fetched from that and the outcome sentences can render.
-        if (state.openCase?.id || state.helpRequest?.caseOpenedAt) {
+        // The case is read when anything says one exists, and its own read is what decides
+        // the words: a case that moved on between the reads is described by the later one.
+        // A decided or closed case is not in the route's openCase (that read only matches
+        // open and awaiting_seller), but the request carries caseOpenedAt, so the case is
+        // fetched from that and the outcome sentences can render.
+        //
+        // The third arm is the one this screen was missing: the order's support answer is
+        // read from order_cases, and it says "view_case" for a case the request table knows
+        // nothing about. Without it a buyer one click from "You've already reported a
+        // problem" was told they had not asked the seller.
+        const supportSaysCase =
+          orderRead.order?.orderSupport?.action === "view_case" ||
+          Boolean(orderRead.order?.orderSupport?.caseState);
+        if (state.openCase?.id || state.helpRequest?.caseOpenedAt || supportSaysCase) {
           try {
             const caseRes = await axiosInstance.get(`/order/api/cases/${orderId}`);
             if (!cancelled) setOrderCase(caseRes.data?.case ?? null);
@@ -254,19 +282,6 @@ const page = () => {
         } else if (!cancelled) {
           setOrderCase(null);
         }
-      })
-      .catch((error: any) => {
-        if (cancelled) return;
-        const status = error?.response?.status;
-        setLoadError(
-          status === 401
-            ? "Sign in to see this order."
-            : status === 403
-              ? "This order is not on your account."
-              : status === 404
-                ? "We could not find this order."
-                : "Could not load this order. Try again."
-        );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

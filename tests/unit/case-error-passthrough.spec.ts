@@ -10,7 +10,8 @@ jest.mock("@packages/libs/prisma", () => {
   };
   const prisma: any = {
     orders: { findUnique: jest.fn(), findMany: jest.fn() },
-    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn(), count: jest.fn() },
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn(), count: jest.fn(),
+      aggregateRaw: jest.fn(async () => [{ _id: { $oid: "case-1" } }]) },
     help_requests: { findFirst: jest.fn() },
     case_events: { findMany: jest.fn() },
     shops: { findUnique: jest.fn() },
@@ -79,6 +80,9 @@ beforeEach(() => {
   db.order_cases.findMany.mockRejectedValue(failure);
   db.order_cases.findUnique.mockRejectedValue(failure);
   db.order_cases.count.mockResolvedValue(0);
+  // The id question is asked in the database's own types, so it is one more read that can
+  // fail; a driver failure there has to reach the middleware like any other.
+  db.order_cases.aggregateRaw.mockRejectedValue(failure);
   db.help_requests.findFirst.mockRejectedValue(failure);
   db.case_events.findMany.mockRejectedValue(failure);
   decideCase.mockRejectedValue(failure);

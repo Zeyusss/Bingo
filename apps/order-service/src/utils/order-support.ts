@@ -123,13 +123,20 @@ const isCaseStatus = (status: string): status is CaseStatus =>
   (CASE_STATUSES as readonly string[]).includes(status);
 type RawCaseRow = { status?: unknown; openedAt?: { $date?: unknown } | unknown };
 
-const readAnyOrderCase = async (
-  orderId: string,
-): Promise<{ status: string; openedAt: Date | null } | null> => {
+// The newest case row for an order, matched against BOTH types the column can hold.
+//
+// `order_cases.orderId` is declared `@db.ObjectId`, so Prisma casts a filter value to an
+// ObjectId and a row that holds a plain string can never match it - and the schema has
+// declared it that way since the model landed, so those rows were written outside the app
+// (scripts/check-objectid-columns.mjs exists to find them, and it is a pre-deploy step a
+// deploy can skip). There are six on the live database, and they are six of the buyer's own
+// live orders. `$in: [{ $oid }, string]` is what reads them: a typed filter here is a filter
+// that answers "no case" about a case that exists.
+const caseRowsFor = async (orderId: string, project: Record<string, unknown>): Promise<unknown> => {
   const client = prisma as unknown as {
     order_cases: { aggregateRaw: (args: { pipeline: unknown[] }) => Promise<unknown> };
   };
-  const answer = await client.order_cases.aggregateRaw({
+  return client.order_cases.aggregateRaw({
     pipeline: [
       // Any row, whatever its status. "Does a case exist" is not a question about status:
       // a row in a state this build cannot name is still a case the buyer must not be
@@ -139,9 +146,28 @@ const readAnyOrderCase = async (
       { $match: { orderId: { $in: [{ $oid: orderId }, orderId] } } },
       { $sort: { _id: -1 } },
       { $limit: 1 },
-      { $project: { status: 1, openedAt: 1 } },
+      { $project: project },
     ],
   });
+};
+
+/** The newest case's id for an order, whichever type the column holds, or null. */
+export const findOrderCaseId = async (orderId: string): Promise<string | null> => {
+  const answer = await caseRowsFor(orderId, { _id: 1 });
+  if (answer === null || answer === undefined) return null;
+  if (!Array.isArray(answer)) {
+    throw new Error(`order cases for order ${orderId}: the database reply was not a list of rows`);
+  }
+  const row = answer[0] as { _id?: { $oid?: unknown } | unknown } | undefined;
+  if (!row) return null;
+  const raw = row._id && typeof row._id === "object" ? (row._id as { $oid?: unknown }).$oid : row._id;
+  return raw === undefined || raw === null ? null : String(raw);
+};
+
+const readAnyOrderCase = async (
+  orderId: string,
+): Promise<{ status: string; openedAt: Date | null } | null> => {
+  const answer = await caseRowsFor(orderId, { status: 1, openedAt: 1 });
   // No case at all is the ordinary answer for most orders, and the engine may render an
   // empty result as null rather than []. Any other non-list reply is a failed read, and
   // reading that as "no case" would put the report button back on a live case.

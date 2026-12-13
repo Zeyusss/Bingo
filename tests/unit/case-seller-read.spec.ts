@@ -5,7 +5,10 @@
 // case was compared against "undefined" and refused.
 jest.mock("@packages/libs/prisma", () => {
   const prisma: any = {
-    order_cases: { findFirst: jest.fn() },
+    // getCase asks the id question first, and it is asked in the database's own types: the
+    // column is @db.ObjectId and six live rows hold a plain string, so the id is matched
+    // against both and the typed read then follows by _id.
+    order_cases: { findFirst: jest.fn(), aggregateRaw: jest.fn(async () => [{ _id: { $oid: "case-1" } }]) },
     case_events: { findMany: jest.fn() },
     shops: { findUnique: jest.fn() },
     // The admin's read now asks the order whether a chargeback stands in the way of

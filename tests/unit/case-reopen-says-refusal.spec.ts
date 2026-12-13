@@ -12,7 +12,8 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
   };
   const prisma: any = {
-    order_cases: { findUnique: jest.fn(), findFirst: jest.fn() },
+    order_cases: { findUnique: jest.fn(), findFirst: jest.fn(),
+      aggregateRaw: jest.fn(async () => [{ _id: { $oid: "case-1" } }]) },
     case_events: { findMany: jest.fn() },
     orders: tx.orders,
     shops: { findUnique: jest.fn() },

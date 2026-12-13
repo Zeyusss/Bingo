@@ -22,7 +22,7 @@ import {
   canTransition,
   buyerReasonSentence,
 } from "../../utils/case-rules";
-import { helpRequestRefusal, orderReturnWindowDays } from "../../utils/order-support";
+import { findOrderCaseId, helpRequestRefusal, orderReturnWindowDays } from "../../utils/order-support";
 export { orderReturnWindowDays } from "../../utils/order-support";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
@@ -1209,8 +1209,14 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // "undefined" and refused the shop its own case.
     const user = (req as any).user ?? {};
     const seller = (req as any).seller;
+    // The id is matched against both types before the typed read, for the reason
+    // readAnyOrderCase gives: the column is @db.ObjectId and six live rows hold a plain
+    // string, so a typed filter answers "no case" about a case that exists. The typed read
+    // that follows is by `id`, which is an ObjectId in every row.
+    const caseId = await findOrderCaseId(String(req.params.orderId));
+    if (!caseId) return sendApiError(res, 404, "No case is open for this order.");
     const orderCase = await prisma.order_cases.findFirst({
-      where: { orderId: String(req.params.orderId) },
+      where: { id: caseId },
       orderBy: { openedAt: "desc" },
     });
     if (!orderCase) return sendApiError(res, 404, "No case is open for this order.");
