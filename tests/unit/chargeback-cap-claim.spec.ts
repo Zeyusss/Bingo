@@ -101,7 +101,7 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: api };
 });
 
-import { chargebackWonEntryFor } from "@packages/utils/seller-ledger";
+import { chargebackWonEntryForDispute } from "@packages/utils/seller-ledger";
 import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
 
 const state = () => (globalThis as any).__capclaim;
@@ -515,9 +515,9 @@ describe("a debit written before the identity is given back by one win", () => {
     // so this case follows the money: one won dispute gives back one debit, and a second
     // credit for the second win doubles this total. The absolute amount is pinned by the
     // case above, which reads the credit's own amountMinor.
-    const planned = chargebackWonEntryFor(
+    const planned = chargebackWonEntryForDispute(
       { id: "o1", refundStatus: null, chargebackLostAt: null, chargebackLostMinor: 0 } as any,
-      debitMinor,
+      { idempotencyKey: "order:o1:chargeback:won", debitMinor },
     );
     expect(planned).not.toBeNull();
     expect(credits.reduce((sum: number, row: any) => sum + row.amountMinor, 0)).toBe(planned!.amountMinor);

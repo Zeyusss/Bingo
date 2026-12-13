@@ -4,9 +4,15 @@
 // The defect this finds merged green twice in two days. The one to hold on to is
 // tests/unit/case-decision.spec.ts: a local `balance()` summed credits only where
 // entryType was "sale_earning" and summed debits for every direction, so the credit
-// chargebackWonEntryFor writes - entry type "chargeback_won" from the SELLER_ENTRY
-// map at packages/utils/seller-ledger.ts:56, built at :342, written by
-// seller-ledger-write.ts:340 - was invisible to the assertion, which read 0.
+// this row is about - entry type "chargeback_won" from the SELLER_ENTRY map at
+// packages/utils/seller-ledger.ts:56, built by chargebackWonEntryForDispute in the same
+// file and written from the call to it in seller-ledger-write.ts's per-dispute credit
+// loop - was invisible to the assertion, which read 0.
+//
+// The name here used to be chargebackWonEntryFor, the per-order planner that wrote the
+// same entry type and had no caller once the writer moved to the per-dispute one. It is
+// gone rather than renamed in this comment: a citation to a function nothing calls is how
+// the next reader learns the wrong path.
 //
 // The arithmetic was not the problem. A plain sum over every row fails loudly when a
 // row nobody expected appears; a sum over rows SELECTED by an equality literal on a
