@@ -41,6 +41,7 @@ import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order
 import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/order-support";
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
+import { refundWordInsteadOfPaid } from "@packages/utils/refund-status";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { paidSessionSettled } from "../../utils/paid-session-ack";
@@ -5793,6 +5794,30 @@ export const getRecentOrders = async (
 // the regex short.
 const MAX_ORDER_SEARCH = 80;
 
+// The refund facts the admin orders list needs to print the payment column.
+//
+// The column printed the row's `status`, and nothing moves that column off "Paid" when money
+// goes back: `processRefund` writes the refund columns and leaves the status where the webhook
+// put it. So a fully refunded order read "Paid" in the one column an operator scans to see
+// whether the money arrived - the same order the Payments page nets to zero, the buyer's list
+// labels "Refund issued", and the order's own page describes as refunded.
+//
+// The word is not decided here: `refundWordInsteadOfPaid` is the rule the buyer's page prints
+// with, and most of what it reads already arrives with this list, because the Payments columns
+// net the same money (NET_MONEY_SELECT carries the settled figure, the status and the bank's
+// loss record). What was missing is the refund sweep's own guards: a row the sweep has stopped is
+// a row whose label is chosen beside a different sentence, and the three guards are columns the
+// fold never sees. The buyer's list reads the same columns for the same reason
+// (ORDER_BUYER_REFUND_GUARD_VIEW).
+//
+// Select-only: the guards never leave the server, and the response carries the word rather than
+// the figures behind it.
+const ORDER_ADMIN_PAYMENT_WORD_VIEW = {
+  needsReconciliationAt: true,
+  fundsFrozenAt: true,
+  openCaseId: true,
+} as const;
+
 // Every order, one page at a time, with the search and the status filter in the
 // query. Anything outside ORDER_STATUSES is refused rather than run as a filter
 // that matches nothing: a typo would otherwise look like "no orders".
@@ -5869,6 +5894,8 @@ export const getAdminOrders = async (
           // returned, which included checkouts nobody paid for and money that had
           // been given back (row 408).
           ...NET_MONEY_SELECT,
+          // The payment column's refund facts: what the word below is chosen from.
+          ...ORDER_ADMIN_PAYMENT_WORD_VIEW,
           user: { select: orderAdminBuyerSelect() },
           shop: { select: orderAdminShopSelect() },
         },
@@ -5909,6 +5936,20 @@ export const getAdminOrders = async (
           // this is the one screen where someone reconciles against Stripe, so it
           // has to be able to say the money is on its way back.
           refundReserved: money ? money.refundReserved : false,
+          // The payment column's word. "Paid" is a claim about where the money is, and a
+          // refunded row contradicts it, so the refund reader answers the column instead - the
+          // same rule, from the same function, that the buyer's order page prints. Only "Paid"
+          // is replaced: a cancelled order keeps its own word because the refund line is a
+          // second fact rather than a second answer, and a failed refund leaves the money where
+          // it was, which is what "Paid" still says.
+          //
+          // The sweep's stop is computed here because it is not a field of the row: the three
+          // guards are columns, and the reader takes the one token they add up to. Without it a
+          // row nobody is asking about any more keeps the promise the retry sentence makes.
+          paymentWord: refundWordInsteadOfPaid(
+            { ...order, refundSweepStopped: refundSweepStoppedBy(order) },
+            order.status,
+          ) ?? order.status,
         };
       }),
       currentPage: page,

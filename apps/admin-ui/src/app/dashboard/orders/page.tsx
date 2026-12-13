@@ -23,6 +23,24 @@ type OrdersApiResponse = {
   total?: number;
 };
 
+// The word the payment column prints.
+//
+// It comes from the server, which chooses it with the refund reader every other surface prints
+// from (`refundWordInsteadOfPaid`): the row's status stays "Paid" after money goes back, so a
+// fully refunded order read as a paid one in the only column an operator scans for payment. The
+// page does not re-derive the word - a second reading of the same facts is how the list and the
+// order's own page come to disagree - it prints what it was sent, and falls back to the status
+// only for a row that carries no word.
+const paymentWordOf = (order: any): string => order.paymentWord ?? order.status;
+
+// The colour follows the word, not the column: "Paid" is green and a refund is amber in this
+// dashboard (the refunds queue's own banner), and painting "Refund issued" the Paid green would
+// undo the point of replacing the word.
+const paymentWordClassOf = (order: any): string =>
+  paymentWordOf(order) === order.status
+    ? orderStatusClass(order.status)
+    : "bg-amber-100 text-amber-900";
+
 const OrdersPage = () => {
   const [showHelpModal, setShowHelpModal] = useState(false);
 
@@ -348,11 +366,11 @@ const OrdersPage = () => {
                     </TableCell>
                     <TableCell className="text-center">
                       <span
-                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${orderStatusClass(
-                          order.status
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${paymentWordClassOf(
+                          order
                         )}`}
                       >
-                        {order.status}
+                        {paymentWordOf(order)}
                       </span>
                     </TableCell>
                     <TableCell className="text-center">

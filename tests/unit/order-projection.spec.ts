@@ -1297,6 +1297,10 @@ describe("the admin order search", () => {
         "tookMoney",
         "feeRecorded",
         "refundReserved",
+        // The payment column's word (row 1076). A refunded order keeps "Paid" in its
+        // status column, so the word is decided here by the refund reader the buyer's
+        // page prints from, and the screen prints what it was sent instead of the status.
+        "paymentWord",
         // The refusal a person has to settle, which the queue shows beside the
         // held order. Admin only: the buyer's and the seller's lists must not
         // carry it, and the specs below pin that.
@@ -1333,7 +1337,13 @@ describe("the admin order search", () => {
     expect(args.select.user.select).toEqual({ id: true, name: true });
     expect(args.select.shop.select).toEqual({ id: true, name: true });
     expect(args.select).not.toHaveProperty("refundNote");
-    expect(args.select).not.toHaveProperty("needsReconciliationAt");
+    // The admin search reads the sweep's three guards to choose the payment column's word
+    // (row 1076): a refund the sweep has stopped is a refund whose label is chosen beside a
+    // different sentence. Read, never sent - the spec above pins that the row carries the word
+    // and not these columns.
+    expect(args.select).toHaveProperty("needsReconciliationAt", true);
+    expect(args.select).toHaveProperty("fundsFrozenAt", true);
+    expect(args.select).toHaveProperty("openCaseId", true);
   });
 });
 
