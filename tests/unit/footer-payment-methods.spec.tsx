@@ -6,6 +6,7 @@
 // does not take. The footer now lists the same CHECKOUT_PAYMENT_METHODS the
 // cart panel and checkout use.
 import React from "react";
+import { act, render, screen } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
 
@@ -14,6 +15,7 @@ jest.mock("../../apps/user-ui/src/utils/axiosInstance", () => ({
   default: { get: jest.fn(() => Promise.resolve({ data: { categories: [] } })) },
 }));
 
+import axiosInstance from "../../apps/user-ui/src/utils/axiosInstance";
 import Footer from "../../apps/user-ui/src/shared/components/homepage/Footer";
 
 const html = renderToStaticMarkup(React.createElement(Footer));
@@ -34,4 +36,44 @@ it("shows no payments image and names no method checkout cannot take", () => {
 it("keeps contact information without advertising an app or an app-only discount", () => {
   expect(html).toContain("Contact Info");
   expect(html).not.toMatch(/Download Our App|Get 15% off your first purchase|play\.google\.com|apps\.apple\.com/);
+});
+
+const getCategories = jest.mocked(axiosInstance.get);
+
+it("does not show a category heading when the request returns no categories", async () => {
+  getCategories.mockResolvedValueOnce({ data: { categories: [] } });
+  await act(async () => { render(<Footer />); });
+  expect(getCategories).toHaveBeenCalledWith("/product/api/categories-with-count");
+  expect(screen.queryByRole("heading", { name: "Shop Categories" })).toBeNull();
+});
+
+it("links to real categories when the request returns them", async () => {
+  getCategories.mockResolvedValueOnce({ data: { categories: [
+    { name: "Home & Living", count: 3 },
+    { name: "Garden & Outdoor", count: 2 },
+  ] } });
+  render(<Footer />);
+  const garden = await screen.findByRole("link", { name: "Garden & Outdoor" });
+  expect(garden.getAttribute("href")).toBe("/products?categories=Garden%20%26%20Outdoor");
+  expect(screen.getByRole("link", { name: "Home & Living" }).getAttribute("href")).toBe("/products?categories=Home%20%26%20Living");
+  expect(screen.queryByRole("link", { name: "Jewelry" })).toBeNull();
+  expect(screen.getByRole("heading", { name: "Shop Categories" })).toBeTruthy();
+});
+
+it("uses the local year when Cairo is already in January and UTC is not", () => {
+  const newYearInCairo = new Date("2031-12-31T23:30:00Z");
+  const cairoYear = new Intl.DateTimeFormat("en", { year: "numeric", timeZone: "Africa/Cairo" });
+  jest.useFakeTimers().setSystemTime(newYearInCairo);
+  // Jest runs in UTC. Simulate the browser's local getter without changing UTC.
+  const localYear = jest.spyOn(Date.prototype, "getFullYear").mockImplementation(function (this: Date) {
+    return Number(cairoYear.format(this));
+  });
+  try {
+    expect(new Date().getUTCFullYear()).toBe(2031);
+    expect(new Date().getFullYear()).toBe(2032);
+    expect(renderToStaticMarkup(<Footer />)).toContain("© 2032");
+  } finally {
+    localYear.mockRestore();
+    jest.useRealTimers();
+  }
 });

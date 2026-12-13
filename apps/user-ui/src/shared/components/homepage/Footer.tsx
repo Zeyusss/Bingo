@@ -7,6 +7,7 @@ import axiosInstance from "../../../utils/axiosInstance";
 
 const Footer = () => {
   const [categories, setCategories] = useState<string[]>([]);
+  const hasCategories = categories.length > 0;
 
   useEffect(() => {
     const fetchCategories = async () => {
@@ -27,7 +28,7 @@ const Footer = () => {
       <div className="absolute top-0 right-0 w-64 h-64 bg-orange-500 opacity-5 rounded-full -translate-y-32 translate-x-32"></div>
       <div className="absolute bottom-0 left-0 w-48 h-48 bg-red-500 opacity-5 rounded-full translate-y-24 -translate-x-24"></div>
       
-      <div className="max-w-screen-xl mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-10 relative z-10">
+      <div className={`max-w-screen-xl mx-auto grid grid-cols-1 sm:grid-cols-2 ${hasCategories ? "lg:grid-cols-4" : "lg:grid-cols-3"} gap-10 relative z-10`}>
         {/* Logo & Socials */}
         <div className="space-y-6">
           <Link href="/" className="text-3xl font-bold flex items-center gap-3 group">
@@ -115,22 +116,23 @@ const Footer = () => {
           </ul>
         </div>
 
-        {/* Categories */}
-        <div className="space-y-4">
-          <h4 className="text-lg font-semibold mb-4 text-orange-400">Shop Categories</h4>
-          <div className="grid grid-cols-1 gap-y-3 text-sm">
-            <ul className="space-y-3">
-              {categories.slice(0, 6).map((category) => (
-                <li key={category}>
-                  <Link href={`/products?categories=${encodeURIComponent(category)}`} className="text-gray-300 hover:text-orange-400 transition-colors duration-200 flex items-center group">
-                    <span className="w-1 h-1 bg-orange-400 rounded-full mr-3 group-hover:w-2 transition-all duration-200"></span>
-                    {category}
-                  </Link>
-                </li>
-              ))}
-            </ul>
+        {hasCategories && (
+          <div className="space-y-4">
+            <h4 className="text-lg font-semibold mb-4 text-orange-400">Shop Categories</h4>
+            <div className="grid grid-cols-1 gap-y-3 text-sm">
+              <ul className="space-y-3">
+                {categories.slice(0, 6).map((category) => (
+                  <li key={category}>
+                    <Link href={`/products?categories=${encodeURIComponent(category)}`} className="text-gray-300 hover:text-orange-400 transition-colors duration-200 flex items-center group">
+                      <span className="w-1 h-1 bg-orange-400 rounded-full mr-3 group-hover:w-2 transition-all duration-200"></span>
+                      {category}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Contact */}
         <div>
@@ -150,7 +152,7 @@ const Footer = () => {
         <div className="flex flex-col md:flex-row justify-between items-center max-w-screen-xl mx-auto">
           <div className="text-center md:text-left mb-4 md:mb-0">
             <p className="text-sm text-gray-400">
-              © 2025 <span className="font-semibold text-orange-400">BINGO</span> - Handcrafted with ❤️
+              © {new Date().getFullYear()} <span className="font-semibold text-orange-400">BINGO</span> - Handcrafted with ❤️
             </p>
             <p className="text-xs text-gray-500 mt-1">
               Premium E-commerce Solutions by BINGO TEAM
