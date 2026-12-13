@@ -231,3 +231,66 @@ describe("a late order that also has a case", () => {
     expect(screen.queryByRole("button", { name: /there's a problem|it hasn't arrived/i })).toBeNull();
   });
 });
+
+describe("a legacy order the fold cannot answer", () => {
+  // The row the live pass found: no log, so the headline used to open "We cannot show this
+  // order's status", and the box then printed the late line from the row's own column - one
+  // answer too many, inside one box, on the only row where the buyer had nothing else.
+  // No `state`, and the headline is what the service now sends for that row: the reader's
+  // answer for a fold with nothing in it, given the row's own delivery column. Building it
+  // through the reader rather than typing it keeps this a render case: the rule itself is
+  // pinned by the reader's own cases and by the list handler's.
+  const legacy = (over: Record<string, any> = {}) => {
+    const deliveryStatus = "deliveryStatus" in over ? over.deliveryStatus : "Shipped";
+    return order({
+      deliveryStatus,
+      estimatedDeliveryAt: yesterday,
+      orderHeadline: orderHeadlineForScreen(null, { paymentMethod: "Credit Card", total: 200 }, {}, { deliveryStatus }),
+      ...over,
+    });
+  };
+
+  it("says the step the record has, and says it is the record and not the progress", async () => {
+    answer(legacy());
+    render(<OrderPage />);
+
+    const block = await screen.findByTestId("status-block");
+    expect(block.textContent).toContain("Shipped");
+    expect(block.textContent).toContain("This order is from before we started keeping its history, so this is the step its record shows rather than its progress.");
+    // The box no longer disclaims knowledge of the subject it then states.
+    expect(block.textContent).not.toContain("We cannot show this order's status.");
+    expect(block.textContent).not.toContain("cannot show its progress");
+  });
+
+  it("keeps the missed date outside the box, where it is a fact about the calendar", async () => {
+    answer(legacy());
+    render(<OrderPage />);
+
+    const block = await screen.findByTestId("status-block");
+    const late = await screen.findByTestId("status-late");
+    expect(late.textContent).toContain("with the carrier");
+    // Outside the box: the box states the order's state, the late line states the clock, and
+    // a box that qualified its knowledge must not contain the sentence it then asserted.
+    expect(block.contains(late)).toBe(false);
+  });
+
+  it("keeps the unavailable constant for a row whose column says nothing either", async () => {
+    answer(legacy({ deliveryStatus: null, estimatedDeliveryAt: null }));
+    render(<OrderPage />);
+
+    const block = await screen.findByTestId("status-block");
+    expect(block.textContent).toContain("We cannot show this order's status.");
+    // Nothing to be late: no estimate, so no clock and no line.
+    expect(screen.queryByTestId("status-late")).toBeNull();
+  });
+
+  it("leaves a row with a log exactly as it was", async () => {
+    answer(paidParcel("shipped", yesterday));
+    render(<OrderPage />);
+
+    const block = await screen.findByTestId("status-block");
+    expect(block.textContent).toContain("It has left the shop.");
+    expect(block.textContent).not.toContain("from before we started keeping its history");
+    expect(screen.getByTestId("status-late").textContent).toContain("with the carrier");
+  });
+});

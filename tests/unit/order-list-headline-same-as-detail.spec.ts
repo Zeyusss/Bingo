@@ -41,7 +41,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { getUserOrders, getOrderDetails } from "../../apps/order-service/src/controllers/order";
-import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
+import { LEGACY_RECORD_SENTENCE, ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { CHARGEBACK_LOST_LINE, refundLineFor } from "@packages/utils/refund-copy";
 
@@ -137,16 +137,33 @@ it("reads one headline on the list and on the order's own page", async () => {
 });
 
 it("answers a silent log the same way on both screens", async () => {
-  // No log rows and no cached fold: the fold returns null, which is a different fact from a
-  // state the build cannot classify, and the reader has one answer for it.
+  // No log rows, no cached fold, and the row's own delivery column silent too: there is
+  // nothing to say about this order, so both screens say the constant rather than a guess.
+  // The row used to carry a delivery step here, which is the shape the case below covers.
   const silent = () =>
-    orderRow({ stateProjection: null, stateVersion: 0, refundStatus: null, refundSettledMinor: null });
+    orderRow({ stateProjection: null, stateVersion: 0, refundStatus: null, refundSettledMinor: null, deliveryStatus: null });
 
   const listed = await listOnce(silent(), []);
   const page = await detailOnce(silent(), []);
 
   expect(listed.orderHeadline).toEqual(page.orderHeadline);
   expect(listed.orderHeadline).toEqual(ORDER_HEADLINE_UNAVAILABLE);
+});
+
+it("says the step a legacy row's own record has, on both screens", async () => {
+  // The row the live pass found: no log at all, and the delivery column says Shipped. #1634
+  // answered it with ORDER_HEADLINE_UNAVAILABLE - "we cannot show this order's status" - about
+  // an order whose own record states the step. A fact in its own right is not a guess, and the
+  // sentence says which source it is: the record, not the progress.
+  const legacy = () => orderRow({ stateProjection: null, stateVersion: 0, refundStatus: null, refundSettledMinor: null, deliveryStatus: "Shipped" });
+
+  const listed = await listOnce(legacy(), []);
+  const page = await detailOnce(legacy(), []);
+
+  expect(listed.orderHeadline).toEqual(page.orderHeadline);
+  expect(listed.orderHeadline.label).toBe("Shipped");
+  expect(listed.orderHeadline.sentence).toBe(LEGACY_RECORD_SENTENCE);
+  expect(listed.orderHeadline).not.toEqual(ORDER_HEADLINE_UNAVAILABLE);
 });
 
 it("answers an order whose kinds this build cannot read from the same reader", async () => {

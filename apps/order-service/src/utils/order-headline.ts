@@ -34,6 +34,7 @@ export function cancellationForHeadline(events: StoredOrderEvent[]) {
 }
 
 type HeadlineOrder = RefundSweepGuardRow & {
+  deliveryStatus?: string | null;
   stateProjection?: unknown;
   stateVersion?: number | null;
   paymentMethod?: string | null;
@@ -71,5 +72,8 @@ export function readHeadlineForOrder(
       reasonCode: refundCase.reasonCode,
     } : null,
   };
-  return orderHeadlineForScreen(state, refundFacts, cancellation);
+  // The row's own delivery column, for the one case the fold cannot answer: an order placed
+  // before the log existed. It is not a second reading of the status - the fold wins wherever
+  // it speaks - it is the only reading left on a row with no history.
+  return orderHeadlineForScreen(state, refundFacts, cancellation, { deliveryStatus: order.deliveryStatus ?? null });
 }

@@ -1,6 +1,7 @@
 import { formatEgp, toMinorUnits } from "./currency";
 import { moneyOutcomeOf } from "./money-outcome";
 import { orderStatusView, STATE_MAY_BE_BEHIND_LINE, type DerivedOrderState, type OrderStatusContext } from "./order-state";
+import { deliveryLabelOf, isDeliveryStatus } from "./delivery-status";
 import { isCashOnDelivery } from "./payment-method";
 import { CHARGEBACK_LOST_LINE, partialRefundSentence, refundLabelFor, refundLineFor, settledReachesTotal } from "./refund-copy";
 import { partialRefundLabel, refundLabel, refundViewOf } from "./refund-status";
@@ -22,11 +23,40 @@ export const ORDER_HEADLINE_UNAVAILABLE: OrderHeadlineView = {
 
 type RefundFacts = Parameters<typeof refundViewOf>[0];
 
+/**
+ * What the page says about an order that has no history to fold.
+ *
+ * The sentence states a limit of the page as a limit, not as a denial: the row's own delivery
+ * column still has a step, and a step the record states is a fact in its own right rather than
+ * a guess. What is missing is the progress - the log that would say when it got there.
+ */
+export const LEGACY_RECORD_SENTENCE =
+  "This order is from before we started keeping its history, so this is the step its record shows rather than its progress.";
+
+/**
+ * The headline for a row the fold cannot answer, when the row's own column can.
+ *
+ * ORDER_HEADLINE_UNAVAILABLE used to be the answer for every row with no log, and #1634 wrote
+ * that down as a rule: "a row the server could not classify carries no headline, and the list
+ * answers it with ORDER_HEADLINE_UNAVAILABLE rather than falling back to the status column."
+ * That was right about the row it was written for - a row whose column also says nothing, where
+ * the fallback would be a guess dressed as an answer - and wrong as a general rule, because a
+ * legacy row whose column says "Shipped" is not unclassified: the fold has nothing and the
+ * column has something. The constant keeps the row whose column is silent too; this is the row
+ * where a fact exists and the page refused to say it.
+ */
+export const recordStepHeadline = (deliveryStatus?: string | null): OrderHeadlineView | null =>
+  isDeliveryStatus(deliveryStatus)
+    ? { label: deliveryLabelOf(deliveryStatus), sentence: LEGACY_RECORD_SENTENCE, buyerUpdate: false }
+    : null;
+
 /** Use the existing buyer readings and words. The new precedence table is not applied here. */
 export function orderHeadlineForScreen(
   state: DerivedOrderState | null,
   facts: RefundFacts,
   cancellation: Pick<OrderStatusContext, "cancelledBy" | "cancelledCause" | "cancelledRefunded"> = {},
+  /** The row's own delivery column, read only where the fold has nothing to say. */
+  record: { deliveryStatus?: string | null } = {},
 ): OrderHeadlineView {
   const cashOnDelivery = isCashOnDelivery(facts.paymentMethod);
   const moneyOutcome = moneyOutcomeOf({
@@ -91,7 +121,7 @@ export function orderHeadlineForScreen(
       label: moneySpeaks ? refund.label : refundLabelFor("disputed"),
       // Only the step's own sentence survives in the slot, and a row with no log keeps the
       // sentence that says why its progress is missing rather than losing it to this arm.
-      sentence: ordinary?.sentence ?? ORDER_HEADLINE_UNAVAILABLE.sentence,
+      sentence: ordinary?.sentence ?? recordStepHeadline(record.deliveryStatus)?.sentence ?? ORDER_HEADLINE_UNAVAILABLE.sentence,
       buyerUpdate: ordinary?.buyerUpdate ?? false,
       refundDetail: { sentence: moneySentence, buyerUpdate: true },
     };
@@ -126,7 +156,7 @@ export function orderHeadlineForScreen(
       };
     }
   }
-  if (!ordinary) return ORDER_HEADLINE_UNAVAILABLE;
+  if (!ordinary) return recordStepHeadline(record.deliveryStatus) ?? ORDER_HEADLINE_UNAVAILABLE;
   if (state?.headline === "refunded" && ordinary.sentence) {
     return { label: refundLabel("refunded"), sentence: ordinary.sentence, buyerUpdate: true };
   }

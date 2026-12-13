@@ -744,16 +744,20 @@ const page = () => {
             {line}
           </p>
         ))}
-        {/* The one fact the state's own sentences cannot carry: the date has passed. It is a
-            sentence about the clock, not about the order, so it is added here rather than in
-            the fold - and it says what is true of the parcel now instead of promising a new
-            date in place of the missed one. */}
-        {lateLine && !lateUnshippedHeadline ? (
-          <p data-testid="status-late" className="mt-2 text-sm font-medium text-amber-700">
-            {lateLine}
-          </p>
-        ) : null}
       </div>
+      {/* The one fact the state's own sentences cannot carry: the date has passed. It sits
+          outside the status box on purpose. It is a statement about the calendar rather than
+          about the order's state, and it is the most actionable sentence on the page, so it
+          must not read as a footnote inside a box whose job is to say how much the page knows
+          - on a legacy row the box used to open by disclaiming knowledge and then print this
+          line from the row's own column, which is one answer too many in one box. It says
+          what is true of the parcel now instead of promising a new date in place of the
+          missed one. */}
+      {lateLine && !lateUnshippedHeadline ? (
+        <p data-testid="status-late" className="mb-4 text-sm font-medium text-amber-700">
+          {lateLine}
+        </p>
+      ) : null}
       {order?.estimatedDeliveryAt &&
       !terminalState &&
       order?.deliveryStatus !== "Delivered" &&
