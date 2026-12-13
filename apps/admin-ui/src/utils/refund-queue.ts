@@ -185,10 +185,14 @@ export function refundReason(order: RefundQueueRow): string {
         // No amount on the record, which the cell prints as "No amount recorded": "Finish it"
         // has no object, and "record where the money went" invites a payout on a row where
         // nothing here says what is owed, which is the one thing this queue exists to prevent.
-        // So the row is sent to the order, where the case and the ledger are, and told not to
-        // pay before reading them. The caption and button under it already say "No case is
-        // waiting on this" and "Open the order", so the sentence does not repeat where.
-        return "A hand refund was started on this order and the amount it was for is not recorded here. Open the order to read what the case and the ledger hold before paying anything.";
+        // So the row is sent to the order, where the case is, and told not to pay before
+        // reading it. The caption and button under it already say "No case is waiting on this"
+        // and "Open the order", so the sentence does not repeat where.
+        //
+        // The words are the order page's own: it prints "Case state" and "What has happened on
+        // this case", and a sentence that names "the ledger" makes the operator translate a word
+        // that appears on no screen they are being sent to.
+        return "A hand refund was started on this order and the amount it was for is not recorded here. Open the order and read what has happened on the case before paying anything.";
       }
       if (owed === 0) {
         // The cap is recorded and fully settled, so the cell says "Nothing left to refund" and

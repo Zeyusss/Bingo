@@ -513,7 +513,7 @@ describe("refundReason", () => {
 
     expect(refundOutstanding(noAmount)).toBeNull();
     expect(refundReason(noAmount)).toBe(
-      "A hand refund was started on this order and the amount it was for is not recorded here. Open the order to read what the case and the ledger hold before paying anything."
+      "A hand refund was started on this order and the amount it was for is not recorded here. Open the order and read what has happened on the case before paying anything."
     );
     // It says the amount is gone from the record, not the money, and it never says "pay".
     expect(refundReason(noAmount)).not.toContain("Finish it");
