@@ -386,13 +386,21 @@ describe("the line the fee repair prints for rows no intent can price", () => {
   // justifies asking a person to supply it, and a fragment test leaves it invertible. Rewriting
   // "the order total does not answer it" to "the order total is a fair starting point" leaves
   // every fragment assertion above green.
+  //
+  // The wallet clause states its three bounds because the report's population has none of them:
+  // feeUnknownForShop (seller-ledger-write.ts:1389-1393) returns zero for a shop with no ledger
+  // entries and otherwise counts only rows created at or after ledgerStartOf, while this pass
+  // has no date bound. A sentence that said "the wallet counts each one" would be false for
+  // exactly the rows the report adds, which is the clause the reviewer refused.
   it("says, in full, that the wallet counts the row as unknown and the total does not answer it", () => {
     const rows = [{ id: "ORD-1099", shopId: "65f0a1", total: 80, createdAt: at }];
     expect(unpricedPopulationLine(rows)).toBe(
       "1 paid order(s) carry no recorded fee and no payment intent, so no intent holds their " +
         "fee and this run cannot plan them: ORD-1099 (shop 65f0a1, 80 on 2026-12-05). The " +
-        "seller's wallet counts each one as an unknown fee until someone records what it was, " +
-        "and the order total does not answer it - each row needs a person to price it.",
+        "seller's wallet counts an order placed since the shop's ledger began as an unknown " +
+        "fee, counts none before that, and counts none at all for a shop with no ledger " +
+        "entries yet. The order total does not answer what the fee was, so each row needs a " +
+        "person to price it.",
     );
   });
 

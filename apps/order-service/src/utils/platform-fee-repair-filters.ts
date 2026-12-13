@@ -231,8 +231,16 @@ export const unpricedPopulationLine = (rows: UnpricedRow[]): string => {
     `${rows.length} paid order(s) carry no recorded fee and no payment intent, so no intent ` +
     `holds their fee and this run cannot plan them: ${named.join(", ")}` +
     (more > 0 ? `, and ${more} more` : "") +
-    ". The seller's wallet counts each one as an unknown fee until someone records what it " +
-    "was, and the order total does not answer it - each row needs a person to price it."
+    // The wallet's own bound, said exactly: feeUnknownForShop reads ledgerStartOf and returns
+    // zero when the shop has no ledger entries, then counts only rows created at or after that
+    // first entry. This report has no date bound, so it names rows the wallet never counts - the
+    // ones placed before the shop's ledger began, and every row of a shop whose ledger has not
+    // started. The ask is the same for all of them, and the reason has to survive those two
+    // cases rather than describe the ordinary shop.
+    ". The seller's wallet counts an order placed since the shop's ledger began as an " +
+    "unknown fee, counts none before that, and counts none at all for a shop with no ledger " +
+    "entries yet. The order total does not answer what the fee was, so each row needs a " +
+    "person to price it."
   );
 };
 
