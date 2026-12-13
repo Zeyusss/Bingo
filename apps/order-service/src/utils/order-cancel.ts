@@ -1,9 +1,11 @@
 // The cancellation itself, in one place, because two routes now cancel an order.
 //
 // The cancel route has done these things in one transaction since it was written: claim the order on
-// its status (and on the delivery step and the absence of a refund), set status Cancelled and
-// deliveryStatus "Cancelled", put the stock and totalSales back, and give the coupon use back - and,
-// for a paid order, leave the refund columns its own refund call will settle.
+// its status (and on the delivery step and the absence of a refund), set status Cancelled, put the
+// stock and totalSales back, and give the coupon use back - and, for a paid order, leave the refund
+// columns its own refund call will settle. It no longer writes deliveryStatus: the ending is the
+// log's own fact (`wasCancelled`) and that column keeps the parcel's last real step, which is what
+// let it say where the parcel got to at all.
 //
 // The expiry decision cancels orders too (row 1139), and a decision that wrote only `status:
 // "Cancelled"` would be a smaller cancellation than the one this platform performs: the units never

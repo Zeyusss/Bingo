@@ -31,41 +31,39 @@
 // claim it. The structural checks below cover the log itself - a hole in `seq`, a
 // seq past `stateVersion`, a stateVersion with no events behind it - because a
 // fold over a log with a hole in it answers confidently and wrongly.
-import { deriveOrderStateWithDetermined, isCancellationEvent, readOrderStateProjection } from "@packages/utils/order-state";
+import { deriveOrderStateWithDetermined, readOrderStateProjection } from "@packages/utils/order-state";
 
 /**
- * The last day a writer could put "Cancelled" into the delivery column.
+ * The one historical shape this check tolerates, and the reason it needs no date.
  *
  * Before the order axis owned the ending, a cancellation overwrote `orders.deliveryStatus`
  * with "Cancelled" in the same update that wrote the status, so the column said where the
  * parcel got to or that the order ended, never both. The fold no longer writes that word
- * there, which leaves every row cancelled before the change holding a column the log does
- * not agree with - and a check that reported all of them would be reporting its own history.
+ * there, which leaves every row cancelled before the change holding a column the log does not
+ * agree with - and a check that reported all of them would be reporting its own history.
  *
- * So the disagreement is tolerated for exactly one shape: the log ends the order, the column
- * reads "Cancelled", and the cancellation is older than this date. A row cancelled after it
- * is a finding, because by then no writer puts that word in that column - which is what keeps
- * this a bound rather than a blanket "the column may disagree". The date is a constant and
- * not a clock: a cutoff read from `Date.now()` moves every day, and no case could pin either
- * side of it.
+ * The tolerance is anchored on the fact the check is comparing against, not on a date:
+ * `derived.wasCancelled` is true, the column reads "Cancelled", and that is a stale-but-
+ * consistent value rather than a disagreement. A row whose log carries no cancellation but
+ * whose column says "Cancelled" still reds, because the fold answers `wasCancelled` false -
+ * that is the disagreement worth finding, and no date was ever what scoped it.
  *
  * This allowance is permanent, and that word is the point. Nothing rewrites a historically
  * cancelled order, so the rows it covers will still be there next year and the allowance is
  * not a migration shim waiting to be deleted. Nor is it a general tolerance: it names one
  * column, one value, and one cause, and any other disagreement is still a finding. If it ever
  * reads as temporary, the next person removes it and the nightly fills with findings from a
- * population that cannot be fixed; if it ever reads as general, someone widens it and a
- * writer that regresses after the cutoff goes unreported.
+ * population that cannot be fixed; if it ever reads as general, someone widens it and a writer
+ * that regresses goes unreported.
+ *
+ * There was a date here, and it was wrong the hour it was written: it said no writer puts that
+ * word in that column after 2026-12-13T14:40Z, while the running writer still did, so every
+ * order cancelled between that minute and this landing would have been reported as drift. A
+ * time cutoff on a reader is a proxy for a fact about a writer, and it is wrong for exactly
+ * the window between authoring and deploy. What keeps the bad write from coming back is a case
+ * on the writer (tests/unit/order-events-replay-drift.spec.ts), not a constant in this file.
+ * If a bound is ever wanted again it should be a deploy marker read from the deployed build.
  */
-export const LEGACY_DELIVERY_CANCELLED_BEFORE = new Date("2026-12-13T14:40:00.000Z");
-
-/** The newest event in this log that ended the order, or null. */
-const newestCancellation = (log: readonly any[]): any | null => {
-  for (let i = log.length - 1; i >= 0; i -= 1) {
-    if (isCancellationEvent(log[i] as any)) return log[i];
-  }
-  return null;
-};
 
 export type ProjectionDrift = {
   orderId: string;
@@ -176,17 +174,10 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
           });
           continue;
         }
-        // The one historical shape this check tolerates, and the reason it can still say no:
-        // a cancellation used to write "Cancelled" into this column, so a row cancelled
-        // before that stopped is a disagreement with its own history rather than with the
-        // fold. The bound is the cancellation's own date, not the column's value - a row
-        // cancelled after the cutoff that still carries the word is a writer that regressed,
-        // and it is reported.
-        if (field === "deliveryStatus" && derived.wasCancelled && column === "Cancelled") {
-          const ended = newestCancellation(log);
-          const endedAt = ended?.at ? new Date(ended.at) : null;
-          if (endedAt && endedAt.getTime() < LEGACY_DELIVERY_CANCELLED_BEFORE.getTime()) continue;
-        }
+        // The one historical shape this check tolerates: the log ends the order and the column
+        // still carries the word a cancellation used to write there. Anchored on the fold's own
+        // fact rather than on when the write stopped - see the note above.
+        if (field === "deliveryStatus" && derived.wasCancelled && column === "Cancelled") continue;
         findings.push({
           orderId: order.id,
           kind: field,

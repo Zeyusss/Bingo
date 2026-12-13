@@ -12,6 +12,8 @@
 // does arithmetic, and the schedule's own comment says a test that wants to drive
 // it must not start a scheduler to do so. So the double is the two reads, and the
 // scheduler is not imported at all.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { findProjectionDrift } from "../../apps/order-service/src/utils/order-events-replay";
 
 type Row = Record<string, any>;
@@ -49,13 +51,17 @@ const row = (over: Row = {}): Row => ({
   ...over,
 });
 
-// The one historical shape the check tolerates, and the two sides of its bound.
+// The one historical shape the check tolerates, and the two sides of it.
 //
 // A cancellation used to write "Cancelled" into the delivery column, so every row cancelled
 // before the fold stopped doing that holds a column its log does not agree with. Those rows
-// are never rewritten, which is why the allowance is permanent rather than a migration shim -
-// and why the second case below matters more than the first: without it the allowance would
-// be unbounded in disguise, and a writer that regressed after the cutoff would go unreported.
+// are never rewritten, which is why the allowance is permanent rather than a migration shim.
+//
+// It is anchored on the fold's own fact and not on a date, and the second case below is why
+// that is enough: a column reading "Cancelled" on a row whose log carries no cancellation is
+// still a finding, so the allowance cannot be read as "cancelled rows are exempt". There was a
+// date here once, and it was wrong the hour it was written - see the writer case at the foot of
+// this file, which is where the fact that used to be a constant now lives.
 describe("a cancelled row whose delivery column still says Cancelled", () => {
   const cancelledLog = (at: string) => [
     event(ORDER, 1, "order_placed"),
@@ -63,16 +69,36 @@ describe("a cancelled row whose delivery column still says Cancelled", () => {
     { ...event(ORDER, 3, "cancelled"), at: new Date(at) },
   ];
 
-  it("is silent when the cancellation is older than the cutoff", async () => {
-    const result = await findProjectionDrift(
-      db([row({ status: "Cancelled", deliveryStatus: "Cancelled", stateVersion: 3 })], cancelledLog("2026-11-01T10:00:00.000Z")),
-    );
-    expect(result.findings).toEqual([]);
+  it("is silent whenever the log ends the order and the column carries the word, at any date", async () => {
+    // Two dates, one long before and one long after the cutoff this check used to carry. Both
+    // are the same fact about the row - the log ends it, the column says so - so neither is a
+    // disagreement, and a date is not what scopes the allowance.
+    for (const at of ["2026-11-01T10:00:00.000Z", "2026-12-20T10:00:00.000Z"]) {
+      const result = await findProjectionDrift(
+        db([row({ status: "Cancelled", deliveryStatus: "Cancelled", stateVersion: 3 })], cancelledLog(at)),
+      );
+      expect(result.findings).toEqual([]);
+    }
   });
 
-  it("is a finding when the cancellation is newer than the cutoff", async () => {
+  it("is a finding when the column says Cancelled and the log carries no cancellation", async () => {
+    // The disagreement the check exists for: the column asserts an ending the log does not
+    // record. This is what keeps the tolerance from being "cancelled rows are exempt".
     const result = await findProjectionDrift(
-      db([row({ status: "Cancelled", deliveryStatus: "Cancelled", stateVersion: 3 })], cancelledLog("2026-12-20T10:00:00.000Z")),
+      db(
+        [row({ status: "Paid", deliveryStatus: "Cancelled", stateVersion: 3 })],
+        [event(ORDER, 1, "order_placed"), event(ORDER, 2, "payment_settled"), event(ORDER, 3, "shipped")],
+      ),
+    );
+    expect(result.findings.map((f: any) => f.kind)).toContain("deliveryStatus");
+  });
+
+  it("is a finding when a cancelled row's column says anything but that word", async () => {
+    // The allowance names one value. A cancelled row whose delivery column reads "Delivered"
+    // is a column the fold does not produce, and widening the tolerance to "any cancelled row"
+    // would hide it - which is why this case exists rather than only the no-cancellation one.
+    const result = await findProjectionDrift(
+      db([row({ status: "Cancelled", deliveryStatus: "Delivered", stateVersion: 3 })], cancelledLog("2026-11-01T10:00:00.000Z")),
     );
     expect(result.findings.map((f: any) => f.kind)).toEqual(["deliveryStatus"]);
   });
@@ -217,5 +243,55 @@ describe("the replay check", () => {
     );
 
     expect(result.findings.map((finding) => finding.kind)).toEqual(["status"]);
+  });
+  it("keeps the cancellation writer out of the delivery column, which is what the tolerance rests on", () => {
+    // The tolerance is only correct while no writer puts that word in that column, and a case on
+    // the fold cannot say that: putting the write back reds named fold cases, so a red in their
+    // company reports the fold's shape rather than the writer's. This one names the writer and reds alone if any order-service source puts that
+    // value in the column - by property, by assignment, or by bracket assignment.
+    //
+    // It replaces a date that was here. A cutoff said "no writer does this after 14:40Z" while
+    // the running writer still did, so every order cancelled between that minute and the deploy
+    // would have been reported as drift. The fact belongs on the writer, where it can fail.
+    //
+    // What it does NOT cover, measured rather than assumed: putting the historical write back
+    // where it actually lived - `deliveryStatus: CANCELLED` in the fold's cancelled arm in
+    // packages/utils/order-state.ts - leaves this file 0 of 15 for this case: it stays green,
+    // because the fold is not order-service source and does not write the column. That
+    // regression reds named fold cases instead, so it is caught, just not here. If the
+    // fold is ever given a path to this column, this scan needs packages/ in its root.
+    // Each branch states one fact, and together they cover the ways this column can be written:
+    //
+    //   - a PROPERTY is written with a colon and needs no receiver: `{ deliveryStatus: "Cancelled" }`
+    //     in an object literal, or `deliveryStatus: CANCELLED` in a data clause;
+    //   - an ASSIGNMENT needs a receiver: `x.deliveryStatus = "Cancelled"` or
+    //     `x["deliveryStatus"] = "Cancelled"`, in either literal.
+    //
+    // The colon branch takes the colon only. It used to take `=` as well, and that made it match
+    // `const deliveryStatus = "Cancelled"` - a local, not a column write - while making the dot
+    // branch dead, since a pattern that already matched `x.deliveryStatus = ...` without a
+    // receiver made the receiver-requiring branch a strict subset of it. Splitting the two forms
+    // is what removes the false red without losing a real one.
+    //
+    // The first version matched only the property form, so both assignment forms went straight
+    // through it - measured, not reasoned: each of them alone left this file 15 of 15.
+    //
+    // What it cannot catch, said plainly so the case's name is not read as more: a value that
+    // arrives through a variable - `deliveryStatus: word` - is not matched by any pattern here,
+    // because the word is only decided at runtime. The property form is the shape this codebase
+    // writes through Prisma, so the three alternatives cover the realistic regression; the
+    // variable case is the honest edge of a source scan, not a gap that a wider pattern closes.
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.ts$/.test(entry.name) && /(?:deliveryStatus\s*:\s*(?:"Cancelled"|CANCELLED)(?![\w])|\.deliveryStatus\s*=\s*(?:"Cancelled"|CANCELLED)(?![\w])|\[\s*["']deliveryStatus["']\s*\]\s*=\s*(?:"Cancelled"|CANCELLED)(?![\w]))/.test(readFileSync(full, "utf8"))) {
+          offenders.push(full);
+        }
+      }
+    };
+    walk("apps/order-service/src");
+    expect(offenders).toEqual([]);
   });
 });
