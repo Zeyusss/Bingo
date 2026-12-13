@@ -630,7 +630,8 @@ describe("waitedFor", () => {
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import RefundsTable from "../../apps/admin-ui/src/app/dashboard/refunds/RefundsTable";
-import { settleConfirmText } from "../../apps/admin-ui/src/utils/refund-queue";
+import { settleConfirmText, type RefundQueueRow } from "../../apps/admin-ui/src/utils/refund-queue";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
 
 // Walk a rendered element tree for the buttons that carry a click handler. The
 // component is a plain function, so this runs its own render without a browser.
@@ -2014,6 +2015,108 @@ describe("the queue's remaining layout and empty-state rules", () => {
     expect(html).toContain("No amount recorded");
     expect(html).not.toContain("Nothing left to refund");
     expect(html).toContain("Mark settled");
+  });
+});
+
+// Row 2417: at 390 the row stacks, and the meta block inside it still behaved as the
+// right-hand column - full width, right-aligned, every line nowrap - so its two longest
+// lines overflowed left and the card clipped their beginnings. The operator read
+// "ast attempt not attempted yet" and a money line missing its start.
+describe("the meta block in a stacked row", () => {
+  // Typed, not cast: a bare literal widens `settleKind` to string and the call refuses it,
+  // and `as const` would silence the type error without checking that the row is one the
+  // queue can actually send. The annotation holds every field against RefundQueueRow; the
+  // case below is what holds the settle kind to the two fields it is derived from, because
+  // the compiler does not relate them - `paymentMethod: "CARD"` beside `pay_by_hand`
+  // compiles, and only the runtime case objects.
+  const row: RefundQueueRow = {
+    id: "66f1a2b3c4d5e6f708091234",
+    orderNumber: "ORD-1044",
+    status: "Cancelled",
+    // The emitter's own two conditions for "pay_by_hand": a manual refundStatus and a cash
+    // on delivery method (orders.ts:6083-6092 asks isCashOnDeliveryOrder for the second).
+    // A card row with pay_by_hand is a shape this queue cannot send.
+    paymentMethod: "COD",
+    total: 251,
+    refundStatus: "manual",
+    refundNote: "transfer_reversal_failed",
+    refundOwedMinor: 20000,
+    canSettle: true,
+    settleKind: "pay_by_hand",
+    refundAttempts: 2,
+    refundLastAttemptAt: null,
+    refundedMinor: 0,
+    user: { id: "u1", name: "Nour", email: "nour@example.com" },
+    shop: { id: "s1", name: "Cairo Crafts" },
+  };
+
+  const render = () =>
+    renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row], onSettle: () => {} }));
+
+  it("is a row the queue could actually send with that settle kind", () => {
+    // The fixture said pay_by_hand on a row with no payment method, which the emitter cannot
+    // produce: orders.ts:6083-6092 asks for refundStatus "manual" AND isCashOnDelivery. This
+    // holds the fixture to both halves, which is what the type error was pointing at.
+    expect(row.settleKind).toBe("pay_by_hand");
+    expect(row.refundStatus).toBe("manual");
+    expect(isCashOnDelivery(row.paymentMethod)).toBe(true);
+  });
+
+  it("carries the settle kind the emitter would send for a cash order, and the button shows it", () => {
+    // The row set settleKind and nothing read it: swapping it for the other union member
+    // left every case green. This reads it through what the row renders.
+    const html = render();
+    expect(html).toContain("Record a hand payout");
+    expect(html).not.toContain("Confirm, then record it");
+  });
+
+  it("aligns left and wraps below lg, and is the right-hand column from lg up", () => {
+    const html = render();
+    // The block itself: left-aligned and start-aligned below lg, the column it was above it.
+    expect(html).toContain("items-start gap-1 text-left lg:items-end lg:text-right");
+  });
+
+  it("leaves no line set to nowrap except above lg", () => {
+    const html = render();
+    const classes = Array.from(html.matchAll(/class="([^"]*)"/g)).flatMap((m) => m[1].split(/\s+/));
+    const nowrap = classes.filter((token) => token.endsWith("whitespace-nowrap"));
+    // Every one of them is the lg: token. An unprefixed nowrap in one column is a line the
+    // card has to clip to fit, which is what put "ast attempt" on the screen.
+    expect(nowrap.length).toBeGreaterThan(0);
+    expect(nowrap.every((token) => token.startsWith("lg:"))).toBe(true);
+  });
+
+  it("puts the cap on its own line below lg and back beside the figure above it", () => {
+    const html = render();
+    // The span that carries the cap. It is the one place the two figures are separated, and
+    // all three of its classes were breakable with the rest of the suite green.
+    const span = html.match(/<span class="([^"]*)">\s*of 251\.00 EGP\s*<\/span>/);
+    expect(span).not.toBeNull();
+    const tokens = span![1].split(/\s+/);
+
+    // Below lg it is a block of its own, so the cap starts a line instead of wrapping
+    // mid-figure and leaving the currency alone. An unprefixed `inline` would undo that.
+    expect(tokens).toContain("block");
+    expect(tokens).not.toContain("inline");
+    // From lg up it is the inline suffix it was, with the space before "of".
+    expect(tokens).toContain("lg:inline");
+    expect(tokens).toContain("lg:ml-1");
+    expect(tokens).not.toContain("ml-1");
+
+    // And the figure still carries its own text: the cap moved, the money did not.
+    expect(html).toContain("still owed");
+    expect(html).toContain("200.00 EGP");
+    expect(html).toContain("of 251.00 EGP");
+  });
+
+  it("gives the heading and the intro the row below md, with Refresh beside them above it", () => {
+    const page = require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
+      "utf8",
+    );
+    expect(page).toContain("flex flex-col items-start gap-4 mb-6 md:flex-row md:items-start md:justify-between");
+    // And not the side-by-side header that squeezed the paragraph to 180px at 390.
+    expect(page).not.toContain("flex items-start justify-between gap-4 mb-6");
   });
 });
 

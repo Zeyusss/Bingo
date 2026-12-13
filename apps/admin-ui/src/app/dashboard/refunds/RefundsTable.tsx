@@ -101,28 +101,39 @@ const RefundsTable = ({
                 <p className="mt-1 text-xs text-gray-500 break-words">{row.refundNote}</p>
               )}
             </div>
-            <div className="flex shrink-0 flex-col items-end gap-1 text-right">
+            {/* One column below `lg`, and this block is the right-hand column only where
+                there are two: in one column it is the full width of the card, so
+                right-aligned nowrap lines overflow to the left and the card clips their
+                beginnings - "ast attempt not attempted yet", and a money line missing its
+                start on the figure this queue exists to show. Below `lg` it reads as a
+                left-aligned paragraph that wraps; from `lg` up it is the column it was. */}
+            <div className="flex shrink-0 flex-col items-start gap-1 text-left lg:items-end lg:text-right">
               {row.handPayoutBlocked ? (
                 // The figure is the invitation. On a row the bank has already
                 // refunded there is nothing to send, so the cell says what happened
                 // instead of naming an amount to pay.
-                <div className="text-gray-600 whitespace-nowrap">
+                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">
                   {row.handPayoutBlockedLost ? "Taken back by the bank" : "In a chargeback dispute"}
                 </div>
               ) : row.settleThroughCase ? (
-                <div className="text-gray-600 whitespace-nowrap">Paid by the provider</div>
+                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">Paid by the provider</div>
               ) : owed === null ? (
-                <div className="text-gray-600 whitespace-nowrap">No amount recorded</div>
+                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">No amount recorded</div>
               ) : owed > 0 ? (
-                <div className="whitespace-nowrap">
+                <div className="whitespace-normal lg:whitespace-nowrap">
                   <span className="mr-1 text-xs text-gray-500">still owed</span>
                   <span className="font-semibold">{formatEgp(owed)}</span>
-                  <span className="ml-1 text-xs text-gray-500">of {formatEgp(Number(row.total ?? 0))}</span>
+                  {/* The cap it is out of starts its own line below lg rather than
+                      wrapping mid-figure ("of 251.00" / "EGP"): the two numbers read as two
+                      numbers, and from lg up the line is one line again. */}
+                  <span className="block text-xs text-gray-500 lg:ml-1 lg:inline">
+                    of {formatEgp(Number(row.total ?? 0))}
+                  </span>
                 </div>
               ) : (
-                <div className="text-gray-600 whitespace-nowrap">Nothing left to refund</div>
+                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">Nothing left to refund</div>
               )}
-              <div className="text-xs text-gray-500 whitespace-nowrap">
+              <div className="text-xs text-gray-500 whitespace-normal lg:whitespace-nowrap">
                 last attempt {waitedFor(row.refundLastAttemptAt)}
                 {typeof row.refundAttempts === "number" && row.refundAttempts > 0
                   ? ` \u00b7 ${row.refundAttempts} ${row.refundAttempts === 1 ? "attempt" : "attempts"}`

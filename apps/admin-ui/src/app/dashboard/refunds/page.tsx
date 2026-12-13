@@ -119,7 +119,11 @@ const RefundsNeedingAttentionPage = () => {
 
   return (
     <div className="w-full p-6">
-      <div className="flex items-start justify-between gap-4 mb-6">
+      {/* Stacked below md. Side by side, the button took its width out of the paragraph: at
+          390 the heading and intro were squeezed to about 180px and a four-line description
+          rendered as ten short lines. Below md the paragraph gets the row, and from md up
+          this is the header it was. */}
+      <div className="flex flex-col items-start gap-4 mb-6 md:flex-row md:items-start md:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Refunds to settle</h1>
           <p className="text-sm text-gray-600 mt-1">
