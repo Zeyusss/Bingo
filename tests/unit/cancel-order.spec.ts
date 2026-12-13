@@ -65,7 +65,10 @@ const makeRes = () => {
   res.json = jest.fn().mockReturnValue(res);
   return res;
 };
-const baseOrder = { id: oid, userId: "user-1", isDeleted: false, total: 100, paymentIntentId: null, deliveryStatus: null };
+// The number the notices name the order by. A row without one prints the six-character
+// fragment instead, which is the fallback for a database before the backfill - not what a
+// seeded row should be asserting against.
+const baseOrder = { id: oid, orderNumber: "ORD-1042", userId: "user-1", isDeleted: false, total: 100, paymentIntentId: null, deliveryStatus: null };
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -558,7 +561,7 @@ describe("cancelOrder", () => {
     expect(db.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         title: expect.stringMatching(/manual settling/i),
-        message: expect.stringContaining(baseOrder.id),
+        message: expect.stringContaining("ORD-1042"),
       }),
     });
   });

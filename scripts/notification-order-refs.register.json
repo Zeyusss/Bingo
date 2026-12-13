@@ -10,21 +10,8 @@
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "receiverId === order.userId ? buyerMessage : sellerMessage, creatorId: req.user.id, receiverId, redirect_link: `/order/${order.id}`, }, })",
-      "needs": "import",
-      "why": "`order` comes from a `findUnique` with `include`, so the row already carries `orderNumber`. The only thing missing is the helper: `orderRef` lives in utils/help-request-answer and this controller does not import it. Both messages are built just above the call from `order.id`."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "const message = `The buyer reported a problem with the delivery of order ${order.id}${note ? `: ${note}` : \".\"} The order will not be auto-confirmed w",
-      "needs": "import",
-      "why": "The delivery-dispute notice: the row is in hand with `orderNumber` (same `include` read), and the sentence needs `orderRef`, which this file does not import."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "const message = `The buyer reported a problem with the delivery of order ${order.id}${note ? `: ${note}` : \".\"} The order will not be auto-confirmed w",
-      "needs": "import",
-      "why": "The delivery-dispute notice: the row is in hand with `orderNumber` (same `include` read), and the sentence needs `orderRef`, which this file does not import.",
-      "occurrence": 2
+      "needs": "helper",
+      "why": "Two of the three branches now print the number: `cancelledLead`, the delivered branch and the seller's line all go through `orderReferenceOf(order)`. The `refundUnknown` branch does not - it is `buyerRefundCopy.pending({ orderId: order.id }).message` - so the ternary still prints the id on that branch, and this entry closes with the copy builder's contract rather than here."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
@@ -36,31 +23,13 @@
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "copy.message, creatorId: order.userId, receiverId: order.userId, redirect_link: `/order/${orderId}`, }, })",
       "needs": "read",
-      "why": "The handler holds `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming the order by number here needs a read this path does not do - and the copy builder's own text is the contract cut's, so the two land together."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "`Order ${order.id} (${order.total} EGP) ${sellerByLine} ${sellerRefundLine} The stock is back on the shelf.`, creatorId, receiverId: shop.sellerId, re",
-      "needs": "signature",
-      "why": "`notifyCancellation` types its order as `{ id, shopId, userId, total, paymentMethod }`, so the seller's sentence has no number to print even though every caller passes a full row. The parameter type has to carry `orderNumber`."
+      "why": "The handler holds `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming the order by number here needs a read this path does not do, and the copy builder's own text is the contract cut's, so the two land together."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "buyerCopy.message, creatorId, receiverId: order.userId, redirect_link: `/order/${order.id}`, }, })",
       "needs": "helper",
-      "why": "`buyerCopy` is `buyerRefundCopy[refund]({ orderId: order.id, ... })` inside `notifyCancellation`, whose message text is in the copy module. The order this function is handed is typed `{ id, shopId, userId, total, paymentMethod }`, so it has no number to give either."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "`Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? \"payment method not recorded\"}) was cancelled and its refund has to be settled by han",
-      "needs": "signature",
-      "why": "`alertAdminsRefundNeedsManual` types its order as `{ id, total, paymentMethod }`; the sentence has no number to print. Widening the parameter is the whole change, and its callers pass full rows."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "`Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? \"payment method not recorded\"}) has ${words}, but the order could not be updated to s",
-      "needs": "signature",
-      "why": "The same helper's other notice, with the same narrowed parameter type."
+      "why": "`buyerCopy` is `buyerRefundCopy[refund]({ orderId: order.id, ... })` inside `notifyCancellation`. The order that function is handed now REQUIRES `orderNumber` in its parameter type, so a caller passing a row from a select that omits the field does not compile - measured, not assumed. What is left is the copy builder's own text, which prints the id it is given."
     },
     {
       "file": "apps/order-service/src/jobs/order-notifications.job.ts",

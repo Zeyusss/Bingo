@@ -5422,10 +5422,10 @@ export const resolveDeliveryDispute = async (
     // One notice, two readers: the buyer reads about their own money and the
     // seller about the buyer's, so the clause is written in the voice of whoever
     // is being told.
-    const cancelledLead = `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled`;
+    const cancelledLead = `Order ${orderReferenceOf(order)}: the delivery dispute was resolved for the buyer. The order is cancelled`;
     const buyerMessage =
       resolution === "delivered"
-        ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
+        ? `Order ${orderReferenceOf(order)}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
         : // Same words the cancel path uses when it could not confirm the refund,
           // so one order reads the same way whichever path cancelled it.
           refundUnknown
@@ -5435,7 +5435,7 @@ export const resolveDeliveryDispute = async (
     // pending message promises is sent to the buyer alone when the sweep settles
     // the refund, so the seller's line says only what is known.
     const sellerMessage = refundUnknown
-      ? `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled and its refund has not been confirmed with the payment provider yet.`
+      ? `Order ${orderReferenceOf(order)}: the delivery dispute was resolved for the buyer. The order is cancelled and its refund has not been confirmed with the payment provider yet.`
       : resolution === "delivered"
         ? buyerMessage
         : `${cancelledLead}${disputeRefundClause[refundState]("seller")}.`;
@@ -5513,7 +5513,7 @@ export const disputeDelivery = async (
     }
 
     const title = "Delivery problem reported";
-    const message = `The buyer reported a problem with the delivery of order ${order.id}${note ? `: ${note}` : "."} The order will not be auto-confirmed while the dispute is open.`;
+    const message = `The buyer reported a problem with the delivery of order ${orderReferenceOf(order)}${note ? `: ${note}` : "."} The order will not be auto-confirmed while the dispute is open.`;
     try {
       if (order.shop?.sellerId) {
         await prisma.notifications.create({
@@ -6739,7 +6739,11 @@ const cancelledMessage = (
 // automatic checking: the reconcile job only scans "pending", so a "manual"
 // order is never looked at again by any job.
 const notifyCancellation = async (
-  order: { id: string; shopId: string; userId: string; total: number; paymentMethod?: string | null },
+  // Required, not optional: a row written before the column existed has `null` here rather than
+  // nothing, and `orderReferenceOf` is what turns that null into the six-character fragment. Made
+  // required so the compiler holds the next caller - with `orderNumber?`, a caller passing a row
+  // from a select that omits the field compiles and the sentence silently prints the fragment.
+  order: { id: string; shopId: string; userId: string; total: number; paymentMethod?: string | null; orderNumber: string | null },
   creatorId: string,
   refund: BuyerRefundState,
   // Who cancelled. A seller who is told "the buyer cancelled" when an operator
@@ -6796,7 +6800,7 @@ const notifyCancellation = async (
       await prisma.notifications.create({
         data: {
           title: sellerTitle,
-          message: `Order ${order.id} (${order.total} EGP) ${sellerByLine} ${sellerRefundLine} The stock is back on the shelf.`,
+          message: `Order ${orderReferenceOf(order)} (${order.total} EGP) ${sellerByLine} ${sellerRefundLine} The stock is back on the shelf.`,
           creatorId,
           receiverId: shop.sellerId,
           redirect_link: `/dashboard/orders`,
@@ -6831,7 +6835,7 @@ const notifyCancellation = async (
 // sits there with nobody told. Whichever provider took the money, the admin
 // hears about it.
 const alertAdminsRefundNeedsManual = async (
-  order: { id: string; total: number; paymentMethod?: string | null },
+  order: { id: string; total: number; paymentMethod?: string | null; orderNumber: string | null },
   reason?: string,
 ) => {
   try {
@@ -6840,7 +6844,7 @@ const alertAdminsRefundNeedsManual = async (
     await prisma.notifications.create({
       data: {
         title: "Cancelled order refund needs manual settling",
-        message: `Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told the refund is still owed and that our team will review it.`,
+        message: `Order ${orderReferenceOf(order)} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told the refund is still owed and that our team will review it.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,
@@ -6860,7 +6864,7 @@ const alertAdminsRefundNeedsManual = async (
 // write it down before a case reads the order as still owed. The reconcile job
 // only scans "pending", so a record that never landed is not picked up by it.
 const alertAdminsRefundNotRecorded = async (
-  order: { id: string; total: number; paymentMethod?: string | null },
+  order: { id: string; total: number; paymentMethod?: string | null; orderNumber: string | null },
   state: "refunded" | "pending" | "manual",
 ) => {
   const words =
@@ -6880,7 +6884,7 @@ const alertAdminsRefundNotRecorded = async (
     await prisma.notifications.create({
       data: {
         title: "Order refund could not be recorded",
-        message: `Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) has ${words}, but the order could not be updated to say so. Until it is, the order reads as though nothing was refunded and a case on it can decide a refund of its own. Record it from Orders.`,
+        message: `Order ${orderReferenceOf(order)} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) has ${words}, but the order could not be updated to say so. Until it is, the order reads as though nothing was refunded and a case on it can decide a refund of its own. Record it from Orders.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,

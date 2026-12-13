@@ -22,6 +22,14 @@
 //   a known set, not a proof that no other body exists.
 // - A body whose text is built somewhere else entirely and passed in. Nothing in the call site
 //   says an order is in it.
+//
+// And what a parameter is worth: a parameter type is proof of what the helper was PROMISED, not
+// of what the caller READ. A helper typed `order: { ... orderNumber: string | null }` says the
+// field is on the row it is handed, and the compiler holds every caller to that - which is why
+// the field is required there rather than optional. It cannot say the caller's read selected the
+// field; only a full-row read, or that same compiler error at the call site, can. This reader
+// sees one file at a time and never sees a caller, so it reports the parameter as proof of the
+// contract and nothing more.
 
 const OPEN = { "(": ")", "{": "}", "[": "]" };
 
@@ -234,6 +242,30 @@ const provenance = (source, line, variable) => {
         // names it; a read with no select carries the whole row; anything else - a transaction,
         // a parameter, a value built in another function - is UNKNOWN, and unknown is not a pass.
         carriesNumber: isRead ? (select ? /orderNumber/.test(read) : true) : null,
+      };
+    }
+    // The signature only: from the function's first line to the line that closes it. A window
+    // of "the next forty lines" runs past the end of the signature into the bodies of the
+    // functions below, which is how dropping `orderNumber` from one parameter still passed.
+    const closeAt = lines.findIndex(
+      (candidate, index) => index > boundary && index <= from && /^\s*\)\s*(?::[^=]+)?(?:=>|\{)/.test(candidate),
+    );
+    const signature = lines
+      .slice(boundary, closeAt > boundary ? closeAt + 1 : boundary + 1)
+      .join(" ");
+    const parameter = new RegExp(`\\b${variable}\\s*:\\s*\\{[^}]*\\borderNumber\\b`).exec(signature);
+    if (parameter) {
+      // A helper's order arrives as a parameter, and its type is the only thing in this file
+      // that says whether the row carries a number. A parameter typed with `orderNumber` is
+      // proof of the same kind a select is; one typed without it is proof of the opposite, and
+      // the body stays open until the type says otherwise.
+      return {
+        kind: "parameter",
+        at: boundary + 1,
+        read: `parameter ${variable}: ${parameter[0].replace(/\s+/g, " ").slice(0, 160)}`,
+        orderNumber: true,
+        select: false,
+        carriesNumber: true,
       };
     }
     const loop = new RegExp(`for\\s*\\(\\s*const\\s+${variable}\\s+of\\s+([A-Za-z_$][\\w$]*)`).exec(text);

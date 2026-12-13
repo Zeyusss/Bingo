@@ -173,6 +173,36 @@ it("counts an include read as carrying the number, even when the include has its
   expect(body.resolved).toBe(true);
 });
 
+it("counts a helper's order as carrying the number when its type says so, and as open when it does not", () => {
+  // A helper's row arrives as a parameter, and its type is the only thing in the file that says
+  // whether the number is on it. That makes the type widening load-bearing rather than
+  // decorative: drop `orderNumber` from the parameter and this body goes back to being open.
+  const typed = [
+    "const notifyCancellation = async (",
+    "  order: { id: string; total: number; orderNumber?: string | null },",
+    "  creatorId: string,",
+    ") => {",
+    create("`Order ${orderReferenceOf(order)} (${order.total} EGP) was cancelled.`"),
+    "};",
+  ].join("\n");
+  const untyped = [
+    "const notifyCancellation = async (",
+    "  order: { id: string; total: number },",
+    "  creatorId: string,",
+    ") => {",
+    create("`Order ${orderReferenceOf(order)} (${order.total} EGP) was cancelled.`"),
+    "};",
+  ].join("\n");
+
+  const [withNumber] = oneFile(typed);
+  expect(withNumber.provenance[0].kind).toBe("parameter");
+  expect(withNumber.resolved).toBe(true);
+
+  const [withoutNumber] = oneFile(untyped);
+  expect(withoutNumber.provenance[0].kind).toBe("unknown");
+  expect(withoutNumber.resolved).toBe(false);
+});
+
 it("counts a one-argument orderRef as open, because the number is the argument it did not pass", () => {
   // The fallback is silent: orderRef(orderId) returns the six-character fragment, and nothing
   // in the type system or in a grep for the word `orderRef` says so.
@@ -288,7 +318,7 @@ describe("the register in the tree", () => {
     // seventeen, and the bodies built from a shorthand `message` made twenty. A body added or
     // fixed without the register is the next finding, not a silent regression.
     expect(bodies.length).toBe(20);
-    expect(bodies.filter((body: any) => body.resolved).length).toBe(7);
+    expect(bodies.filter((body: any) => body.resolved).length).toBe(12);
   });
 
   it("is exactly the list of open bodies, with no stale entries", () => {
