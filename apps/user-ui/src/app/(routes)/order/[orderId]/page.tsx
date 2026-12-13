@@ -731,6 +731,32 @@ const page = () => {
           : `A case can be opened until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`}
       </p>
     ) : null;
+  // The third state the block has to answer: nothing delivered, no estimate, nothing asked.
+  // The 180-day clock from the order's own date is running and the block below renders
+  // neither a deadline nor a control there, because both of its conditions require
+  // "Delivered". What the buyer can do in this state is ask the seller - the not-received
+  // case is refused without a delivery date (cases.ts:893) - so the block says the date and
+  // offers that, rather than a deadline with a button the route would refuse.
+  const canMessageSeller =
+    !hasSupportLink &&
+    supportAction !== "unknown" &&
+    !awaitingReceiptConfirm &&
+    !canReportProblem &&
+    Boolean(refundLimitAt);
+  // The window's own sentence for that state: it says what the buyer can still do, and it
+  // does not promise a case, because in this state the case route refuses one.
+  const sellerDeadlineLine =
+    canMessageSeller && refundLimitAt ? (
+      <p className="mt-2 w-full text-sm text-gray-700">
+        {/* The verb is the button's verb. "Raise a problem" is our vocabulary for a case, and the
+            case route refuses one in this state - so a sentence saying the buyer can raise a
+            problem, three lines above a note saying a case cannot open, argues with itself about
+            the same act. The control says "Message the seller", so the deadline says message. */}
+        {new Date(refundLimitAt).getTime() < Date.now()
+          ? `You could message the seller about this order until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`
+          : `You can message the seller about this order until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`}
+      </p>
+    ) : null;
 
   // The payment block speaks from the log when the order has one, and says nothing
   // when the state has no sentence for it - the status headline and the refund line
@@ -863,7 +889,7 @@ const page = () => {
           </span>
         </p>
       ) : null}
-      {(awaitingReceiptConfirm || canReportProblem) && (
+      {(awaitingReceiptConfirm || canReportProblem || canMessageSeller) && (
         <div className="mb-4 flex flex-wrap items-center gap-3">
           {awaitingReceiptConfirm && (
           <button
@@ -898,7 +924,26 @@ const page = () => {
               once a request exists, and the form draws its own while it is open, so the
               buyer reads one date and never two. Never on an unknown read: the date the
               server could not send is not a date this page may invent. */}
-          {!helpForm && !hasSupportLink && supportAction !== "unknown" && caseDeadlineLine}
+          {!helpForm && !hasSupportLink && supportAction !== "unknown" && !canMessageSeller && caseDeadlineLine}
+          {!helpForm && canMessageSeller && (
+            <>
+              {sellerDeadlineLine}
+              <button
+                onClick={() => setHelpForm({ type: "not_received", message: "" })}
+                disabled={confirming || disputing}
+                className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
+              >
+                Message the seller
+              </button>
+              {/* Why this is a message and not a case: the not-received case is refused until
+                  the order has a delivery date, and a button that opens a refusal is the thing
+                  this block exists not to do. */}
+              <p className="w-full text-xs text-gray-500">
+                A case cannot open until this order has a delivery date, so the seller is who to
+                ask about it.
+              </p>
+            </>
+          )}
         </div>
       )}
       {order?.deliveryDisputedAt && isPendingCod && (

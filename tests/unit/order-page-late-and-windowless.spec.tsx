@@ -145,6 +145,31 @@ describe("the case deadline when there is no window to count", () => {
     expect(screen.queryByText(/The last day to open one/)).toBeNull();
   });
 
+  it("says the window is running when nothing is delivered, and offers the seller", async () => {
+    // The state the block rendered nothing in: no estimate, nothing delivered, nothing asked.
+    // The 180-day clock from the order's own date is running, and both of the block's
+    // conditions require "Delivered", so a buyer saw neither a deadline nor a control. The
+    // action offered is the message-the-seller path, not a report, because a not-received
+    // case is refused until the order has a delivery date.
+    const limit = new Date(Date.now() + 40 * DAY).toISOString();
+    answer(order({ deliveryStatus: "Ordered", estimatedDeliveryAt: null }), {
+      closesAt: null,
+      refundLimitAt: limit,
+    });
+    render(<OrderPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/You can message the seller about this order until/)).toBeTruthy(),
+    );
+    expect(screen.getByText(/180 days after you ordered/)).toBeTruthy();
+    // The control that works, and the sentence that says why it is not a case.
+    expect(screen.getByRole("button", { name: "Message the seller" })).toBeTruthy();
+    expect(screen.getByText(/A case cannot open until this order has a delivery date/)).toBeTruthy();
+    // And not the one that would be refused.
+    expect(screen.queryByRole("button", { name: /there's a problem/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /hasn't arrived/i })).toBeNull();
+  });
+
   it("keeps the window's own sentence when the rule found a window", async () => {
     const closes = new Date(Date.now() + 10 * DAY).toISOString();
     answer(order({ estimatedDeliveryAt: tomorrow }), {
