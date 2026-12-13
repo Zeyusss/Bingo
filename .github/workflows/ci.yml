@@ -68,6 +68,18 @@ jobs:
       # mean anything, and the assertions inside that step fail if it is removed.
       - run: npx prisma generate
 
+      # The specs a pull request changes, compiled before the merge rather than after
+      # it. scripts/typecheck-specs.js is the whole tree and runs in the `main` job,
+      # where a PR that fails the unit suite never reaches it; this is the same
+      # baseline comparison narrowed to the files the diff touches, which is also the
+      # only form that finishes on a small box. The base is the merge base, so the diff
+      # is the PR's own changes here and empty on a push to master, where the script
+      # prints NOTHING TO CHECK and exits 0. Exit 1 names each error the baseline does
+      # not record; exit 2 means the check could not run, which fails the step too -
+      # a green step has to mean the compiler ran and the comparison happened.
+      - name: The specs a PR changes type-check
+        run: node --max-old-space-size=2048 scripts/typecheck-changed-specs.js --base "$(git merge-base origin/master HEAD)"
+
       # Every backend service is type-checked here from its own tsconfig.app.json.
       # `nx build` runs the webpack service builds, which do not type-check the
       # shared packages; a real bug (logger.warn, a wrong Prisma include) has

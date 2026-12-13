@@ -1,0 +1,254 @@
+#!/usr/bin/env node
+// Type-check the spec files a branch touches, before the push.
+//
+// The full spec type-check is `scripts/typecheck-specs.js`, and it cannot be the
+// thing a lane runs: it compiles the whole spec tree at a 2048 MB cap and dies on a
+// small box, so it is a CI step rather than a habit - which puts what it finds a full
+// cycle after the push instead of before it. docs/WORKFLOW.md has the case that makes
+// the gap expensive: a spec with two closing braces in the wrong order ran green in
+// jest, because the transform transpiles each file with diagnostics off, and tsc
+// named it twice. The gate existed in pieces and the command was not part of the push
+// routine, which is the whole of this script's reason.
+//
+//     node --max-old-space-size=2048 scripts/typecheck-changed-specs.js [--base origin/master] [--files a.spec.ts,b.spec.ts]
+//
+// What it does, in order: the spec files changed against the base (or the list it
+// is given), one `prisma generate` so the narrowed run sees the generated client,
+// a temporary tsconfig inside the repo that extends the pinned
+// tests/tsconfig.specs.json and lists only those files, and the compiler at the
+// same 2048 MB cap. The config has to live inside the repo: in /tmp the inherited
+// `types: ["jest", "node"]` do not resolve and the run fails with TS2688 before it
+// checks anything.
+//
+// The comparison is NOT reimplemented here. `scripts/typecheck-specs.js` owns it -
+// parseErrors, normalise, compare, the baseline file - and this script owns only
+// which files. Two copies of a baseline comparison is how the two drift apart, and
+// the drift would be silent: one of them would call a recorded error new.
+//
+// Exit codes, and the difference matters more than the numbers:
+//   0  nothing to check (and it says so), or every error in the changed files is
+//      one the baseline already records
+//   1  an error the baseline does not record, named with its file and code
+//   2  the check could not run - git failed, prisma generate failed, the temp
+//      config could not be written, a --files path is not a spec that exists, or
+//      the compiler did not finish. Never 0: a check that did not happen is the
+//      failure mode this script exists for.
+//
+// What the compiler's own status means is measured, not assumed, because the two
+// readings are one line apart and one of them turns a real finding into silence.
+// With --noEmit: 0 is clean, 2 is "errors were reported", and 1 is the compiler
+// refusing to start at all (a path that does not exist, a bad option). Measured on
+// this tree: one TS6133 -> 2, clean -> 0, a missing tsconfig -> 1. An abort is 134
+// or a signal, which arrives as a null status. So {0, 2} is a finished run and
+// anything else is no result; and a 2 that printed no error line is an abort that
+// managed to keep its exit code, which is the same no result.
+//
+// The baseline's other direction is deliberately not read. `compare` also returns the
+// entries this run did not reproduce - `fixed` - and in a narrowed run that is every
+// entry for the specs this branch never compiled: not fixed, just not compiled. So
+// only `added` is used, and the whole-tree check keeps the stale-entry direction
+// against the tree it actually read.
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { parseErrors, normalise, compare } = require("./typecheck-specs.js");
+
+const ROOT = path.join(__dirname, "..");
+const CONFIG = "tests/tsconfig.specs.json";
+const BASELINE = "tests/typecheck/spec-errors.baseline.json";
+const TEMP_CONFIG = "tests/tsconfig.changed-specs.tmp.json";
+const SPEC = /^tests\/(?:unit|integration)\/.+\.tsx?$/;
+const IS_SPEC = (file) => SPEC.test(file) && !file.endsWith(".d.ts");
+
+class CannotRun extends Error {}
+
+// {0 clean, 2 errors reported} is a run that finished; see the header for the
+// measurement. Everything else - 1 from a config it could not read, 134 from a heap
+// abort, null from a signal - is a run with no result, and comparing its output is
+// how a partial list reads as clean.
+const FINISHED = new Set([0, 2]);
+const compilerDidNotFinish = (status) => !FINISHED.has(status);
+
+const git = (args) => {
+  const result = spawnSync("git", args, { cwd: ROOT, encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new CannotRun(`git ${args.join(" ")} failed: ${(result.stderr || result.stdout || "").trim()}`);
+  }
+  return result.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+};
+
+/**
+ * The spec files this branch changed, or the list it was given.
+ *
+ * A path it was given that is not a spec, or does not exist, is refused rather than
+ * dropped: `--files` is advertised in the header and in docs/WORKFLOW.md, and a
+ * mistyped path that filters to nothing would print NOTHING TO CHECK and exit 0 -
+ * a green from a check that examined nothing, which is the defect this file exists
+ * to catch. A path that matches the spec pattern but is not on disk would otherwise
+ * reach tsc as TS6053, which carries no file(line,col) line and so would land in the
+ * no-result path anyway; it is named here so the message says which path.
+ */
+const changedSpecs = ({ base, files, git: run = git }) => {
+  if (files) {
+    const rejected = files.filter((file) => !IS_SPEC(file) || !fs.existsSync(path.join(ROOT, file)));
+    if (rejected.length > 0) {
+      throw new CannotRun(`--files names ${rejected.length} path(s) that are not spec files on disk under tests/unit or tests/integration: ${rejected.join(", ")}. Nothing was type-checked.`);
+    }
+    return files;
+  }
+  const committed = run(["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`]);
+  // The working tree as well as the commits. A lane edits a spec and runs the gate
+  // before committing it, and that spec is in neither the branch diff nor the
+  // untracked list - it is tracked and modified, which is `diff HEAD` and nothing
+  // else. Without this line the gate is green on the shape a lane hits most, and the
+  // first version of this script was exactly that.
+  const working = run(["diff", "--name-only", "--diff-filter=d", "HEAD"]);
+  // Untracked specs too: a lane that wrote a new spec and has not committed it yet
+  // is exactly the lane this runs for.
+  const untracked = run(["ls-files", "--others", "--exclude-standard"]);
+  return [...new Set([...committed, ...working, ...untracked])].filter(IS_SPEC).sort();
+};
+
+const writeTempConfig = (files) => {
+  const target = path.join(ROOT, TEMP_CONFIG);
+  const relative = files.map((file) => path.relative(path.dirname(target), path.join(ROOT, file)).split(path.sep).join("/"));
+  const body = {
+    extends: "./tsconfig.specs.json",
+    include: [],
+    files: relative,
+  };
+  try {
+    fs.writeFileSync(target, `${JSON.stringify(body, null, 2)}\n`, "utf8");
+  } catch (error) {
+    throw new CannotRun(`could not write ${TEMP_CONFIG}: ${error.message}`);
+  }
+  return target;
+};
+
+const removeTempConfig = () => {
+  try {
+    fs.rmSync(path.join(ROOT, TEMP_CONFIG), { force: true });
+  } catch {
+    // Nothing to do: the file is ignored by git and the next run overwrites it.
+  }
+};
+
+const generate = () => {
+  const cli = path.join(ROOT, "node_modules/prisma/build/index.js");
+  if (!fs.existsSync(cli)) throw new CannotRun("node_modules/prisma is not installed, so the generated client the narrowed run needs cannot be produced");
+  const result = spawnSync(process.execPath, [cli, "generate"], { cwd: ROOT, encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new CannotRun(`prisma generate failed: ${(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" ")}`);
+  }
+};
+
+const compile = () => {
+  const tsc = path.join(ROOT, "node_modules/typescript/bin/tsc");
+  if (!fs.existsSync(tsc)) throw new CannotRun("node_modules/typescript is not installed");
+  // The heap flag is passed down from this process, so the flag on the command line
+  // is the flag the compiler gets rather than a note beside it.
+  const heap = process.execArgv.filter((arg) => arg.startsWith("--max-old-space-size"));
+  const result = spawnSync(process.execPath, [...heap, tsc, "-p", TEMP_CONFIG, "--noEmit"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+};
+
+/**
+ * What the compiler's output means for this branch.
+ *
+ * Two narrowings, and both are the reason this is a function and not three lines
+ * inside main():
+ *
+ * 1. An error in a file this branch did not touch is not this branch's. A narrowed
+ *    config does not compile the way the full one does - a file pulled in without
+ *    its app's tsconfig picks up different ambient types - so out-of-scope lines are
+ *    dropped rather than counted.
+ * 2. Only `added` is read out of `compare`. Its other half, `fixed`, is entries the
+ *    baseline records that the current run did not reproduce, and in a subset run
+ *    that is every entry for the other 900-odd specs: not fixed, just not compiled.
+ *    The full check owns that direction, against the whole tree.
+ */
+const verdict = ({ changed, errors, baseline }) => {
+  const inScope = new Set(changed);
+  const scoped = errors.filter((error) => inScope.has(error.file));
+  const { added } = compare(scoped, baseline);
+  return { added, scoped, outside: errors.length - scoped.length };
+};
+
+const loadBaseline = () => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, BASELINE), "utf8"));
+  } catch (error) {
+    throw new CannotRun(`could not read ${BASELINE}: ${error.message}`);
+  }
+};
+
+const argument = (name, fallback) => {
+  const at = process.argv.indexOf(`--${name}`);
+  return at >= 0 && process.argv[at + 1] ? process.argv[at + 1] : fallback;
+};
+
+const main = () => {
+  const base = argument("base", "origin/master");
+  const files = argument("files", null);
+  if (files !== null && files.trim() === "") throw new CannotRun("--files was given with no paths");
+  const changed = changedSpecs({ base, files: files ? files.split(",").map((file) => file.trim()).filter(Boolean) : null });
+
+  if (changed.length === 0) {
+    // Green, and loud about why: a non-spec branch has nothing here to check, and a
+    // gate that reds on it is a gate people turn off.
+    console.log(`NOTHING TO CHECK: no spec files changed against ${base}, so nothing was type-checked.`);
+    return 0;
+  }
+
+  console.log(`${changed.length} spec file(s) changed against ${base}; type-checking them with ${CONFIG}`);
+  for (const file of changed) console.log(`  ${file}`);
+
+  generate();
+  writeTempConfig(changed);
+  const run = compile();
+  const errors = parseErrors(run.output).map((error) => ({ ...error, message: normalise(error.message, ROOT) }));
+
+  if (compilerDidNotFinish(run.status)) {
+    throw new CannotRun(`the compiler exited ${run.status ?? "null (killed by a signal)"}, which is not a finished run (0 is clean, 2 is errors reported). A heap abort looks exactly like this. Run it alone, with --max-old-space-size=2048.`);
+  }
+  if (run.status === 2 && errors.length === 0) {
+    // A 2 that printed nothing: the abort kept its exit code. Reporting "clean" here
+    // is the defect this file exists for.
+    throw new CannotRun("the compiler reported errors (exit 2) and printed no error line, so there is nothing to compare. Run it alone, with --max-old-space-size=2048.");
+  }
+
+  const { added, scoped, outside } = verdict({ changed, errors, baseline: loadBaseline() });
+
+  // Errors in files this branch did not touch are counted, never compared - the same
+  // stance the whole-tree check takes about files outside the spec scopes. Printed so
+  // the number is visible rather than silently dropped.
+  if (outside > 0) console.log(`${outside} error(s) outside the changed files were not compared`);
+
+  if (added.length === 0) {
+    const reported = scoped.length === 0 ? "no error reported" : `${scoped.length} error(s) reported, every one recorded by the baseline`;
+    console.log(`clean: ${changed.length} spec file(s), ${reported}`);
+    return 0;
+  }
+  for (const entry of added) {
+    console.error(`  NEW_ERROR  ${entry.file}  ${entry.code} ${entry.message}`);
+  }
+  console.error(`${added.length} error(s) the baseline does not record, in ${new Set(added.map((entry) => entry.file)).size} changed file(s).`);
+  return 1;
+};
+
+if (require.main === module) {
+  try {
+    process.exitCode = main();
+  } catch (error) {
+    console.error(error instanceof CannotRun ? `CANNOT RUN: ${error.message}` : error?.stack ?? String(error));
+    process.exitCode = 2;
+  } finally {
+    removeTempConfig();
+  }
+}
+
+module.exports = { changedSpecs, verdict, IS_SPEC, CannotRun, compilerDidNotFinish };

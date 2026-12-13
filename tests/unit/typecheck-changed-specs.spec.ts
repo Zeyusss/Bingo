@@ -1,0 +1,166 @@
+// The pre-push type-check is only worth its place in the routine if each of its
+// three behaviours is one it cannot lose quietly.
+//
+// The first two cases are the two narrowings, and both are places where the obvious
+// implementation passes everything: an unused const in a changed spec has to reach
+// the report as a failure (a parser or a filter that drops it prints a clean run),
+// and an error the baseline already records has to pass while an unrecorded one in
+// the same file does not (a comparison that is skipped, or run against an empty
+// baseline, reds every spec that was ever recorded). The third is the exit-0 path:
+// no changed specs has to say so out loud, because the failure this script exists to
+// stop is a green run that checked nothing. The fourth is that same failure at the
+// other end: a check that cannot start exits 2, never 0.
+import fs from "fs";
+import path from "path";
+import { spawnSync } from "child_process";
+
+const { verdict, changedSpecs, IS_SPEC, compilerDidNotFinish } = require("../../scripts/typecheck-changed-specs");
+const { parseErrors } = require("../../scripts/typecheck-specs");
+
+type BaselineEntry = { file: string; code: string; message: string; count: number };
+
+const ROOT = path.join(__dirname, "../..");
+const BASELINE = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/typecheck/spec-errors.baseline.json"), "utf8"));
+const CHANGED = "tests/unit/cart-one-price.spec.ts";
+const UNTOUCHED = "tests/unit/account-attempt-limiter.spec.ts";
+
+// tsc's own line format, because the parse is part of what is being tested: the
+// regex reads `file(line,col): error TSxxxx: message` and nothing else.
+const line = (file: string, code: string, message: string, at = 12) => `${file}(${at},7): error ${code}: ${message}`;
+const parse = (...lines: string[]) => parseErrors(lines.join("\n"));
+
+describe("typecheck-changed-specs", () => {
+  it("fails on an unused const in a changed spec, which is the error the lint gate cannot see", () => {
+    // The class three cuts in one night missed: eslint sets no-unused-vars to warn,
+    // so `const neverUsed = 1` in a spec leaves lint green and the suite green.
+    const errors = parse(line(CHANGED, "TS6133", "'neverUsed' is declared but its value is never read."));
+    const { added } = verdict({ changed: [CHANGED], errors, baseline: BASELINE });
+
+    expect(added).toEqual([
+      { file: CHANGED, code: "TS6133", message: "'neverUsed' is declared but its value is never read." },
+    ]);
+  });
+
+  it("passes an error the baseline records and fails one it does not, in the same file", () => {
+    const recorded = BASELINE.errors.find((entry: BaselineEntry) => entry.file === CHANGED && entry.code === "TS6133");
+    expect(recorded).toBeTruthy();
+    const sameError = parse(line(recorded.file, recorded.code, recorded.message));
+    expect(verdict({ changed: [CHANGED], errors: sameError, baseline: BASELINE }).added).toEqual([]);
+
+    const alsoRecorded = parse(line(CHANGED, "TS9999", "a message the baseline has never seen"));
+    const mixed = verdict({ changed: [CHANGED], errors: [...sameError, ...alsoRecorded], baseline: BASELINE });
+    expect(mixed.added).toEqual([{ file: CHANGED, code: "TS9999", message: "a message the baseline has never seen" }]);
+    expect(mixed.scoped).toHaveLength(2);
+  });
+
+  it("drops an error in a file the branch did not change, and counts it", () => {
+    const elsewhere = BASELINE.errors.find((entry: BaselineEntry) => entry.file === UNTOUCHED);
+    expect(elsewhere).toBeTruthy();
+    const errors = parse(
+      line(CHANGED, "TS9999", "a message the baseline has never seen"),
+      line(elsewhere.file, "TS1234", "an error in a file this branch did not touch"),
+    );
+    const { added, outside } = verdict({ changed: [CHANGED], errors, baseline: BASELINE });
+
+    expect(added.map((entry: BaselineEntry) => entry.file)).toEqual([CHANGED]);
+    expect(outside).toBe(1);
+  });
+
+  it("compiles a tracked spec the working tree edits, which is the shape a lane hits most", () => {
+    // The gate is run before the commit, so a tracked spec edited in the working tree
+    // is in neither the branch diff nor the untracked list. The first version of this
+    // script missed it and reported clean on a spec it never compiled. The three git
+    // calls are injected here so the union is pinned without touching the repo.
+    const calls: string[][] = [];
+    const fakeGit = (args: string[]) => {
+      calls.push(args);
+      if (args[0] === "ls-files") return ["tests/unit/untracked.spec.ts", "tests/unit/committed.spec.ts", "README.md"];
+      // The revision is the last argument of both diff calls: "origin/master...HEAD"
+      // for the branch, a bare "HEAD" for the working tree.
+      return args[args.length - 1] === "HEAD" ? ["tests/unit/edited.spec.ts"] : ["tests/unit/committed.spec.ts"];
+    };
+    expect(changedSpecs({ base: "origin/master", git: fakeGit })).toEqual([
+      "tests/unit/committed.spec.ts",
+      "tests/unit/edited.spec.ts",
+      "tests/unit/untracked.spec.ts",
+    ]);
+    expect(calls.map((args) => args.slice(0, 2).join(" "))).toEqual([
+      "diff --name-only",
+      "diff --name-only",
+      "ls-files --others",
+    ]);
+    expect(calls[1]).toEqual(["diff", "--name-only", "--diff-filter=d", "HEAD"]);
+  });
+
+  it("turns an empty change set into nothing to check, not into a silent pass", () => {
+    // The empty-diff path, in the shape a push to master takes in CI: the base is the
+    // merge base of master and HEAD, so on master itself it is HEAD and all three git
+    // calls come back empty. Asserted on the change set rather than by spawning,
+    // because a spawn here would depend on the developer's working tree being clean.
+    const empty = (args: string[]) => {
+      expect(args[0]).toMatch(/^(diff|ls-files)$/);
+      return [];
+    };
+    expect(changedSpecs({ base: "HEAD", git: empty })).toEqual([]);
+  });
+
+  it("refuses a --files path it cannot use rather than reporting a green with nothing checked", () => {
+    // Both shapes of a typo: a path that is not a spec at all, and one that matches
+    // the pattern and is not on disk. Dropped silently, either would print NOTHING TO
+    // CHECK and exit 0.
+    for (const bad of ["scripts/typecheck-changed-specs.js", "tests/unit/notifcation-order-refs.spec.ts"]) {
+      const run = spawnSync(process.execPath, ["scripts/typecheck-changed-specs.js", "--files", bad], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(2);
+      expect(run.stderr).toContain(bad);
+      expect(run.stdout).not.toContain("NOTHING TO CHECK");
+    }
+  }, 20000);
+
+  it("treats only a finished compiler run as a result", () => {
+    // Measured with --noEmit on this tree: 0 clean, 2 errors reported, 1 a config it
+    // could not read, 134 an abort, null a signal. A {0,1} reading would call every
+    // red spec a "cannot run"; a {0,2} reading that also accepted 134 would compare a
+    // partial list and can read clean.
+    expect([0, 2].map(compilerDidNotFinish)).toEqual([false, false]);
+    expect([1, 134, 137, null].map(compilerDidNotFinish)).toEqual([true, true, true, true]);
+  });
+
+  it("reads the compiler's paths in the same form the changed list uses, which is the seam between the two scripts", () => {
+    // verdict filters on exact string equality between error.file and the changed
+    // list, so the two scripts agreeing on that form is load-bearing and untested
+    // until now. The probe is not a *.spec.ts name, so a crash cannot leave something
+    // the suite would collect.
+    const probe = "tests/unit/typecheck-changed-specs.probe.ts";
+    const config = "tests/tsconfig.probe.tmp.json";
+    fs.writeFileSync(path.join(ROOT, probe), "const probeUnused = 1;\nexport {};\n");
+    fs.writeFileSync(
+      path.join(ROOT, config),
+      `${JSON.stringify({ extends: "./tsconfig.specs.json", include: [], files: ["unit/typecheck-changed-specs.probe.ts"] })}\n`,
+    );
+    try {
+      const run = spawnSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", config, "--noEmit"], { cwd: ROOT, encoding: "utf8" });
+      const errors = parseErrors(`${run.stdout}${run.stderr}`);
+
+      // The status the compiler really returns for a type error, which is what
+      // compilerDidNotFinish is built on.
+      expect(run.status).toBe(2);
+      // cwd-relative with forward slashes, which is what `git diff --name-only`
+      // prints and therefore what the changed list holds.
+      expect(errors.map((error: { file: string }) => error.file)).toEqual([probe]);
+      expect(IS_SPEC(errors[0].file)).toBe(true);
+      expect(verdict({ changed: [errors[0].file], errors, baseline: { errors: [] } }).added).toHaveLength(1);
+    } finally {
+      fs.rmSync(path.join(ROOT, probe), { force: true });
+      fs.rmSync(path.join(ROOT, config), { force: true });
+    }
+  }, 60000);
+
+  it("exits 2 when it cannot run at all, so a check that did not happen is not green", () => {
+    const run = spawnSync(process.execPath, ["scripts/typecheck-changed-specs.js", "--base", "refs/heads/no-such-branch"], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("CANNOT RUN");
+  }, 20000);
+});

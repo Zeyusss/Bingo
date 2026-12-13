@@ -79,3 +79,4 @@ eslint-report.json
 eslint-stderr.txt
 eslint-stdout.txt
 tests/tsconfig.specs.one.json
+tests/tsconfig.changed-specs.tmp.json

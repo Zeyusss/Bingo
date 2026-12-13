@@ -90,15 +90,31 @@ happening. The heap flag is not optional - the script's header records that a de
 with exit 134 and prints no error at all, which reads exactly like a clean run. The script takes no
 path argument, so it cannot check one file.
 
-One spec:
+The specs this branch changed, which is the command to run before a push:
+
+    node --max-old-space-size=2048 scripts/typecheck-changed-specs.js
+
+CI runs this same command on the diff a pull request brings, as a step in the `typecheck` job, so
+this is the local half of that gate and not a substitute for it.
+
+It takes the changed spec files from `git diff origin/master...HEAD`, the working tree's uncommitted
+edits to tracked specs, and untracked ones, writes
+the temp config described below, compiles only those, and compares the result with the recorded
+baseline through the same comparison the whole-tree script uses. Exit 1 names the file and the code
+of every error the baseline does not record. Exit 2 means the check did not run - git failed,
+`prisma generate` failed, the config could not be written, or the compiler did not finish - and 2 is
+never a pass. It takes `--base` for a base other than origin/master, and `--files a.spec.ts,b.spec.ts`
+to name files itself.
+
+One file, by hand, if the script itself is what is in question:
 
     printf '{"extends":"./tsconfig.specs.json","include":[],"files":["unit/<name>.spec.ts"]}\n' > tests/tsconfig.specs.one.json
     npx tsc -p tests/tsconfig.specs.one.json --noEmit
     rm tests/tsconfig.specs.one.json
 
 The temp config is written inside `tests/` because its `extends` path resolves relative to that
-directory; it is listed in `.gitignore` so a forgotten one cannot be committed. Any output at all
-is a finding about that file.
+directory; both temp names are listed in `.gitignore` so a forgotten one cannot be committed. Any
+output at all is a finding about that file.
 
 Fix what is real, account for what is not ours, and re-record the baseline last and only for the
 remainder - and report the line before it is added, never to turn the gate green.
