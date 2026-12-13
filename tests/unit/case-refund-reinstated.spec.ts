@@ -368,6 +368,11 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
 
     expect(result.repriced).toEqual([{ orderId: "o1", caseId: "case-1", amountMinor: 10000 }]);
     expect(result.skipped).toEqual([]);
+    // The write this arm makes, on the same spy the case_gone path asserts is never called:
+    // without this line that assertion would pass over a spy nothing ever calls, which is the
+    // shape of a check that cannot fail.
+    expect(db.orders.update).toHaveBeenCalled();
+    expect(db.orders.updateMany).toHaveBeenCalled();
     // What the settle route reads: the reservation is on the order again, the obligation is the
     // decision's amount, and the base is the settled marker as of the decision - nothing had
     // settled on this fixture, so both operands are 0 and the payout is the whole decision.
@@ -750,6 +755,17 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     });
     expect(goneResult.skipped[0].reason).toBe("case_gone");
     expect(REPRICE_REFUSALS_A_PERSON_SEES.has(goneResult.skipped[0].reason!)).toBe(true);
+    // And nothing was written. The refusal is raised inside the transaction's precondition,
+    // so the property that matters is not the token but the order: a reorder that wrote the
+    // reservation before asking would keep the token and put a hold on an order whose case
+    // is gone - a hold the settle route cannot pay and the reopen cannot release, because
+    // both need the case row. The reason alone would not notice.
+    expect(gone.db.orders.update).not.toHaveBeenCalled();
+    // And the write the reservation actually uses. `recordRefundedMinor` writes through
+    // `tx.orders.updateMany`; `orders.update` is the marker write inside the `write`
+    // callback. Pinning only `update` would miss a reservation written on this path, which
+    // is the token mistake one level down.
+    expect(gone.db.orders.updateMany).not.toHaveBeenCalled();
 
     const moved = makeDb({ caseRow: decidedCase(), claimRow: { refundStatus: "manual_settled" } });
     mockPrisma.db = moved.db;
