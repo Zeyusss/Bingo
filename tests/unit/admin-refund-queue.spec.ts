@@ -386,6 +386,15 @@ describe("getRefundsNeedingAttention", () => {
       "refundStatus",
       "refundNote",
       "refundOwedMinor",
+      // #1676's drift arm lists a row by this stamp and derives the row's sentence from it, and this
+      // cut's control renders on it. Dropping it from the select is silent on both: the mocked
+      // findMany still answers the fixture's field, a real query stops returning it, and #1676's arm
+      // goes dark while the drift cases stay green.
+      "refundUnattributedAt",
+      // This cut's half. The clear route takes a case id and the row carries an order id, so the
+      // queue hands the open case over; without it the control simply does not render, and the render
+      // cases take their rows from fixtures that already carry the field.
+      "openCaseId",
       "refundAttempts",
       "refundLastAttemptAt",
       "refundedMinor",
@@ -671,7 +680,12 @@ describe("waitedFor", () => {
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import RefundsTable from "../../apps/admin-ui/src/app/dashboard/refunds/RefundsTable";
-import { settleConfirmText, type RefundQueueRow } from "../../apps/admin-ui/src/utils/refund-queue";
+import {
+  recordOwedNeedsAFigure,
+  recordOwedWouldBeRead,
+  settleConfirmText,
+  type RefundQueueRow,
+} from "../../apps/admin-ui/src/utils/refund-queue";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 
 // Walk a rendered element tree for the buttons that carry a click handler. The
@@ -724,6 +738,105 @@ describe("the refund queue table", () => {
 
     expect(html).toContain("not attempted yet");
     expect(html).not.toContain("days ago");
+  });
+
+  it("carries the control that records the amount, on the row that says none is recorded", () => {
+    // The refusal that sends a person here says "record what is owed on the order first". A route
+    // that exists but is not on this row leaves the row stuck for a different reason, so the control
+    // is asserted where the person actually is: the row whose amount cell reads "No amount recorded".
+    const capless = {
+      ...row,
+      refundOwedMinor: null,
+      canSettle: false,
+      refundUnattributedAt: "2026-12-01T10:00:00.000Z",
+      openCaseId: "case-1",
+    };
+    const withControl = renderToStaticMarkup(
+      React.createElement(RefundsTable, { rows: [capless], onRecordOwed: () => {} }),
+    );
+    expect(withControl).toContain("No amount recorded");
+    expect(withControl).toContain("data-record-owed-amount");
+    expect(withControl).toContain("Record it");
+    // The amount box starts empty, not at 0: a typed 0 is a recorded zero and a blank is "not
+    // recorded", and the route keeps those two apart.
+    expect(withControl).not.toContain('value="0"');
+    // No reason box: the route this posts to records the admin and the figures in its case event
+    // and takes no free text, and a box whose value went nowhere would be a lie on the screen.
+    expect(withControl).not.toContain("data-record-owed-reason");
+
+    // No handler, no control: the queue is rendered by tests and by other callers without one.
+    const withoutHandler = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [capless] }));
+    expect(withoutHandler).toContain("No amount recorded");
+    expect(withoutHandler).not.toContain("data-record-owed-amount");
+  });
+
+  it("offers the control only where the order is marked and there is a case to record on", () => {
+    // Both halves are the route's own preconditions: it refuses a case it cannot find and an order
+    // whose payment is not marked. A row that fails either one would offer a button whose only
+    // possible answer is a refusal, so neither gets the control.
+    const render = (over: Record<string, any>) =>
+      renderToStaticMarkup(
+        React.createElement(RefundsTable, {
+          rows: [{ ...row, refundOwedMinor: null, canSettle: false, ...over }],
+          onRecordOwed: () => {},
+        }),
+      );
+
+    expect(render({ refundUnattributedAt: "2026-12-01T10:00:00.000Z", openCaseId: "case-1" })).toContain(
+      "data-record-owed-amount",
+    );
+    // Marked, but no open case to write the figure on.
+    expect(render({ refundUnattributedAt: "2026-12-01T10:00:00.000Z", openCaseId: null })).not.toContain(
+      "data-record-owed-amount",
+    );
+    // An open case, but the payment is not marked, so the clear route answers 409.
+    expect(render({ refundUnattributedAt: null, openCaseId: "case-1" })).not.toContain(
+      "data-record-owed-amount",
+    );
+  });
+
+  it("offers no control on a row whose status makes a recorded cap inert", () => {
+    // refundStillOwedMinor answers zero for a refunded or disputed order by policy, so a cap
+    // recorded there is never read and the only durable effect of the clear would be that the mark
+    // disappears - the mark being the record that the provider and the order disagree. The render
+    // condition asks recordOwedWouldBeRead for that reason. In the table as it stands such a row
+    // does not even reach this cell (refundOutstanding returns null only for the three queued
+    // statuses), which is why this asserts the control is absent rather than a sentence explaining
+    // it: there is no row on which to read one.
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [
+          {
+            ...row,
+            refundOwedMinor: null,
+            canSettle: false,
+            refundStatus: "refunded",
+            refundUnattributedAt: "2026-12-01T10:00:00.000Z",
+            openCaseId: "case-1",
+          },
+        ],
+        onRecordOwed: () => {},
+      }),
+    );
+    expect(html).not.toContain("data-record-owed-amount");
+    expect(recordOwedWouldBeRead({ ...row, refundStatus: "refunded" })).toBe(false);
+    expect(recordOwedWouldBeRead({ ...row, refundStatus: "disputed" })).toBe(false);
+    expect(recordOwedWouldBeRead({ ...row, refundStatus: "manual" })).toBe(true);
+    expect(recordOwedWouldBeRead({ ...row, refundStatus: "manual_pending" })).toBe(true);
+  });
+
+  it("refuses a blank amount in the page rather than sending it", () => {
+    // The route reads an absent figure as the plain clear every other caller sends, so a blank box
+    // sent as an empty string would clear the mark and record nothing - the typo-is-a-clear defect
+    // in its second shape. The page refuses the blank; every other shape goes to the route.
+    expect(recordOwedNeedsAFigure("")).toMatch(/piastres/);
+    expect(recordOwedNeedsAFigure("   ")).toMatch(/piastres/);
+    expect(recordOwedNeedsAFigure(undefined as any)).toMatch(/piastres/);
+    // Not this helper's job: the route refuses these, and a second parser here would be a weaker
+    // copy of the one that already answers 400 with a sentence naming the order's own figures.
+    expect(recordOwedNeedsAFigure("0")).toBeNull();
+    expect(recordOwedNeedsAFigure("abc")).toBeNull();
+    expect(recordOwedNeedsAFigure("25000")).toBeNull();
   });
 
   it("shows the order, the money still owed, why it is there and the provider's reason", () => {
@@ -2528,6 +2641,47 @@ describe("a row a chargeback took back", () => {
 // that lost the base hands the screen a row priced on the absent-base arm - 800.00
 // where the settle route writes 600.00 for the same row.
 describe("the row the queue hands the screen", () => {
+  it("carries the case and the mark the control posts to", async () => {
+    // The control posts to the clear route, which takes a case id, and it renders only on an order
+    // whose payment is marked. Both have to come off the read: a field the select drops and a field
+    // the table ignores fail the same way on the screen, so this goes through the real select.
+    const row: Record<string, any> = {
+      id: "o1",
+      status: "Cancelled",
+      paymentMethod: "Credit Card",
+      refundStatus: "manual",
+      refundOwedMinor: null,
+      refundAttempts: 0,
+      refundLastAttemptAt: new Date("2026-12-08T00:00:00.000Z"),
+      refundedMinor: 0,
+      total: 400,
+      refundNote: null,
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+      reconciliationKind: null,
+      chargebackLostAt: null,
+      chargebackLostMinor: null,
+      refundUnattributedAt: new Date("2026-12-08T00:00:00.000Z"),
+      openCaseId: "case-1",
+      createdAt: new Date("2026-12-08T00:00:00.000Z"),
+      updatedAt: new Date("2026-12-08T00:00:00.000Z"),
+      user: { id: "buyer-1", name: "Buyer", email: "b@example.test" },
+      shop: { id: "shop-1", name: "Shop" },
+    };
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(1);
+    db.orders.findMany.mockImplementation(async ({ select }: any) => {
+      const projected: Record<string, any> = {};
+      for (const key of Object.keys(select)) if (key in row) projected[key] = row[key];
+      return [projected];
+    });
+
+    const listed = body(await call()).orders[0];
+
+    expect(listed.openCaseId).toBe("case-1");
+    expect(listed.refundUnattributedAt).toBeTruthy();
+  });
+
   it("carries the base its cap was written beside, so the offer matches the payout", async () => {
     const row: Record<string, any> = {
       id: "o1",

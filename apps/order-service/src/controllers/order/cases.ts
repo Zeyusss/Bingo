@@ -56,7 +56,7 @@ import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case
 import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
-import { orderTotalMinor, refundRecord, refundedMinorRefusal, releaseRefundedMinor, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
+import { orderTotalMinor, refundRecord, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
 import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
@@ -2085,7 +2085,46 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     if (!order.refundUnattributedAt) {
       return sendApiError(res, 409, "This order's payment is not marked as having an unattributed refund.");
     }
+
+    // What the order still owes, when the person clearing the mark is also the person who can say it.
+    // Optional: absent leaves this route's answer and its writes exactly as they were, which is what
+    // every caller before this field sends.
+    const rawOwed = (req.body as any)?.refundOwedMinor;
+    const owesFigure = rawOwed !== undefined && rawOwed !== null && String(rawOwed).trim() !== "";
+    let owedMinor: number | null = null;
+    if (owesFigure) {
+      const text = typeof rawOwed === "number" ? String(rawOwed) : String(rawOwed).trim();
+      if (!/^\d+$/.test(text) || Number(text) <= 0) {
+        return sendApiError(
+          res,
+          400,
+          "The amount still owed has to be a positive whole number of piastres. Nothing was cleared, so try again with the figure or leave it out.",
+        );
+      }
+      owedMinor = Number(text);
+      // Bounded by what the order can still owe once this clear is recorded: its total less what has
+      // gone back, this amount included. Refused rather than clamped - a clamped figure is a number
+      // nobody typed, on the column that decides what a later payout may pay.
+      const leftMinor = Math.max(
+        0,
+        orderTotalMinor(order.total) - (Math.max(0, Math.round(Number(order.refundedMinor ?? 0))) + amountMinor),
+      );
+      if (owedMinor > leftMinor) {
+        return sendApiError(
+          res,
+          400,
+          `That is more than this order can still owe. It has ${formatEgp(leftMinor / 100)} left to refund once this clear is recorded, out of ${formatEgp(orderTotalMinor(order.total) / 100)}. Nothing was cleared.`,
+        );
+      }
+    }
+
     const now = new Date();
+
+    // The marker this cap is measured from, read inside the transaction that writes it. A base from
+    // the route's earlier read is a second instant: a settlement landing in between leaves the cap
+    // priced on one figure and the base recording another, and the reader then overstates what is
+    // owed by exactly that settlement (row 1300). Set by the precondition below, on every attempt.
+    let settledBaseMinor: number | null = null;
 
     // refundedMinor is a running total that case decisions write too, so the add,
     // the cap check against the fresh value, the guarded increment and the retry
@@ -2101,7 +2140,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       precondition: async (tx: any) => {
         const fresh = await tx.orders.findUnique({
           where: { id: order.id },
-          select: { refundUnattributedAt: true },
+          select: { refundUnattributedAt: true, refundSettledMinor: true },
         });
         if (!fresh?.refundUnattributedAt) {
           return {
@@ -2109,6 +2148,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             message: "This order's payment is not marked as having an unattributed refund.",
           };
         }
+        settledBaseMinor = Math.max(0, Math.round(Number((fresh as any)?.refundSettledMinor ?? 0)));
         return null;
       },
       write: async (tx: any, refundedTotal: number) => {
@@ -2120,7 +2160,18 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             actorId: adminId,
             kind: "refund_attributed",
             amountMinor,
-            note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
+            // A clear that attributes nothing says so in words instead of printing a zero as if it
+            // were a figure: "0.00 EGP of it is added" reads on a case timeline as a fact about the
+            // money, and on the row this route is reached from it is the whole of the effect. The
+            // figure a person recorded rides in the same note, so the timeline carries what the
+            // order still owes beside what the clear changed.
+            note:
+              (amountMinor > 0
+                ? `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`
+                : "The unattributed mark was cleared, and none of the refund was attributed to this order.") +
+              (owedMinor !== null
+                ? ` This order still owes ${formatEgp(owedMinor / 100)}, which is recorded on it by this clear.`
+                : ""),
           },
         });
         // The mark is cleared in the same transaction that records the amount, so
@@ -2132,8 +2183,28 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         // to end - and the next admin to clear it would count the same refund
         // twice. The guards above read their counts for the same reason.
         const cleared = await tx.orders.updateMany({
-          where: { id: order.id },
-          data: { refundUnattributedAt: null, updatedAt: now },
+          where: {
+            id: order.id,
+            // Pinned to the figure the figure's bound was priced from, so a decision that moves the
+            // committed total between the route's read and this commit refuses the clear instead of
+            // recording a cap against a remainder that is no longer there. When this clear adds
+            // money the row is at the figure the add left - the same one the promotion below pins;
+            // when it adds nothing the row is still at the figure the route read.
+            ...(amountMinor > 0
+              ? sameNumberAsRead("refundedMinor", refundedTotal)
+              : sameNumberAsRead("refundedMinor", order.refundedMinor)),
+          },
+          // The figure the person recorded, in the same write that ends the state: one operation,
+          // so a row cannot end up cleared with no amount or priced with the stamp still on it.
+          data: {
+            refundUnattributedAt: null,
+            // The cap and the marker it is measured from land together, or a later settlement is
+            // counted against an obligation older than the one this figure was priced for.
+            ...(owedMinor !== null
+              ? { refundOwedMinor: owedMinor, refundSettledBaseMinor: settledBaseMinor }
+              : {}),
+            updatedAt: now,
+          },
         });
         if (cleared?.count !== 1) {
           throw Object.assign(
@@ -2249,7 +2320,11 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       if (outcome.message) return sendApiError(res, 409, outcome.message);
       return sendApiError(res, outcome.reason === "conflict" ? 409 : 400, refundedMinorRefusal(outcome));
     }
-    return res.status(200).json({ cleared: true, amountMinor, refundedMinor: outcome.refundedTotal });
+    return res.status(200).json({
+      cleared: true,
+      amountMinor,
+      refundedMinor: outcome.refundedTotal,
+    });
   } catch (error: any) {
     // The message here reaches an admin's screen, and a Prisma error carries a
     // file path and a code excerpt: nothing of it is shown. The transaction did

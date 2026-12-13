@@ -79,7 +79,7 @@ describe("a clear that adds nothing", () => {
     expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 0, refundedMinor: 80_00 });
     // the mark is cleared and the event recorded, but nothing is added to the total
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+      where: expect.objectContaining({ id: "order-1" }),
       data: expect.objectContaining({ refundUnattributedAt: null }),
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
@@ -98,6 +98,137 @@ beforeEach(() => {
     refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
   });
   tx.orders.updateMany.mockResolvedValue({ count: 1 });
+});
+
+describe("recording what the order still owes, on the same clear", () => {
+  it("leaves the answer and the write exactly as they were when no figure is sent", async () => {
+    // The compatibility half, asserted rather than described: a caller that has never sent this
+    // field gets the response it always got and an update with no figure on it.
+    const res = await run({ amountMinor: 0 });
+
+    expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 0, refundedMinor: 0 });
+    const data = tx.orders.updateMany.mock.calls[0][0].data;
+    expect(data).toEqual(expect.objectContaining({ refundUnattributedAt: null }));
+    expect(data).not.toHaveProperty("refundOwedMinor");
+  });
+
+  it("writes the figure in the same operation that clears the mark", async () => {
+    tx.case_events.create.mockResolvedValue({ id: "evt-3" });
+    const res = await run({ amountMinor: 20_00, refundOwedMinor: 30_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({
+      cleared: true,
+      amountMinor: 20_00,
+      refundedMinor: 20_00,
+    });
+    // One write: the row cannot end up cleared with no amount, or priced with the mark still on it.
+    const clear = tx.orders.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.data?.refundUnattributedAt === null,
+    );
+    expect(clear[0].data).toEqual(
+      expect.objectContaining({
+        refundUnattributedAt: null,
+        refundOwedMinor: 30_00,
+        // The base lands in the same write, from the marker the transaction read.
+        refundSettledBaseMinor: 0,
+      }),
+    );
+    // The case's own timeline has to say what was recorded, or a clear that added nothing reads as
+    // "0.00 EGP" on the case that carries the figure. The figure is printed the one way admin prints
+    // money, so a reader compares it with the order page without translating the format.
+    const note = tx.case_events.create.mock.calls[0][0].data.note;
+    expect(note).toContain("30.00 EGP");
+    expect(note).toContain("still owes");
+  });
+
+  it("does not print a zero as a figure when the clear attributes nothing", async () => {
+    // "0.00 EGP of it is added" is the sentence this note was extended to stop printing on a clear
+    // that recorded a figure, because a zero in a timeline reads as a fact about the money. A clear
+    // that attributes nothing says what it did instead.
+    const res = await run({ amountMinor: 0, refundOwedMinor: 30_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const note = tx.case_events.create.mock.calls[0][0].data.note;
+    // Not the settled sentence with a zero in front of it: "0.00 EGP of it is added" is the shape
+    // that reads as a fact about the money.
+    expect(note).not.toContain("EGP of it is added");
+    expect(note).toContain("cleared");
+    expect(note).toContain("30.00 EGP");
+  });
+
+  it("reads the base inside the transaction, not from the row the route read first", async () => {
+    // The two reads disagree on purpose. The route reads the order before the transaction; a
+    // settlement can land between that read and this write, and a base taken from the earlier one
+    // prices the cap against an obligation older than the figure it records (row 1300). So the
+    // fixture answers 500 to the route's read and 800 inside the transaction, and the base written
+    // is 800. Swapping the two - `order.refundSettledMinor` for `fresh.refundSettledMinor` - leaves
+    // every other case green because they all agree, and reds this one.
+    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 0, refundSettledMinor: 500 });
+    tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: null,
+      refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
+      refundSettledMinor: 800,
+    });
+
+    await run({ amountMinor: 0, refundOwedMinor: 10_00 });
+
+    const clear = tx.orders.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.data?.refundUnattributedAt === null,
+    );
+    expect(clear[0].data.refundSettledBaseMinor).toBe(800);
+  });
+
+  it("pins the figure the bound was priced from, so a decision that moves it refuses the clear", async () => {
+    // The bound is computed from the route's read; the write commits later. A decision that lands
+    // in between moves refundedMinor, and a cap recorded after that is priced against a remainder
+    // that is no longer there. So the clear matches the figure it was priced from.
+    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 60_00 });
+    await run({ amountMinor: 0, refundOwedMinor: 10_00 });
+
+    const clear = tx.orders.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.data?.refundUnattributedAt === null,
+    );
+    expect(clear[0].where).toEqual(expect.objectContaining({ id: "order-1", refundedMinor: 60_00 }));
+
+    // When the clear adds money the row is at the figure the add left, which is the same one the
+    // promotion pins: the amount this clear moved is included.
+    jest.clearAllMocks();
+    db.order_cases.findUnique.mockResolvedValue({ id: "case-1", orderId: "order-1" });
+    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 0 });
+    tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: null,
+      refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
+    });
+    tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    tx.case_events.create.mockResolvedValue({ id: "evt-9" });
+    await run({ amountMinor: 20_00, refundOwedMinor: 10_00 });
+    const clearWithMoney = tx.orders.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.data?.refundUnattributedAt === null,
+    );
+    expect(clearWithMoney[0].where).toEqual(expect.objectContaining({ refundedMinor: 20_00 }));
+  });
+
+  it("refuses a figure it cannot accept, and clears nothing", async () => {
+    for (const refundOwedMinor of [0, -1, "abc", 12.5, 80_01]) {
+      jest.clearAllMocks();
+      db.order_cases.findUnique.mockResolvedValue({ id: "case-1", orderId: "order-1" });
+      db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 0 });
+      tx.orders.findUnique.mockResolvedValue({
+        refundedMinor: null,
+        refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
+      });
+      tx.orders.updateMany.mockResolvedValue({ count: 1 });
+
+      const res = await run({ amountMinor: 0, refundOwedMinor });
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      // Nothing cleared: no write, no event. A refusal that half-applied would leave the row in a
+      // state neither the caller nor the queue can name.
+      expect(tx.orders.updateMany).not.toHaveBeenCalled();
+      expect(tx.case_events.create).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe("the shop's side of a clear", () => {
@@ -236,7 +367,7 @@ describe("clearing an unattributed refund", () => {
     });
     // and the mark is cleared in the same transaction, never without the amount
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+      where: expect.objectContaining({ id: "order-1" }),
       data: { refundUnattributedAt: null, updatedAt: expect.any(Date)      },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
@@ -427,7 +558,7 @@ describe("clearing an unattributed refund", () => {
     // nothing is added to the order's total: the only write clears the mark
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+      where: expect.objectContaining({ id: "order-1" }),
       data: expect.objectContaining({ refundUnattributedAt: null }),
     });
   });

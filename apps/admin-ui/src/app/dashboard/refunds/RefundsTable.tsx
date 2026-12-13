@@ -6,6 +6,7 @@ import Link from "next/link";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "../../../utils/format-currency";
 import {
+  recordOwedWouldBeRead,
   refundOutstanding,
   refundReason,
   settleActionLabel,
@@ -33,6 +34,9 @@ const RefundsTable = ({
   error,
   onSettle,
   settling,
+  onRecordOwed,
+  recordingOwed,
+  recordOwedError,
 }: {
   rows: RefundQueueRow[];
   loading?: boolean;
@@ -43,6 +47,19 @@ const RefundsTable = ({
     settleKind?: RefundQueueRow["settleKind"],
   ) => void;
   settling?: string;
+  /**
+   * Record what the order still owes, on the row that says none is recorded.
+   *
+   * The route this posts to is the clear that already ends an unattributed refund, so the figure and
+   * the clear are one operation rather than a new route that writes the same column beside it. The
+   * box starts blank rather than at 0: a typed 0 is a recorded zero and a blank is "not recorded",
+   * and a blank is refused here rather than sent, because the route reads an absent figure as "just
+   * clear the mark" - which is what a typo used to look like.
+   */
+  onRecordOwed?: (row: RefundQueueRow, amountText: string) => void;
+  recordingOwed?: string;
+  /** The refusal that belongs to one row, shown under that row's control rather than the page's. */
+  recordOwedError?: { id: string; message: string } | null;
 }) => (
   // Two columns only when there is room for two. The right block is auto-sized, so
   // it takes its max-content width and never gives way: inside a 366px row it left
@@ -118,7 +135,66 @@ const RefundsTable = ({
               ) : row.settleThroughCase ? (
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">Paid by the provider</div>
               ) : owed === null ? (
-                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">No amount recorded</div>
+                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">
+                  No amount recorded
+                  {/* Only where the figure would be read. A row whose status makes the cap inert -
+                      refunded or disputed, where refundStillOwedMinor answers zero by policy
+                      (packages/utils/order-status.ts:504) - gets no control, because the only
+                      durable effect there would be that the mark disappears, and the mark is the
+                      record saying the provider and the order disagree. It has no row to show on
+                      today: refundOutstanding returns null only for the three queued statuses
+                      (utils/refund-queue.ts:273-292), so the branch above never reaches a refunded
+                      row. The guard stays because that is a property of a helper, not of this cell. */}
+                  {onRecordOwed && row.openCaseId && row.refundUnattributedAt && recordOwedWouldBeRead(row) ? (
+                    // One line from xl up, stacked below it. A column of controls at every width
+                    // made this the one row that stopped reading as a queue row (170px against 90px
+                    // for the row beneath it). The one-line row then landed at lg, which is 1024 -
+                    // exactly the width where the controls take 399px and crush the sentence into
+                    // five short lines, making the row taller than the layout it replaced. So the
+                    // direction change waits for xl; below it the controls stack and hug the right
+                    // edge from lg, which is the shape that measured well at 1024.
+                    <div
+                      data-record-owed
+                      className="mt-1 flex flex-col items-stretch gap-2 lg:items-end xl:flex-row xl:items-end xl:justify-end"
+                    >
+                      <label className="flex flex-col gap-0.5 text-[11px] font-normal text-gray-600">
+                        Amount owed (piastres)
+                        <input
+                          aria-label="Amount owed, in piastres"
+                          data-record-owed-amount
+                          inputMode="numeric"
+                          placeholder="e.g. 25000"
+                          // A darker border than the row's own: at gray-300 with a grey placeholder
+                          // these read as the quiet non-interactive part of the row, and the only
+                          // thing that looked clickable was the button that is not a field.
+                          className="w-36 rounded border border-gray-500 bg-white px-2 py-1 text-xs text-gray-900 placeholder:text-gray-500"
+                        />
+                      </label>
+                      <button
+                        data-record-owed-submit
+                        disabled={recordingOwed === row.id}
+                        onClick={(event) => {
+                          // The control's own container, found by its marker rather than as the
+                          // button's parent: a layout change that wrapped the button on its own
+                          // would have made this read an empty string, and an empty amount used to
+                          // be a clear. The value goes up unparsed; the route is what judges it.
+                          const control = (event.currentTarget as HTMLElement).closest("[data-record-owed]");
+                          const amount =
+                            (control?.querySelector("[data-record-owed-amount]") as HTMLInputElement | null)?.value ?? "";
+                          onRecordOwed(row, amount);
+                        }}
+                        className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                      >
+                        {recordingOwed === row.id ? "Recording..." : "Record it"}
+                      </button>
+                      {recordOwedError?.id === row.id ? (
+                        <p data-record-owed-error className="max-w-56 text-xs text-red-700 lg:max-w-64">
+                          {recordOwedError.message}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               ) : owed > 0 ? (
                 <div className="whitespace-normal lg:whitespace-nowrap">
                   <span className="mr-1 text-xs text-gray-500">still owed</span>

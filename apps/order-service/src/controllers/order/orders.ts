@@ -6203,6 +6203,15 @@ export const getRefundsNeedingAttention = async (
           // reject the whole query, so the screen read "could not be read".
           refundNote: true,
           refundOwedMinor: true,
+          // The mark itself is already selected above, by #1676's drift arm, and this control reads
+          // it from that same field: the clear route refuses an order whose payment is not marked,
+          // so the row has to carry it. Only the case id is added here.
+          //
+          // The case a person's figure would be recorded on. The clear route takes a case id and
+          // the row carries an order id, so the queue hands the open case over rather than making
+          // the screen guess one. Null when no case is open on the order, and the row then offers
+          // no control: there is nothing to record a figure on.
+          openCaseId: true,
           refundAttempts: true,
           refundLastAttemptAt: true,
           refundedMinor: true,
@@ -6305,6 +6314,10 @@ export const getRefundsNeedingAttention = async (
         // still owed money is exactly that case: the provider paid, the case was
         // decided by hand, and only the case route can close it.
         settleThroughCase: caseOrderIds.includes(order.id),
+        // The control on a capless row posts to the order's open case, and it renders only where
+        // that case and the unattributed mark are both there - so the row cannot offer an action
+        // the route would refuse with a 404 or a 409.
+        openCaseId: order.openCaseId ?? null,
         // The row is here because the provider and the record disagree about the money, not because
         // a refund is waiting to be sent. The screen says which, so a person does not pay a row that
         // has to be checked at the provider first.

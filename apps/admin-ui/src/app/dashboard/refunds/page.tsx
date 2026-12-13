@@ -14,6 +14,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-reac
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import RefundsTable from "./RefundsTable";
 import {
+  recordOwedNeedsAFigure,
   settleConfirmText,
   settleNoticeText,
   type RefundQueueRow,
@@ -30,6 +31,8 @@ const RefundsNeedingAttentionPage = () => {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [settling, setSettling] = useState("");
+  const [recordingOwed, setRecordingOwed] = useState("");
+  const [recordOwedError, setRecordOwedError] = useState<{ id: string; message: string } | null>(null);
   // A failed settlement is not a failed read: the rows are on screen and still
   // good, so it gets its own line and leaves the footer alone.
   const [settleError, setSettleError] = useState("");
@@ -87,6 +90,49 @@ const RefundsNeedingAttentionPage = () => {
   // what this records is a payout the person made by hand. "Have you already sent
   // this refund?" reads on a pending row as "yes, the provider sent it", which is
   // the opposite of what the route writes.
+  /**
+   * Record what a capless row still owes, on the clear that ends its unattributed mark.
+   *
+   * One request does both, because the route does both: the figure is written in the update that
+   * clears the mark, so a row cannot end up cleared with no amount or priced with the mark still on
+   * it. The typed string goes up unparsed - the route refuses "abc", a decimal and a figure above
+   * what the order can still owe, and this page would only be a second, weaker parser.
+   */
+  const recordOwed = async (row: RefundQueueRow, amountText: string) => {
+    setRecordOwedError(null);
+    setSettleError("");
+    setNotice("");
+    // A blank box is refused here, before it becomes an absent field: the route reads "no figure"
+    // as the plain clear every other caller sends, so a blank would clear the mark and record
+    // nothing while the page said it was done.
+    const refusal = recordOwedNeedsAFigure(amountText);
+    if (refusal) {
+      setRecordOwedError({ id: row.id, message: refusal });
+      return;
+    }
+    setRecordingOwed(row.id);
+    try {
+      await axiosInstance.post(
+        `/order/api/cases/${row.openCaseId}/clear-unattributed`,
+        { amountMinor: 0, refundOwedMinor: String(amountText).trim() },
+        { requestOptions: { quiet: true } },
+      );
+      await load(page);
+      setNotice("The amount this order still owes is recorded, and the unattributed mark is cleared.");
+    } catch (err: any) {
+      // Beside the row that failed, not in the page's single error line: with several capless rows
+      // on screen a person cannot tell which one a shared sentence belongs to.
+      setRecordOwedError({
+        id: row.id,
+        message:
+          err?.response?.data?.message ||
+          "The amount was not recorded. Nothing was cleared; reload and try again.",
+      });
+    } finally {
+      setRecordingOwed("");
+    }
+  };
+
   const settle = async (id: string, referenceText?: string) => {
     setSettling(id);
     setSettleError("");
@@ -219,6 +265,9 @@ const RefundsNeedingAttentionPage = () => {
             setPendingSettle({ id, refundStatus: status, settleKind: kind });
           }}
           settling={settling}
+          onRecordOwed={(row, amountText) => void recordOwed(row, amountText)}
+          recordingOwed={recordingOwed}
+          recordOwedError={recordOwedError}
         />
       </div>
 

@@ -24,6 +24,18 @@ export interface RefundQueueRow {
   refundNote?: string | null;
   refundOwedMinor?: number | null;
   /**
+   * Whether the order's payment is marked as having an unattributed refund, which is the state the
+   * clear route ends and the precondition it refuses without. The screen cannot infer it from the
+   * status: the mark sits on the order beside the status rather than inside it.
+   */
+  refundUnattributedAt?: string | null;
+  /**
+   * The order's case that a recorded figure would land on. The clear route takes a case id and this
+   * row carries an order id, so the server joins the two and hands the id over; absent means there
+   * is no case to record anything on and the row must not offer the control.
+   */
+  openCaseId?: string | null;
+  /**
    * Whether a person can settle this row from here. The server decides: "manual"
    * always, "pending" once the retry job has stopped, never a case's row.
    */
@@ -88,6 +100,34 @@ export interface RefundQueueRow {
   user?: { id?: string | null; name?: string | null; email?: string | null } | null;
   shop?: { id?: string | null; name?: string | null } | null;
 }
+
+/**
+ * Whether a figure recorded on this row would be read at all.
+ *
+ * refundStillOwedMinor answers zero for a refunded or disputed order by policy
+ * (packages/utils/order-status.ts:504), so a cap recorded on one is inert: the only durable effect
+ * of the clear is that the mark disappears, and the mark is the record saying the provider and the
+ * order disagree about the money. So the control is not offered there. Asking for both figures
+ * instead would be more form than an admin can answer honestly, and a zero attribution recorded to
+ * justify it is still a claim nobody made.
+ */
+export const recordOwedWouldBeRead = (row: RefundQueueRow): boolean =>
+  row.refundStatus !== "refunded" && row.refundStatus !== "disputed";
+
+/**
+ * Why a figure cannot be sent at all, or null when it can.
+ *
+ * Only the blank is refused here, and that is the one shape the route must read as "no figure" for
+ * every other caller: an absent field leaves the clear exactly as it was before the field existed.
+ * So a blank box would clear the mark and record nothing, which is the defect this control exists to
+ * stop - the person typed nothing and the screen said it was done. Anything that is not blank goes to
+ * the route unparsed, because the route is what judges a figure and it already answers 400 for
+ * "abc", for a decimal and for a figure above what the order can still owe.
+ */
+export const recordOwedNeedsAFigure = (amountText: string): string | null =>
+  String(amountText ?? "").trim() === ""
+    ? "Type the amount this order still owes, in piastres. Nothing was cleared."
+    : null;
 
 /**
  * What to ask before a row is marked settled. A pending refund is one the
