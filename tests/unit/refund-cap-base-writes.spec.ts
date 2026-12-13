@@ -57,7 +57,16 @@ const CAP = /refundOwedMinor: (?:Math\.max|owedMinor|check\.amountMinor|refundSt
 // misses a write chained onto a request in the same statement, and a fixed lookback misses
 // a `post(` behind a long payload. It is keyed on the call and not on the path, because a
 // Next route handler under a UI app does write to the database and must stay caught.
-const CLIENT_CALL = /(?:^|[^.\w])(?:post|put|patch|fetch|fetchJson|request)\s*$/;
+//
+// The callee may be dotted, and it has to be: the admin refunds page sends its cap through
+// `axiosInstance.post(`, not a bare `post(`, so a pattern that only accepted the bare name
+// exempted a call shape the app does not use and reported the one it does. That is how this
+// guard went red on a page whose payload was correct - the exemption passed its own case and
+// missed the caller. What the dotted branch newly skips was enumerated rather than assumed:
+// at the head that sends the payload there is exactly one match it exempts, that call, and
+// nothing else in apps/ or packages/ changes side.
+const CLIENT_CALL =
+  /(?:^|[^.\w])(?:post|put|patch|fetch|fetchJson|request)\s*$|\.(?:post|put|patch|fetch|fetchJson|request)\s*$/;
 
 const isClientPayload = (flat: string, index: number) => {
   let depth = 0;
@@ -170,13 +179,26 @@ describe("a cap figure in a request body is not a write", () => {
   const file = "apps/admin-ui/src/app/dashboard/refunds/page.tsx";
 
   it("allows the client payload the admin screen sends", () => {
-    const page = `await post(\`/clear-unattributed\`, { amountMinor: 0, refundOwedMinor: owedMinor }, { requestOptions: { quiet: true } });`;
+    // The shape the page actually uses: the callee is a method on the axios instance, not a
+    // bare `post(`. A fixture written with the bare name passes whether or not the dotted
+    // branch works, which is exactly how the exemption came to miss its own caller.
+    const page = `await axiosInstance.post(\`/order/api/cases/case-1/clear-unattributed\`, { amountMinor: 0, refundOwedMinor: owedMinor }, { requestOptions: { quiet: true } });`;
     expect(offendersFor(CAP, 900, [{ file, flat: page }])).toEqual([]);
   });
 
   it("allows it when the payload is long enough to push the call name out of a lookback", () => {
-    const page = `await post('/clear-unattributed', { note: '${"x".repeat(430)}', refundOwedMinor: owedMinor });`;
+    const page = `await axiosInstance.post('/clear-unattributed', { note: '${"x".repeat(430)}', refundOwedMinor: owedMinor });`;
     expect(offendersFor(CAP, 900, [{ file, flat: page }])).toEqual([]);
+  });
+
+  // A scan's fixtures are written by whoever wrote the pattern, so a passing fixture proves the
+  // pattern matches the fixture, not that it covers the tree. This one is the coverage side of
+  // the widening: the skip must stay scoped to the call that ENCLOSES the match, so a cap write
+  // inside a callback passed to a client call is still reported, in the same dotted syntax the
+  // widening newly accepts.
+  it("still catches a cap write inside a callback passed to a client call", () => {
+    const inside = `await axiosInstance.post('/clear-unattributed', { amountMinor: 0 }, () => tx.orders.updateMany({ where: { id: order.id }, data: { refundOwedMinor: owedMinor } }));`;
+    expect(offendersFor(CAP, 900, [{ file, flat: inside }])).toHaveLength(1);
   });
 
   it("still catches a write chained onto a request in the same statement", () => {
