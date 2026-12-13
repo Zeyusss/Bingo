@@ -624,6 +624,25 @@ describe("waitedFor", () => {
     expect(waitedFor(ago(3 * 60 * 60 * 1000))).toBe("3 hours ago");
     expect(waitedFor(ago(25 * 60 * 60 * 1000))).toBe("1 day ago");
   });
+
+  it("refuses a timestamp from before the order, instead of printing the distance to it", () => {
+    // ORD-1209 read "last attempt 2538 days ago" while the row said no amount was recorded and the
+    // queue said it could not be settled by hand: a default date rendered as a real elapsed time,
+    // which tells an operator the row is ancient and maybe already handled. An attempt on an order
+    // that did not exist yet is not an attempt.
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    expect(waitedFor("2020-01-02T00:00:00.000Z", "2026-12-01T00:00:00.000Z")).toBe("not attempted yet");
+    // A real attempt, made after the order existed, still reads as time passed - the floor
+    // refuses the impossible date, not the old one.
+    expect(waitedFor(ago(2 * 60 * 60 * 1000), ago(30 * 24 * 60 * 60 * 1000))).toBe("2 hours ago");
+    // An attempt exactly at the order's creation is the earliest an attempt can be.
+    const created = ago(3 * 60 * 60 * 1000);
+    expect(waitedFor(created, created)).toBe("3 hours ago");
+    // No floor, or a floor that cannot be read, leaves the old answer: the screen is given the
+    // order's creation by the queue, and a payload without it must not lose its elapsed time.
+    expect(waitedFor(ago(25 * 60 * 60 * 1000), null)).toBe("1 day ago");
+    expect(waitedFor(ago(25 * 60 * 60 * 1000), "not a date")).toBe("1 day ago");
+  });
 });
 
 // What a person actually sees on the queue, rendered without a browser.
@@ -661,6 +680,29 @@ describe("the refund queue table", () => {
     user: { id: "u1", name: "Nour", email: "nour@example.com" },
     shop: { id: "s1", name: "Cairo Crafts" },
   };
+
+  it("says nothing was attempted on a row whose timestamp predates the order", () => {
+    // The rendered row, not the helper: the table has to pass the order's creation through, or the
+    // helper's floor never sees it. This row is ORD-1209's shape - a default date years before the
+    // order, no amount recorded, nothing a person can settle from here.
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [
+          {
+            ...row,
+            refundOwedMinor: null,
+            canSettle: false,
+            refundAttempts: 0,
+            createdAt: "2026-12-01T10:00:00.000Z",
+            refundLastAttemptAt: "2020-01-02T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("not attempted yet");
+    expect(html).not.toContain("days ago");
+  });
 
   it("shows the order, the money still owed, why it is there and the provider's reason", () => {
     const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));

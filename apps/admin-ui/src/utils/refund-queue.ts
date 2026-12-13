@@ -62,6 +62,11 @@ export interface RefundQueueRow {
   handPayoutBlocked?: string | null;
   /** True when the loss is recorded; false when the dispute is still open. */
   handPayoutBlockedLost?: boolean | null;
+  /**
+   * When the order was created. It is the floor an attempt cannot be under: a timestamp older
+   * than the order is a default rather than an attempt, and `waitedFor` reads it that way so the
+   * row says nothing was attempted instead of printing the distance to it.
+   */
   createdAt?: string | null;
   updatedAt?: string | null;
   user?: { id?: string | null; name?: string | null; email?: string | null } | null;
@@ -258,11 +263,25 @@ export function refundOutstanding(order: RefundQueueRow): number | null {
   return outstanding > 0 ? outstanding : 0;
 }
 
-/** "3 days ago", "just now": how long the money has been waiting. */
-export function waitedFor(since?: string | null): string {
+/**
+ * "3 days ago", "just now": how long the money has been waiting.
+ *
+ * `notBefore` is the order's own creation, and it is the floor an attempt cannot be under: a
+ * refund attempt on an order that did not exist yet is not an attempt. The queue printed
+ * "last attempt 2538 days ago" on a row nothing had ever tried - the timestamp was a default, and
+ * the formatter rendered the distance to it as a real elapsed time, which tells an operator the row
+ * is ancient and possibly already handled when the truth is the opposite.
+ *
+ * The order's creation rather than a platform-start constant, because there is no such constant in
+ * the repo: any date chosen here would be a date nobody recorded. What the row can prove is that an
+ * attempt older than the order is not an attempt, and that is the line this draws.
+ */
+export function waitedFor(since?: string | null, notBefore?: string | null): string {
   if (!since) return "not attempted yet";
   const at = new Date(since).getTime();
   if (!Number.isFinite(at)) return "not attempted yet";
+  const floor = notBefore ? new Date(notBefore).getTime() : NaN;
+  if (Number.isFinite(floor) && at < floor) return "not attempted yet";
   const minutes = Math.floor((Date.now() - at) / 60000);
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} min ago`;
