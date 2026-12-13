@@ -15,8 +15,18 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     // The real withRefundedMinor opens this transaction on the module's own client, so the
-    // spec's double is what it has to run against.
-    $transaction: (fn: any) => fn(mockPrisma.db),
+    // spec's double is what it has to run against. It models the rollback as well, because the
+    // ordering this arm depends on is that a refusal inside the transaction leaves the order
+    // exactly as it was - without it a double keeps the increment a real database undoes.
+    $transaction: async (fn: any) => {
+      const snapshot = mockPrisma.db?.__snapshot?.();
+      try {
+        return await fn(mockPrisma.db);
+      } catch (error) {
+        mockPrisma.db?.__restore?.(snapshot);
+        throw error;
+      }
+    },
     orders: {
       findUnique: (...args: any[]) => mockPrisma.db.orders.findUnique(...args),
     },
@@ -26,6 +36,7 @@ jest.mock("@packages/libs/prisma", () => ({
 import { caseHandRefundPrice } from "@packages/utils/order-status";
 import {
   repriceCaseRefundForReinstatedLoss,
+  restoreCaseRefundClosedByChargeback,
   REPRICE_REFUSALS_A_PERSON_SEES,
 } from "../../apps/order-service/src/utils/case-refund-reinstated";
 // The queue's own list, which the arm reads rather than restates: one constant, so a third state
@@ -52,6 +63,9 @@ type CaseRow = {
   decidedAt: Date | null;
   decisionAmountMinor?: number | null;
   refundStatus?: string | null;
+  /** The structured close reason: `chargeback_closed_without_payout` on the shape a win hands back. */
+  refundCloseReason?: string | null;
+  refundReference?: string | null;
 };
 
 type State = {
@@ -92,6 +106,10 @@ const makeDb = (state: State = {}) => {
     ...(state.order ?? {}),
   };
   const reads = { order: 0, case: 0 };
+  // The case row as the writes leave it, and the case events this arm recorded. Asserted instead
+  // of the mock's instructions, so a claim that matched nothing cannot read as a restore.
+  const caseAfter: any = { ...(state.caseRow ?? {}) };
+  const caseEvents: any[] = [];
   const db: any = {
     orders: {
       // Answers per call, so a case can move the row between the read that prices it and the
@@ -133,19 +151,44 @@ const makeDb = (state: State = {}) => {
       // The claim itself: the write that puts the case in the transaction's write set. It
       // EVALUATES its where against the row rather than answering a number, because a double
       // that ignores its arguments keeps the guard green after a clause is removed from it -
-      // which is exactly how the claim shipped unpinned the first time.
+      // which is exactly how the claim shipped unpinned the first time. The row it writes is
+      // kept, so a case can assert what the case reads afterwards instead of what a mock was
+      // told to answer.
       updateMany: jest.fn(async (args: any) => {
         const where = args?.where ?? {};
         const row: any = { ...(state.caseRow ?? {}), ...(state.claimRow ?? {}) };
         const matches =
           where.id === row.id &&
           where.refundStatus === row.refundStatus &&
-          Number(where.decisionAmountMinor) === Number(row.decisionAmountMinor);
+          Number(where.decisionAmountMinor) === Number(row.decisionAmountMinor) &&
+          ("refundCloseReason" in where
+            ? where.refundCloseReason === (row.refundCloseReason ?? null)
+            : true);
+        if (matches) Object.assign(caseAfter, args?.data ?? {});
         return { count: matches ? 1 : 0 };
       }),
     },
+    // The restore writes the transition on the case log, so the double has to have somewhere
+    // for it to land: a missing model would fail the transaction and read as a refusal.
+    case_events: {
+      create: jest.fn(async (args: any) => {
+        caseEvents.push(args?.data ?? {});
+        return args?.data ?? {};
+      }),
+    },
   };
-  return { db, order };
+  // What a rolled-back transaction undoes. Only the rows this double keeps are restored; the
+  // call counts on the mocks are left alone, so a case can still assert what was attempted.
+  db.__snapshot = () => ({ order: { ...order }, caseAfter: { ...caseAfter }, events: caseEvents.slice() });
+  db.__restore = (snap: any) => {
+    for (const key of Object.keys(order)) delete (order as any)[key];
+    Object.assign(order, snap.order);
+    for (const key of Object.keys(caseAfter)) delete caseAfter[key];
+    Object.assign(caseAfter, snap.caseAfter);
+    caseEvents.length = 0;
+    caseEvents.push(...snap.events);
+  };
+  return { db, order, caseAfter, caseEvents };
 };
 
 // What the settle route pays on the row an arm leaves, priced with the same function it prices
@@ -750,5 +793,119 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
 
     expect(result).toEqual({ repriced: [], skipped: [] });
     expect(db.orders.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+// The other shape the same reinstatement produces. A chargeback can close the case instead of
+// leaving it waiting: the decision meets a standing loss, or an admin closes it as a chargeback,
+// and the row goes to manual_settled with the structured close reason. The buyer never receives
+// the refund, so a win that returns the money to the shop leaves the refund owed again - and
+// before this the case stayed settled and no route in the tree could pay it.
+describe("handing back a refund a chargeback closed", () => {
+  const closedByChargeback = (over: Partial<CaseRow> = {}): CaseRow =>
+    decidedCase({
+      refundStatus: "manual_settled",
+      refundCloseReason: "chargeback_closed_without_payout",
+      refundReference: "not paid by hand: the bank returned this payment",
+      ...over,
+    });
+
+  it("puts the case back in front of a person with the amount it decided, and pays nothing", async () => {
+    const { db, order, caseAfter, caseEvents } = makeDb({ caseRow: closedByChargeback() });
+    mockPrisma.db = db;
+
+    const result = await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([{ orderId: "o1", caseId: "case-1", amountMinor: 10000 }]);
+    // The case leaves manual_settled, which is the only reason the settle route can pay it.
+    expect(caseAfter.refundStatus).toBe("manual_pending");
+    // The two fields the close wrote to say why it owed nothing stop describing the row.
+    expect(caseAfter.refundCloseReason).toBeNull();
+    expect(String(caseAfter.refundReference)).toContain("owed again");
+    // The order carries the decision's own amount, which is what the settle route checks against.
+    expect(order.refundStatus).toBe("manual_pending");
+    expect(order.refundOwedMinor).toBe(10000);
+    expect(settlePays(order, decidedCase().decidedAt as Date)).toEqual({ kind: "owed", owedMinor: 10000 });
+    // The close wrote an event saying it released the reservation, so the log says what undid it.
+    expect(caseEvents).toHaveLength(1);
+    expect(caseEvents[0]).toMatchObject({
+      caseId: "case-1",
+      kind: "reopened",
+      actorType: "system",
+      fromStatus: "manual_settled",
+      toStatus: "manual_pending",
+      amountMinor: 10000,
+      reasonCode: "chargeback_won",
+    });
+  });
+
+  it("leaves a settled case alone when nothing on it records a chargeback close", async () => {
+    // A hand payout: the buyer has the money, so a won dispute is not what pays them again.
+    const { db, order, caseAfter, caseEvents } = makeDb({
+      caseRow: decidedCase({ refundStatus: "manual_settled" }),
+    });
+    mockPrisma.db = db;
+
+    const result = await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("nothing on it records a chargeback close");
+    expect(caseAfter.refundStatus).toBe("manual_settled");
+    expect(order.refundStatus ?? null).toBeNull();
+    expect(caseEvents).toHaveLength(0);
+  });
+
+  it("refuses when a person settles the case by hand between the read and the claim", async () => {
+    const { db, order, caseEvents } = makeDb({
+      caseRow: closedByChargeback(),
+      // The claim's compare-and-set sees a row whose close reason is gone: somebody settled it.
+      claimRow: { refundCloseReason: null },
+    });
+    mockPrisma.db = db;
+
+    const result = await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].reason).toBe("case_moved_on");
+    expect(order.refundStatus ?? null).toBeNull();
+    expect(caseEvents).toHaveLength(0);
+  });
+
+  it("leaves the case exactly as it was when the order's cap refuses the reservation", async () => {
+    // The close releases min(reserved, the amount) while the restore adds the whole decision, so a
+    // reservation that was partly consumed at close reaches the writer's cap. The claim runs after
+    // the increment for exactly this: the refusal has to roll the case move back with it. Claimed
+    // before the increment, the move would commit beside the refusal and leave a case reading owed
+    // again over an order that says there is nothing left - a row the refund queue lists and the
+    // settle route refuses on its first move.
+    const { db, order, caseAfter, caseEvents } = makeDb({
+      caseRow: closedByChargeback(),
+      order: { total: 250, refundedMinor: 25000, refundSettledMinor: 0 },
+    });
+    mockPrisma.db = db;
+
+    const result = await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].reason).toBe("nothing_left");
+    // The case did not move, and the case log did not say it had.
+    expect(caseAfter.refundStatus).toBe("manual_settled");
+    expect(caseAfter.refundCloseReason).toBe("chargeback_closed_without_payout");
+    expect(caseEvents).toHaveLength(0);
+    // And the order is where it started rather than carrying the increment a committed write
+    // would have left on it.
+    expect(order.refundedMinor).toBe(25000);
+    expect(order.refundStatus ?? null).toBeNull();
+    expect(order.refundOwedMinor ?? null).toBeNull();
+  });
+
+  it("leaves the case alone while the order still records the loss", async () => {
+    const { db } = makeDb({ caseRow: closedByChargeback(), order: { chargebackLostAt: new Date() } });
+    mockPrisma.db = db;
+
+    const result = await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("still records the chargeback loss");
   });
 });

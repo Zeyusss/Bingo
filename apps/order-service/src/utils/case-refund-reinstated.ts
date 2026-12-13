@@ -30,6 +30,10 @@
 // marker as its baseline - the same operand this write falls back to - so the two agree; the arm
 // skips only when the price answers unprovable, and then nothing is written at all.
 import { caseHandRefundPrice } from "@packages/utils/order-status";
+import {
+  CASE_REFUND_CLOSE_REASON,
+  caseRefundCloseReasonOf,
+} from "@packages/utils/case-refund-close-reason";
 import { withRefundedMinor } from "./order-refund-record";
 import {
   HOLDING_CASE_STATUSES,
@@ -87,6 +91,26 @@ export const REPRICE_REFUSALS_A_PERSON_SEES: ReadonlySet<string> = new Set([
 
 const OWED_AGAIN_NOTE =
   "A hand refund this order's case decided is owed again: the bank returned the payment through a chargeback, so the money this refund was written off against came back to the shop.";
+
+// What a case closed by a chargeback carries once a win hands the refund back. The reference
+// is operator text a person reads on the case, and the close left it saying the bank returned
+// the payment, which stops being the whole story the moment the row is owed again.
+const RESTORED_AFTER_CHARGEBACK_REFERENCE =
+  "owed again: the dispute that closed this case was won, so the bank returned the payment and this decision's refund is waiting to be sent";
+
+const RESTORED_AFTER_CHARGEBACK_EVENT_NOTE =
+  "The dispute that closed this case was won, so the bank returned the payment and the refund this decision records is owed again. Nothing has been paid yet: the case reads manual_pending and the refund queue lists it.";
+
+/**
+ * The claim missed after the order's increment had already run inside the transaction.
+ *
+ * Thrown rather than returned because the transaction has to roll back: a cap the writer refuses
+ * and a case that moved are the same answer - nothing was written - and a returned refusal would
+ * commit the increment and the case move together, leaving the case reading owed again over an
+ * order that says there is nothing left to give. The arm catches this and records the refusal the
+ * precondition would have returned.
+ */
+class CaseClaimLost extends Error {}
 
 const egp = (minor: number) =>
   `${(Math.max(0, Math.round(Number(minor ?? 0))) / 100).toFixed(2)} EGP`;
@@ -165,15 +189,32 @@ const describePriceRefusal = (
   }
 };
 
-export const repriceCaseRefundForReinstatedLoss = async (
+export type ReinstatedLossInput = {
+  /** The orders of the payment whose loss this reinstatement cleared. Never a scan. */
+  orderIds: string[];
+  /** The dispute being reinstated. Named so a log line can say which one. */
+  disputeId: string;
+  now?: Date;
+};
+
+/**
+ * Which case shape a pass is putting a reservation back for.
+ *
+ * `awaiting-hand-refund` is the case the loss left reading `manual_pending`: the reservation was
+ * released and the decision is still standing, so the pass only writes the reservation back.
+ *
+ * `closed-by-chargeback` is the case the loss closed as `manual_settled` with
+ * `refundCloseReason: chargeback_closed_without_payout`. The decision's amount is still on the
+ * row and no money ever left, so a win has to take the case out of `manual_settled` before the
+ * settle route can pay it - a different question from putting a reservation back, which is why
+ * it is a second entry point rather than a branch of the first one's callers.
+ */
+type CaseShape = "awaiting-hand-refund" | "closed-by-chargeback";
+
+const repriceForClearedLoss = async (
   db: any,
-  input: {
-    /** The orders of the payment whose loss this reinstatement cleared. Never a scan. */
-    orderIds: string[];
-    /** The dispute being reinstated. Named so a log line can say which one. */
-    disputeId: string;
-    now?: Date;
-  },
+  input: ReinstatedLossInput,
+  shape: CaseShape,
 ): Promise<RepriceResult> => {
   const now = input.now ?? new Date();
   const result: RepriceResult = { repriced: [], skipped: [] };
@@ -250,13 +291,36 @@ export const repriceCaseRefundForReinstatedLoss = async (
       });
       continue;
     }
-    if (caseRefundStatus !== "manual_pending") {
+    // The shape decides which case the rest of this pass can put a reservation back on, and it is
+    // asked after the order-state gate rather than before it: the gate's token depends on the case
+    // having moved off manual_pending, so the case has to be in hand for it, and a row the gate
+    // answers never reaches this question at all.
+    if (shape === "awaiting-hand-refund") {
+      if (caseRefundStatus !== "manual_pending") {
+        result.skipped.push({
+          orderId,
+          why: `the case's refund is "${caseRefundStatus || "empty"}", not a hand refund still waiting to be sent`,
+        });
+        continue;
+      }
+    } else if (
+      // Keyed on the structured column both closes write (case-decision.ts:703 for the admin's
+      // chargeback close, :1743 for a decision that met a standing loss), never on the reference
+      // sentence beside it, which is operator prose - the helper's own header says a money fact
+      // must not be decided from it.
+      caseRefundStatus !== "manual_settled" ||
+      caseRefundCloseReasonOf(orderCase) !== CASE_REFUND_CLOSE_REASON.chargebackClosedWithoutPayout
+    ) {
       result.skipped.push({
         orderId,
-        why: `the case's refund is "${caseRefundStatus || "empty"}", not a hand refund still waiting to be sent`,
+        why:
+          caseRefundStatus === "manual_settled"
+            ? "the case reads settled and nothing on it records a chargeback close, so a won dispute is not what closed it and this is not a refund a win hands back"
+            : `the case's refund is "${caseRefundStatus || "empty"}", not a settled case a chargeback closed`,
       });
       continue;
     }
+
     const decisionMinor = Math.max(
       0,
       Math.round(Number(orderCase.decisionAmountMinor ?? 0)),
@@ -316,7 +380,12 @@ export const repriceCaseRefundForReinstatedLoss = async (
       continue;
     }
 
-    const written = await withRefundedMinor({
+    type ReservationWrite =
+      | { ok: true; result: { caseId: string }; refundedTotal: number; overTotal: boolean }
+      | { ok: false; reason: string; message?: string; alreadyRefunded: number; remaining: number };
+    let written: ReservationWrite;
+    try {
+      written = (await withRefundedMinor({
       orderId,
       amountMinor: decisionMinor,
       orderTotalMinor: totalMinor,
@@ -353,7 +422,7 @@ export const repriceCaseRefundForReinstatedLoss = async (
         // reason so a reader of the log can tell "the case moved" from "the order moved".
         const freshCase = await tx.order_cases.findUnique({
           where: { id: orderCase.id },
-          select: { refundStatus: true, decisionAmountMinor: true },
+          select: { refundStatus: true, decisionAmountMinor: true, refundCloseReason: true },
         });
         if (!freshCase) {
           return {
@@ -363,11 +432,27 @@ export const repriceCaseRefundForReinstatedLoss = async (
           };
         }
         const freshCaseStatus = String(freshCase.refundStatus ?? "").trim();
-        if (freshCaseStatus !== "manual_pending") {
-          return {
-            reason: "case_moved_on",
-            message: `the case's refund is now "${freshCaseStatus || "empty"}" rather than a hand refund still waiting, so no reservation is put back`,
-          };
+        if (shape === "awaiting-hand-refund") {
+          if (freshCaseStatus !== "manual_pending") {
+            return {
+              reason: "case_moved_on",
+              message: `the case's refund is now "${freshCaseStatus || "empty"}" rather than a hand refund still waiting, so no reservation is put back`,
+            };
+          }
+        } else {
+          // The same question for the shape this pass exists for, and the same answer if it
+          // moved: a case a person settled by hand, or one whose close reason was cleared, is not
+          // the row this refund was priced from.
+          const freshCloseReason = caseRefundCloseReasonOf(freshCase);
+          if (
+            freshCaseStatus !== "manual_settled" ||
+            freshCloseReason !== CASE_REFUND_CLOSE_REASON.chargebackClosedWithoutPayout
+          ) {
+            return {
+              reason: "case_moved_on",
+              message: `the case no longer reads as one a chargeback closed without a payout (it is "${freshCaseStatus || "empty"}"${freshCloseReason ? ` with reason "${freshCloseReason}"` : " with no close reason"}), so the refund is not put back`,
+            };
+          }
         }
         const freshDecisionMinor = Math.max(
           0,
@@ -379,16 +464,23 @@ export const repriceCaseRefundForReinstatedLoss = async (
             message: `the case now decides ${(freshDecisionMinor / 100).toFixed(2)} EGP rather than the ${(decisionMinor / 100).toFixed(2)} this reservation was priced from`,
           };
         }
-        // The read above is a message; this is the condition. On MongoDB a transaction aborts
-        // on a write-write conflict and not on a read-write one, and nothing in this tree asks
-        // for a serialisable level, so a read inside the transaction protects nothing on its
-        // own. What made that read safe until now is a property of the other writers - every
-        // mover of order_cases.refundStatus writes the orders document under a guard in the
-        // same transaction - and a future writer that moves the case without touching the order
-        // would reopen the window with nothing to catch it. Claiming the case puts it in this
-        // transaction's write set: a concurrent mover collides here, the transaction aborts,
-        // `isWriteConflict` retries, and the retry re-runs this and refuses. It runs before the
-        // increment, so a lost claim has written nothing at all.
+        // The read above is a message; the claim below, in the write, is the condition. A read
+        // inside the transaction protects nothing on its own - see the claim for why.
+        return null;
+      },
+      write: async (tx: any) => {
+        // The precondition's read is a message; this claim is the condition. On MongoDB a
+        // transaction aborts on a write-write conflict and not on a read-write one, and nothing
+        // in this tree asks for a serialisable level, so a read inside the transaction protects
+        // nothing on its own. Claiming the case puts it in this transaction's write set: a
+        // concurrent mover collides here, the transaction aborts, `isWriteConflict` retries, and
+        // the retry re-runs the precondition and refuses.
+        //
+        // The claim runs AFTER the increment, and that ordering is the point. Claimed before it,
+        // a cap the writer refuses would return normally and commit the case move beside it: the
+        // case would read owed again, the case log would say so, and the order would say there is
+        // nothing left to give - a row the refund queue lists and the settle route refuses on its
+        // first move.
         //
         // The where compares the value this arm READ, not the literal it compared the trimmed
         // read against. The pre-read trims (`String(refundStatus ?? "").trim()`), so a row
@@ -408,28 +500,61 @@ export const repriceCaseRefundForReinstatedLoss = async (
         // gives it the value those readers can see. It is the one place in this arm where a
         // padded row is repaired instead of refused.
         //
-        // What the write does not do is leave the row byte-identical: `order_cases` declares
-        // `@updatedAt`, so the claim stamps that too. Nothing in the tree reads it (the only
-        // `orderBy updatedAt` is on orders, case-sweep.job.ts:271), and when a later step refuses
-        // by returning rather than throwing the transaction commits and the bump commits with it,
-        // so "nothing was written" is true of the order and not literally of the case row.
+        // The literal is written first and on its own, so this file's mover stays a write of
+        // "manual_pending" for the scan that pairs every case refundStatus mover with an order
+        // write (case-refund-status-movers-write-the-order.spec.ts). A ternary around the data
+        // hid the write from that scan and took the site off its inventory.
+        const claimData: Record<string, unknown> = { refundStatus: "manual_pending" };
+        if (shape === "closed-by-chargeback") {
+          // The row is owed again, so the two fields the close wrote to say why it owed nothing
+          // stop describing it. Null is what the hand-settle and reopen paths write on a case
+          // that is not a chargeback close any more.
+          claimData.refundCloseReason = null;
+          claimData.refundReference = RESTORED_AFTER_CHARGEBACK_REFERENCE;
+        }
         const claimed = await tx.order_cases.updateMany({
-          where: {
-            id: orderCase.id,
-            refundStatus: orderCase.refundStatus,
-            decisionAmountMinor: decisionMinor,
-          },
-          data: { refundStatus: "manual_pending" },
+          where:
+            shape === "awaiting-hand-refund"
+              ? {
+                  id: orderCase.id,
+                  refundStatus: orderCase.refundStatus,
+                  decisionAmountMinor: decisionMinor,
+                }
+              : {
+                  id: orderCase.id,
+                  refundStatus: orderCase.refundStatus,
+                  decisionAmountMinor: decisionMinor,
+                  // The close reason this shape read, asked again. A case a person settled by hand
+                  // in the meantime no longer carries it, so the claim misses and nothing is
+                  // written over a payout that happened.
+                  refundCloseReason: CASE_REFUND_CLOSE_REASON.chargebackClosedWithoutPayout,
+                },
+          data: claimData,
         });
         if (claimed?.count !== 1) {
-          return {
-            reason: "case_moved_on",
-            message: `the case moved on between this reservation being priced and written: it no longer matches a hand refund of ${egp(decisionMinor)} still waiting on this order, so nothing was written`,
-          };
+          throw new CaseClaimLost(
+            shape === "awaiting-hand-refund"
+              ? `the case moved on between this reservation being priced and written: it no longer matches a hand refund of ${egp(decisionMinor)} still waiting on this order, so nothing was written`
+              : `the case moved on between this refund being priced and written: it no longer reads as a settled case a chargeback closed for ${egp(decisionMinor)}, so nothing was written`,
+          );
         }
-        return null;
-      },
-      write: async (tx: any) => {
+        if (shape === "closed-by-chargeback") {
+          // The close wrote an event saying the reservation was released, so without this the
+          // case log would show it closing and then reading owed again with nothing between.
+          await tx.case_events.create({
+            data: {
+              caseId: orderCase.id,
+              at: now,
+              actorType: "system",
+              kind: "reopened",
+              fromStatus: "manual_settled",
+              toStatus: "manual_pending",
+              amountMinor: decisionMinor,
+              reasonCode: "chargeback_won",
+              note: RESTORED_AFTER_CHARGEBACK_EVENT_NOTE,
+            },
+          });
+        }
         // The base the price used, and nothing else: the recorded decision base when the row
         // carries one, the settled marker at this read when it does not. That is
         // caseHandRefundPrice's own order of operands, so the row this write leaves prices at
@@ -454,7 +579,22 @@ export const repriceCaseRefundForReinstatedLoss = async (
         });
         return { caseId: orderCase.id };
       },
-    });
+      })) as ReservationWrite;
+    } catch (error: any) {
+      if (error instanceof CaseClaimLost) {
+        // The transaction rolled back, so neither the increment nor the case move survives: the
+        // case reads exactly as it did, which is what this refusal promises a reader.
+        // The same shape the writer's own refusals take, so one reader sees one format and the
+        // token stays in the sentence a person reads.
+        result.skipped.push({
+          orderId,
+          why: `the reservation was not recorded (case_moved_on): ${error.message}`,
+          reason: "case_moved_on",
+        });
+        continue;
+      }
+      throw error;
+    }
     if (!written.ok) {
       // The reason is carried through rather than flattened: a precondition refusal is the
       // case or the order having moved, and the caller logs this line for a person to read.
@@ -480,3 +620,39 @@ export const repriceCaseRefundForReinstatedLoss = async (
 
   return result;
 };
+
+/**
+ * Put a hand refund's reservation back on a case the loss left reading `manual_pending`.
+ *
+ * This is the arm's original population, unchanged: the case still waits for a person, and the
+ * reservation the close released is the only thing missing.
+ */
+export const repriceCaseRefundForReinstatedLoss = async (
+  db: any,
+  input: ReinstatedLossInput,
+): Promise<RepriceResult> => repriceForClearedLoss(db, input, "awaiting-hand-refund");
+
+/**
+ * Hand back a refund that a lost chargeback closed as settled without a payout.
+ *
+ * The other shape the same event produces, and the one nothing in the tree repaired: a chargeback
+ * closes the case as `manual_settled` with `refundCloseReason: chargeback_closed_without_payout`
+ * (case-decision.ts:703 for the admin's close, :1743 for a decision that met a standing loss), the
+ * buyer never receives the refund, and when the dispute is won the money comes back to the shop.
+ * The tree states the rule in as many words at reconciliation-chargeback.ts:237 - "If the dispute
+ * is won the refund is owed again, and this can be settled then" - and until now it could not be:
+ * the arm skipped the case for not reading `manual_pending`, the settle route refused a
+ * `manual_settled` row, and the reopen route refused while the loss stood and needs an admin to
+ * re-decide the amount afterwards.
+ *
+ * So this moves the case back to `manual_pending` with its own decision amount, which is still on
+ * the row, and writes the same reservation through the same writer with the same preconditions.
+ * It is not a payout and it is not a second pricing path: the admin settles it from the refund
+ * queue like any other hand refund, which is why the restore is safe to do without a person
+ * asking for it. What it does not do is tell the buyer; nothing on this path sends the
+ * manual-refund notice, which the decision path claims for itself (case-decision.ts:2482).
+ */
+export const restoreCaseRefundClosedByChargeback = async (
+  db: any,
+  input: ReinstatedLossInput,
+): Promise<RepriceResult> => repriceForClearedLoss(db, input, "closed-by-chargeback");

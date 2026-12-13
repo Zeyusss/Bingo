@@ -115,6 +115,7 @@ import {
 import { reopenRefundObligationForClearedLoss } from "../../utils/refund-obligation-reopen";
 import {
   repriceCaseRefundForReinstatedLoss,
+  restoreCaseRefundClosedByChargeback,
   REPRICE_REFUSALS_A_PERSON_SEES,
 } from "../../utils/case-refund-reinstated";
 import {
@@ -2248,6 +2249,51 @@ export const createOrder = async (
             eventId: `${event.id}:case-refund-reprice-missed`,
             intentId,
             kind: "case-refund-reprice-missed",
+            orderIds: paymentOrderIds,
+          });
+        }
+
+        // The third shape the same event produces, and a second call for the same reason the two
+        // above are separate: a case the chargeback closed is not a case waiting to be paid. The
+        // loss wrote it manual_settled with refundCloseReason chargeback_closed_without_payout, so
+        // the arm above skips it - it is looking for a reservation that went missing, not for a
+        // closed case - and the settle route refuses a settled row. A win returns the money to the
+        // shop, and the tree's own rule is that the refund is then owed again
+        // (reconciliation-chargeback.ts:237). This puts the case back in front of a person with the
+        // amount it already decided; it pays nothing, which is why it can run without a person
+        // asking for it.
+        try {
+          const restored = await restoreCaseRefundClosedByChargeback(prisma, {
+            orderIds: paymentOrderIds,
+            disputeId: dispute.id,
+            now,
+          });
+          if (restored.repriced.length > 0) {
+            const cases = restored.repriced
+              .map((row) => `${row.caseId} on ${row.orderId} for ${(row.amountMinor / 100).toFixed(2)} EGP`)
+              .join(", ");
+            logger.warning(
+              `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: handed the refund a chargeback closed back to the refund queue on ${restored.repriced.length} order(s) (${cases}). Nothing was paid; the case reads manual_pending and the queue lists it.`
+            );
+          }
+          // Only a refusal is worth a line here. The arm also walks every order this event names
+          // that never had a chargeback-closed case, which is the ordinary shape of the
+          // population, and those skips carry no reason.
+          for (const left of restored.skipped) {
+            if (left.reason) {
+              logger.warning(
+                `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: could not hand back the refund a chargeback closed on order ${left.orderId} - ${left.why}`
+              );
+            }
+          }
+        } catch (restoreError: any) {
+          logger.error(
+            `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: the win writes landed but a refund a chargeback had closed could not be handed back (${restoreError?.message}). The case stays settled and nothing pays it until a person reopens it and decides again.`
+          );
+          await recordReconciliation({
+            eventId: `${event.id}:case-refund-restore-missed`,
+            intentId,
+            kind: "case-refund-restore-missed",
             orderIds: paymentOrderIds,
           });
         }

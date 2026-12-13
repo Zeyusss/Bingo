@@ -87,6 +87,10 @@ jest.mock("../../apps/order-service/src/utils/case-refund-reinstated", () => ({
   // TypeError that read in the log as the queue being down.
   ...jest.requireActual("../../apps/order-service/src/utils/case-refund-reinstated"),
   repriceCaseRefundForReinstatedLoss: jest.fn(async () => ({ repriced: [], skipped: [] })),
+  // The other shape the same event hands back. Doubled for the same reason: this spec is about
+  // the clear route reaching both arms with the payment's orders, and the arm's own work is
+  // pinned in case-refund-reinstated.spec.ts.
+  restoreCaseRefundClosedByChargeback: jest.fn(async () => ({ repriced: [], skipped: [] })),
 }));
 
 import prisma from "@packages/libs/prisma";
@@ -94,6 +98,7 @@ import redis from "@packages/libs/redis";
 import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { syncSellerLedgerQuietly } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { repriceCaseRefundForReinstatedLoss } from "../../apps/order-service/src/utils/case-refund-reinstated";
+import { restoreCaseRefundClosedByChargeback } from "../../apps/order-service/src/utils/case-refund-reinstated";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
 
 const db = prisma as any;
@@ -751,6 +756,28 @@ describe("the bank returns the money from a dispute", () => {
       expect.anything(),
       expect.objectContaining({ orderIds: ["o1", "o2"], disputeId: "dp_1" }),
     );
+    // The other shape the same event produces, reached with the same population: a case the
+    // chargeback closed rather than left waiting.
+    expect(restoreCaseRefundClosedByChargeback).toHaveBeenCalledTimes(1);
+    expect(restoreCaseRefundClosedByChargeback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ orderIds: ["o1", "o2"], disputeId: "dp_1" }),
+    );
+  });
+
+  it("hands a chargeback-closed refund back to the queue, and says so", async () => {
+    (restoreCaseRefundClosedByChargeback as jest.Mock).mockResolvedValueOnce({
+      repriced: [{ orderId: "o1", caseId: "case-1", amountMinor: 10000 }],
+      skipped: [],
+    });
+
+    await reinstated();
+
+    const lines = (logger.warning as jest.Mock).mock.calls.map((call) => String(call[0]));
+    const restoreLine = lines.find((line) => line.includes("handed the refund a chargeback closed back"));
+    expect(restoreLine).toBeDefined();
+    // The line has to say the money has not moved, or a reader takes it for a payout.
+    expect(restoreLine).toContain("Nothing was paid");
   });
 
   it("logs one line per skipped order, with the reason that names it", async () => {
@@ -805,6 +832,21 @@ describe("the bank returns the money from a dispute", () => {
     expect(queued.orderIds).toEqual(["o1"]);
   });
 
+  it("records a restore miss under its own key, so it cannot overwrite the sibling's record", async () => {
+    // The same reason the re-price's key is separate: three arms can fail on one event, and keyed
+    // on the event alone the last one replaces the label the first wrote.
+    (restoreCaseRefundClosedByChargeback as jest.Mock).mockRejectedValueOnce(new Error("case write failed"));
+
+    await reinstated();
+
+    const fields = (cache.hset as jest.Mock).mock.calls.map((call) => String(call[1]));
+    expect(fields).toContain("evt_d1:case-refund-restore-missed");
+    const errors = (logger.error as jest.Mock).mock.calls.map((call) => String(call[0]));
+    const line = errors.find((entry) => entry.includes("could not be handed back")) ?? "";
+    // What a person is told has to be true: the case stays settled and nothing pays it.
+    expect(line).toContain("stays settled");
+  });
+
   it("records a re-price miss under its own key, so the reopen's record is not overwritten", async () => {
     // Both reinstatement arms can fail on one event, and keyed on the event alone the second
     // record replaces the first - same payment, same admin, same instruction, but the label a
@@ -840,6 +882,8 @@ describe("the bank returns the money from a dispute", () => {
     });
 
     expect(repriceCaseRefundForReinstatedLoss).not.toHaveBeenCalled();
+    // Neither shape: a lost or closed dispute returns no money, so nothing is owed again.
+    expect(restoreCaseRefundClosedByChargeback).not.toHaveBeenCalled();
   });
 
   it("clears the loss record and its stamp, the same clear a win writes", async () => {

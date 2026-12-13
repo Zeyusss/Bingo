@@ -500,7 +500,10 @@ describe("the case writes that move refundStatus", () => {
       'apps/order-service/src/utils/case-decision.ts :: settleManualRefund #3 ("manual_settled")',
       "apps/order-service/src/utils/case-decision.ts :: decideCase #1 (recordedStatus)",
       "apps/order-service/src/utils/case-decision.ts :: decideCase #2 (refundStatus)",
-      'apps/order-service/src/utils/case-refund-reinstated.ts :: precondition #1 ("manual_pending")',
+      // The claim moved from the writer's precondition into its write callback, so that a cap the
+      // writer refuses cannot commit the case move beside it. Same file, same value, same
+      // transaction; the identity names the callback the write now sits in.
+      'apps/order-service/src/utils/case-refund-reinstated.ts :: write #1 ("manual_pending")',
     ]);
   });
 
