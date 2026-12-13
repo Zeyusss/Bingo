@@ -255,15 +255,27 @@ it("takes a dispute from the order's own column when there is no log to fold", a
   expect(listed.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
 });
 
-// The profile strip's buckets come from the same fold, not from the row's columns.
-it("counts the order's stage from the log, not from the delivery column", async () => {
-  // The column says the parcel arrived and the log says nothing was ever shipped: a stale
-  // column, which is what the fold exists to answer over. The stage must follow the log.
+// The strip's buckets take the log wherever the log speaks about delivery.
+it("refuses a delivered column over a log that says the parcel shipped", async () => {
+  // A stale column: the log has the ship event and no delivery, the column says Delivered. The
+  // log speaks about delivery, so the column does not get to answer here - that is the reading
+  // the other way round from the one below, and both have to hold.
   const staleColumn = () => orderRow({ deliveryStatus: "Delivered", refundStatus: null, refundSettledMinor: null });
+  const events = [placedEvent, shippedThen({ seq: 2, kind: "payment_settled" }), shippedThen({ seq: 3, kind: "shipped", actorType: "seller", at: new Date("2026-12-02T09:00:00Z") })];
 
-  const listed = await listOnce(staleColumn(), [placedEvent]);
+  const listed = await listOnce(staleColumn(), events);
 
   expect(listed.orderStage).toBe("in_progress");
+});
+
+it("takes the column when the log holds no delivery fact at all", async () => {
+  // The row above, one event fewer: a log with only the placement is a log that says nothing
+  // about delivery, so the column answers - and it says the parcel arrived.
+  const deliveredColumn = () => orderRow({ deliveryStatus: "Delivered", refundStatus: null, refundSettledMinor: null });
+
+  const listed = await listOnce(deliveredColumn(), [placedEvent]);
+
+  expect(listed.orderStage).toBe("completed");
 });
 
 it("counts a delivered order that was later refunded as completed", async () => {
@@ -285,4 +297,41 @@ it("counts a delivered order that was later refunded as completed", async () => 
   const listed = await listOnce(deliveredThenRefunded(), events);
 
   expect(listed.orderStage).toBe("completed");
+});
+
+// The strip's number and the row's word agree on the legacy rows too.
+it("counts a legacy row whose record says Delivered as completed", async () => {
+  // No log, column Delivered: the headline already says "Delivered" from the record, so the
+  // strip has to count it as completed rather than as in progress three inches above.
+  const legacy = () => orderRow({ stateProjection: null, stateVersion: 0, refundStatus: null, refundSettledMinor: null, deliveryStatus: "Delivered" });
+
+  const listed = await listOnce(legacy(), []);
+
+  expect(listed.orderHeadline.label).toBe("Delivered");
+  expect(listed.orderStage).toBe("completed");
+});
+
+it("counts a delivered row whose log only holds a refund as completed", async () => {
+  // ORD-1120's shape: the column says Delivered, the log holds one refund event and nothing
+  // about delivery. A log that holds money events is not a log that speaks about delivery, so
+  // the record answers - and the row counts as completed rather than in progress beside a
+  // headline that already says "Delivered".
+  const refundOnlyLog = () => orderRow({
+    stateProjection: null,
+    stateVersion: 0,
+    refundStatus: "refunded",
+    refundSettledMinor: 50_000,
+    deliveryStatus: "Delivered",
+  });
+  const events = [
+    placedEvent,
+    { orderId: OID, seq: 2, kind: "refund_settled", actorType: "system", at: new Date("2026-12-04T09:00:00Z"), data: { amountMinor: 50_000, full: true } },
+  ];
+
+  const listed = await listOnce(refundOnlyLog(), events);
+
+  expect(listed.orderStage).toBe("completed");
+  // The row itself names the money - the refund outranks the step, which is the headline's own
+  // precedence - while the strip counts the life. Two different questions, one row.
+  expect(listed.orderHeadline.label).toBe("Refund issued");
 });

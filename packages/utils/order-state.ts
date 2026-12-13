@@ -945,39 +945,64 @@ export const ORDER_HEADLINE_LABEL: Record<OrderHeadline, string> = {
  * cannot be the bucket, because every refund shape carries the money word, so a test on the
  * label cannot tell the delivered-then-refunded row from the ones that never arrived.
  *
- * A row with no log at all has no derived state, and it lands in "in progress" rather than in
- * a bucket of its own: the strip's three numbers have to add up to the order count, and an
- * order nobody can classify is not known to be finished.
+ * The precedence is about which record speaks to delivery, not which record exists, and it is
+ * four lines:
+ *
+ *   1. A delivered event in the log means completed, whatever the column says.
+ *   2. A cancellation in the log means cancelled, whatever the column says.
+ *   3. No delivery fact in the log means the row's own column decides: Delivered completed,
+ *      Shipped, Ordered, Packed or Out for Delivery in progress.
+ *   4. Neither means in progress, so the three buckets still sum to the order count.
+ *
+ * The third line is the one that needs stating: a log that holds only money events says nothing
+ * about delivery, and treating "a log exists" as "the log is authoritative about delivery" left a
+ * delivered row whose only event was a refund settled counting as in progress. The opposite
+ * mistake is just as easy - a column claiming the parcel arrived over a log that says it never
+ * left - which is why the column answers only where the log is silent about delivery, not
+ * wherever the log is quiet.
  */
 export type OrderStage = "in_progress" | "completed" | "cancelled";
 
-export const orderStageOf = (state: DerivedOrderState | null): OrderStage => {
-  if (!state) return "in_progress";
-  // The parcel arriving is the completion, whatever the money did afterwards: a delivered
-  // order that a case later refunded still arrived, and that is the fact the strip counts.
-  if (state.deliveryStatus === "Delivered") return "completed";
-  // Everything else that is over is cancelled - a cancelled or closed order, and an order whose
-  // money came back in full. Nothing is coming on any of them, so "in progress" would be a
-  // promise nobody is keeping. The state, not the headline label: every refund shape carries
-  // the money word, so the label cannot tell the delivered-then-refunded row (completed) from
-  // the ones that never arrived (cancelled), and the label is what the row prints rather than
-  // what the strip counts.
-  //
-  // `moneyState` is named rather than "a refund": a partly refunded order that never arrived
-  // stays in progress on purpose. Part of the money came back and the rest of the parcel may
-  // still come - the strip counts the life, and the row below names the money.
+export const orderStageOf = (
+  state: DerivedOrderState | null,
+  /**
+   * The row's own delivery column. It answers where the log says nothing about delivery - not
+   * merely where there is no log at all, which is the reading this rule first shipped with and
+   * the one a delivered row whose only event is a refund settled fell through.
+   */
+  record: { deliveryStatus?: string | null } = {},
+): OrderStage => {
+  const logStep = state?.deliveryStatus ?? null;
+  const columnStep = record.deliveryStatus ?? null;
+
+  // 1. The log says the parcel arrived. That is the completion, whatever the column says.
+  if (logStep === "Delivered") return "completed";
+  // 2. The log says the order was cancelled. Nothing is coming, whatever the column says.
   if (
-    state.deliveryStatus === "Cancelled" ||
-    state.headline === "cancelled" ||
-    state.headline === "closed_unpaid" ||
-    state.moneyState === "refunded"
+    logStep === "Cancelled" ||
+    state?.headline === "cancelled" ||
+    state?.headline === "closed_unpaid"
   ) {
+    return "cancelled";
+  }
+  // 3. The log says nothing about delivery at all - it may still hold money events - so the
+  // row's own record answers. This is the row the first version of this rule got wrong: a
+  // delivered column whose only event is a refund settled stayed in progress.
+  if (logStep === null) {
+    if (columnStep === "Delivered") return "completed";
+    if (columnStep === "Cancelled") return "cancelled";
+  }
+  // 4. A refund in full on an order the log never moved out of the shop: nothing is coming.
+  // Scoped to the steps that mean the parcel has not left, so a refund on a shipped order is
+  // not called cancelled while the parcel is still on its way. The column does not answer here:
+  // a log that says "placed" is not silent about delivery, and a column claiming the parcel
+  // arrived over a log that says it never left is the stale column this rule refuses.
+  if (state?.moneyState === "refunded" && (logStep === null || logStep === "Ordered" || logStep === "Packed")) {
     return "cancelled";
   }
   return "in_progress";
 };
 
-/** Whether nothing more will happen to an order in this state. */
 export const isTerminalHeadline = (headline: OrderHeadline): boolean =>
   headline === "cancelled" || headline === "refunded" || headline === "closed_unpaid";
 

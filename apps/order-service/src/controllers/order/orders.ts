@@ -5717,7 +5717,7 @@ export const getUserOrders = async (
         // headline reads. The strip counted the row's deliveryStatus column, so a delivered
         // order that was later refunded counted as completed and a cancelled one counted as
         // neither - two numbers that did not add up to the orders on the page.
-        orderStage: orderStageOf(state),
+        orderStage: orderStageOf(state, { deliveryStatus: order.deliveryStatus ?? null }),
         // Beside the refund status rather than as a fourth value of it:
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.

@@ -436,7 +436,54 @@ describe("orderStageOf", () => {
     expect(orderStageOf(state)).toBe("completed");
   });
 
-  it("puts a row with no log in progress, because it is not known to be finished", () => {
+  it("keeps a refunded order in progress while the parcel is still on its way", () => {
+    // The other side of the refund arm: money came back on an order that had already shipped, so
+    // the order did not end here - the parcel is still coming. Without the step scope this answers
+    // cancelled, which is the reading that would tell a buyer their parcel was not on its way.
+    const state = fold("order_placed", "payment_settled", "shipped", "refund_settled");
+    if (!state) throw new Error("the log above is not empty, so the fold must answer a state");
+    expect(state.moneyState).toBe("refunded");
+    expect(state.deliveryStatus).toBe("Shipped");
+    expect(orderStageOf(state)).toBe("in_progress");
+  });
+
+  it("puts a row with no log and no column step in progress, because nothing is known", () => {
     expect(orderStageOf(null)).toBe("in_progress");
+    expect(orderStageOf(null, { deliveryStatus: null })).toBe("in_progress");
+  });
+
+  it.each([
+    ["Delivered", "completed"],
+    ["Cancelled", "cancelled"],
+    ["Shipped", "in_progress"],
+    ["Ordered", "in_progress"],
+    ["Out for Delivery", "in_progress"],
+  ])("puts a row with no log but a %s column in %s", (deliveryStatus, stage) => {
+    // The 68 delivered rows on the landing database with no log at all: the column is the only
+    // reading there is, and the strip has to agree with the headline that already says it.
+    expect(orderStageOf(null, { deliveryStatus })).toBe(stage);
+  });
+
+  it("takes the column where the log says nothing about delivery, even when the log has events", () => {
+    // ORD-1120's shape, and the row this rule first shipped wrong: one event in the log, a
+    // refund settled, nothing about delivery - and a column that says Delivered. A log that
+    // holds money events is not a log that speaks about delivery, so the record answers.
+    const refundOnly = fold("order_placed", "refund_settled");
+    expect(refundOnly?.deliveryStatus ?? null).toBe("Ordered");
+    const moneyOnly = deriveOrderState([{ seq: 1, kind: "refund_settled", actorType: "system", at: new Date("2026-12-01T10:00:00Z"), data: { amountMinor: 5000, full: true } }]);
+    expect(moneyOnly?.deliveryStatus ?? null).toBeNull();
+    expect(orderStageOf(moneyOnly, { deliveryStatus: "Delivered" })).toBe("completed");
+    // And the cancellation in the log outranks the column the other way: ORD-1112's control.
+    const cancelledInLog = fold("order_placed", "payment_settled", "cancelled");
+    expect(orderStageOf(cancelledInLog, { deliveryStatus: "Delivered" })).toBe("cancelled");
+  });
+
+  it("lets the log win when the log says something, even if the column disagrees", () => {
+    // A delivered column with a log that never delivered is a stale column, and the column
+    // answering over a log that speaks is the second reading this row keeps removing.
+    const placed = fold("order_placed", "payment_settled");
+    expect(orderStageOf(placed, { deliveryStatus: "Delivered" })).toBe("in_progress");
+    const shipped = fold("order_placed", "payment_settled", "shipped");
+    expect(orderStageOf(shipped, { deliveryStatus: "Delivered" })).toBe("in_progress");
   });
 });
