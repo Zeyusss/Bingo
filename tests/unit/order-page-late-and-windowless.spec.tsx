@@ -131,12 +131,17 @@ describe("the case deadline when there is no window to count", () => {
     });
     render(<OrderPage />);
 
+    // The order is delivered and an ask exists, which is the shape that produced closesAt null
+    // on a delivered order. The page used to read that null as "no delivery date" and say so
+    // three lines under a box reading "This order was delivered."; the limit is the date, and
+    // the sentence claims nothing about a delivery date it cannot see.
     await waitFor(() =>
-      expect(screen.getByText(/no delivery date to count a window from/)).toBeTruthy(),
+      expect(screen.getByText(/180 days after you ordered/)).toBeTruthy(),
     );
-    const sentence = screen.getByText(/no delivery date to count a window from/).textContent ?? "";
-    expect(sentence).toContain("180 days after you ordered");
+    const sentence = screen.getByText(/180 days after you ordered/).textContent ?? "";
     expect(sentence).toContain("A case can be opened until");
+    expect(sentence).not.toContain("no delivery date");
+    expect(screen.queryByText(/no delivery date to count a window from/)).toBeNull();
     expect(screen.queryByText(/The last day to open one/)).toBeNull();
   });
 

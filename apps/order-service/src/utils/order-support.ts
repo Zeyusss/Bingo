@@ -122,7 +122,18 @@ export async function readBuyerOrderSupport(
   // failed read cannot answer them differently: the parcel is with the carrier or in the
   // buyer's hands, nothing is already open or reported, and the write's own refusal -
   // cancelled, refunded, owed, disputed - is the same sentence the POST would return.
+  // The window, asked of the same two functions the case-open route refuses on. Without this the
+  // page drew a live "There's a problem" beside "The last day to open one was 12 Nov 2026", and the
+  // POST it offered could only be refused: the control and the route disagreed about whether the
+  // buyer could still ask. A window the rule cannot count is not a closed one - the 180-day limit
+  // is what refuses there, and it is checked here too.
+  const reportWindowClosesAt = caseWindowClosesAtForOrder(order, returnWindowDays);
+  const reportLimitAt = refundLimitAtForOrder(order);
+  const reportWindowOpen =
+    (reportWindowClosesAt === null || reportWindowClosesAt.getTime() >= Date.now()) &&
+    (reportLimitAt === null || reportLimitAt.getTime() >= Date.now());
   const mayReport =
+    reportWindowOpen &&
     (step === "Shipped" || step === "Out for Delivery" || step === "Delivered") &&
     !state?.problemOpen &&
     !order.deliveryDisputedAt &&

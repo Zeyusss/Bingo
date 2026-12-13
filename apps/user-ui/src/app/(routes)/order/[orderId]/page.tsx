@@ -720,10 +720,15 @@ const page = () => {
           : `The last day to open one is ${buyerDay(caseClosesAt)}.`}
       </p>
     ) : refundLimitAt ? (
+      // No claim about the delivery date. The server nulls closesAt for two different reasons -
+      // a window already spent, and a window the rule cannot count - and this line used to say
+      // the second one on both, so a delivered order read "This order has no delivery date to
+      // count a window from" three lines under a box saying it was delivered. What is true
+      // whichever reason it is: the 180-day limit is the date, and it is the server's.
       <p className="mt-2 text-sm text-gray-700">
         {new Date(refundLimitAt).getTime() < Date.now()
-          ? `This order has no delivery date to count a window from. A case could be opened until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`
-          : `This order has no delivery date to count a window from. A case can be opened until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`}
+          ? `A case could be opened until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`
+          : `A case can be opened until ${buyerDay(refundLimitAt)}, 180 days after you ordered.`}
       </p>
     ) : null;
 

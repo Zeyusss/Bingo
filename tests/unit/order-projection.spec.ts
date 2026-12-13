@@ -1595,16 +1595,41 @@ describe("the buyer order support summary", () => {
       { id: second.productId, title: "Plate", images: [], returnWindowDays: 21 },
     ]);
     const order = await runDetail("user");
-    expect(order.orderSupport).toMatchObject({ action: "report", closesAt: "2026-02-26T21:59:59.999Z" });
+    // The window closes on 2026-02-26, which is in the past at any run after that date, so the
+    // action is "none": the report control is only offered while the window is open, and the page
+    // and the route now answer that question the same way.
+    expect(order.orderSupport).toMatchObject({ action: "none", closesAt: "2026-02-26T21:59:59.999Z" });
     expect(order.items[1].product).toEqual({ id: second.productId, title: "Plate", images: [] });
     expect(order).not.toHaveProperty("deliveredAt");
     expect(order).not.toHaveProperty("reconciliationReason");
   });
 
+  it("offers the report only while the window is open, and the page and the route agree", async () => {
+    // The control and the route disagreed: a live "There's a problem" was drawn beside "The last
+    // day to open one was 12 Nov 2026", and the POST could only be refused. Both now ask the same
+    // two functions, so a closed window means no control - and an open one still means a control,
+    // which is the half that proves the guard is the window rather than a blanket refusal.
+    const day = 24 * 60 * 60 * 1000;
+    db.products.findMany.mockResolvedValue([{ id: fullOrderRow().items[0].productId, title: "Mug", images: [], returnWindowDays: 7 }]);
+
+    // Both clocks have to be open: the delivery window counts from the arrival, and the 180-day
+    // cap counts from the order, which is why the placed date moves with the arrival here.
+    db.orders.findUnique.mockResolvedValue(
+      paid({ createdAt: new Date(Date.now() - 3 * day), deliveredAt: new Date(Date.now() - 2 * day) }),
+    );
+    expect((await runDetail("user")).orderSupport.action).toBe("report");
+
+    db.orders.findUnique.mockResolvedValue(
+      paid({ createdAt: new Date(Date.now() - 401 * day), deliveredAt: new Date(Date.now() - 400 * day) }),
+    );
+    expect((await runDetail("user")).orderSupport.action).toBe("none");
+  });
+
   it("keeps a null window and the exact hard cap when neither delivery date exists", async () => {
     db.orders.findUnique.mockResolvedValue(paid());
+    // No delivery date, so the 180-day limit is the only clock, and it ran out on 2026-06-30.
     expect((await runDetail("user")).orderSupport).toMatchObject({
-      action: "report", closesAt: null, refundLimitAt: "2026-06-30T09:17:01.000Z",
+      action: "none", closesAt: null, refundLimitAt: "2026-06-30T09:17:01.000Z",
     });
     db.orders.findUnique.mockResolvedValue(paid({ deliveredAt: new Date("2026-06-29T12:00:00Z") }));
     expect((await runDetail("user")).orderSupport.closesAt).toBe("2026-06-30T09:17:01.000Z");

@@ -170,9 +170,12 @@ const deadlineLine = (help: HelpState | null): string | null => {
 // word for what the buyer did.
 const limitSentence = (iso: string): string => {
   const date = dateWords(iso);
+  // No claim about the delivery date, for the reason the order page's copy gives: the server
+  // nulls closesAt both for a spent window and for one it cannot count, and this sentence used
+  // to assert the second on both. The 180-day limit is true either way, and it is the server's.
   return windowHasPassed(iso)
-    ? `This order has no delivery date to count a window from. A case could be opened until ${date}, 180 days after you ordered.`
-    : `This order has no delivery date to count a window from. A case can be opened until ${date}, 180 days after you ordered.`;
+    ? `A case could be opened until ${date}, 180 days after you ordered.`
+    : `A case can be opened until ${date}, 180 days after you ordered.`;
 };
 
 // The same two clocks, in the words this screen uses before a buyer has asked. Kept apart
