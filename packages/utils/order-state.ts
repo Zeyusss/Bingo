@@ -597,7 +597,7 @@ export const applyOrderEvent = (
     case "order_closed":
       return next({ status: CANCELLED, wasCancelled: true });
     case "cancelled":
-      return next({ status: CANCELLED, deliveryStatus: CANCELLED, wasCancelled: true });
+      return next({ status: CANCELLED, wasCancelled: true });
     case "cancellation_reverted": {
       // The undo restores the pair the cancellation replaced, which is the one
       // fact whose payload is a state: it has nothing else to say.
@@ -644,7 +644,6 @@ export const applyOrderEvent = (
           problemOpen: false,
           problemResolved: true,
           status: CANCELLED,
-          deliveryStatus: CANCELLED,
           wasCancelled: true,
         });
       }

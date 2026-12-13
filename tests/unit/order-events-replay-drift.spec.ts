@@ -49,6 +49,44 @@ const row = (over: Row = {}): Row => ({
   ...over,
 });
 
+// The one historical shape the check tolerates, and the two sides of its bound.
+//
+// A cancellation used to write "Cancelled" into the delivery column, so every row cancelled
+// before the fold stopped doing that holds a column its log does not agree with. Those rows
+// are never rewritten, which is why the allowance is permanent rather than a migration shim -
+// and why the second case below matters more than the first: without it the allowance would
+// be unbounded in disguise, and a writer that regressed after the cutoff would go unreported.
+describe("a cancelled row whose delivery column still says Cancelled", () => {
+  const cancelledLog = (at: string) => [
+    event(ORDER, 1, "order_placed"),
+    event(ORDER, 2, "shipped"),
+    { ...event(ORDER, 3, "cancelled"), at: new Date(at) },
+  ];
+
+  it("is silent when the cancellation is older than the cutoff", async () => {
+    const result = await findProjectionDrift(
+      db([row({ status: "Cancelled", deliveryStatus: "Cancelled", stateVersion: 3 })], cancelledLog("2026-11-01T10:00:00.000Z")),
+    );
+    expect(result.findings).toEqual([]);
+  });
+
+  it("is a finding when the cancellation is newer than the cutoff", async () => {
+    const result = await findProjectionDrift(
+      db([row({ status: "Cancelled", deliveryStatus: "Cancelled", stateVersion: 3 })], cancelledLog("2026-12-20T10:00:00.000Z")),
+    );
+    expect(result.findings.map((f: any) => f.kind)).toEqual(["deliveryStatus"]);
+  });
+
+  it("is a finding for any other disagreement, whatever the date", async () => {
+    // The bound is the shape, not the age: a status column that disagrees on a cancelled
+    // row is still reported, so the allowance cannot be read as "cancelled rows are exempt".
+    const result = await findProjectionDrift(
+      db([row({ status: "Paid", deliveryStatus: "Cancelled", stateVersion: 3 })], cancelledLog("2026-11-01T10:00:00.000Z")),
+    );
+    expect(result.findings.map((f: any) => f.kind)).toEqual(["status"]);
+  });
+});
+
 describe("the replay check", () => {
   it("is silent when the columns say what the log says", async () => {
     const result = await findProjectionDrift(db([row()], PAID_AND_SHIPPED));

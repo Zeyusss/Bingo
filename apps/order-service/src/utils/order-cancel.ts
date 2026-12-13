@@ -262,7 +262,10 @@ export const cancelOrderClaim = async (
     },
     data: {
       status: "Cancelled",
-      deliveryStatus: "Cancelled",
+      // No deliveryStatus: the ending is the log's own fact now (`wasCancelled`), and this
+      // column keeps the parcel's last real step. Writing "Cancelled" here was what made the
+      // column unable to say where the parcel got to.
+
       // Only an order that was paid owes anything. A cash on delivery
       // order that is still Pending had nothing collected, so it gets no
       // refund fields at all: written here, they left refundOwedMinor at

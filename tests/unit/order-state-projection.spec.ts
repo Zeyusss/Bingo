@@ -114,10 +114,16 @@ describe("the state snapshot", () => {
       data: { status: "Cancelled", deliveryStatus: "Cancelled" },
     });
 
-    // Folded from the log, so the delivery the old snapshot never recorded survives the
-    // cancellation that replaced the step.
+    // Folded from the log, so the delivery the old snapshot never recorded survives - and
+    // now it survives in the column too, because a cancellation no longer overwrites the
+    // step. Both facts are in the snapshot: where the parcel got to, and that the order ended.
     expect(writes[0].data.stateProjection).toEqual(
-      expect.objectContaining({ status: "Cancelled", deliveryStatus: "Cancelled", wasDelivered: true }),
+      expect.objectContaining({
+        status: "Cancelled",
+        deliveryStatus: "Delivered",
+        wasDelivered: true,
+        wasCancelled: true,
+      }),
     );
     expect(db.order_events.findMany).toHaveBeenCalled();
   });

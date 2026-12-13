@@ -5158,7 +5158,9 @@ export const resolveDeliveryDispute = async (
                 }
               : {
                   status: "Cancelled",
-                  deliveryStatus: "Cancelled",
+                  // The delivery column keeps the parcel's last real step; the ending is the
+                  // log's own fact (wasCancelled). See order-cancel.ts for the same change.
+
                   // Only an order that was paid owes anything, and the sibling
                   // cancel path has carried this condition since #352
                   // (cancelOrder, below). A cash on delivery order sits at Pending

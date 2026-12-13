@@ -77,7 +77,10 @@ describe("cancelOrderClaim", () => {
     expect(calls.find((c) => c.model === "coupon_redemptions" && c.op === "findMany")).toBeTruthy();
     expect(calls.find((c) => c.model === "coupon_redemptions" && c.op === "deleteMany")).toBeTruthy();
     const write = calls.find((c) => c.model === "orders" && c.op === "updateMany")!.args.data;
-    expect(write).toMatchObject({ status: "Cancelled", deliveryStatus: "Cancelled", refundStatus: "pending" });
+    // The delivery column is not written by a cancellation any more: the ending is the
+    // log's own fact, and the column keeps the step the parcel reached.
+    expect(write).toMatchObject({ status: "Cancelled", refundStatus: "pending" });
+    expect(write.deliveryStatus).toBeUndefined();
     // The cap carries the marker it was measured from, so the reader prices it against
     // this obligation rather than against the order's whole history (row 1300).
     expect(write).toHaveProperty("refundSettledBaseMinor", 0);
@@ -116,7 +119,8 @@ describe("cancelOrderClaim", () => {
     // The writer reads the row before it claims it, so the write is the orders call
     // that carries data - not the first orders call in the list.
     const write = calls.find((c) => c.model === "orders" && c.args?.data)!.args.data;
-    expect(write).toMatchObject({ status: "Cancelled", deliveryStatus: "Cancelled" });
+    expect(write).toMatchObject({ status: "Cancelled" });
+    expect(write.deliveryStatus).toBeUndefined();
     expect(write).not.toHaveProperty("refundStatus");
     expect(calls.filter((c) => c.model === "products")).toHaveLength(0);
     expect(calls.filter((c) => c.model === "coupon_redemptions")).toHaveLength(0);

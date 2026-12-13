@@ -175,7 +175,8 @@ const EXPECTED: Record<string, Expectation> = {
   payment_expired: { from: PAID, to: { ...PAID, status: "abandoned" } },
   completion_refused: { from: PAID, to: { ...PAID, status: "Cancelled", wasCancelled: true } },
   order_closed: { from: PAID, to: { ...PAID, status: "Cancelled", wasCancelled: true } },
-  cancelled: { from: PAID, to: { ...PAID, status: "Cancelled", deliveryStatus: "Cancelled", wasCancelled: true } },
+  // The column keeps the parcel's step now: the ending is the log's own fact.
+  cancelled: { from: PAID, to: { ...PAID, status: "Cancelled", wasCancelled: true } },
   cancellation_reverted: {
     from: { ...PAID, status: "Cancelled", deliveryStatus: "Cancelled" },
     data: { status: "Paid", deliveryStatus: "Shipped" },
@@ -224,8 +225,11 @@ describe("the delivery survives the order that ended after it", () => {
     const delivered = applyOrderEvent(PAID, event("delivered", 1));
     const cancelled = applyOrderEvent(delivered, event("cancelled", 2));
 
-    // The column moves, as the writer moves it, and the delivery is still on the record.
-    expect(cancelled.deliveryStatus).toBe("Cancelled");
+    // The column keeps the parcel's last step now, and both facts are on the record: where
+    // it got to, and that the order ended. That pair is what the ending-as-its-own-field
+    // change buys, and asserting only the second would pass on a fold that lost the step.
+    expect(cancelled.deliveryStatus).toBe("Delivered");
+    expect(cancelled.wasCancelled).toBe(true);
     expect(cancelled.wasDelivered).toBe(true);
   });
 
@@ -236,7 +240,8 @@ describe("the delivery survives the order that ended after it", () => {
       event("dispute_resolved", 2, { outcome: "cancelled" }),
     );
 
-    expect(resolved.deliveryStatus).toBe("Cancelled");
+    expect(resolved.deliveryStatus).toBe("Delivered");
+    expect(resolved.wasCancelled).toBe(true);
     expect(resolved.wasDelivered).toBe(true);
   });
 
@@ -251,8 +256,12 @@ describe("the delivery survives the order that ended after it", () => {
   it("says nothing about a delivery for an order cancelled before it was delivered", () => {
     const cancelled = applyOrderEvent(PAID, event("cancelled", 1));
 
-    expect(cancelled.deliveryStatus).toBe("Cancelled");
+    // Nothing was delivered, and the step the order had reached is still there: "Ordered",
+    // not the word for the ending. The ending is its own fact, which is what lets a screen
+    // say "cancelled before it shipped" instead of losing the step to the cancellation.
+    expect(cancelled.deliveryStatus).toBe("Ordered");
     expect(cancelled.wasDelivered).toBe(false);
+    expect(cancelled.wasCancelled).toBe(true);
   });
 });
 
@@ -290,7 +299,6 @@ describe("what each kind means, written down rather than compared to itself", ()
       problemOpen: false,
       problemResolved: true,
       status: "Cancelled",
-      deliveryStatus: "Cancelled",
       wasCancelled: true,
     });
     // A settled amount is a figure from a payload, and a negative one is not a refund: the

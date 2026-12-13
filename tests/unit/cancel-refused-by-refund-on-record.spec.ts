@@ -256,6 +256,10 @@ describe("a cancel on an order that has already had money back", () => {
           problemResolved: false,
           caseOpen: false,
           wasDelivered: false,
+          // Required since the ending became its own field: a snapshot without it is refused
+          // and the reader folds the log instead, which is what this case's second assertion
+          // forbids. The fixture is a current snapshot, so it carries every required field.
+          wasCancelled: false,
           unknownKinds: [],
         },
         events: [],

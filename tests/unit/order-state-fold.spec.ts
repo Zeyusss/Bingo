@@ -169,7 +169,7 @@ describe("Part A - one row per state the log can produce", () => {
     expect(state.refundedMinor).toBe(500000);
   });
 
-  it("A12 cancelled by the buyer reads Cancelled and moves the step too", () => {
+  it("A12 cancelled by the buyer reads Cancelled and keeps the step it had", () => {
     const state = fold([
       ev(1, "order_placed"),
       ev(2, "payment_settled"),
@@ -177,9 +177,11 @@ describe("Part A - one row per state the log can produce", () => {
     ]);
     expect(label(state)).toBe("Cancelled");
     expect(state.status).toBe("Cancelled");
-    // The shared helper moves both columns; this is the shape cut 2 collapses into
-    // one state.
-    expect(state.deliveryStatus).toBe("Cancelled");
+    // This row used to move the step as well, and its name said so. The ending is its own
+    // fact now, so the step the parcel reached survives the cancellation - which makes this
+    // shape and A13's the same shape, and that convergence is the whole point of the slice.
+    expect(state.deliveryStatus).toBe("Ordered");
+    expect(state.wasCancelled).toBe(true);
   });
 
   it("A13 an order closed by the platform reads Cancelled and leaves the step where it was", () => {
@@ -241,9 +243,13 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
     expect(state.headline).toBe("cancelled");
     // Demoted: a refund in flight is a line under it, not the status.
     expect(state.moneyState).toBe("refund_pending");
-    // Dropped: where the parcel stopped is not shown at all, which is why the step
-    // must not be the thing a cancelled screen renders.
-    expect(state.deliveryStatus).toBe("Cancelled");
+    // Kept, and that is a change of where a fact lives rather than of what a screen shows:
+    // the fold used to erase the step on cancellation so that no cancelled screen could
+    // render it. Now the step is data and the ending is its own fact, so the rule "a
+    // cancelled order does not show the step" is the screen's to keep, not the fold's - and
+    // this assertion is the reminder that it is now possible to get that wrong.
+    expect(state.deliveryStatus).toBe("Packed");
+    expect(state.wasCancelled).toBe(true);
   });
 
   it("B2 refunded leads even when a problem was reported, and the problem is demoted", () => {
