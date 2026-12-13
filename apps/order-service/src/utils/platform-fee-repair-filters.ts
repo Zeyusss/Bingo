@@ -35,6 +35,37 @@ export const orphanedFeeWhere = (sessionId?: string | null) => ({
 });
 
 /**
+ * The fee-unknown orders no intent can price: paid, no recorded fee, and no intent to read one
+ * from.
+ *
+ * orphanedFeeWhere requires an intent because the intent is where the fee comes from -
+ * planFeeRepair reads application_fee_amount, then metadata.platformFeeMinor, and refuses a row
+ * whose intent carries neither - so a paid row that never carried one matches nothing the
+ * repair walks. It is not a small remainder. feeUnknownForShop counts those rows as unknown into
+ * the shop's wallet and nothing else reads them, so the only person who ever saw one was the
+ * seller reading their own wallet, who cannot price it either. This clause exists to name them.
+ *
+ * Report only: no write is derived from it, and none should be. The amount for one of these rows
+ * exists nowhere in this database - the order total is not the fee, and splitSessionFee shares a
+ * session's fee across its rows against a session total, so one order cannot reconstruct its own
+ * share. A person prices each row.
+ *
+ * Cash on delivery is not excluded here and must be dropped by the caller, with the same
+ * isCashOnDelivery the repair uses: a COD order never had a fee to record, so it would otherwise
+ * be the bulk of this population.
+ */
+export const feeUnknownWithoutIntentWhere = (sessionId?: string | null) => ({
+  AND: [
+    unset("platformFeeRecordedAt"),
+    { platformFeeMinor: 0 },
+    { status: "Paid" },
+    { isDeleted: false },
+    unset("paymentIntentId"),
+    ...(sessionId ? [{ sessionId }] : []),
+  ],
+});
+
+/**
  * The guard on one write: still unmarked, still zero.
  *
  * The same two facts the read selected on, re-checked at the write, so a fee the checkout

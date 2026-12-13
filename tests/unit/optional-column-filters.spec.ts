@@ -84,6 +84,7 @@ import {
 } from "../../apps/order-service/src/utils/order-refund-record";
 import { sellerLedgerReversalWhere } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 import {
+  feeUnknownWithoutIntentWhere,
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
@@ -555,6 +556,33 @@ describe("the platform-fee repair selection", () => {
   it("narrows to one session only when it is asked to", () => {
     expect((orphanedFeeWhere() as any).AND).not.toContainEqual({ sessionId: expect.anything() });
     expect((orphanedFeeWhere("s1") as any).AND).toContainEqual({ sessionId: "s1" });
+  });
+
+  // The population the repair cannot reach. A paid row with no recorded fee and no intent is
+  // counted as an unknown fee in the seller's wallet (feeUnknownForShop) and no intent holds an
+  // amount for it, so the repair walks past it and the run has to name it instead. The intent
+  // arm is asserted as unset(), not as a bare null: an intent that was never written is absent,
+  // and `{ paymentIntentId: null }` alone matches nothing on a real database.
+  it("names the paid rows no intent can price, and asks for an absent intent as well as a null one", () => {
+    const where: any = feeUnknownWithoutIntentWhere();
+    expect(where.AND).toContainEqual(unset("platformFeeRecordedAt"));
+    expect(where.AND).toContainEqual({ platformFeeMinor: 0 });
+    expect(where.AND).toContainEqual({ status: "Paid" });
+    expect(where.AND).toContainEqual({ isDeleted: false });
+    expect(where.AND).toContainEqual(unset("paymentIntentId"));
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("selects rows the repair's own filter cannot reach, so the two populations never overlap", () => {
+    expect((orphanedFeeWhere() as any).AND).toContainEqual({ paymentIntentId: { not: null } });
+    expect((feeUnknownWithoutIntentWhere() as any).AND).toContainEqual(unset("paymentIntentId"));
+  });
+
+  it("narrows the unpriced population to one session only when it is asked to", () => {
+    expect((feeUnknownWithoutIntentWhere() as any).AND).not.toContainEqual({
+      sessionId: expect.anything(),
+    });
+    expect((feeUnknownWithoutIntentWhere("s1") as any).AND).toContainEqual({ sessionId: "s1" });
   });
 });
 

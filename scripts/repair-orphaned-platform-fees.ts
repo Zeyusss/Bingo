@@ -31,6 +31,14 @@
 // here, printed with the reason, and never written; the run exits 2 when any row was declined.
 // See feeRepairRefusal in platform-fee-repair-filters for the condition and why it is a refusal.
 //
+// The other half is the population no intent can price, and it is printed for the same reason
+// the rest of this file exists: the fee-unknown rows are counted into the seller's wallet
+// (feeUnknownForShop) and nothing else reads them, so before this the only person who saw one was
+// the seller reading their own wallet - who cannot price it either. A row with no intent is one
+// this script cannot plan at all, because the intent is where the fee comes from and the order
+// total is not it. So the run ends by naming them: the tool a person runs for fees says which
+// rows need that person's judgement instead of walking past them.
+//
 // Report-only is the default: a script that writes a money column does not write because
 // someone ran it to look. Every write is guarded on the marker still being null and the stored fee
 // still being zero, so a row repaired, completed or written by the checkout between the read
@@ -46,6 +54,7 @@ import { planFeeRepair } from "../packages/utils/platform-fee";
 import { isCashOnDelivery } from "../packages/utils/payment-method";
 import { stripe } from "../apps/order-service/src/controllers/order/shared";
 import {
+  feeUnknownWithoutIntentWhere,
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
@@ -200,9 +209,45 @@ const main = async () => {
     }
   }
 
+  // The rows no intent can price. orphanedFeeWhere requires an intent because the intent is
+  // where the fee is read from (planFeeRepair: application_fee_amount, then the stamped
+  // metadata, and a refusal otherwise), so a paid row that never carried one matches nothing
+  // above and would leave this run silent about it. Cash on delivery is dropped for the same
+  // reason the candidates are: it never had a fee to record, so without that filter it would be
+  // the bulk of this list. Nothing here is written - the amount for one of these rows exists
+  // nowhere in the database, so each one is a person's to price.
+  const unreached = (await prisma.orders.findMany({
+    where: feeUnknownWithoutIntentWhere(sessionArg) as any,
+    select: { id: true, total: true, paymentMethod: true, createdAt: true },
+    orderBy: { id: "asc" },
+  })) as Array<{
+    id: string;
+    total: number | null;
+    paymentMethod: string | null;
+    createdAt: Date | null;
+  }>;
+  const unpriced = unreached.filter((row) => !isCashOnDelivery(row.paymentMethod));
+  if (unpriced.length === 0) {
+    console.log("No paid order carries a missing fee with no intent: nothing to price by hand.");
+  } else {
+    const named = unpriced.slice(0, 20).map(
+      (row) =>
+        `${row.id} (${row.total ?? "no total"} on ${
+          row.createdAt ? row.createdAt.toISOString().slice(0, 10) : "no date"
+        })`,
+    );
+    console.log(
+      `${unpriced.length} paid order(s) carry no recorded fee and no payment intent, so no intent ` +
+        `holds their fee and this run cannot plan them: ${named.join(", ")}` +
+        (unpriced.length > named.length ? `, and ${unpriced.length - named.length} more` : "") +
+        ". The seller's wallet counts each one as an unknown fee until someone records what it " +
+        "was, and the order total does not answer it - each row needs a person to price it.",
+    );
+  }
+
   console.log(
     `Repairable ${repairable}, unrepairable ${unrepairable}, rows written ${written}, ` +
-      `rows declined ${declinedAll.length}` +
+      `rows declined ${declinedAll.length}, rows unpriced without an intent ${unpriced.length}` +
       (apply ? "" : " (nothing written: report only)"),
   );
   if (declinedAll.length > 0) {
