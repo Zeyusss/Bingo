@@ -150,6 +150,8 @@ appears twice on `master`.
    the push, and an empty answer is the one that means no re-sign - as a test of the common case, not
    a proof: a rename or a move of a file the cut edits, or a change to how the diff renders, can move
    the id without appearing under the old path. The id you compute after the replay is the verdict.
+   When the ids differ and the change does not, the subsection at the end of this file says which of
+   the two happened and how to tell them apart.
 2. Wait for the checks on the PR head to be green, all started after the commit.
 3. Run the read-back on `origin/master..HEAD` and require exit 0.
 4. Establish that the green run belongs to the sha being merged, which is the invariant every
@@ -169,3 +171,47 @@ appears twice on `master`.
 Until 2026-12-09 the protocol cut a merge commit and pushed that instead, because a push run was
 the only way to get the landing commit tested as itself. It put every change on `master` twice.
 Pushing the branch head to `merge/pr-<number>` gets it the same run without rebuilding it.
+
+### When a replay moves the patch-id
+
+The id hashes the diff with each hunk's context lines, so a replay onto a `master` that touched the
+same files moves it while the change itself is untouched. That is the normal cost of the two files
+every landing touches: a cut that edits `ci.yml` or `scripts/guard-manifest.json` will usually need a
+fresh line after a replay, and that is a context move - not a defect, and not a re-review.
+
+To tell the two apart when the ids differ, digest the changed lines without their context, each side
+against the base that side was actually made on:
+
+    git diff <that side's own base> <that side's own head> | grep -E '^(diff --git|[-+])' | grep -v '^[-+][-+]' | sha256sum
+
+A replay has two bases, the old cut's and the one it was replayed onto, and hashing both sides against
+one of them is the mistake that makes an unchanged change look changed. On #1635 the two sides are
+`38b4b948`, the cut as first made on `5f43ed7d`, and `f1b1f54f`, the same change landed on `a7d11a8f`,
+and both digest to `c791d56a`. The landed side is recomputable by anyone: `git diff a7d11a8f 7a92bb69`
+gives the id `f1b1f54f` and the digest `c791d56a`. The earlier side is a record: that head was
+force-pushed away when the cut was replayed and is no longer on `master`, so what is left of it is the
+id and the digest, not a commit a reader can fetch. The equality therefore rests on a record beside a
+recomputable pair, not on two numbers of the same kind.
+
+Getting the base wrong is visible, which is the reason to say it out loud: against `5f43ed7d`, the
+base #1635 was first cut on, the landed head `7a92bb69` digests to `3a42dca9`, because that range also
+carries #1633 - the landing that touched this cut's files - and #1636 and #1634. A reader who took
+that number for a content move would re-review a change that never moved.
+
+Equal digests, each side against its own base, with different patch-ids is a context move: the diff is
+the one that was signed, the signature on the diff stands, and the `Reviewed-by:` line is re-issued
+naming the new id. Different digests on that basis is a content move, and that is a re-review, not a
+re-issue.
+
+That line is the only shape the gate reads, and only three fields in it count: `head`, `tree` and
+`patch-id`. A `Patch-ids:` line, a `Reviewed-by:` line carrying some other field, or a patch-id given
+as a prefix is not enforced by `pr-verdict.yml` and will not pass it - the gate recomputes the id from
+the merge base itself and compares it whole. Nor is a verdict inside a fence or a four-column
+indented block a verdict: the gate strips those before it reads any line.
+
+The digest is a convenience, not a second patch-id. It drops the hunk headers and the context, so it
+says nothing about where in the file a change sits, and it keeps the paths and the order the diffs
+arrive in. A changed line whose own text begins with `--` or `++` is dropped along with the
+`---`/`+++` file headers. And it answers one question only - whether the changed lines are the same
+lines. Everything else a reviewer reads, the code around the change and what it now sits next to, is
+still the reviewer's.

@@ -96,6 +96,12 @@ character for character. Copy the line above; do not retype it.
   (`.gitattributes`, whitespace settings), can move the id without appearing under the old path. So
   the id you compute after the replay is the verdict; an empty list only tells you which case you are
   probably in.
+- The id moves on a replay that landed in the same files without the change moving, and that is the
+  normal cost of `ci.yml` and `scripts/guard-manifest.json`: the id hashes context, and nearly every
+  landing touches one of them. Equal content digests, each side against its own base, with different
+  ids is a context move - the signature on the diff stands and the line is re-issued at the new id -
+  not a re-review, and hashing both sides against one base is what makes it look like one.
+  `docs/commit-identity.md` has the command, the measurement and what it cannot answer.
 - Why a merge commit existed until now: `ci.yml` runs push CI only on `master` and `merge/**`, and a
   pull-request run tests the merge ref rather than the head. The old protocol therefore cut a fresh
   merge commit and pushed that to `merge/pr-<n>` so the landing commit would have a run of its own,
