@@ -168,3 +168,67 @@ describe("an order whose fee was never recorded", () => {
     });
   });
 });
+
+// The headline, and the sentence that explains a total deducting less than the losses
+// recorded. It is pinned here as well as on the dashboard because the two surfaces print the
+// same statement, and a sentence that drifts on one of them is how a seller reads two
+// explanations for one number.
+describe("the earnings headline (row 1820)", () => {
+  it("leads with earnings and names revenue before fees beside it", async () => {
+    http.get.mockResolvedValue({
+      data: {
+        payments: [pageRow("o1", 1000, 100)],
+        pagination: { page: 1, limit: 10, total: 1, totalPages: 1, hasNext: false, hasPrev: false },
+        summary: {
+          totalRevenue: 1000,
+          earningsAfterLossesTotal: 900,
+          lossesDeductedTotal: 0,
+          lossesExceedingEarningTotal: 0,
+          totalPayments: 1,
+          platformFeeTotal: 100,
+          sellerEarnings: 900,
+          unrecordedFeePayments: 0,
+        },
+      },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("Your earnings: 900.00");
+      expect(text).toContain("Revenue before fees: 1,000.00");
+      // The fee-inclusive figure is no longer offered as the seller's money.
+      expect(text).not.toContain("Total Revenue");
+    });
+  });
+
+  it("says when a recorded loss had nothing left to absorb on its own order", async () => {
+    http.get.mockResolvedValue({
+      data: {
+        payments: [pageRow("o1", 1000, 100)],
+        pagination: { page: 1, limit: 10, total: 1, totalPages: 1, hasNext: false, hasPrev: false },
+        summary: {
+          totalRevenue: 900,
+          earningsAfterLossesTotal: 800,
+          lossesDeductedTotal: 100,
+          lossesExceedingEarningTotal: 450,
+          totalPayments: 1,
+          platformFeeTotal: 100,
+          sellerEarnings: 900,
+          unrecordedFeePayments: 0,
+        },
+      },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("Chargebacks deducted: 100.00");
+      expect(text).toContain(
+        "450.00 EGP of recorded losses found nothing left to absorb on its own order and is not deducted here",
+      );
+    });
+  });
+});

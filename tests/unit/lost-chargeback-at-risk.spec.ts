@@ -217,3 +217,43 @@ describe("chargebackLossRecorded", () => {
     expect(openBlock.lost).toBe(false);
   });
 });
+
+// The headline both screens now name as the seller's money. It belongs in this file because
+// the subject is the same one: two surfaces answering one question about the same rows, and a
+// seller who reads one figure on the dashboard and another on the payments page has no way to
+// tell which is theirs.
+describe("the earnings headline the two screens share", () => {
+  const withLoss = () =>
+    withRows([
+      order("o1", 500, {
+        refundStatus: "disputed",
+        chargebackLostAt: new Date("2026-12-02T09:00:00Z"),
+        chargebackLostMinor: 10_000,
+      }),
+    ]);
+
+  it("is the earning less the recorded loss, with both halves of the deduction", async () => {
+    withLoss();
+
+    const summary = await callPayments();
+
+    // 500 kept, 5.00 of recorded fee, so 495 earned; 100 recorded as lost, and the row could
+    // absorb all of it.
+    expect(summary.earningsAfterLossesTotal).toBe(395);
+    expect(summary.lossesDeductedTotal).toBe(100);
+    expect(summary.lossesExceedingEarningTotal).toBe(0);
+    // Revenue keeps its own figure: it is the step between the gross and the headline, and a
+    // seller comparing a row to the headline needs to see it.
+    expect(summary.totalRevenue).toBe(400);
+  });
+
+  it("is the same number on the dashboard as on the payments page", async () => {
+    withLoss();
+
+    const summary = await callPayments();
+    const stats = await fetchShopStats("seller-1");
+
+    expect(stats.earningsTotal).toBe(summary.earningsAfterLossesTotal);
+    expect(stats.lossesDeductedTotal).toBe(summary.lossesDeductedTotal);
+  });
+});

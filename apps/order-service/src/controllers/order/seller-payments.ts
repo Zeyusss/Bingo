@@ -5,6 +5,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf } from "@packages/utils/order-status";
+import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { orderMoneyOf } from "@packages/utils/order-money";
 
@@ -245,6 +246,10 @@ export const getSellerPayments = async (
       sellerEarnings += money.sellerEarning;
     }
 
+    // One pass over the same rows the loop above already priced, so the two figures cannot
+    // disagree about which rows were in scope.
+    const earnings = earningsTotalsOf(matching);
+
     const total = matching.length;
     const totalPages = Math.ceil(total / limit);
 
@@ -289,6 +294,17 @@ export const getSellerPayments = async (
         owedVerifyingCount,
         platformFeeTotal: round2(platformFeeTotal),
         sellerEarnings: round2(sellerEarnings),
+        // The headline, and the two halves of the deduction behind it.
+        //
+        // `sellerEarnings` above is every priced row's earning before the recorded chargeback
+        // losses, which `netRevenueOf` deliberately does not net (the ledger prices from the
+        // un-netted figure, row 1267). What the seller is actually paid is that less the losses
+        // their own rows could absorb, and the loss a row had nothing left to absorb is
+        // reported beside it rather than dropped: a total built from clamped rows deducts less
+        // than the losses recorded, and a person reading it has to be able to see why.
+        earningsAfterLossesTotal: round2(earnings.earningsMinor / 100),
+        lossesDeductedTotal: round2(earnings.deductedLossMinor / 100),
+        lossesExceedingEarningTotal: round2(earnings.excessLossMinor / 100),
         totalPayments: total,
         // How many of the rows above are left out of the fee and earning totals
         // because their fee was never recorded. The page prints it beside the

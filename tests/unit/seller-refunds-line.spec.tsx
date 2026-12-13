@@ -98,11 +98,15 @@ describe("the revenue card names the refunds", () => {
     };
     const html = renderToStaticMarkup(React.createElement(MetricsOverview));
 
+    // Both halves: the headline reads as earnings, and the deduction is named with its amount.
+    // A card that says a deduction happened without saying how much has traded row 407's
+    // sentence for a weaker one, which is what this case exists to catch.
+    expect(visibleText(html)).toContain("Your earnings");
     expect(visibleText(html)).toContain("1,000.00 EGP");
     expect(visibleText(html)).toContain("net of 400.00 EGP in refunds and chargebacks, before fees");
   });
 
-  it("claims no amount when nothing came back, and never calls the gross earnings", () => {
+  it("claims no amount when nothing came back, and keeps the gross figure off the headline", () => {
     stats = {
       totalProducts: 1,
       activeListings: 1,
@@ -115,11 +119,13 @@ describe("the revenue card names the refunds", () => {
     const html = renderToStaticMarkup(React.createElement(MetricsOverview));
     const text = visibleText(html);
 
-    // The behaviour this case pins is unchanged: with nothing refunded there is no
-    // amount to name. Only the label moved - it used to read "All time earnings",
-    // which this figure is not (row 1820: it includes the platform fee).
-    expect(text).toContain("All time, after refunds, before fees");
+    // The behaviour this case pins is unchanged: with nothing refunded there is no amount to
+    // name, and the fee-inclusive figure is never the headline. What moved is where that
+    // figure sits - it is a supporting row now, named revenue before fees, under a headline
+    // that says "Your earnings" and shows the earning rather than the revenue (row 1820).
+    expect(text).toContain("revenue before fees: 1,000.00 EGP");
     expect(text).not.toContain("net of");
-    expect(text).not.toContain("earnings");
+    expect(text).toContain("Your earnings");
+    expect(text).not.toContain("Total Revenue");
   });
 });

@@ -76,7 +76,27 @@ export interface ShopStatsData {
   totalProducts: number;
   activeListings: number;
   ordersToday: number;
+  // What the card leads with: net revenue less the recorded fee, less the chargeback
+  // losses a person recorded. It is not revenue - printing revenue as earnings named money
+  // the platform had already kept (row 1820) - and it is the same figure the payments page
+  // headlines, so the two screens cannot disagree about which number is the seller's money.
+  earningsTotal?: number;
+  // What passed through the shop before anything was given back or taken. The card shows it
+  // as a supporting row labelled Sales, so the gross figure stays visible without being
+  // mistaken for the seller's money.
+  salesTotal?: number;
+  // Revenue before the platform's cut: net of refunds and of recorded chargeback losses, and
+  // the figure the per-row totals and the fee are computed against.
   totalRevenue: number;
+  // The two halves of the deduction behind `earningsTotal`: what the recorded losses took out
+  // of their own rows, and the part no row had anything left to absorb. Both are printed,
+  // because a total whose deduction is smaller than the losses recorded is the kind of number
+  // a person queries and nobody can explain from the screen.
+  lossesDeductedTotal?: number;
+  lossesExceedingEarningTotal?: number;
+  // Rows with no earning to compute: a cash order, or a card order whose fee was never
+  // recorded. Null is not zero, so the card counts them rather than summing around them.
+  unpricedCount?: number;
   // What went back, so the revenue card can say why it is lower than the money
   // the shop took. Absent from an older server, which is why the card treats a
   // missing value as "no refunds to name" rather than as zero refunds.

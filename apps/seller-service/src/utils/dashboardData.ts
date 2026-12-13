@@ -11,6 +11,7 @@ import {
   saleOrderWhere,
 } from "@packages/utils/order-status";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
+import { earningsTotalsOf } from "@packages/utils/order-money";
 import { splitPercentages } from "@packages/utils/percent-split";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -230,8 +231,13 @@ export async function fetchShopStats(sellerId: string) {
       totalProducts: 0,
       activeListings: 0,
       ordersToday: 0,
+      salesTotal: 0,
       totalRevenue: 0,
       refundsTotal: 0,
+      earningsTotal: 0,
+      lossesDeductedTotal: 0,
+      lossesExceedingEarningTotal: 0,
+      unpricedCount: 0,
       atRiskTotal: 0,
       connectedAccountLossTotal: 0,
       conversionRate: 0,
@@ -355,12 +361,37 @@ export async function fetchShopStats(sellerId: string) {
     0,
   );
 
+  // The figure the card leads with, and the reason it is not the one above it.
+  //
+  // `totalRevenue` is what the orders kept before the platform took its cut; printing it as
+  // earnings named money the platform had already kept, and the same number appeared on the
+  // payments page with the fee beside it and "Your earnings" below, so the two screens
+  // disagreed about which figure was the seller's money (row 1820). Earnings is net revenue
+  // less the recorded fee, less the chargeback loss a person recorded.
+  //
+  // The rows it could not price are counted, not dropped: a cash order and a card order whose
+  // fee was never recorded both answer null for the fee, and null is not zero. A headline that
+  // summed around them would name a set it did not measure.
+  const earnings = earningsTotalsOf(revenueRows);
+  // What passed through the shop, before anything was given back or taken: the row the card
+  // labels "Sales", beside the net figure, so a seller can see the gross without mistaking it
+  // for their money.
+  const salesTotal = revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0);
+
   return {
     totalProducts,
     activeListings,
     ordersToday,
+    salesTotal,
     totalRevenue,
     refundsTotal,
+    earningsTotal: earnings.earningsMinor / 100,
+    // The clamp, said out loud: a loss larger than its own row's earning is deducted only as
+    // far as the row could absorb it, so the total's deduction is smaller than the losses
+    // recorded. Both halves ride with the figure rather than one of them being inferred.
+    lossesDeductedTotal: earnings.deductedLossMinor / 100,
+    lossesExceedingEarningTotal: earnings.excessLossMinor / 100,
+    unpricedCount: earnings.unpricedCount,
     atRiskTotal,
     connectedAccountLossTotal,
     conversionRate,

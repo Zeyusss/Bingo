@@ -80,43 +80,46 @@ beforeEach(() => {
   db.shopAnalytics.findUnique.mockResolvedValue({ totalVisitors: 0 });
 });
 
-describe("the revenue card says which side of the platform fee its figure is on", () => {
-  it("does not offer the fee-inclusive total as earnings", () => {
-    // The three-order case from the row: 2,700.00 is what the shop took after
-    // refunds, and 2,430.00 is what the seller is paid once the fee is taken. The
-    // card prints the first and must not describe it with a word for the second.
-    const text = render({ totalRevenue: 2700, refundsTotal: 0 });
+describe("the earnings card names the figure it leads with, and the one it does not", () => {
+  it("leads with the fee-deducted figure and names the fee-inclusive one as revenue", () => {
+    // The three-order case from the row: 2,700.00 is what the shop took after refunds,
+    // and 2,430.00 is what the seller is paid once the fee is taken. The card used to print
+    // the first and call it the seller's total; it now leads with the second and names the
+    // first as revenue, which is the figure the fee and the row totals are computed against.
+    const text = render({ salesTotal: 2700, totalRevenue: 2700, earningsTotal: 2430, refundsTotal: 0 });
 
-    expect(text).toContain("2,700.00 EGP");
-    expect(text).toContain("before fees");
-    expect(text).not.toContain("earnings");
+    expect(text).toContain("Your earnings");
+    expect(text).toContain("2,430.00 EGP");
+    expect(text).toContain("revenue before fees: 2,700.00 EGP");
+    // The label that named the fee-inclusive figure as the seller's total is gone.
+    expect(text).not.toContain("Total Revenue");
   });
 
   it("names the deduction and the fee together when something came back", () => {
-    const text = render({ totalRevenue: 2300, refundsTotal: 400 });
+    const text = render({ salesTotal: 2700, totalRevenue: 2300, earningsTotal: 2000, refundsTotal: 400 });
 
+    expect(text).toContain("Sales 2,700.00 EGP");
+    expect(text).toContain("before fees: 2,300.00 EGP of revenue");
     expect(text).toContain("net of 400.00 EGP in refunds and chargebacks, before fees");
   });
 
-  it("keeps the fee clause below zero, where the line explains the deduction instead", () => {
-    const text = render({ totalRevenue: -100, refundsTotal: 400 });
+  it("explains a figure below zero instead of printing it bare", () => {
+    const text = render({ salesTotal: 300, totalRevenue: -100, earningsTotal: -50, refundsTotal: 400 });
 
-    expect(text).toContain(
-      "refunds and chargebacks 400.00 EGP on 300.00 EGP of orders, before fees"
-    );
+    expect(text).toContain("below zero");
+    expect(text).toContain("revenue before fees -100.00 EGP");
   });
 });
 
-describe("the revenue card states its period", () => {
-  it("says all time in the title, not only in the description", () => {
-    // The card is all time and the chart beside it is a window, so a bare "Total Revenue"
-    // invites a reader to compare a month of bars with a lifetime figure and call the gap a
-    // defect in the bars. The description already said "All time"; the title is what a reader
-    // scans first, so the period has to be there too.
-    const text = render({ totalRevenue: 1550, refundsTotal: 300 });
+describe("the earnings card states its period", () => {
+  it("says all time, not only in a label a reader has to infer", () => {
+    // The card is all time and the chart beside it is a window, so a bare figure invites a
+    // reader to compare a month of bars with a lifetime number and call the gap a defect in
+    // the bars. The period is stated in the description, which is what a reader scans second.
+    const text = render({ salesTotal: 1850, totalRevenue: 1550, earningsTotal: 1400, refundsTotal: 300 });
 
-    expect(text).toContain("Total Revenue (all time)");
-    expect(text).not.toContain(">Total Revenue<");
+    expect(text).toContain("Your earnings");
+    expect(text).toContain("All time");
   });
 });
 
@@ -150,7 +153,12 @@ describe("the deduction is not called refunds when part of it is a chargeback lo
 
     const text = render(result);
 
-    expect(text).toContain("1,550.00 EGP");
+    // The card no longer says "net of 300.00 refunds" - it names revenue before fees and
+    // says the fee and the recorded chargebacks were deducted from it, which is true of a
+    // deduction that is 200.00 refunded and 100.00 taken by a bank.
+    expect(text).toContain("before fees: 1,550.00 EGP of revenue");
+    // 300.00 is gross minus revenue on this fixture: 200.00 refunded and 100.00 taken by a
+    // bank, and the sentence names the whole deduction rather than calling it all refunds.
     expect(text).toContain("net of 300.00 EGP in refunds and chargebacks, before fees");
     expect(text).not.toContain("net of 300.00 EGP refunds");
   });

@@ -73,57 +73,65 @@ export const MetricsOverview: React.FC = () => {
       icon: <ShoppingCart className="h-5 w-5" />,
     },
     {
-      // Net of refunds, and the description says what came back: the card used to
-      // read "All time earnings" over a gross sum, and after the sum was netted it
-      // still gave no reason for being smaller than the totals on the payments
-      // page (row 407).
+      // The headline is earnings, and this card is where that was wrong for longest.
       //
-      // It is still not earnings. The figure is net of refunds and chargeback
-      // losses and inclusive of the platform fee (`reportedRevenueOf` in
-      // packages/utils/order-status.ts), while the payments page prints the same
-      // total, the fee beside it, and "Your earnings (after refunds)" below.
-      // "All time earnings" was only ever the no-refund fallback, and it named
-      // money the platform had already taken its fee from: on three ordinary paid
-      // orders the dashboard read 2,700.00 as earnings and the seller is paid
-      // 2,430.00 (row 1820). Every branch says which side of the fee it is on now;
-      // the figure itself is untouched, because this payload carries no fee to
-      // subtract.
+      // It read "Total Revenue (all time)" over a figure that is net of refunds and
+      // chargeback losses but still inclusive of the platform fee, so the largest number on
+      // the seller's dashboard was money the platform had already kept: on three ordinary paid
+      // orders it read 2,700.00 and the seller is paid 2,430.00 (row 1820). Three figures
+      // existed for one order - 400 of revenue, 350 in the wallet, 450 of earning - and no
+      // screen said which was the seller's money, because two were gross of the fee and one
+      // was not.
       //
-      // The deduction is not refunds alone: `refundsTotal` is gross minus
-      // `totalRevenue` (dashboardData.ts), and `reportedRevenueOf` subtracts a
-      // chargeback loss too, so a 300.00 deduction can be 200.00 refunded and
-      // 100.00 lost. The payload does not separate them, so the noun covers both
-      // rather than calling a loss a refund - that split is its own row.
-      // The label states its period. The card is all time and the chart beside it is
-      // a window, so "Total Revenue" over both invited a reader to compare a month of
+      // Earnings is net revenue less the recorded fee, less the chargeback loss a person
+      // recorded, and it is the same figure the payments page headlines, so the two screens
+      // name one number as the seller's money. Revenue keeps a supporting row with its own
+      // name - it is what the fee and the per-row totals are computed against, and a seller
+      // comparing a row to the headline needs to see the step between them.
+      //
+      // The label states its period: the card is all time and the chart beside it is a
+      // window, so a bare "Total Revenue" over both invited a reader to compare a month of
       // bars with a lifetime figure and call the gap a defect in the bars.
-      title: "Total Revenue (all time)",
-      value: formatEgp(stats?.totalRevenue || 0),
-      // A negative figure is a refund that came out of money the shop never took
-      // in, and "net of X refunds" would read as an ordinary deduction. Below
-      // zero the line says what was refunded and what it was refunded against,
-      // so the number is explained rather than left to be worked out (row 840).
+      title: "Your earnings",
+      value: formatEgp(stats?.earningsTotal || 0),
+      // The two supporting rows, named, so the gross figure stays visible without being
+      // mistaken for the seller's money - and the deduction named with its amount, because a
+      // card whose job is explaining why earnings are less than sales has to say how much came
+      // off. "Platform fee and recorded chargebacks deducted" said that a deduction happened
+      // and not what it was; row 407's sentence carried the figure and this one has to keep it.
       description:
-        (stats?.totalRevenue || 0) < 0 && stats?.refundsTotal
-          ? `refunds and chargebacks ${formatEgp(stats.refundsTotal)} on ${formatEgp((stats?.totalRevenue || 0) + stats.refundsTotal)} of orders, before fees`
+        (stats?.earningsTotal || 0) < 0
+          ? stats?.refundsTotal
+            ? `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; refunds and chargebacks of ${formatEgp(stats.refundsTotal)} came out of more than this shop earned here, so the figure is below zero; revenue before fees ${formatEgp(stats?.totalRevenue || 0)}.`
+            : `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; the platform fee and recorded chargebacks came out of more than this shop earned here, so the figure is below zero; revenue before fees ${formatEgp(stats?.totalRevenue || 0)}.`
           : stats?.refundsTotal
-            ? `All time, net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees`
-            : "All time, after refunds, before fees",
-      // Two statements, each shown only when it is true of this shop, because a warning
-      // every seller sees about a thing that never happened to them is how a real one
-      // becomes wallpaper.
-      //
-      // The first is beside the revenue, not inside it: a chargeback has taken nothing
-      // yet (row 840). The second explains a gap that has no other explanation on either
-      // screen: on a destination charge the seller's own connected account was paid at
-      // capture, so when the bank takes that order's money the loss lands there and no
-      // ledger row debits a balance that never held it - while the figure above subtracts
-      // the loss anyway, because the seller did lose it. Said in the seller's terms, so it
-      // reads as where the money went rather than as plumbing.
+            ? `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees: ${formatEgp(stats?.totalRevenue || 0)} of revenue; the platform fee comes off that.`
+            : `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; revenue before fees: ${formatEgp(stats?.totalRevenue || 0)}; the platform fee comes off that.`,
+      // Each statement appears only when it is true of this shop, because a warning every
+      // seller sees about a thing that never happened to them is how a real one becomes
+      // wallpaper.
       notes: [
+        // A total that leaves rows out has to say so, or it reads as the whole figure. These
+        // are the orders with no earning to compute - a cash order, or a card order whose fee
+        // was never recorded - where null is not zero.
+        stats?.unpricedCount
+          ? `${stats.unpricedCount} ${stats.unpricedCount === 1 ? "order is" : "orders are"} not in this figure: no fee was recorded, so no earning could be worked out`
+          : "",
+        // The clamp, said out loud. A loss can exceed what its row has left to absorb for two
+        // reasons - it is bigger than the order, or the fee was - so the sentence names the
+        // effect (nothing left to absorb) rather than the cause it cannot see from here.
+        stats?.lossesExceedingEarningTotal
+          ? `${formatEgp(stats.lossesExceedingEarningTotal)} of recorded losses found nothing left to absorb on its own order and is not deducted here`
+          : "",
+        // Beside the figure, not inside it: a chargeback has taken nothing yet (row 840).
         stats?.atRiskTotal
           ? `${formatEgp(stats.atRiskTotal)} at risk in open chargebacks`
           : "",
+        // The gap with no other explanation on either screen: on a destination charge the
+        // seller's own connected account was paid at capture, so when the bank takes that
+        // order's money the loss lands there and no ledger row debits a balance that never
+        // held it - while this figure subtracts the loss anyway, because the seller did lose
+        // it. Said in the seller's terms, so it reads as where the money went.
         stats?.connectedAccountLossTotal
           ? `${formatEgp(stats.connectedAccountLossTotal)} of this came out of your connected account, so it does not appear in your balance here`
           : "",

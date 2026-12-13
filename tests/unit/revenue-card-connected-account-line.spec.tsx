@@ -29,6 +29,7 @@ const stats = (over: Record<string, any> = {}) => ({
     activeListings: 2,
     ordersToday: 1,
     totalRevenue: 400,
+    earningsTotal: 400,
     refundsTotal: 100,
     atRiskTotal: 0,
     connectedAccountLossTotal: 0,
@@ -49,7 +50,7 @@ it("says nothing about a connected account when no loss was taken from one", () 
 
   render(<MetricsOverview />);
 
-  expect(text()).toContain("Total Revenue");
+  expect(text()).toContain("Your earnings");
   expect(text()).toContain("400.00 EGP");
   expect(text()).not.toContain("connected account");
 });

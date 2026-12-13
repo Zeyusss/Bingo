@@ -165,3 +165,98 @@ export const orderMoneyOf = (order: {
     refundReserved: refundReservedOf(order),
   };
 };
+
+/**
+ * What one order contributes to the seller's earnings, and what it could not.
+ *
+ * The headline a seller reads is not revenue: revenue is what the order kept before the
+ * platform took its cut, and printing it as earnings named money the platform had already
+ * kept (row 1820). It is the earning - net revenue less the recorded fee - less the
+ * chargeback loss a person recorded, because that money is gone and `netRevenueOf`
+ * deliberately does not net it (the ledger prices from the un-netted figure, row 1267).
+ *
+ * Two answers rather than one number, for the same reason every other money reader in this
+ * tree returns a shape: a card order whose fee was never recorded has no earning, and null
+ * is not zero. `unpriced` says the row exists and cannot be priced; a total that summed
+ * around it would name a set it did not measure, which is the defect the count beside the
+ * figure exists to stop.
+ *
+ * The loss is clamped per row - no single order prints negative earnings, because a loss
+ * larger than what the row still prices is a data shape rather than a debt on that line -
+ * and the clamped excess is returned separately rather than dropped. A total built from
+ * clamped rows deducts less than the losses recorded, so it has to be able to say both
+ * halves: what it deducted, and what it could not.
+ */
+export type EarningsReading =
+  | { kind: "unpriced" }
+  | {
+      kind: "priced";
+      /** Net revenue less the recorded fee, in minor units. May be negative on a coupon order. */
+      earningMinor: number;
+      /** How much of the recorded loss this row's earnings could absorb, in minor units. */
+      deductedLossMinor: number;
+      /** The part of the recorded loss the row had nothing left to absorb, in minor units. */
+      excessLossMinor: number;
+    };
+
+export const earningsReadingOf = (order: {
+  total?: number | null;
+  paymentMethod?: string | null;
+  platformFeeMinor?: number | null;
+  platformFeeRecordedAt?: Date | string | null;
+  refundedMinor?: number | null;
+  refundStatus?: string | null;
+  refundUnattributedAt?: Date | string | null;
+  refundSettledMinor?: number | null;
+  chargebackLostMinor?: number | null;
+}): EarningsReading => {
+  const money = orderMoneyOf(order);
+  if (money.sellerEarning === null) return { kind: "unpriced" };
+  const earningMinor = Math.round(money.sellerEarning * 100);
+  const lostMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
+  // What this row can absorb: its earning, floored at zero. A row that earned nothing
+  // absorbs nothing, and its whole loss is excess - which is the honest answer, not a
+  // negative earning.
+  const absorbableMinor = Math.max(0, earningMinor);
+  const deductedLossMinor = Math.min(absorbableMinor, lostMinor);
+  return {
+    kind: "priced",
+    earningMinor,
+    deductedLossMinor,
+    excessLossMinor: lostMinor - deductedLossMinor,
+  };
+};
+
+/** What a set of orders is worth to the seller, with the rows it could not price named. */
+export type EarningsTotals = {
+  /** Earnings less the losses they absorbed, in minor units. The headline. */
+  earningsMinor: number;
+  /** The recorded losses this set deducted, in minor units. */
+  deductedLossMinor: number;
+  /** The recorded losses that exceeded their own row's earnings, in minor units. */
+  excessLossMinor: number;
+  /** Rows with no earning to compute, counted rather than summed. */
+  unpricedCount: number;
+};
+
+export const earningsTotalsOf = (
+  orders: ReadonlyArray<Parameters<typeof earningsReadingOf>[0]>,
+): EarningsTotals => {
+  const totals: EarningsTotals = {
+    earningsMinor: 0,
+    deductedLossMinor: 0,
+    excessLossMinor: 0,
+    unpricedCount: 0,
+  };
+  for (const order of orders) {
+    const reading = earningsReadingOf(order);
+    if (reading.kind === "unpriced") {
+      totals.unpricedCount += 1;
+      continue;
+    }
+    totals.earningsMinor += reading.earningMinor - reading.deductedLossMinor;
+    totals.deductedLossMinor += reading.deductedLossMinor;
+    totals.excessLossMinor += reading.excessLossMinor;
+  }
+  return totals;
+};

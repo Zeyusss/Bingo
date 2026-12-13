@@ -75,7 +75,7 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
-  const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, unrecordedFeePayments: 0, atRiskTotal: 0, owedTotal: 0, owedUnknownCount: 0, owedVerifyingCount: 0 }
+  const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, earningsAfterLossesTotal: 0, lossesDeductedTotal: 0, lossesExceedingEarningTotal: 0, unrecordedFeePayments: 0, atRiskTotal: 0, owedTotal: 0, owedUnknownCount: 0, owedVerifyingCount: 0 }
 
   const columns = useMemo(
     () => [
@@ -198,13 +198,25 @@ const SellerPayments = () => {
           <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} payments</span>
           </div>
-          {/* The three figures are after refunds, and the labels say so: the
-              dashboard's "Total Revenue" card is the same net figure, and a badge
-              that said only "Total Revenue" over a gross sum was the same words
-              for a different number (row 407). */}
+          {/* The headline is earnings, not revenue.
+              It used to lead with "Total Revenue (after refunds)" and print "Your
+              earnings" smaller beside it, so the largest figure on the page was money
+              the platform had already kept (row 1820). Earnings is net revenue less the
+              recorded fee, less the chargeback losses a person recorded - the figure the
+              dashboard's own card now leads with, so the two screens name one number as
+              the seller's money instead of three. */}
           <div className="bg-orange-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-orange-200 shadow-sm">
             <span className="text-sm text-orange-700 font-semibold font-[Work Sans]">
-              Total Revenue (after refunds): {formatEgp(summary.totalRevenue)}
+              Your earnings: {formatEgp(summary.earningsAfterLossesTotal)}
+            </span>
+          </div>
+          {/* Revenue keeps its own badge rather than disappearing: it is the figure the
+              per-row totals and the fee are computed against, and a seller comparing a
+              row to the headline needs to see the step between them. The label says which
+              side of the fee it is on, which is what row 407 was about. */}
+          <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+            <span className="text-sm text-gray-700 font-[Work Sans]">
+              Revenue before fees: {formatEgp(summary.totalRevenue)}
             </span>
           </div>
           {/* The reason the net figure is lower than the totals on the rows beside
@@ -250,11 +262,25 @@ const SellerPayments = () => {
               Platform fees: {formatEgp(summary.platformFeeTotal)}
             </span>
           </div>
-          <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
-            <span className="text-sm text-gray-700 font-[Work Sans]">
-              Your earnings (after refunds): {formatEgp(summary.sellerEarnings)}
-            </span>
-          </div>
+          {/* The deduction the headline made, and the part of it no row could absorb.
+              A total can deduct less than the losses recorded, because a row gives up only
+              what it has left - and what it has left can be short for two reasons, a loss
+              bigger than the order or a fee that was, so the badge names the effect rather
+              than the cause it cannot tell apart from here. */}
+          {(summary.lossesDeductedTotal || 0) > 0 && (
+            <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+              <span className="text-sm text-gray-700 font-[Work Sans]">
+                Chargebacks deducted: {formatEgp(summary.lossesDeductedTotal)}
+              </span>
+            </div>
+          )}
+          {(summary.lossesExceedingEarningTotal || 0) > 0 && (
+            <div className="bg-amber-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-amber-200 shadow-sm">
+              <span className="text-sm text-amber-800 font-[Work Sans]">
+                {formatEgp(summary.lossesExceedingEarningTotal)} of recorded losses found nothing left to absorb on its own order and is not deducted here
+              </span>
+            </div>
+          )}
           {/* A total that leaves rows out has to say so, or it reads as the whole
               figure. These are the orders whose fee was never recorded: their
               revenue is counted above, their fee and earning are not, because
