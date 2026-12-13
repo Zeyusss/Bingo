@@ -452,10 +452,19 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
               // pass until a person clears it, so a key carrying the run would pile up one record
               // per sweep until nobody reads the queue. The queue refreshes a record it already
               // holds, so a redelivery updates the clock and the reason in place.
+              // Named dispute by dispute, because the person reading this has the order in front of
+              // them and not the log line: "won, open" says two states exist, not which chargeback
+              // is which, and the reason has to answer the question the row raises - why a debit on
+              // an order with a won dispute cannot simply be credited. It cannot, because the key
+              // this debit was written under names the order and not the dispute, so nothing on the
+              // row says which of them the money belongs to.
+              const namedDisputes = disputes
+                .map((dispute) => `${dispute.disputeId} is ${String(dispute.state ?? "unknown")}`)
+                .join(", ");
               const withheldReason =
                 disputes.length === 0
                   ? "no dispute row on the order, so nothing says whether the chargeback was won"
-                  : `${disputes.length === 1 ? "its dispute is" : `its ${disputes.length} disputes are`} ${states}; the debit stands until every one is won`;
+                  : `${disputes.length === 1 ? "1 dispute on this order" : `${disputes.length} disputes on this order`}: ${namedDisputes}. The debit is keyed per order and cannot be attributed to a single dispute, so it stands until every one is won`;
               try {
                 await recordReconciliation({
                   eventId: `seller-ledger-repair:legacy-chargeback:${row.orderId}`,

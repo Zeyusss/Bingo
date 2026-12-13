@@ -255,10 +255,25 @@ describe("a withheld legacy chargeback debit reaches a person", () => {
       amountMinor: 45000,
       orderIds: ["order-2"],
     });
-    // The reason names both states, so a person reads why rather than which counter moved.
-    expect(input.reason).toContain("lost");
-    expect(input.reason).toContain("open");
-    expect(input.reason).toContain("2 disputes");
+    // The reason names each dispute with its own state, so a person reads which chargeback is
+    // which rather than that two states exist, and it says why the debit cannot simply be
+    // credited: the key names the order, not the dispute.
+    expect(input.reason).toContain("2 disputes on this order");
+    expect(input.reason).toContain("dp_1 is lost");
+    expect(input.reason).toContain("dp_2 is open");
+    expect(input.reason).toContain("cannot be attributed to a single dispute");
+    expect(input.reason).toContain("stands until every one is won");
+  });
+
+  it("names a single dispute with its own state", async () => {
+    state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+    state.disputes = [{ disputeId: "dp_9", state: "open" }];
+
+    await repairSellerLedger();
+
+    const reason = record.mock.calls[0][0].reason;
+    expect(reason).toContain("1 dispute on this order");
+    expect(reason).toContain("dp_9 is open");
   });
 
   it("says plainly when there is no dispute row to judge the debit by", async () => {
