@@ -76,6 +76,15 @@ const control = () => {
   return { amount, submit };
 };
 
+it("defines the conversion once, in its own module", () => {
+  // The move left a second, identical copy in utils/refund-queue.ts with no importer - dead code on
+  // the file whose whole purpose is that there is one conversion, and the copy a page author would
+  // find first because that module already exports the queue-row helpers. This pins it out.
+  const queueModule = require("../../apps/admin-ui/src/utils/refund-queue");
+  expect(queueModule.refundOwedMinorFromEgp).toBeUndefined();
+  expect(typeof refundOwedMinorFromEgp).toBe("function");
+});
+
 it("refuses a blank amount in the page, and sends nothing", async () => {
   await renderPage();
 
