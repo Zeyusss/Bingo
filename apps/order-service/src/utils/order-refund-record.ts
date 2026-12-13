@@ -87,6 +87,18 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
 });
 
 /**
+ * What one marker write sends, and whether it changed the figure.
+ *
+ * `data` is spread straight into the caller's write. `moved` is the same answer the stamp is
+ * decided on, exposed so a caller can say what it did without recomputing it - and so the rule
+ * has one place to be wrong in rather than one per writer.
+ */
+export type SettledMarkerWrite = {
+  data: Record<string, unknown>;
+  moved: boolean;
+};
+
+/**
  * What a settled refund writes on the order's settled marker.
  *
  * `refundedMinor` counts money committed; `refundSettledMinor` counts money that actually
@@ -146,7 +158,7 @@ export const settledMarkerFor = (input: {
    * hand payout, the hand-payout remainder) have no ids to name and must not invent any.
    */
   refundIds?: string[] | null;
-}): Record<string, unknown> => {
+}): SettledMarkerWrite => {
   // The id rides the same write as the figure it describes, and only when that write moved the
   // figure. An id recorded for money this write did not add is the pair drifting apart, and it
   // is not cosmetic: the lowering subtracts the refund's own amount from the marker, so naming a
@@ -158,28 +170,52 @@ export const settledMarkerFor = (input: {
   // The test is the figure this write leaves, not the caller's intent: the increment arm moves
   // by amountMovedMinor, and the markerless arm sets the figure it starts the column at.
   const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0);
-  const movedByThisWrite =
-    input.currentMarker === null || input.currentMarker === undefined
-      ? input.statusBefore === "refunded"
+  const markerless = input.currentMarker === null || input.currentMarker === undefined;
+  const movedByThisWrite = markerless
+    ? input.statusBefore === "refunded"
         ? input.committedTotalAfterMinor
         : input.amountMovedMinor
       : input.amountMovedMinor;
-  const idClaim =
-    ids.length > 0 && Math.round(Number(movedByThisWrite ?? 0)) > 0
-      ? { refundSettledIds: { push: ids } }
-      : {};
-  if (input.currentMarker === null || input.currentMarker === undefined) {
+  // One expression, read by both the id claim and the stamp, so the two cannot drift apart: an id
+  // that rides a write the stamp declined, or a stamp on a write that claimed no id it moved.
+  const moved = Math.round(Number(movedByThisWrite ?? 0)) > 0;
+  const idClaim = ids.length > 0 && moved ? { refundSettledIds: { push: ids } } : {};
+  // The stamp says when the figure last moved, and nothing else. Two readings of it are
+  // self-consistent and the schema settles neither: "when this write last spoke for the money"
+  // would stamp a write that added nothing, and "when money last moved" would not. The second is
+  // the one that keeps the column honest, because a person or a job answering "when did this
+  // refund settle" reads it: a write that moved nothing and advanced it answers later than the
+  // fact, which is a wrong date on a money column and the kind no assertion can catch from the
+  // figure alone.
+  //
+  // The test is `moved` above - the same figure the id claim reads, so the two cannot say
+  // different things about one write. It is computed here rather than at each writer because the
+  // writers cannot see it: each passes a figure it worked out from a row it read, and a rule that
+  // lives in ten callers is a rule some of them will eventually get wrong.
+  //
+  // An absolute set on a markerless row is in that figure too, through `movedByThisWrite`: the
+  // marker going from nothing to the committed total is the figure moving. It reads low on one
+  // narrow row - a markerless write that starts the column at zero moved no money, and gets no
+  // stamp, which is the same answer the id claim gives it.
+  const stamp = moved ? { refundSettledAt: input.now } : {};
+  if (markerless) {
     return {
-      refundSettledMinor:
-        input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor,
-      refundSettledAt: input.now,
-      ...idClaim,
+      data: {
+        refundSettledMinor:
+          input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor,
+        ...stamp,
+        ...idClaim,
+      },
+      moved,
     };
   }
   return {
-    refundSettledMinor: { increment: input.amountMovedMinor },
-    refundSettledAt: input.now,
-    ...idClaim,
+    data: {
+      refundSettledMinor: { increment: input.amountMovedMinor },
+      ...stamp,
+      ...idClaim,
+    },
+    moved,
   };
 };
 
@@ -555,7 +591,7 @@ export const recordRefundedMinor = async (input: {
             committedTotalAfterMinor: alreadyRefunded + committedMinor,
             now: new Date(),
             refundIds: input.refundId ? [input.refundId] : undefined,
-          })
+          }).data
         : {}),
       updatedAt: new Date(),
     },
@@ -735,7 +771,7 @@ export const raiseRefundedMinorToTotal = async (input: {
         committedTotalAfterMinor: input.totalMinor,
         now: new Date(),
         refundIds: input.refundIds ?? undefined,
-      }),
+      }).data,
       updatedAt: new Date(),
     },
   });
@@ -920,7 +956,9 @@ export type SettledRefundRecord = {
   refundSettledBaseMinor: number;
   refundNote?: null;
   refundSettledMinor: number | { increment: number };
-  refundSettledAt: Date;
+  // Absent when the write changed nothing: the stamp records when the figure last moved, and a
+  // zero increment must not restate it.
+  refundSettledAt?: Date;
   refundSettledIds?: { push: string[] };
 };
 
@@ -951,7 +989,7 @@ export const settledRefundRecord = (
     committedTotalAfterMinor: committedMinor,
     now,
     refundIds,
-  }) as Pick<SettledRefundRecord, "refundSettledMinor" | "refundSettledAt" | "refundSettledIds">;
+  }).data as Pick<SettledRefundRecord, "refundSettledMinor" | "refundSettledAt" | "refundSettledIds">;
   return {
     ...refundRecord(true, order.total),
     ...settled,

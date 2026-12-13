@@ -2921,7 +2921,7 @@ export const createOrder = async (
                       committedTotalAfterMinor: allocation.targetMinor,
                       now: new Date(),
                       refundIds: claimedIds,
-                    }),
+                    }).data,
                     updatedAt: new Date(),
                   },
                 });
@@ -6776,7 +6776,7 @@ export const settleManualOrderRefund = async (
                   amountMovedMinor: owedMinor,
                   committedTotalAfterMinor: goneBackMinor,
                   now: new Date(),
-                })
+                }).data
               : {}),
           },
         });

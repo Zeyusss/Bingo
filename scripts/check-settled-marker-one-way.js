@@ -88,16 +88,16 @@ const ALLOW = [
     file: "apps/order-service/src/utils/order-refund-record.ts",
     fn: "settledMarkerFor",
     stmt:
-      'return { refundSettledMinor: { increment: input.amountMovedMinor }, refundSettledAt: input.now, ...idClaim, };',
+      'return { data: { refundSettledMinor: { increment: input.amountMovedMinor }, ...stamp, ...idClaim, }, moved, };',
     reason:
-      "The writer's increment arm, and the reason this check exists. It raises the marker by what moved and never to a total, and a raise anywhere else is a defect: it would let the figure rise for money that did not move, which is the latching shape the per-case reopen refusal exists to survive. The one other writer allowed at all is the lowering below, and it can only take money off - it cannot raise the figure, which is what this arm is the guard on.",
+      "The writer's increment arm, and the reason this check exists. It sends the figure inside `data`, and the stamp beside it is conditional on whether that figure moved (`stamp` is empty on an increment of zero), so this arm decides the date as well as the money - which is why the zero-increment case belongs to this function rather than to its nine callers. It raises the marker by what moved and never to a total, and a raise anywhere else is a defect: it would let the figure rise for money that did not move, which is the latching shape the per-case reopen refusal exists to survive. The one other writer allowed at all is the lowering below, and it can only take money off - it cannot raise the figure, which is what this arm is the guard on.",
   },
   {
     rule: RULE,
     file: "apps/order-service/src/utils/order-refund-record.ts",
     fn: "settledMarkerFor",
     stmt:
-      'return { refundSettledMinor: input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor, refundSettledAt: input.now, ...idClaim, };',
+      'return { data: { refundSettledMinor: input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor, ...stamp, ...idClaim, }, moved, };',
     reason:
       "The same writer's other arm - the markerless row, where the figure starts at the committed total if the status already says the refund settled and at this write's own amount otherwise - and its own entry rather than one entry covering the function. A third write inside this function would match neither statement, which is the point of keying on the statement and not on the function.",
   },

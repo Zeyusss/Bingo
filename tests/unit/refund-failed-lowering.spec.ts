@@ -374,7 +374,7 @@ describe("a raise that has no provider refund behind it", () => {
       amountMovedMinor: 30_000,
       committedTotalAfterMinor: 30_000,
       now: new Date("2026-12-11T00:00:00Z"),
-    });
+    }).data;
     expect(without).not.toHaveProperty("refundSettledIds");
 
     // And a site that does know its refunds carries them in the same data object as the
@@ -386,7 +386,7 @@ describe("a raise that has no provider refund behind it", () => {
       committedTotalAfterMinor: 15_000,
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_1", "re_2"],
-    });
+    }).data;
     expect(withIds).toMatchObject({
       refundSettledMinor: { increment: 5_000 },
       refundSettledIds: { push: ["re_1", "re_2"] },

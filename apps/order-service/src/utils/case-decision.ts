@@ -1150,7 +1150,7 @@ export const settleManualRefund = async (input: {
           amountMovedMinor: payoutMinor,
           committedTotalAfterMinor: reserved,
           now,
-        }),
+        }).data,
         // The reservation less the part the provider already settled, floored at the marker this
         // write leaves. See the block above the update for why the floor and why the subtraction
         // cannot exceed what the reservation added.

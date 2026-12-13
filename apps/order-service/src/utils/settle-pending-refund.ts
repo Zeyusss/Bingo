@@ -469,7 +469,7 @@ export const settlePendingRefund = async (
         committedTotalAfterMinor: orderTotalMinor(order.total),
         now: new Date(now),
         refundIds: paidOutRefundIds,
-      }),
+      }).data,
     }, paidOutRefundIds);
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
@@ -689,7 +689,7 @@ export const settlePendingRefund = async (
           committedTotalAfterMinor: orderTotalMinor(order.total),
           now: new Date(now),
           refundIds: result.refundId ? [result.refundId] : undefined,
-        }),
+        }).data,
       }, result.refundId ? [result.refundId] : []);
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another

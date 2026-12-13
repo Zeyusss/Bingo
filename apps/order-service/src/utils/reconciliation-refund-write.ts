@@ -151,7 +151,7 @@ export const providerRefundWrite = (input: IdClaim & {
           committedTotalAfterMinor: settledAfter,
           now: input.now ?? new Date(),
           refundIds: toPush,
-        });
+        }).data;
   // The id claim, shared by both arms below, and it refuses ONE of the two lists: the refunds
   // the provider reported failed. A refund the provider failed must never be counted, and this
   // clause is the only thing standing between it and the marker.

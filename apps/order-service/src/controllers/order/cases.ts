@@ -2162,7 +2162,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
               amountMovedMinor: amountMinor,
               committedTotalAfterMinor: refundedTotal,
               now,
-            }),
+            }).data,
           });
           if (marked?.count !== 1) {
             throw Object.assign(
