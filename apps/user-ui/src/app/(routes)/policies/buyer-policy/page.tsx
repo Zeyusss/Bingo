@@ -3,6 +3,7 @@
 import { PolicyContentsRail, POLICY_BODY_OFFSET } from "apps/user-ui/src/shared/components/policies/PolicyContentsRail";
 import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
 import { CASE_WINDOW_DAYS, REFUND_LIMIT_DAYS } from "@packages/utils/return-window";
+import { REVIEW_WINDOW_DAYS } from "@packages/utils/review-window";
 
 export default function Home() {
   const sections = [
@@ -118,7 +119,7 @@ It is prohibited to share contact information or QR codes for the purposes of ma
         <section id="section4" className="pt-[140px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Leaving Reviews</h2>
   <p className="text-gray-500 ml-2">Reviews are a great way to learn about a seller’s items, help good sellers build a strong reputation, or help warn other buyers about a poor experience.
-You can leave a review, including a one to five star rating and a video or photograph of your purchase, once your order has been paid for and delivered. There is no deadline on leaving it: we accept a review whenever the order has been paid for and delivered and still stands, and a review stops counting towards the seller’s rating if the order is later refunded or disputed. Your review and/or video or photograph and public profile information will be publicly displayed on the seller’s listing and review pages.
+You can leave a review, including a one to five star rating and a video or photograph of your purchase, once your order has been paid for and delivered. You have {REVIEW_WINDOW_DAYS} days from the day it was delivered to leave it, and you can change it, including the video or photograph, any number of times inside that window: the last day is shown on your review. A review stops counting towards the seller’s rating if the order is later refunded or disputed. Your review and/or video or photograph and public profile information will be publicly displayed on the seller’s listing and review pages.
 By leaving a review, video, or photograph, you acknowledge that your content may not violate our rules for Creating and Uploading Content in Section 5, in addition to the following:
 </p>
 <div className="space-y-6 text-gray-700">

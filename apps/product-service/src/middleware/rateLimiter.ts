@@ -108,6 +108,20 @@ const maxFromEnv = (() => {
   return Number.isFinite(v) && v > 0 ? v : 200;
 })();
 
+// A review is written once and changed a handful of times inside its window, so the ceiling
+// this needs to be is a script's, not a person's. All three review writes share this counter:
+// create, update and delete each call recalculateProductRating afterwards, so the
+// delete-then-create pair that changes a review spends one allowance rather than two, and no
+// review write is left on the edge limiter alone. The wider set of state-changing routes with
+// no limiter of their own is LIMITER_BASELINE in scripts/check-route-guards.js, which is its
+// own row and not something this limiter widens.
+export const reviewWriteRateLimiter = createRateLimiter({
+  name: "product-review-write",
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 20,
+  message: "Too many review changes. Please wait a few minutes and try again.",
+});
+
 export const globalRateLimiter = createRateLimiter({
   name: "product-service",
   windowMs: 60 * 1000,

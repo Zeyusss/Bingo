@@ -40,6 +40,7 @@ import {
   adminRestoreProduct,
   createProductReview,
   deleteProductReview,
+  updateProductReview,
   getProductReviews,
   getUserProductReview,
 } from "../controllers/product";
@@ -53,6 +54,7 @@ import {
   suggestionsRateLimiter,
   filtersRateLimiter,
   popularSearchesRateLimiter,
+  reviewWriteRateLimiter,
 } from "../middleware/rateLimiter";
 
 import { auditRoute } from "@packages/libs/audit/audit-log";
@@ -73,8 +75,15 @@ router.get("/get-categories", getCategories);
 router.post("/track-event", isAuthenticated, hasUserAccount, userCsrf, trackEvent);
 // product reviews (authenticated users)
 // A review changes the rating the cached lists show, so it clears them too.
-router.post("/create-review", isAuthenticated, hasUserAccount, clearProductListCache, userCsrf, createProductReview);
-router.delete("/delete-review", isAuthenticated, hasUserAccount, clearProductListCache, userCsrf, deleteProductReview);
+// The limiter sits on all three writes rather than on the update alone: it is named for the
+// family and its 429 says "review changes", so a create or a delete outside it would be a
+// promise the name makes and the route does not keep. Create is the write a script would
+// reach for: it needs a delivered order and a product id, not a review row of its own.
+router.post("/create-review", reviewWriteRateLimiter, isAuthenticated, hasUserAccount, clearProductListCache, userCsrf, createProductReview);
+router.delete("/delete-review", reviewWriteRateLimiter, isAuthenticated, hasUserAccount, clearProductListCache, userCsrf, deleteProductReview);
+// Changing a review keeps its row and its createdAt: the window that gates it is the same one
+// the create path applies, so a review cannot be rewritten by deleting and posting it again.
+router.patch("/update-review", reviewWriteRateLimiter, isAuthenticated, hasUserAccount, clearProductListCache, userCsrf, updateProductReview);
 router.post(
   "/create-discount-code",
   isAuthenticated,

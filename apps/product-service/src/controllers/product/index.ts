@@ -25,6 +25,7 @@ export { getProductReviews } from "./reviews";
 export { getUserProductReview } from "./reviews";
 export { createProductReview } from "./reviews";
 export { deleteProductReview } from "./reviews";
+export { updateProductReview } from "./reviews";
 export { searchProducts } from "./search";
 export { searchAdvanced } from "./search";
 export { getSearchSuggestions } from "./search";

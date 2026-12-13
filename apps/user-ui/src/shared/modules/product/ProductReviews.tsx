@@ -6,12 +6,14 @@ import { useState } from "react";
 import axiosInstance from "../../../utils/axiosInstance";
 import useUser from "../../../hooks/useUser";
 import { formatDay } from "@packages/utils/date";
+import { reviewWindowDay } from "@packages/utils/review-window";
 
 const ProductReviews = ({ productId }: { productId: string }) => {
   const { user } = useUser();
   const queryClient = useQueryClient();
 
   const [showReviewForm, setShowReviewForm] = useState(false);
+  const [editingReview, setEditingReview] = useState(false);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewText, setReviewText] = useState("");
 
@@ -27,18 +29,29 @@ const ProductReviews = ({ productId }: { productId: string }) => {
     enabled: !!productId,
   });
 
-  const { data: userReview } = useQuery({
+  // The window comes with the review: the endpoint answers both, so the page can say the day a
+  // review can no longer be changed instead of offering a button the server will refuse. `open`
+  // is null when this buyer has no delivered order of the product yet, which is a different
+  // answer from a window that has closed.
+  const { data: userReviewPayload } = useQuery({
     queryKey: ["product-user-review", productId, user?.id],
     queryFn: async () => {
       if (!user?.id) return null;
       const res = await axiosInstance.get(
         `/product/api/get-user-review/${productId}`
       );
-      return res.data.userReview;
+      return res.data;
     },
     enabled: !!user?.id && !!productId,
     staleTime: 1000 * 60 * 5,
   });
+  const userReview = userReviewPayload?.userReview ?? null;
+  const reviewWindow = userReviewPayload?.reviewWindow ?? null;
+  // The same function the server's refusal uses, not the page's own date format. The two formats
+  // disagreed by a day on the same instant: the refusal prints the UTC day, and `formatDay` prints
+  // the reader's, so a window closing at 22:30 UTC read "12 March" in the refusal and "13 Mar" on
+  // the page. One fact, one day.
+  const reviewClosesOn = reviewWindow?.closesAt ? reviewWindowDay(new Date(reviewWindow.closesAt)) : null;
 
   const createReviewMutation = useMutation({
     mutationFn: async () => {
@@ -57,6 +70,29 @@ const ProductReviews = ({ productId }: { productId: string }) => {
     },
     onError: () => {
       console.error("Failed to create review");
+    },
+  });
+
+  // A change keeps the review's row and its createdAt, which is the difference between this and
+  // deleting the review and writing it again: the seller sees one review that changed, rather
+  // than one that vanished.
+  const updateReviewMutation = useMutation({
+    mutationFn: async () => {
+      await axiosInstance.patch(`/product/api/update-review`, {
+        reviewId: userReview?.id,
+        rating: reviewRating,
+        reviews: reviewText,
+      });
+    },
+    onSuccess: () => {
+      setEditingReview(false);
+      setReviewText("");
+      setReviewRating(5);
+      queryClient.invalidateQueries({ queryKey: ["product-reviews", productId] });
+      queryClient.invalidateQueries({ queryKey: ["product-user-review", productId, user?.id] });
+    },
+    onError: () => {
+      console.error("Failed to update review");
     },
   });
 
@@ -82,35 +118,122 @@ const ProductReviews = ({ productId }: { productId: string }) => {
         <div className="mb-6 p-4 bg-blue-50 rounded-lg border border-blue-200">
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-semibold text-blue-900">Your Review</h3>
-            <button
-              onClick={() => deleteReviewMutation.mutate(userReview.id)}
-              disabled={deleteReviewMutation.isPending}
-              className="px-3 py-1 text-sm bg-red-500 text-white rounded hover:bg-red-600 disabled:opacity-50"
-            >
-              {deleteReviewMutation.isPending ? "Deleting..." : "Delete"}
-            </button>
+            {/* Both controls are the same window: changing a review and deleting one are the same
+                write as far as the policy is concerned, and a Delete offered after the window and
+                then irreversible would be the worse screen. */}
+            {reviewWindow?.open === false ? null : (
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setEditingReview(true);
+                    setReviewRating(userReview.rating);
+                    setReviewText(userReview.reviews ?? "");
+                  }}
+                  disabled={editingReview}
+                  className="px-3 py-1 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
+                >
+                  Edit
+                </button>
+                <button
+                  onClick={() => deleteReviewMutation.mutate(userReview.id)}
+                  disabled={deleteReviewMutation.isPending}
+                  className="px-3 py-1 text-sm bg-red-500 text-white rounded hover:bg-red-600 disabled:opacity-50"
+                >
+                  {deleteReviewMutation.isPending ? "Deleting..." : "Delete"}
+                </button>
+              </div>
+            )}
           </div>
-          <div className="flex items-center gap-2 mb-2">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <Star
-                key={i}
-                size={16}
-                fill={i < userReview.rating ? "#fbbf24" : "#e5e7eb"}
-                className="text-yellow-400"
+          {editingReview ? (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium">Rating:</span>
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <button
+                    key={i}
+                    onClick={() => setReviewRating(i + 1)}
+                    className="focus:outline-none"
+                  >
+                    <Star
+                      size={20}
+                      fill={i < reviewRating ? "#fbbf24" : "#e5e7eb"}
+                      className="text-yellow-400 hover:scale-110 transition"
+                    />
+                  </button>
+                ))}
+              </div>
+              <textarea
+                value={reviewText}
+                onChange={(e) => setReviewText(e.target.value)}
+                className="w-full p-3 border border-gray-300 rounded-lg resize-none"
+                rows={3}
               />
-            ))}
-          </div>
-          <p className="text-slate-700">{userReview.reviews}</p>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => updateReviewMutation.mutate()}
+                  disabled={!reviewText.trim() || updateReviewMutation.isPending}
+                  className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {updateReviewMutation.isPending ? "Saving..." : "Save changes"}
+                </button>
+                <button
+                  onClick={() => {
+                    setEditingReview(false);
+                    setReviewText("");
+                    setReviewRating(5);
+                  }}
+                  className="px-4 py-2 bg-gray-300 text-gray-700 rounded-lg hover:bg-gray-400"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 mb-2">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <Star
+                    key={i}
+                    size={16}
+                    fill={i < userReview.rating ? "#fbbf24" : "#e5e7eb"}
+                    className="text-yellow-400"
+                  />
+                ))}
+              </div>
+              <p className="text-slate-700">{userReview.reviews}</p>
+            </>
+          )}
           <span className="text-xs text-gray-500 mt-2 block">
             {formatDay(userReview.createdAt)}
           </span>
+          {/* The day the window closes, on the review itself: the number belongs where a buyer
+              reads it, not only in the policy and not only in the server's refusal. */}
+          {reviewWindow?.open === false ? (
+            <span className="text-xs text-amber-700 mt-1 block">
+              {reviewClosesOn
+                ? `This review can no longer be changed. The window closed on ${reviewClosesOn}.`
+                : "This review can no longer be changed."}
+            </span>
+          ) : reviewClosesOn ? (
+            <span className="text-xs text-gray-500 mt-1 block">
+              {`You can change this review until ${reviewClosesOn}.`}
+            </span>
+          ) : null}
         </div>
       )}
 
       {/* Review Form */}
       {user && !userReview && (
         <div className="mb-6 p-4 bg-white rounded-lg border">
-          {!showReviewForm ? (
+          {reviewWindow?.open === false ? (
+            // A window that has closed says so before the click, rather than offering a button
+            // whose only outcome is a refusal from the server.
+            <p className="text-sm text-amber-700">
+              {reviewClosesOn
+                ? `A review of this order can be written until ${reviewClosesOn}. That window has closed, so a review can no longer be written here.`
+                : "A review of this order can no longer be written here."}
+            </p>
+          ) : !showReviewForm ? (
             <button
               onClick={() => setShowReviewForm(true)}
               className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition"

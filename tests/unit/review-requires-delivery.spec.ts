@@ -3,7 +3,8 @@
 // never earns one.
 const db: any = {
   products: { findUnique: jest.fn() },
-  order_items: { findFirst: jest.fn() },
+  order_items: { findFirst: jest.fn(), findMany: jest.fn() },
+  order_events: { findMany: jest.fn(async () => []) },
   productReviews: { findFirst: jest.fn(), create: jest.fn() },
   orders: { findFirst: jest.fn() },
   shops: { findUnique: jest.fn(), updateMany: jest.fn() },
@@ -31,7 +32,9 @@ beforeEach(() => {
 });
 
 it("looks for a delivered, standing order before accepting a product review", async () => {
-  db.order_items.findFirst.mockResolvedValue(null);
+  // The gate reads every delivered order of the product now, because the window is measured per
+  // order and a buyer who bought twice may review inside either purchase's window.
+  db.order_items.findMany.mockResolvedValue([]);
   const next = jest.fn();
 
   await createProductReview(
@@ -40,7 +43,7 @@ it("looks for a delivered, standing order before accepting a product review", as
     next,
   );
 
-  const where = db.order_items.findFirst.mock.calls[0][0].where;
+  const where = db.order_items.findMany.mock.calls[0][0].where;
   expect(where.productId).toBe(pid);
   expect(where.order.userId).toBe("u1");
   expect(where.order.status).toBe("Paid");
