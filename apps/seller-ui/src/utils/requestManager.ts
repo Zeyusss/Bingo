@@ -5,6 +5,17 @@ export interface RequestOptions {
   retries?: number;
   timeout?: number;
   deduplicationKey?: string;
+  /**
+   * A route that owns its own failure says so here: the page has a sentence for it
+   * ("Could not delete the product"), and the shared 5xx and 429 toasts would put a
+   * second, vaguer account of the same answer on screen - or, because the interceptor
+   * marks what it toasts, take the page's sentence away entirely.
+   *
+   * The admin dashboard's request manager has carried this flag since its queue needed
+   * it; the seller's is the same class with the same four options, so this is that flag
+   * rather than a third way to ask for quiet.
+   */
+  quiet?: boolean;
   // Set by enqueue when the caller chose the retry count itself, which is how
   // a non-idempotent request says it is safe to repeat.
   explicitRetries?: boolean;
@@ -300,6 +311,9 @@ class RequestManager {
       const requestPromise = configuredAxiosInstance.direct({
         url,
         timeout: options.timeout,
+        // The response interceptor reads this off the request config, so it has to
+        // travel with the request and not only in the queue's options.
+        ...(options.quiet ? { quiet: true } : {}),
         ...config
       });
 

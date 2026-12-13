@@ -135,7 +135,17 @@ axiosInstance.interceptors.response.use(
     const originalRequest = error.config;
     const currentTime = Date.now();
 
-   
+    // A quiet request is one whose page has something more specific to say than this
+    // interceptor can - on a 5xx, that is the page's own line naming the object that
+    // failed, and the shared sentence below is the vaguer account of the same answer.
+    //
+    // Only the 5xx branch reads it. The 429 branch keeps its own lines on purpose: a
+    // sentence-less 429 says "Server is busy. Please wait a moment...", which names the
+    // remedy, and a page's "Could not delete the product" names the object but tells the
+    // seller nothing to do about it. Neither line is wrong and the pair is worse than
+    // either, so the remedy wins on a rate limit and the page's line wins on a 5xx.
+    const quiet = Boolean((originalRequest as any)?.quiet);
+
     if (error.response?.status === 429) {
       rateLimitCount++;
       lastRateLimitTime = currentTime;
@@ -279,7 +289,7 @@ axiosInstance.interceptors.response.use(
       }
     }
 
-    if (error.response?.status >= 500 && showToast) {
+    if (error.response?.status >= 500 && showToast && !quiet) {
       if (currentTime - lastServerErrorToastAt > SERVER_ERROR_TOAST_WINDOW_MS) {
         lastServerErrorToastAt = currentTime;
         // Row 1850's shape, one status over: a 5xx that carries a sentence says what happened,

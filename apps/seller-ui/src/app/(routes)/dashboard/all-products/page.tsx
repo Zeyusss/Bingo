@@ -47,25 +47,42 @@ const fetchCategories = async () => {
   return res.data.categories || [];
 };
 
+// Quiet: this page has a sentence for each of these ("Could not delete the product"),
+// and the shared 5xx and 429 toasts are both vaguer and, because the interceptor marks
+// the answer it toasts, take the page's own line away - a failed delete read "The server
+// had a problem with that request" and never said what had failed.
 const deleteProduct = async (productId: string) => {
   // Not retried: if the first call succeeded and only its response was lost, a
   // second one answers "Product not found" and the modal would stay open.
-  await axiosInstance.delete(`/product/api/delete-product/${productId}`);
+  await axiosInstance.delete(`/product/api/delete-product/${productId}`, {
+    requestOptions: { quiet: true },
+  });
 };
 
 const restoreProduct = async (productId: string) => {
-  await axiosInstance.put(`/product/api/restore-product/${productId}`);
+  await axiosInstance.put(`/product/api/restore-product/${productId}`, undefined, {
+    requestOptions: { quiet: true },
+  });
 };
 
 const updateProduct = async (
   productId: string,
   change: { formData: any | null; images: { fileId: string; file_url: string }[] | null },
 ) => {
+  // Quiet for the same reason as delete and restore: the edit dialog says "Could not
+  // update the product", and that is the line the seller needs - which product, which
+  // action - rather than the server's status.
   if (change.formData) {
-    await axiosInstance.put(`/product/api/update-product/${productId}`, change.formData);
+    await axiosInstance.put(`/product/api/update-product/${productId}`, change.formData, {
+      requestOptions: { quiet: true },
+    });
   }
   if (change.images) {
-    await axiosInstance.put(`/product/api/update-product-images/${productId}`, { images: change.images });
+    await axiosInstance.put(
+      `/product/api/update-product-images/${productId}`,
+      { images: change.images },
+      { requestOptions: { quiet: true } },
+    );
   }
 };
 
