@@ -737,3 +737,27 @@ describe("the figure once the money has moved", () => {
     expect(screen.queryByText("Unprovable")).toBeNull();
   });
 });
+
+
+it.each([
+  ["provider_refund", "The payment provider had already paid this refund."],
+  ["hand_payout_recorded", "A hand payout had already been recorded on this order."],
+])("shows the recorded %s reason in plain words on a fresh read", async (reasonCode, sentence) => {
+  getMock.mockResolvedValue(panelBody(handCase({ refundStatus: "manual_settled" }), {
+    events: [{ kind: "refund_settled", reasonCode }],
+  }));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  expect(await screen.findByText(sentence)).toBeTruthy();
+  expect(screen.queryByText(reasonCode)).toBeNull();
+});
+
+it("keeps the detailed settlement note without repeating its reason code", async () => {
+  const note = "The payment provider had already paid this refund, so the case was closed as settled without a hand payout.";
+  getMock.mockResolvedValue(panelBody(handCase({ refundStatus: "manual_settled" }), {
+    events: [{ kind: "refund_settled", reasonCode: "provider_refund", note }],
+  }));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  expect(await screen.findByText(note)).toBeTruthy();
+  expect(screen.queryByText("provider_refund")).toBeNull();
+  expect(screen.queryByText("The payment provider had already paid this refund.")).toBeNull();
+});

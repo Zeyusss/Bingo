@@ -73,7 +73,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn(async () => null) },
   };
   const prisma: any = {
-    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    order_cases: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(), aggregateRaw: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     // Row 804: a refunding decision names the order lines it gives back, so the
     // path reads the order's lines and the allocations earlier decisions made.
@@ -85,7 +85,7 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 729: a decision that keeps the money completes the order, and
     // completion needs the buyer.
     users: { findUnique: jest.fn() },
-    ledger_entries: { findFirst: jest.fn() },
+    ledger_entries: { findFirst: jest.fn(), findMany: jest.fn(async () => []) },
     // Same read, on the plain client: the belt that runs after the commit writes through
     // this one, so it has to answer the chargeback planning read too. See the note on the
     // transactional fake above for why it is empty here.
@@ -2398,6 +2398,50 @@ describe("a case whose refund the provider paid first", () => {
     const event = prisma.__tx.case_events.create.mock.calls[0][0];
     expect(event.data.kind).toBe("refund_settled");
     expect(String(event.data.note)).toMatch(/provider had already paid/i);
+  });
+
+  it.each([
+    [false, "provider_refund"],
+    [true, "hand_payout_recorded"],
+  ])("returns the recorded close reason on reload (earlier hand payout: %s)", async (paidByHand, reason) => {
+    const { getCase, settleRefund } = require("../../apps/order-service/src/controllers/order/cases");
+    let storedCase = { ...settledCase, status: "closed" };
+    const storedEvents: Array<{ caseId: string; kind: string; reasonCode?: string }> = [];
+    prisma.order_cases.findUnique.mockImplementationOnce(async () => storedCase);
+    prisma.order_cases.aggregateRaw.mockResolvedValueOnce([{ _id: { $oid: storedCase.id } }]);
+    prisma.order_cases.findFirst.mockImplementationOnce(async () => storedCase);
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 80_00, refundStatus: "refunded" });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
+    prisma.__tx.ledger_entries.findFirst.mockResolvedValueOnce(paidByHand ? { id: "ledger-earlier" } : null);
+    prisma.__tx.order_cases.update.mockImplementationOnce(async ({ data }: any) => {
+      storedCase = { ...storedCase, ...data };
+      return storedCase;
+    });
+    prisma.__tx.case_events.create.mockImplementationOnce(async ({ data }: any) => {
+      storedEvents.push({ ...data });
+      return data;
+    });
+    prisma.case_events.findMany.mockImplementationOnce(async ({ where }: any) =>
+      storedEvents.filter((event) => event.caseId === where.caseId),
+    );
+    const newResponse = () => ({ status: jest.fn().mockReturnThis(), json: jest.fn() });
+    const user = { id: "admin-1", role: "admin" };
+    const close = newResponse();
+    await settleRefund({ params: { id: storedCase.id }, user }, close);
+    expect(close.status).toHaveBeenCalledWith(200);
+    expect(close.json).toHaveBeenCalledWith({ settled: true, closedWithoutPayout: reason });
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+
+    const read = newResponse();
+    const next = jest.fn();
+    await getCase({ params: { orderId: storedCase.orderId }, user }, read, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(read.status).toHaveBeenCalledWith(200);
+    expect(read.json).toHaveBeenCalledWith(expect.objectContaining({
+      case: expect.objectContaining({ refundStatus: "manual_settled" }),
+      events: [expect.objectContaining({ kind: "refund_settled", reasonCode: reason })],
+    }));
   });
 
   it("keys the reference rule on the money, not on reaching the payout branch (row 1442)", () => {

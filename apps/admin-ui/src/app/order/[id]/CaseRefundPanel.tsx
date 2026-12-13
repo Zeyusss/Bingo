@@ -1017,20 +1017,30 @@ export default function CaseRefundPanel({
           <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">What has happened on this case</h3>
             <ol className="space-y-2">
-              {events.map((event, index) => (
-                <li key={event.id ?? `${event.at ?? ""}-${index}`} className="text-sm text-gray-300">
-                  <span className="text-xs text-gray-500">
-                    {eventWhen(event.at)}
-                    {actorWords(event.actorType) ? ` · ${actorWords(event.actorType)}` : ""}
-                  </span>
-                  <div className="font-medium text-gray-200">{eventWords(event.kind)}</div>
-                  {typeof event.amountMinor === "number" && event.amountMinor > 0 && (
-                    <div className="text-amber-300">{formatEgp(event.amountMinor / 100)}</div>
-                  )}
-                  {event.note && <p className="mt-0.5 text-gray-400">{event.note}</p>}
-                  {event.reasonCode && <p className="mt-0.5 text-xs text-gray-500">{event.reasonCode}</p>}
-                </li>
-              ))}
+              {events.map((event, index) => {
+                const closeReason = event.kind === "refund_settled"
+                  ? event.reasonCode === "provider_refund"
+                    ? "The payment provider had already paid this refund."
+                    : event.reasonCode === "hand_payout_recorded"
+                      ? "A hand payout had already been recorded on this order."
+                      : null
+                  : null;
+                const note = event.note || closeReason;
+                return (
+                  <li key={event.id ?? `${event.at ?? ""}-${index}`} className="text-sm text-gray-300">
+                    <span className="text-xs text-gray-500">
+                      {eventWhen(event.at)}
+                      {actorWords(event.actorType) ? ` · ${actorWords(event.actorType)}` : ""}
+                    </span>
+                    <div className="font-medium text-gray-200">{eventWords(event.kind)}</div>
+                    {typeof event.amountMinor === "number" && event.amountMinor > 0 && (
+                      <div className="text-amber-300">{formatEgp(event.amountMinor / 100)}</div>
+                    )}
+                    {note && <p className="mt-0.5 text-gray-400">{note}</p>}
+                    {!closeReason && event.reasonCode && <p className="mt-0.5 text-xs text-gray-500">{event.reasonCode}</p>}
+                  </li>
+                );
+              })}
             </ol>
           </div>
         )}

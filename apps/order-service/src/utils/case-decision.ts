@@ -895,6 +895,7 @@ export const settleManualRefund = async (input: {
           actorId: input.adminId,
           kind: "refund_settled",
           amountMinor,
+          reasonCode: closedWithoutPayout,
           note: paidByHand
             ? `Not paid twice: ${handPaidClosed}.`
             : "The payment provider had already paid this refund, so the case was closed as settled without a hand payout.",
