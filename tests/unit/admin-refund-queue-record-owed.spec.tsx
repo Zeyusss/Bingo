@@ -27,6 +27,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 }));
 
 import RefundsNeedingAttentionPage from "../../apps/admin-ui/src/app/dashboard/refunds/page";
+import { refundOwedMinorFromEgp } from "../../apps/admin-ui/src/utils/refund-queue";
 
 afterEach(cleanup);
 
@@ -97,16 +98,54 @@ it("refuses a blank amount in the page, and sends nothing", async () => {
   expect(post).not.toHaveBeenCalled();
 });
 
-it("sends a typed figure to the clear route, on the row's open case", async () => {
+it("sends the EGP figure the person typed, converted once to piastres", async () => {
   await renderPage();
 
   const { amount, submit } = control();
-  fireEvent.change(amount, { target: { value: "25000" } });
+  // The row says "still owed 250.00 EGP" and the box is labelled EGP, so this is what an admin
+  // types for that debt. The wire takes piastres: 250.00 EGP is 25000, and a page that asked for
+  // piastres here recorded 2.50 against 250.00 - under the route's bound, so nothing refused it.
+  fireEvent.change(amount, { target: { value: "250" } });
   fireEvent.click(submit);
 
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  // The case id, not the order id: the route is the case clear, and the typed string goes up
-  // unparsed because the route is what judges a figure.
+  // The case id, not the order id: the route is the case clear.
   expect(post.mock.calls[0][0]).toBe("/order/api/cases/case-1/clear-unattributed");
-  expect(post.mock.calls[0][1]).toEqual({ amountMinor: 0, refundOwedMinor: "25000" });
+  expect(post.mock.calls[0][1]).toEqual({ amountMinor: 0, refundOwedMinor: 25000 });
 });
+
+it("refuses a figure it cannot read as EGP, and sends nothing", async () => {
+  await renderPage();
+
+  const { amount, submit } = control();
+  for (const typed of ["abc", "12.345", "250.999", "-5", "1e3"]) {
+    fireEvent.change(amount, { target: { value: typed } });
+    fireEvent.click(submit);
+    const refusal = await screen.findByText(/in EGP/);
+    expect(refusal.closest("[data-record-owed-error]")).toBeTruthy();
+    expect(post).not.toHaveBeenCalled();
+  }
+  // The separators the row itself prints are read, because a figure can be copied off it.
+  fireEvent.change(amount, { target: { value: "1,250.50" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post.mock.calls[0][1]).toEqual({ amountMinor: 0, refundOwedMinor: 125050 });
+});
+
+  it("converts a figure typed in EGP to the piastres the wire takes", () => {
+    // The multiplication is the thing worth pinning: 250 typed against a 250.00 EGP debt is 25000
+    // piastres, and the cut that shipped before this one sent 250, which is 2.50.
+    expect(refundOwedMinorFromEgp("250")).toBe(25_000);
+    expect(refundOwedMinorFromEgp("250.50")).toBe(25_050);
+    expect(refundOwedMinorFromEgp(" 250 ")).toBe(25_000);
+    // Thousands separators, because the row prints the figure that way and it can be copied.
+    expect(refundOwedMinorFromEgp("1,250.00")).toBe(125_000);
+    // Not figures: refused rather than rounded, because rounding records money nobody typed.
+    expect(refundOwedMinorFromEgp("250.999")).toBeNull();
+    expect(refundOwedMinorFromEgp("12.345")).toBeNull();
+    expect(refundOwedMinorFromEgp("abc")).toBeNull();
+    expect(refundOwedMinorFromEgp("-5")).toBeNull();
+    expect(refundOwedMinorFromEgp("1e3")).toBeNull();
+    expect(refundOwedMinorFromEgp("")).toBeNull();
+    expect(refundOwedMinorFromEgp(undefined as any)).toBeNull();
+  });

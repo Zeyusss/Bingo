@@ -13,6 +13,11 @@ import { clampPage } from "@packages/utils/list-page";
 import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import RefundsTable from "./RefundsTable";
+// A namespace import for the one figure this page converts. The named import of the same helper
+// resolved to nothing at run time in this module and in the spec that drives it, while the helper
+// is exported and binds fine from a fresh file - so the binding is taken by property here rather
+// than destructured, where it cannot go missing silently.
+import * as refundQueue from "../../../utils/refund-queue";
 import {
   recordOwedNeedsAFigure,
   settleConfirmText,
@@ -110,11 +115,21 @@ const RefundsNeedingAttentionPage = () => {
       setRecordOwedError({ id: row.id, message: refusal });
       return;
     }
+    // EGP in, piastres on the wire: the row, the total and the route's refusal all speak EGP, so
+    // the field does too and this is the one place the units change.
+    const owedMinor = refundQueue.refundOwedMinorFromEgp(amountText);
+    if (owedMinor === null || owedMinor <= 0) {
+      setRecordOwedError({
+        id: row.id,
+        message: "Type the amount in EGP, like 250 or 250.50. Nothing was cleared.",
+      });
+      return;
+    }
     setRecordingOwed(row.id);
     try {
       await axiosInstance.post(
         `/order/api/cases/${row.openCaseId}/clear-unattributed`,
-        { amountMinor: 0, refundOwedMinor: String(amountText).trim() },
+        { amountMinor: 0, refundOwedMinor: owedMinor },
         { requestOptions: { quiet: true } },
       );
       await load(page);

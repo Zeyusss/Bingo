@@ -6,7 +6,7 @@
 // what a person needs to act, but it is not the explanation. There is no
 // refundError on an order; that field belongs to a case.
 
-import { formatEgp } from "@packages/utils/currency";
+import { formatEgp, toMinorUnits } from "@packages/utils/currency";
 import { refundOwedOf } from "@packages/utils/order-status";
 
 export interface RefundQueueRow {
@@ -113,6 +113,29 @@ export interface RefundQueueRow {
  */
 export const recordOwedWouldBeRead = (row: RefundQueueRow): boolean =>
   row.refundStatus !== "refunded" && row.refundStatus !== "disputed";
+
+/**
+ * The piastres a figure typed in EGP means, or null when it is not a figure.
+ *
+ * The row, the order's total and the route's refusal all speak EGP, so this field does too. It
+ * asked for piastres until this cut, and that is a wrong figure waiting to happen: an admin
+ * reading "still owed 250.00 EGP" on the row types 250 into a box that wanted piastres and
+ * records 2.50 against a 250.00 debt - under the route's bound, so nothing refuses it and only
+ * the word "(piastres)" stood between the two.
+ *
+ * The conversion happens here, once, through the shared helper every other admin figure uses
+ * (packages/utils/currency.ts, toMinorUnits), and the wire keeps the minor units the column
+ * stores. More than two decimals is refused rather than rounded: 250.999 is not a figure anyone
+ * typed on purpose, and rounding it records money the person did not ask for.
+ */
+export const refundOwedMinorFromEgp = (amountText: string): number | null => {
+  const text = String(amountText ?? "")
+    .trim()
+    // Thousands separators as the row prints them: "1,250.00 EGP" is a figure a person may copy.
+    .replace(/,/g, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return null;
+  return toMinorUnits(text);
+};
 
 /**
  * Why a figure cannot be sent at all, or null when it can.

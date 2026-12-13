@@ -158,12 +158,12 @@ const RefundsTable = ({
                       className="mt-1 flex flex-col items-stretch gap-2 lg:items-end xl:flex-row xl:items-end xl:justify-end"
                     >
                       <label className="flex flex-col gap-0.5 text-[11px] font-normal text-gray-600">
-                        Amount owed (piastres)
+                        Amount owed (EGP)
                         <input
-                          aria-label="Amount owed, in piastres"
+                          aria-label="Amount owed, in EGP"
                           data-record-owed-amount
-                          inputMode="numeric"
-                          placeholder="e.g. 25000"
+                          inputMode="decimal"
+                          placeholder="e.g. 250.00"
                           // A darker border than the row's own: at gray-300 with a grey placeholder
                           // these read as the quiet non-interactive part of the row, and the only
                           // thing that looked clickable was the button that is not a field.
