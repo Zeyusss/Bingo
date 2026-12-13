@@ -75,11 +75,13 @@ import { recordOrderEventIn } from "./order-events";
 import { couponUseComesBackOnRefund, releaseOrderRedemptions } from "./coupon-claim";
 import {
   HOLDING_CASE_STATUSES,
+  RESERVATION_HOLDING_REFUND_STATUSES,
   reservationHoldingStatusClause,
   releaseOrderMoneyAfterCommit,
   releaseOrderMoneyIfLastCaseClosed,
 } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { countOrderCasesWhere } from "./order-case-rows";
 
 const logger = createLogger("order-service");
 
@@ -689,16 +691,11 @@ export const settleManualRefund = async (input: {
       // refund then disappears from the field its own settle route guards on. No
       // formula can say which part of a pooled number belongs to this case, so the
       // state is refused to a person instead of guessed at.
-      const otherHolding = await tx.order_cases.count({
-        where: {
-          orderId: orderCase.orderId,
-          id: { not: input.caseId },
-          OR: [
-            { status: { in: [...HOLDING_CASE_STATUSES] } },
-            { refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } },
-          ],
-        },
-      });
+      // Both types of orderId, and both halves of the holding question: a case the typed read
+      // cannot see is a second case holding money, which is what the pooled figure refuses over.
+      const otherHolding = await countOrderCasesWhere(tx, orderCase.orderId, (row) =>
+        row.id !== input.caseId && ((HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)) || (RESERVATION_HOLDING_REFUND_STATUSES as readonly string[]).includes(String(row.refundStatus))),
+      );
       if (Number(otherHolding) > 0) {
         refusal = {
           reason: "reservation_not_attributable",
@@ -851,13 +848,10 @@ export const settleManualRefund = async (input: {
         // transfer paid, and the row cannot tell. A person is asked instead, and the
         // amounts are deliberately not compared: a guess that balances on the day the
         // figures line up is worse than no check.
-        const settledElsewhere = await tx.order_cases.count({
-          where: {
-            orderId: orderCase.orderId,
-            id: { not: input.caseId },
-            refundStatus: "manual_settled",
-          },
-        });
+        // Both types: a settled case the typed read cannot see is one this close would call unpaid.
+        const settledElsewhere = await countOrderCasesWhere(tx, orderCase.orderId, (row) =>
+          row.id !== input.caseId && row.refundStatus === "manual_settled",
+        );
         if (settledElsewhere > 0) {
           refusal = {
             reason: "hand_payout_second_case",
@@ -1032,13 +1026,11 @@ export const settleManualRefund = async (input: {
     // `partly_refunded` is a money state folded from the log, not a column value. This count is the
     // reader that has to hold for both: a reservation on another case is what makes the figure
     // unattributable, whether or not the order's own column ever learned about it.
-    const otherHolding = await tx.order_cases.count({
-      where: {
-        orderId: orderCase.orderId,
-        id: { not: input.caseId },
-        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
-      },
-    });
+    // Both types, reservation statuses only: a reservation on another case is what makes the
+    // figure unattributable, whether or not the order's own column learned about it.
+    const otherHolding = await countOrderCasesWhere(tx, orderCase.orderId, (row) =>
+      row.id !== input.caseId && (RESERVATION_HOLDING_REFUND_STATUSES as readonly string[]).includes(String(row.refundStatus)),
+    );
     if (Number(otherHolding) > 0) {
       refusal = {
         reason: "reservation_not_attributable",
@@ -1987,16 +1979,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // the hand-settle route uses: only when this case is the order's only one
             // holding money, because refundedMinor is a pooled figure and releasing
             // "this case's amount" out of it could take another case's money with it.
-            const otherHolding = await tx.order_cases.count({
-              where: {
-                orderId: existing.orderId,
-                id: { not: input.caseId },
-                OR: [
-                  { status: { in: [...HOLDING_CASE_STATUSES] } },
-                  { refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } },
-                ],
-              },
-            });
+            // Both types of orderId: a case the typed read cannot see still holds money in the
+            // pooled figure this release would take from.
+            const otherHolding = await countOrderCasesWhere(tx, existing.orderId, (row) =>
+              row.id !== input.caseId && ((HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)) || (RESERVATION_HOLDING_REFUND_STATUSES as readonly string[]).includes(String(row.refundStatus))),
+            );
             if (Number(otherHolding) > 0) {
               lostRefusal.current = {
                 reason: "reservation_not_attributable",

@@ -5,6 +5,7 @@ import { EMPTY_BUYER_SUPPORT, type BuyerCaseState, type BuyerOrderSupport } from
 import type { DerivedOrderState } from "@packages/utils/order-state";
 import { refundStatusOf } from "@packages/utils/refund-status";
 import { BUYER_REASON_SENTENCES, CASE_STATUSES, caseEligibility, caseWindowClosesAtForOrder, refundLimitAtForOrder, type CaseStatus } from "./case-rules";
+import { orderIdEitherType } from "./order-case-rows";
 
 // Row 221. The delivered clock counts from the product's own return window, and the order
 // does not carry it: it lives on the products the order's items point at, so the caller
@@ -143,7 +144,7 @@ const caseRowsFor = async (orderId: string, project: Record<string, unknown>): P
       // invited to open again, and filtering here is what made two live `awaiting_admin`
       // rows invisible and put "Report a problem" back on both orders. The status decides
       // only what the buyer is shown, further down.
-      { $match: { orderId: { $in: [{ $oid: orderId }, orderId] } } },
+      { $match: { orderId: orderIdEitherType(orderId) } },
       { $sort: { _id: -1 } },
       { $limit: 1 },
       { $project: project },
@@ -177,7 +178,7 @@ export const findOrderCaseIds = async (orderId: string): Promise<string[]> => {
   };
   const answer = await client.order_cases.aggregateRaw({
     pipeline: [
-      { $match: { orderId: { $in: [{ $oid: orderId }, orderId] } } },
+      { $match: { orderId: orderIdEitherType(orderId) } },
       { $sort: { _id: -1 } },
       { $project: { _id: 1 } },
     ],

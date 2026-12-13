@@ -41,13 +41,17 @@ describe("every list that enumerates refund statuses", () => {
     // "another case on this order holds money". An unverified case holds a committed
     // refund like any other, so it counts; if it does not, a second case can decide and
     // release over it.
-    const text = source("apps/order-service/src/utils/case-decision.ts");
-    const lists = [...text.matchAll(/refundStatus:\s*\{\s*in:\s*\[([^\]]*)\]/g)].map((m) => m[1]);
-    // Three now: the lost-chargeback close, the settle's own reservation count, and the
-    // rearmed compare-and-set. The count is the fact this spec owns, so it moves by hand
-    // rather than being loosened to a floor.
-    expect(lists.length).toBe(3);
-    for (const list of lists) expect(list).toContain('"unverified"');
+    // One constant now, not three inline copies: the settle, the close and the rearmed
+    // compare-and-set all read RESERVATION_HOLDING_REFUND_STATUSES, so the value lives once
+    // and this file reads it where it lives.
+    const release = source("apps/order-service/src/utils/case-release.ts");
+    const constant = release.match(/RESERVATION_HOLDING_REFUND_STATUSES = \[([^\]]*)\]/);
+    expect(constant).not.toBeNull();
+    expect(constant![1]).toContain('"unverified"');
+    // And case-decision.ts spells no list of its own any more, so a fourth copy cannot
+    // appear there without this failing.
+    const decision = source("apps/order-service/src/utils/case-decision.ts");
+    expect([...decision.matchAll(/refundStatus:\s*\{\s*in:\s*\[([^\]]*)\]/g)]).toHaveLength(0);
   });
 
   it("keeps unverified in the dispute stamp sweep", () => {

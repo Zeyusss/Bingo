@@ -27,7 +27,7 @@ jest.mock("@packages/libs/prisma", () => ({
     // The abandoned arm asks how many cases are holding money in the pooled figure before
     // it assigns from the marker. These fixtures carry no case rows, which is one holder at
     // most; the case that refuses lives in lost-chargeback-close.spec.ts.
-    order_cases: { count: jest.fn().mockResolvedValue(0) },
+    order_cases: { aggregateRaw: jest.fn(), count: jest.fn().mockResolvedValue(0) },
     $transaction: jest.fn(),
   },
 }));
@@ -58,6 +58,7 @@ import prisma from "@packages/libs/prisma";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
 import { DISPUTE_RECONCILIATION_REASON, disputeStampWhere } from "@packages/utils/reconciliation-reason";
 import { unset } from "@packages/libs/mongo/unset";
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 
 const ORDER_ID = "5f2b8c1e9a7d4b0012ab34cd";
 
@@ -99,7 +100,7 @@ const closeOnce = async (order: any) => {
       // The abandoned arm counts the cases holding money in the pooled figure before it
       // assigns from the marker. No case rows here, so the count is zero and the guard
       // does not refuse; the refusing case lives in lost-chargeback-close.spec.ts.
-      order_cases: { count: jest.fn().mockResolvedValue(0) },
+      order_cases: { aggregateRaw: caseRowsAggregateRaw([]), count: jest.fn().mockResolvedValue(0) },
       order_events: {
       findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]),
         findUnique: jest.fn(async () => null),

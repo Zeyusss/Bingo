@@ -13,7 +13,7 @@
 // is the whole reason to write it twice.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn() },
@@ -65,6 +65,7 @@ jest.mock("../../apps/order-service/src/utils/payment-capture", () => ({
 }));
 
 const prisma = require("@packages/libs/prisma").default;
+const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
 const redis = require("@packages/libs/redis").default;
 const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");
 const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
@@ -97,6 +98,9 @@ const cashOrderRow = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The release reads the order's holding cases through the both-types reader: no other case
+  // on any order unless a case says otherwise.
+  prisma.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
   prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.orders.findUnique.mockResolvedValue({ ...cashOrderRow });

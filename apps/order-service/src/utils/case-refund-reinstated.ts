@@ -43,6 +43,7 @@ import {
 // one list, or the queue can gain a state and leave this arm silent about a row it lists.
 import { REFUND_QUEUE_STATUSES } from "./refund-queue-statuses";
 import { notifyBuyerRefundReinstated } from "./refund-notifications";
+import { countOrderCasesWhere } from "./order-case-rows";
 
 export type RepriceResult = {
   /** The orders this call put a case's reservation back on, and for which case. */
@@ -341,16 +342,11 @@ const repriceForClearedLoss = async (
     // figure is only attributable while one case holds the order. A second holding case
     // means no formula can say which part of the order's refunded total belongs to this
     // one, and a person settles the others first.
-    const otherHolding = await db.order_cases.count({
-      where: {
-        orderId,
-        id: { not: orderCase.id },
-        OR: [
-          { status: { in: [...HOLDING_CASE_STATUSES] } },
-          { refundStatus: { in: [...RESERVATION_HOLDING_REFUND_STATUSES] } },
-        ],
-      },
-    });
+    // Both types of orderId: a second holding case the typed read cannot see means no formula
+    // can say which part of the order's refunded total belongs to this one.
+    const otherHolding = await countOrderCasesWhere(db, orderId, (row) =>
+      row.id !== orderCase.id && ((HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)) || (RESERVATION_HOLDING_REFUND_STATUSES as readonly string[]).includes(String(row.refundStatus))),
+    );
     if (Number(otherHolding) > 0) {
       result.skipped.push({
         orderId,

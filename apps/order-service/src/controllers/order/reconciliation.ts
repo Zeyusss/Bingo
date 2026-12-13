@@ -46,6 +46,7 @@ import {
 } from "../../utils/case-release";
 import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
 import { positionedDiscriminator, recordOrderEvent } from "../../utils/order-events";
+import { countOrderCasesWhere } from "../../utils/order-case-rows";
 
 /**
  * The refusal a clear gives when its compare-and-set matched nothing.
@@ -1000,15 +1001,11 @@ export const closeLostChargeback = async (
       // skip it: a row can carry two cases, both holding, and the pooled figure would silently
       // lose the one this close knows nothing about.
       if (abandonedRefund) {
-        const holdingCases = await tx.order_cases.count({
-          where: {
-            orderId: order.id,
-            OR: [
-              { status: { in: [...HOLDING_CASE_STATUSES] } },
-              { refundStatus: { in: [...RESERVATION_HOLDING_REFUND_STATUSES] } },
-            ],
-          },
-        });
+        // Both types of orderId: a holding case the typed read cannot see makes the pooled figure
+        // unattributable, which is what the arm below refuses over.
+        const holdingCases = await countOrderCasesWhere(tx, order.id, (row) =>
+          (HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)) || (RESERVATION_HOLDING_REFUND_STATUSES as readonly string[]).includes(String(row.refundStatus)),
+        );
         if (Number(holdingCases) > 1) {
           reservationNotAttributable = true;
           return;

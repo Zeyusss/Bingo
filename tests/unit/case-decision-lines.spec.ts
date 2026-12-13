@@ -13,7 +13,10 @@ jest.mock("@packages/libs/prisma", () => {
     // no recorded fee on the doubles below and writes nothing, which keeps these
     // cases about the decision. The release itself is proved in
     // case-release-once.spec.ts and case-release-wiring.spec.ts.
-    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
+    // The release reads the order's remaining holding cases through the both-types reader, so
+    // this double answers that pipeline rather than a count: an empty store is the fixture the
+    // old `count: () => 0` was, and the reader is what runs.
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     // The order's log. The decision appends its refund event in this transaction, so the
@@ -67,6 +70,7 @@ const prisma = require("@packages/libs/prisma").default;
 const redis = require("@packages/libs/redis").default;
 const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");
 const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
+const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
 
 const openCase = {
   id: "case-1",
@@ -120,6 +124,7 @@ beforeEach(() => {
   prisma.__tx.order_events.create.mockClear();
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
   prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
+  prisma.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
   prisma.ledger_entries.findFirst.mockResolvedValue(null);
   prisma.shops.findUnique.mockResolvedValue({ sellerId: "seller-1" });
   redis.set.mockResolvedValue("OK");

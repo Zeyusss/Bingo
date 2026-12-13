@@ -117,6 +117,20 @@ jest.mock("@packages/libs/prisma", () => {
     // is refused as an unknown earning and writes nothing: the case stays about the
     // sequence, not about the release.
     count: async ({ where }: Row = {}) => store[name].filter((row) => matches(where ?? {}, row)).length,
+    // The holding-cases reader asks for the order id in the database's own types, so this
+    // store answers that pipeline rather than a count: the match compares the id as a string,
+    // which is the whole reason the reader exists, and the reply is encoded the way the
+    // database encodes it so the reader's parser runs on it.
+    aggregateRaw: async ({ pipeline }: Row = {}) => {
+      const match = ((pipeline ?? [])[0] as Row)?.$match ?? {};
+      const wanted = ((match.orderId as Row)?.$in ?? []).map((value: any) =>
+        value && typeof value === "object" ? String(value.$oid) : String(value)
+      );
+      return store[name]
+        .filter((row: Row) => wanted.includes(String(row.orderId)))
+        .map((row: Row) => ({ ...row, _id: { $oid: row.id } }));
+    },
+
     updateMany: async ({ where, data }: Row) => {
       const hit = store[name].filter((row) => matches(where, row));
       hit.forEach((row) => apply(row, data));

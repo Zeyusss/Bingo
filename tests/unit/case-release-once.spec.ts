@@ -5,6 +5,7 @@
 // which is the one a per-cycle reading would get wrong.
 const { releaseOrderMoneyIfLastCaseClosed } = require("../../apps/order-service/src/utils/case-release");
 const { releaseRefusalSentence } = require("../../packages/utils/release-refusal");
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 
 const NOW = new Date("2026-12-08T09:00:00Z");
 
@@ -22,9 +23,17 @@ const order = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
+// The release asks whether the order still has a holding case through the both-types reader,
+// so the fake answers that pipeline from a store: `openCases` is how many holding cases this
+// order has, and each one is a real row the predicate has to match.
+const holdingRows = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({ id: `case-other-${i + 1}`, orderId: "order-1", status: "open" }));
+
 const txFor = (opts: { openCases?: number; order?: any | null; writeCount?: number } = {}) => {
   const tx: any = {
-    order_cases: { count: jest.fn(async () => opts.openCases ?? 0) },
+    order_cases: {
+      aggregateRaw: caseRowsAggregateRaw(holdingRows(opts.openCases ?? 0)),
+    },
     orders: {
       findUnique: jest.fn(async () => (opts.order === undefined ? order() : opts.order)),
       updateMany: jest.fn(async () => ({ count: opts.writeCount ?? 1 })),
@@ -99,6 +108,32 @@ describe("releasing an order's money when its last case closes", () => {
     expect(tx.case_events.create).not.toHaveBeenCalled();
   });
 
+  it("releases when the order's other case is decided, because a decided case holds nothing", async () => {
+    // The direction that pays out is pinned by the case above; this is the direction that
+    // never pays: a predicate that counted every row as holding would refuse this release,
+    // and a seller who is never paid is a defect too. The row here is on the order, is a
+    // case, and is decided - so it must not count.
+    const tx: any = {
+      order_cases: {
+        aggregateRaw: caseRowsAggregateRaw([
+          { id: "case-2", orderId: "order-1", status: "decided", decidedAt: "2026-12-01T09:00:00.000Z" },
+        ]),
+      },
+      orders: {
+        findUnique: jest.fn(async () => order()),
+        updateMany: jest.fn(async () => ({ count: 1 })),
+      },
+      case_events: { create: jest.fn(async () => ({})) },
+    };
+
+    const outcome = await release(tx);
+
+    expect(outcome).toMatchObject({ released: true });
+    expect(tx.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ releasedMinor: expect.any(Number) }) }),
+    );
+  });
+
   it("does not release a second time after a reopen closes again", async () => {
     // The cycle: the last case closes and the money is released; an admin reopens
     // a case on the same order, which freezes it again; that case closes. A
@@ -106,7 +141,7 @@ describe("releasing an order's money when its last case closes", () => {
     // one ledger row per order.
     let releasedMinor: number | null = null;
     const tx: any = {
-      order_cases: { count: jest.fn() },
+      order_cases: { aggregateRaw: caseRowsAggregateRaw(holdingRows(0)) },
       orders: {
         findUnique: jest.fn(async () => order({ releasedMinor })),
         // A store that honours the guard and refuses a second write, and that
@@ -129,15 +164,15 @@ describe("releasing an order's money when its last case closes", () => {
       case_events: { create: jest.fn(async () => ({})) },
     };
 
-    tx.order_cases.count.mockResolvedValue(0);
+    tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw(holdingRows(0)));
     expect((await release(tx, "case-1")).released).toBe(true);
 
     // Reopened: the case holds the order again.
-    tx.order_cases.count.mockResolvedValue(1);
+    tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw(holdingRows(1)));
     expect((await release(tx, "case-1")).reason).toBe("cases_open");
 
     // Decided again: the order is case-free, and the release must not move.
-    tx.order_cases.count.mockResolvedValue(0);
+    tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw(holdingRows(0)));
     const second = await release(tx, "case-1");
 
     expect(second).toEqual({ released: false, amountMinor: 0, reason: "already_released" });

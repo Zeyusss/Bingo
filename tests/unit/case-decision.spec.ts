@@ -31,7 +31,7 @@ jest.mock("@packages/libs/prisma", () => {
     // no recorded fee on the doubles below and writes nothing, which keeps these
     // cases about the decision. The release itself is proved in
     // case-release-once.spec.ts and case-release-wiring.spec.ts.
-    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     order_events: {
@@ -220,8 +220,12 @@ const orderWriteCount = (statusCount: number) => async (args: any) =>
     ? { count: 1 }
     : { count: statusCount };
 
+const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
+
 beforeEach(() => {
   jest.clearAllMocks();
+  // No other case on any order unless a case says otherwise.
+  prisma.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
   // The Stripe-label case below installs the real resolver with mockImplementation, and
   // clearAllMocks clears calls, not implementations. This reset is a no-op today: the
   // provider(...) call at the end of this block installs the file's default with
@@ -1068,21 +1072,17 @@ describe("a cash refund holds its amount from the decision", () => {
       refundSettledBaseMinor: 0,
       shopId: "shop-1",
     });
-    // Once, not for the rest of the file: the count is shared state on the fake.
-    prisma.__tx.order_cases.count.mockResolvedValueOnce(1);
+    // The other case on this order carries a reserved refund and no case status worth asking
+    // about. It is read through the both-types reader, so this fixture is what pins the
+    // reservation half of the predicate: drop that half and the count is zero, the settle
+    // proceeds, and the refusal below never happens.
+    prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
+      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "decided", refundStatus: "manual_pending" }])
+    );
 
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
 
     expect(settled).toMatchObject({ ok: false, reason: "reservation_not_attributable" });
-    // The count is the same one the chargeback close makes, so one condition has one question:
-    // every other case on the order that is still open, or still carries a refund.
-    expect(prisma.__tx.order_cases.count).toHaveBeenCalledWith({
-      where: {
-        orderId: "order-1",
-        id: { not: "case-1" },
-        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
-      },
-    });
     // Refused before the money: nothing was recorded.
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
@@ -1112,7 +1112,11 @@ describe("a cash refund holds its amount from the decision", () => {
       shopId: "shop-1",
     });
     // No other case holds a reservation: the second case is open and undecided.
-    prisma.__tx.order_cases.count.mockResolvedValueOnce(0);
+    // The other case on this order is open and carries no reservation, so it must not count:
+    // a predicate that asked about the status as well would refuse this row.
+    prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
+      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "open" }])
+    );
 
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
 
@@ -2243,9 +2247,10 @@ const rolledBackTransaction = () => {
     const inner: any = {
       order_cases: {
         update: stage("order_cases.update", prisma.__tx.order_cases.update),
-        // The settle asks whether another case still holds money on this order. No other case
-        // here, which is the shape every one of these fixtures is in.
-        count: async () => 0,
+        // The settle asks whether another case still holds money on this order, through the
+        // both-types reader. No other case here, which is the shape every one of these
+        // fixtures is in - an empty store, answered by the same double the rest of the file uses.
+        aggregateRaw: prisma.__tx.order_cases.aggregateRaw,
       },
       orders: {
         findUnique: (...args: any[]) => prisma.__tx.orders.findUnique(...args),
@@ -2454,8 +2459,11 @@ describe("a case whose refund the provider paid first", () => {
     prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
     prisma.__tx.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-earlier" });
-    // Once, not for the rest of the file: the count is shared state on the fake.
-    prisma.__tx.order_cases.count.mockResolvedValueOnce(1);
+    // A case on this order already carries the hand-settled marker, which is the only thing
+    // this refusal asks about.
+    prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
+      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "decided", refundStatus: "manual_settled" }])
+    );
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 
@@ -2464,7 +2472,7 @@ describe("a case whose refund the provider paid first", () => {
     expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
     expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    prisma.__tx.order_cases.count.mockResolvedValue(0);
+    prisma.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
     prisma.__tx.ledger_entries.findFirst.mockResolvedValue(null);
   });
 
@@ -2620,9 +2628,11 @@ describe("a case whose dispute the bank decided against the shop", () => {
       refundStatus: "manual_pending",
       chargebackLostAt: lostAt,
     });
-    // Once, not for the rest of the file: an assertion that throws before a manual
-    // reset would leave this answer in place for every later case.
-    prisma.__tx.order_cases.count.mockResolvedValueOnce(1);
+    // A closed case that still carries a reservation: the arm the OR exists for, since its
+    // status alone would not count it.
+    prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
+      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "closed", refundStatus: "manual_pending" }])
+    );
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 
@@ -2631,23 +2641,41 @@ describe("a case whose dispute the bank decided against the shop", () => {
     // closed case with a reservation counts. The sentence has to say what it counts:
     // "more than one case open" was narrower than the guard behind it.
     expect(String((result as any).message)).toMatch(/a closed case with a reservation counts/i);
-    // The question this path asks, not only the answer it was handed: a count mock that
-    // answers whatever it is asked cannot see its where change, so emptying either arm
-    // of it left this suite green while another case's money could be released as this
-    // one's.
-    expect(prisma.__tx.order_cases.count).toHaveBeenCalledWith({
-      where: {
-        orderId: "order-1",
-        id: { not: "case-1" },
-        OR: [
-          { status: { in: ["open", "awaiting_seller"] } },
-          { refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } },
-        ],
-      },
-    });
+    // The fixture is the question now: a closed case with a reservation. Drop the reservation
+    // half of the predicate and it stops counting, so this refusal disappears; the status half
+    // is pinned by the same predicate reading an open case elsewhere in this file.
     expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
     expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
   });
+
+  it("refuses to settle when another case on the order is still open, with no reservation on it", async () => {
+    // The status arm of the OR predicate, in the arm that actually reads it: a lost chargeback
+    // on the order, so the settle takes the close path rather than the settle path. Every other
+    // fixture here gives the other case a reservation, so deleting HOLDING_CASE_STATUSES from
+    // the predicate red nothing - and an open case with no refund status would then stop
+    // counting as holding while it still holds the order.
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    prisma.order_cases.findUnique.mockResolvedValue({ ...lostCase });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 80_00,
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
+      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "open" }])
+    );
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "reservation_not_attributable" });
+  });
+
 
   it("rolls the closure back when the order moved before the reservation could be released", async () => {
     const lostAt = new Date("2026-12-07T09:00:00Z");
@@ -3311,8 +3339,11 @@ describe("a chargeback outranks a refunding decision", () => {
       refundedMinor: 30_00,
       refundStatus: "manual_pending",
     });
-    // Another case on the order is still holding money in the same pooled figure.
-    prisma.__tx.order_cases.count.mockResolvedValueOnce(1);
+    // Another case on the order is still holding money in the same pooled figure: closed, with
+    // a reservation on it.
+    prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
+      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "closed", refundStatus: "manual_pending" }])
+    );
     const refund = jest.fn();
     provider(refund);
 
@@ -3326,6 +3357,38 @@ describe("a chargeback outranks a refunding decision", () => {
     // The refusal is a refusal: nothing was written and nothing was sent.
     expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(refund).not.toHaveBeenCalled();
+  });
+
+  it("refuses the decision when another case on the order is open with no reservation", async () => {
+    // The status arm at the decision path's own OR. Every other fixture here gives the other
+    // case a reservation, so deleting HOLDING_CASE_STATUSES from this predicate red nothing,
+    // and an open case would stop counting as holding the order's pooled figure.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundedMinor: 30_00,
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+    });
+    prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
+      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "open" }])
+    );
+    const refund = jest.fn();
+    provider(refund);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "reservation_not_attributable" });
     expect(refund).not.toHaveBeenCalled();
   });
 

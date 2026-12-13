@@ -33,7 +33,9 @@ jest.mock("@packages/libs/prisma", () => {
     // The abandoned arm asks whether more than one case is holding money in the pooled
     // figure it assigns from. No case rows on these fixtures means one holder at most,
     // which is the ordinary shape; the case below that refuses sets two.
-    order_cases: { count: jest.fn().mockResolvedValue(0) },
+    // The close asks how many of the order's cases hold money, through the both-types
+    // reader. Each case below sets the store it is about.
+    order_cases: { aggregateRaw: jest.fn(), count: jest.fn().mockResolvedValue(0) },
   };
   db.$transaction = jest.fn(async (fn: any) => fn(db));
   return { __esModule: true, default: db };
@@ -71,6 +73,7 @@ import {
   chargebackLossStampWhere,
   chargebackWinClearData,
 } from "@packages/utils/reconciliation-chargeback";
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 
 const db = prisma as any;
 const ORDER_ID = "507f1f77bcf86cd799439011";
@@ -134,6 +137,8 @@ beforeEach(() => {
   db.chargeback_disputes.updateMany.mockResolvedValue({ count: 1 });
   // No case rows unless a case says otherwise: one holder at most, which is the ordinary
   // shape of a row whose refund was queued by a case decision.
+  db.order_cases.aggregateRaw.mockReset();
+  db.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
   db.order_cases.count.mockReset();
   db.order_cases.count.mockResolvedValue(0);
   syncSellerLedgerInTransaction.mockReset();
@@ -436,19 +441,41 @@ describe("closing a lost chargeback", () => {
     refundStateAtProvider.mockResolvedValue("none");
     // The row's own case: one holder means the pooled figure is attributable to it, so the
     // guard does not refuse the ordinary shape.
-    db.order_cases.count.mockResolvedValue(1);
+    db.order_cases.aggregateRaw.mockImplementation(
+      caseRowsAggregateRaw([{ id: "case-1", orderId: ORDER_ID, status: "decided", refundStatus: "pending" }])
+    );
     const { res } = await call(
       undefined,
       lostChargebackOrder({ refundStatus: "pending", refundOwedMinor: 48700 }),
     );
 
     expect(statusOf(res)).toBe(200);
-    const asked = db.order_cases.count.mock.calls[0][0].where;
-    expect(asked.orderId).toBe(ORDER_ID);
+    // The store above is this order's one holding case; a reader that asked any other
+    // question would find nothing and refuse instead of closing.
     // Two: the close's own conditional write, then the projection write the event append
     // makes on the row it just closed. Both in the one transaction.
     expect(db.orders.updateMany).toHaveBeenCalledTimes(2);
     expect(db.orders.updateMany.mock.calls[1][0].where).toEqual({ id: ORDER_ID, needsReconciliationAt: null });
+  });
+
+  it("refuses while a second case on the order is still open, with no reservation on it", async () => {
+    refundStateAtProvider.mockResolvedValue("none");
+    // The status arm: an open case with no refund status is still holding the order, and the
+    // pooled figure cannot be attributed while it is. Every other fixture here carries a
+    // reservation, so this is the shape that pins the arm.
+    db.order_cases.aggregateRaw.mockImplementation(
+      caseRowsAggregateRaw([
+        { id: "case-1", orderId: ORDER_ID, status: "decided", refundStatus: "pending" },
+        { id: "case-2", orderId: ORDER_ID, status: "open" },
+      ])
+    );
+    const { res } = await call(
+      undefined,
+      lostChargebackOrder({ refundStatus: "pending", refundOwedMinor: 48700 }),
+    );
+
+    expect(statusOf(res)).toBe(409);
+    expect(bodyOf(res).message).toContain("more than one case");
   });
 
   it("refuses to assign the pooled figure while a second case is still holding money", async () => {
@@ -456,7 +483,12 @@ describe("closing a lost chargeback", () => {
     // Two cases holding a reservation in one order-level figure: one is this row's queued
     // refund, the other belongs to a case this close knows nothing about, and assigning from
     // the marker would take that case's money with it.
-    db.order_cases.count.mockResolvedValue(2);
+    db.order_cases.aggregateRaw.mockImplementation(
+      caseRowsAggregateRaw([
+        { id: "case-1", orderId: ORDER_ID, status: "decided", refundStatus: "pending" },
+        { id: "case-2", orderId: ORDER_ID, status: "closed", refundStatus: "manual_pending" },
+      ])
+    );
     const { res } = await call(
       undefined,
       lostChargebackOrder({ refundStatus: "pending", refundOwedMinor: 48700 }),

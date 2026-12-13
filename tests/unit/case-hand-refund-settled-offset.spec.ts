@@ -31,7 +31,7 @@
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn() },
@@ -93,6 +93,7 @@ const prisma = require("@packages/libs/prisma").default;
 const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
 
 const db = prisma as any;
+const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
 const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 
 // The case the decision left behind: decided for 300.00, and its refund is waiting
@@ -177,6 +178,9 @@ const settlementEvents = () =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The release reads the order's holding cases through the both-types reader: no other case
+  // on any order unless a case says otherwise.
+  db.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
   db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));
   db.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
   db.orders.findUnique.mockResolvedValue({ ...orderRow });

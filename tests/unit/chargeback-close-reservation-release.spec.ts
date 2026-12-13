@@ -34,7 +34,7 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn().mockResolvedValue({}) },
     // The abandoned arm's holding-cases read; these fixtures have no case rows.
-    order_cases: { count: jest.fn().mockResolvedValue(0) },
+    order_cases: { aggregateRaw: jest.fn(), count: jest.fn().mockResolvedValue(0) },
     $transaction: jest.fn(),
   },
 }));
@@ -70,6 +70,7 @@ import { reservedRefundHoldMinorForShop } from "../../apps/order-service/src/uti
 import { SELLER_ENTRY } from "@packages/utils/seller-ledger";
 import { CHARGEBACK_LOSS_NO_REFUND_NOTE } from "@packages/utils/reconciliation-chargeback";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 
 const ORDER_ID = "5f2b8c1e9a7d4b0012ab34cd";
 // The refusal the close answers a compare-and-set miss with. It names the guard's terms and
@@ -177,8 +178,9 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
   const tx: any = {
     orders,
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
-    // The abandoned arm's holding-cases read; no case rows on these fixtures.
-    order_cases: { count: jest.fn().mockResolvedValue(0) },
+    // The abandoned arm's holding-cases read, answered by the pipeline double: no case rows
+    // on these fixtures, which is what makes the pooled figure attributable.
+    order_cases: { aggregateRaw: caseRowsAggregateRaw([]), count: jest.fn().mockResolvedValue(0) },
     // The loss goes onto the order's own log in this same transaction. These cases assert
     // on the order's columns, so the fake answers a fresh append; the event's own shape is
     // pinned in chargeback-lost-event.spec.ts.

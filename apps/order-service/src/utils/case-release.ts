@@ -111,9 +111,13 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
   caseId: string;
   now: Date;
 }): Promise<ReleaseOutcome> => {
-  const stillOpen = await input.tx.order_cases.count({
-    where: { orderId: input.orderId, status: { in: [...HOLDING_CASE_STATUSES] } },
-  });
+  // Read in both types the column holds: a live case whose orderId is a string would
+  // otherwise count as no case, and this release would pay out over it. The status half
+  // only, deliberately - the reservation statuses are a different question, asked by the
+  // close and the settle routes.
+  const stillOpen = await countOrderCasesWhere(input.tx, input.orderId, (row) =>
+    (HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)),
+  );
   if (Number(stillOpen) > 0) {
     // Not a refusal: the order is held, not stuck. A mark an earlier attempt left is
     // cleared here, because the row would otherwise go on saying why it was refused
@@ -221,6 +225,7 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
 // between the commit and that second attempt. The count read inside the transaction
 // stays exactly as it is - it is not what decides, it is the cheap first answer.
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { countOrderCasesWhere } from "./order-case-rows";
 
 // Required lazily rather than imported: the guard itself is pure, and the specs that
 // drive it must not construct a Prisma client, which needs a DATABASE_URL they do not

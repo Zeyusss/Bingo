@@ -173,6 +173,15 @@ const makeDb = (state: State = {}) => {
         return { ...row };
       }),
       count: jest.fn(async () => state.otherHolding ?? 0),
+      // The other-holding question is asked through the both-types reader now: `otherHolding`
+      // is that many other rows on the order, each one holding money.
+      aggregateRaw: jest.fn(async () =>
+        Array.from({ length: state.otherHolding ?? 0 }, (_, i) => ({
+          _id: { $oid: `case-other-${i + 1}` },
+          orderId: "order-1",
+          status: "open",
+        }))
+      ),
       // The claim itself: the write that puts the case in the transaction's write set. It
       // EVALUATES its where against the row rather than answering a number, because a double
       // that ignores its arguments keeps the guard green after a clause is removed from it -
@@ -529,6 +538,21 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
         why: 'the case\'s refund is "manual_settled", not a hand refund still waiting to be sent',
       },
     ]);
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses to reserve on an order whose other case is open with no reservation", async () => {
+    // The status arm of the predicate: the other case holds the order by being open, with no
+    // refund status at all, so deleting the status half would let this reserve over it.
+    const { db } = makeDb({ caseRow: decidedCase() });
+    db.order_cases.aggregateRaw.mockImplementation(
+      async () => [{ _id: { $oid: "case-other" }, orderId: "o1", status: "open" }]
+    );
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.skipped[0].why).toContain("cannot be attributed to this one");
     expect(db.orders.update).not.toHaveBeenCalled();
   });
 
