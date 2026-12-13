@@ -56,6 +56,13 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 const url = process.env.MONGO_TEST_URL ?? "";
 
+// The admin who drives the dispute route below. A notification written on that path
+// carries the caller's id as `creatorId`, which is an ObjectId: a string like "admin-1"
+// is refused by the driver and logged as "Malformed ObjectID ... got: 'admin-1'" rather
+// than failing a case, so the noise hid in a suite where a real malformed id would look
+// the same. One constant rather than four copies of a hex string.
+const ADMIN_ID = "64b000000000000000000001";
+
 let prisma: any;
 let syncSellerLedgerForOrder: (
   orderId: string,
@@ -1535,7 +1542,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
     const next = jest.fn();
     await resolveDeliveryDispute(
-      { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } } as any,
+      { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: ADMIN_ID } } as any,
       res,
       next,
     );
@@ -1581,7 +1588,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const next = jest.fn();
     try {
       await resolveDeliveryDispute(
-        { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } },
+        { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: ADMIN_ID } },
         res,
         next,
       );
@@ -1651,7 +1658,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const next = jest.fn();
     try {
       await resolveDeliveryDispute(
-        { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } },
+        { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: ADMIN_ID } },
         res, next,
       );
       expect(dropped).toHaveBeenCalledTimes(1);
@@ -2195,7 +2202,7 @@ describe("a manual refund through the dispute route", () => {
     const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
     const next = jest.fn();
     await resolveDeliveryDispute(
-      { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } } as any,
+      { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: ADMIN_ID } } as any,
       res,
       next,
     );
