@@ -261,12 +261,13 @@ describe("reopening a cash case", () => {
   it("catches a bare TransientTransactionError label, which carries no code at all", async () => {
     // The driver can label a rollback without giving it a code: the label is right for a write
     // conflict and for NoSuchTransaction, and both rolled back. It is a label and not a code, and
-    // two arms catch it - the predicate this route calls (help-request-answer.ts:78-82 lists it
-    // beside P2034, code 112 and codeName WriteConflict) and the route's own `transientLabel`
-    // clause at cases.ts:1966-1968. Measured: deleting the predicate's label arm alone leaves
-    // this file 10/10, deleting the route clause alone leaves it 10/10, and deleting both reds it
-    // at 1 failed, 9 passed. So the case pins that the label is caught, not which arm catches it -
-    // which is what its title says.
+    // two arms catch it - the predicate this route calls, `isWriteConflict` in
+    // @packages/utils/write-conflict, which lists the label beside P2034, code 112 and codeName
+    // WriteConflict, and the route's own `transientLabel` clause at cases.ts:1941-1943. Measured
+    // by mutation, not by reading: deleting the route clause alone leaves this file green, because
+    // the predicate answers true for the label on its own. So the case pins that the label is
+    // caught, not which arm catches it - which is what its title says. The clause stays as a guard
+    // for the day the predicate is narrowed.
     const r = res();
     const next = jest.fn();
     prisma.$transaction.mockRejectedValueOnce(
@@ -280,6 +281,24 @@ describe("reopening a cash case", () => {
       message: "That case changed while it was being reopened. Nothing was changed; reload and try again.",
     });
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it("does not answer the nothing-changed sentence for an abort that cannot say whether it committed", async () => {
+    // P2028 has its own arm above, with a sentence that admits the uncertainty. This is the same
+    // fact in the driver's other spelling: a message saying the transaction was aborted, no code
+    // and no label. It is NOT a write conflict - the commit may have landed - so it must not reach
+    // the CASE_MOVED sentence, which says nothing was changed. This case exists because folding
+    // the abort into the shared write-conflict predicate would do exactly that, and until now
+    // nothing here would have noticed: the predicate's own spec reds, this file stayed green.
+    const r = res();
+    const next = jest.fn();
+    prisma.$transaction.mockRejectedValueOnce(new Error("Transaction 7 has been aborted"));
+
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(r.status).not.toHaveBeenCalledWith(409);
+    expect(String(r.json.mock.calls[0]?.[0]?.message ?? "")).not.toContain("Nothing was changed");
   });
 
   it("catches a driver-form conflict, not only a Prisma code", async () => {
