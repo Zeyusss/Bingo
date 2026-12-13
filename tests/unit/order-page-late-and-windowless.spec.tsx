@@ -84,6 +84,52 @@ const answer = (orderRow: Record<string, any>, help: Record<string, any> = {}) =
 
 afterEach(cleanup);
 
+// A cancelled order must not print a delivery promise or a step, and the column no longer
+// says so: the fold keeps the ending as its own fact and the column keeps the step the parcel
+// reached. So this pair is the page's rule, and the second case is what stops the first from
+// passing on a page that simply never renders a step.
+describe("a cancelled order, once the column stops carrying the ending", () => {
+  const cancelledWithStep = (deliveryStatus: string) => {
+    const state = deriveOrderState(
+      ["order_placed", "payment_settled", deliveryStatus.toLowerCase(), "cancelled"].map((kind, i) => ({
+        seq: i + 1,
+        kind,
+      })) as any,
+    );
+    return order({
+      status: "Cancelled",
+      // The step the parcel reached, which the column keeps now.
+      deliveryStatus: state?.deliveryStatus,
+      estimatedDeliveryAt: new Date(Date.now() + 3 * DAY).toISOString(),
+      state,
+      orderHeadline: orderHeadlineForScreen(state, { paymentMethod: "Credit Card", total: 200 }),
+    });
+  };
+
+  it("prints no delivery promise for a cancelled order whose step is still packed", async () => {
+    answer(cancelledWithStep("Packed"));
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByTestId("status-block")).toBeTruthy());
+    // The promise is not coming, and the page used to stop printing it only because the
+    // column said "Cancelled". That is the guard this case holds.
+    expect(screen.queryByText(/Estimated delivery/)).toBeNull();
+    // And the step itself: a cancelled order does not show where the parcel got to.
+    expect(screen.queryByText(/It has left the shop/)).toBeNull();
+    expect(screen.queryByText(/Packed/)).toBeNull();
+  });
+
+  it("still prints the step for the same order while it is moving", async () => {
+    const moving = paidParcel("shipped", new Date(Date.now() + 3 * DAY).toISOString());
+    answer(moving);
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByTestId("status-block")).toBeTruthy());
+    expect(screen.getByText(/Estimated delivery/)).toBeTruthy();
+    expect(screen.getByText(/It has left the shop/)).toBeTruthy();
+  });
+});
+
 describe("an order whose promised date has gone by", () => {
   it.each(["ordered", "packed"] as const)("puts the missed date in the heading for a late %s parcel", async (kind) => {
     answer(paidParcel(kind, yesterday));
