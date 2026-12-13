@@ -6,12 +6,12 @@
 // order whose refund is undecided because of it. It is written by many paths today, and
 // that is the finding this check records rather than the thing it pretends away: after
 // the order-event writer took `status` and `deliveryStatus`, this column was left with no
-// single writer, and the count grew from two to twenty in the time it took to file the
+// single writer, and the count grew from two to twenty-one in the time it took to file the
 // row. A hand count of a growing set is wrong by about a fifth, which is why the set is
 // enumerated here, in code, with an entry that names each site and why it writes.
 //
 // What this protects: the property "every write to orders.refundStatus is a known write".
-// Not "there is one writer" - there are twenty - but "a twenty-first cannot appear
+// Not "there is one writer" - there are twenty-one - but "a twenty-second cannot appear
 // without someone deciding it should". That is the property the row was actually after,
 // and it is the one a snapshot list of cases cannot hold.
 //
@@ -42,6 +42,11 @@
 //  - a write through a helper that takes the field as an argument and builds the data
 //    object itself: the assignment is in the helper, which this reads, but the decision to
 //    write is not visible here.
+//  - an aliased model handle: `calleeModel` reads the receiver's own name, so
+//    `prisma.orders.update(...)` resolves to "orders" and a `const o = prisma.orders;
+//    o.update({ data: { refundStatus } })` resolves to "o" and is skipped. Nothing does that
+//    today, and it is stated here rather than fixed because following an alias is the same
+//    resolver this check does not have for cross-file patches.
 //  - computed keys, which no site uses.
 //  - the value itself: this says where the column may be written, not what may be written
 //    to it. A wrong status at an allowed site is the money guard's business.
@@ -62,11 +67,19 @@ const { normalise } = require("./count-guard-check");
 
 const RULE = "RS1";
 const FIELD = "refundStatus";
-const DEFAULT_ROOTS = ["apps", "packages"];
+const DEFAULT_ROOTS = ["apps", "packages", "scripts"];
 // The model this rule is scoped to. See the header: order_cases shares the name and is a
 // different column, so a write through it is out of scope by the rule rather than by an
 // allow-list entry.
 const MODEL = "orders";
+
+// Which files count as source. `scripts/` holds plain JavaScript that writes the column -
+// scripts/backfill-refund-owed.js flips a row out of manual_pending - and the first version of
+// this walk read only .ts/.tsx, so growing the roots to include scripts/ on its own would have
+// found nothing and the census would have stayed at twenty while claiming a directory it could
+// not see. The extensions and the roots are two halves of one scope and are tested together.
+const SOURCE_FILE = /\.(ts|tsx|js|mjs|cjs)$/;
+const TEST_FILE = /\.(spec|test)\.(ts|tsx|js|mjs|cjs)$/;
 
 const WRITE_CALLEES = new Set([
   "update",
@@ -86,6 +99,15 @@ const OPERATORS = /^(decrement|increment|set|multiply|divide|push)$/;
 
 const ALLOW = [
   {
+    rule: RULE,
+    file: "scripts/backfill-refund-owed.js",
+    fn: "finishSettledOrder",
+    stmt:
+      "const closed = await prisma.orders.updateMany({ where: { id: order.id, refundStatus: \"manual_pending\" }, data: { refundStatus: \"refunded\", refundOwedMinor: null, // The base is the marker this cap was measured from, and a cap that is cleared // takes its base with it in the same write (prisma/schema.prisma:584-590): a base // that outlives its cap prices the next one against an older obligation, and the // buyer comes up short by the difference. refundSettledBaseMinor: null, refundNote: null, ...marker, }, });",
+    reason:
+      "The backfill that finishes an order whose case is already settled: it flips the row out of manual_pending into refunded and clears the amount, the base and the note a queued refund carried. The where is the id plus the status it is leaving, so a row that moved on - a case that decided again, a settle that landed - matches nothing and is left to whoever owns it now, and the settled marker it writes is the payout's own figure rather than a price this pass computed. A script is a writer like any other, which is why the scan reads scripts/ at all: this is the twenty-first write and the one the roots change was for.",
+  },
+  {
     rule: "RS1",
     file: "apps/order-service/src/controllers/order/cases.ts",
     fn: "reopenCase",
@@ -101,7 +123,7 @@ const ALLOW = [
     stmt:
       "await tx.orders.updateMany({ where: { id: order.id, refundedMinor: refundedTotal, OR: [ { refundStatus: { notIn: REFUND_DECIDED_STATES } }, { refundStatus: { isSet: false } }, ], }, data: { refundStatus: promotion.refundStatus, refundOwedMinor: promotion.refundOwedMinor ?? null, refundSettledBaseMinor: promotion.refundSettledBaseMinor ?? null, refundNote: promotion.refundNote ?? null, updatedAt: now, }, });",
     reason:
-      "The unattributed clear's promotion writes the status the case's own decision computed, guarded on the committed figure and on the row not already carrying a decided state, with the amount, the base and the note moving in the same write so the queue's row and the order's state stay one fact.",
+      "The unattributed clear's promotion writes the status the case's own decision computed, guarded on the committed figure and on the row not already carrying a decided state, with the amount, the base and the note moving in the same write so the queue's row and the order's state stay one fact. Note what this entry is and is not: the route's subject is a different field - it clears the unattributed mark - and the refund status moves as a side effect of that clear, carrying whatever the case decided. So this is not the site that decides a refund's state, and a reader looking for who decides it should not land here.",
   },
   {
     rule: "RS1",
@@ -275,7 +297,7 @@ function walkFiles(dir, out) {
     if (entry.isDirectory()) {
       if (entry.name === "node_modules" || entry.name === "dist" || entry.name === "fixtures") continue;
       walkFiles(next, out);
-    } else if (/\.tsx?$/.test(entry.name) && !/\.(spec|test)\.tsx?$/.test(entry.name)) {
+    } else if (SOURCE_FILE.test(entry.name) && !TEST_FILE.test(entry.name)) {
       out.push(next);
     }
   }

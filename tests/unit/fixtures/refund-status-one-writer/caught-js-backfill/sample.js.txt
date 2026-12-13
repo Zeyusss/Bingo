@@ -1,0 +1,10 @@
+// A script, not a service: plain JavaScript under scripts/, which the first version of the walk
+// never read because it looked for .ts and .tsx only.
+const finish = async (prisma, order) => {
+  return prisma.orders.updateMany({
+    where: { id: order.id, refundStatus: "manual_pending" },
+    data: { refundStatus: "refunded" },
+  });
+};
+
+module.exports = { finish };

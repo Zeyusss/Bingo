@@ -27,7 +27,9 @@ function materialise(name: string): string {
   const to = fs.mkdtempSync(path.join(os.tmpdir(), `refund-status-${name}-`));
   for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
     const source = path.join(from, entry.name);
-    const target = path.join(to, entry.name.endsWith(".ts.txt") ? entry.name.slice(0, -4) : entry.name);
+    // Any ".txt" suffix is stripped, not only ".ts.txt": the fixtures carry their real extension
+    // underneath, and one of them is a .js file.
+    const target = path.join(to, entry.name.endsWith(".txt") ? entry.name.slice(0, -4) : entry.name);
     fs.copyFileSync(source, target);
   }
   return to;
@@ -50,7 +52,7 @@ describe("the refund-status check", () => {
     expect(MODEL).toBe("orders");
     expect(ALLOW.length).toBeGreaterThan(0);
     for (const entry of ALLOW) {
-      expect(entry.file).toMatch(/^apps\//);
+      expect(entry.file).toMatch(/^(apps|scripts)\//);
       expect(entry.reason.length).toBeGreaterThan(80);
     }
   });
@@ -62,6 +64,17 @@ describe("the refund-status check", () => {
     expect(result.findings[0].how).toBe("updateMany via data");
     expect(result.findings[0].fn).toBe("promote");
     expect(result.ignored).toEqual([]);
+  });
+
+  // The roots and the extensions are one scope. `scripts/` holds plain JavaScript that writes
+  // the column, and the first version of the walk read only .ts/.tsx - so growing the roots on
+  // its own would have found nothing and the census would have stayed at twenty while claiming a
+  // directory it could not see. This fixture is a .js file for that reason.
+  it("reports a write in a plain JavaScript script, not only in the TypeScript sources", () => {
+    const result = run("caught-js-backfill");
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].file).toBe("sample.js");
+    expect(result.findings[0].how).toBe("updateMany via data");
   });
 
   it("reports a patch object built first and spread into an orders write", () => {
@@ -137,7 +150,7 @@ describe("the refund-status check", () => {
     const declared = ALLOW.reduce((sum: number, entry: any) => sum + (entry.count ?? 1), 0);
     // The tree's twenty writes, each with an argument. A change to any of them makes its
     // entry dead and the strict run red, which is the point of keying on the statement.
-    expect(declared).toBe(20);
+    expect(declared).toBe(21);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
