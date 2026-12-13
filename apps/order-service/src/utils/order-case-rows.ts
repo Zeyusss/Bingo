@@ -14,7 +14,12 @@
 // defect class as the string id: nothing throws, the answer is just wrong.
 /** Anything with `order_cases.aggregateRaw`: the module client, or a transaction client. */
 export type CaseRowsClient = {
-  order_cases: { aggregateRaw: (args: { pipeline: unknown[] }) => Promise<unknown> };
+  // The argument type is Prisma's own generated `aggregateRaw` args, which this module cannot
+  // name without depending on the generated client; `any` here is the boundary between them,
+  // not a loosened check on the pipeline this module builds. `PromiseLike` rather than
+  // `Promise`: a Prisma client returns a PrismaPromise, which is thenable but is not a Promise
+  // subclass, and a transaction client returns the same.
+  order_cases: { aggregateRaw: (args: any) => PromiseLike<unknown> };
 };
 
 /**
@@ -146,4 +151,22 @@ export const countOrderCasesWhere = async (
 ): Promise<number> => {
   const rows = await readOrderCases(client, orderId);
   return rows.filter(predicate).length;
+};
+
+/**
+ * An order's decided cases, whichever type its `orderId` holds.
+ *
+ * Decided rows are what a cancel, a reinstatement and a release read, and a miss on them is
+ * permissive in each: the cancel is allowed, the reinstatement finds nothing to re-price, the
+ * release skips the order as having no decided case. What "decided" means differs by caller -
+ * one asks for any row with a `decidedAt`, the other only the statuses its own table calls
+ * decided - so the predicate stays at the call site and the match and the parse do not.
+ */
+export const readDecidedCases = async (
+  client: CaseRowsClient,
+  orderId: string,
+  isDecided: (row: Record<string, any>) => boolean,
+): Promise<Record<string, any>[]> => {
+  const rows = await readOrderCases(client, orderId);
+  return rows.filter(isDecided);
 };

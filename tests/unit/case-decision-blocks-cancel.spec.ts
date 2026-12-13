@@ -14,6 +14,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import { cancelRefusedByDecisionSentence } from "../../apps/order-service/src/utils/case-rules";
 import { standingDecisionRefusal } from "../../apps/order-service/src/utils/order-cancel-decision";
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 
 const ORDER_ID = "6512a1b2c3d4e5f60718293a";
 
@@ -21,7 +22,11 @@ const client = (cases: any[], debits: any[]) => {
   const asked: any[] = [];
   return {
     asked,
-    order_cases: { findMany: async (args: any) => { asked.push({ table: "order_cases", args }); return cases; } },
+    // The decided-cases read goes through the both-types reader, and this double models its
+    // pipeline rather than answering whatever it is asked: the rows hold their orderId as a
+    // plain string, which is the mixed-column shape, and they are found only because the
+    // reader asks in both types.
+    order_cases: { aggregateRaw: caseRowsAggregateRaw(cases.map((row: any) => ({ ...row, orderId: ORDER_ID }))) },
     ledger_entries: {
       findFirst: async (args: any) => {
         asked.push({ table: "ledger_entries", args });
@@ -46,7 +51,7 @@ it("refuses while no payout of ours is proven against the decision's key", async
     caseId: "case-1",
     message: cancelRefusedByDecisionSentence("full_refund"),
   });
-  expect(c.asked[1].args.where).toMatchObject({
+  expect(c.asked[0].args.where).toMatchObject({
     orderId: ORDER_ID,
     caseId: "case-1",
     account: "platform",
@@ -59,7 +64,7 @@ it("refuses while no payout of ours is proven against the decision's key", async
   });
   const reopened = client([decided({ decisionOutcome: "full_refund", reopenedAt: new Date("2026-12-11T09:00:00Z") })], []);
   await standingDecisionRefusal(reopened, ORDER_ID);
-  expect(reopened.asked[1].args.where.OR[0].idempotencyKey).toBe(
+  expect(reopened.asked[0].args.where.OR[0].idempotencyKey).toBe(
     `case-refund-case-1-${new Date("2026-12-11T09:00:00Z").getTime()}`,
   );
 });
@@ -84,7 +89,7 @@ it("stands down for a decision that refunded, once its own payout is recorded at
   ).not.toBeNull();
   const c = client([refunded], [payout("case-refund-case-1")]);
   await standingDecisionRefusal(c, ORDER_ID);
-  expect(c.asked[1].args.where).toMatchObject({
+  expect(c.asked[0].args.where).toMatchObject({
     orderId: ORDER_ID,
     caseId: "case-1",
     account: "platform",
@@ -100,7 +105,7 @@ it("stands down for a decision that refunded, once its own payout is recorded at
 it("reads the case's stored refundKey when it is the key this generation derives", async () => {
   const c = client([decided({ decisionOutcome: "full_refund", refundKey: "case-refund-case-1" })], []);
   await standingDecisionRefusal(c, ORDER_ID);
-  expect(c.asked[1].args.where.OR).toEqual([
+  expect(c.asked[0].args.where.OR).toEqual([
     { idempotencyKey: "case-refund-case-1", entryType: "refund" },
     { idempotencyKey: "case-refund-case-1-settled", entryType: "cod_settlement" },
   ]);
@@ -113,7 +118,7 @@ it("does not let a stored key from an earlier round answer for this one", async 
   const generation = reopenedAt.getTime();
   const stale = client([decided({ decisionOutcome: "full_refund", refundKey: "case-refund-case-1", reopenedAt })], []);
   await standingDecisionRefusal(stale, ORDER_ID);
-  expect(stale.asked[1].args.where.OR).toEqual([
+  expect(stale.asked[0].args.where.OR).toEqual([
     { idempotencyKey: `case-refund-case-1-${generation}`, entryType: "refund" },
     { idempotencyKey: `case-refund-case-1-${generation}-settled`, entryType: "cod_settlement" },
   ]);
@@ -161,3 +166,13 @@ it("names the decision in the sentence the buyer reads", () => {
     expect(cancelRefusedByDecisionSentence(outcome)).not.toMatch(/packed|delivered|parcel/i);
   }
 });
+
+it("does not refuse a cancel for a case that is merely open", async () => {
+  // The other direction of the same predicate: an open case has no standing decision, so the
+  // cancel proceeds. A predicate that counted every row as decided would refuse every cancel
+  // on an order with any case at all.
+  const c = client([decided({ status: "open", decisionOutcome: null, decidedAt: null })], []);
+
+  expect(await standingDecisionRefusal(c, ORDER_ID)).toBeNull();
+});
+

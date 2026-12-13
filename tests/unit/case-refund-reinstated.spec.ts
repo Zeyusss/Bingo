@@ -173,15 +173,46 @@ const makeDb = (state: State = {}) => {
         return { ...row };
       }),
       count: jest.fn(async () => state.otherHolding ?? 0),
-      // The other-holding question is asked through the both-types reader now: `otherHolding`
-      // is that many other rows on the order, each one holding money.
-      aggregateRaw: jest.fn(async () =>
-        Array.from({ length: state.otherHolding ?? 0 }, (_, i) => ({
-          _id: { $oid: `case-other-${i + 1}` },
-          orderId: "order-1",
-          status: "open",
-        }))
-      ),
+      // Both questions this suite asks go through the both-types reader: which case was ever
+      // decided on the order, and how many other cases hold money on it. The reader sends one
+      // pipeline, so the store answers with every case on the order - the suite's own row plus
+      // `otherHolding` others - and each caller's predicate decides which of them count.
+      // Both questions this suite asks go through the both-types reader: which case was ever
+      // decided on the order, and how many other cases hold money on it. The reader sends one
+      // pipeline, so the store answers with every case on the order it was asked about - the
+      // suite's own row plus `otherHolding` others - and each caller's predicate decides which
+      // of them count. The order id comes from the pipeline, so the double models the match
+      // rather than answering whatever it is asked.
+      aggregateRaw: jest.fn(async (args: any) => {
+        const inList = args?.pipeline?.[0]?.$match?.orderId?.$in ?? [];
+        const orderId = String(
+          inList.map((value: any) => (value && typeof value === "object" ? value.$oid : value))[0] ?? ""
+        );
+        const caseRow = state.caseRow;
+        const own = caseRow && String(caseRow.orderId ?? orderId) === orderId;
+        return [
+          ...(own && caseRow
+            ? [
+                {
+                  // The whole fixture row, encoded: the reader hands back the row as the
+                  // database would, and a narrowed copy would quietly drop the field a case is
+                  // about (refundCloseReason, decisionOutcome) and read as absent.
+                  ...caseRow,
+                  _id: { $oid: String(caseRow.id) },
+                  orderId,
+                  decidedAt: caseRow.decidedAt
+                    ? { $date: new Date(caseRow.decidedAt).toISOString() }
+                    : null,
+                },
+              ]
+            : []),
+          ...Array.from({ length: state.otherHolding ?? 0 }, (_, i) => ({
+            _id: { $oid: `case-other-${i + 1}` },
+            orderId,
+            status: "open",
+          })),
+        ];
+      }),
       // The claim itself: the write that puts the case in the transaction's write set. It
       // EVALUATES its where against the row rather than answering a number, because a double
       // that ignores its arguments keeps the guard green after a clause is removed from it -
@@ -545,9 +576,12 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     // The status arm of the predicate: the other case holds the order by being open, with no
     // refund status at all, so deleting the status half would let this reserve over it.
     const { db } = makeDb({ caseRow: decidedCase() });
-    db.order_cases.aggregateRaw.mockImplementation(
-      async () => [{ _id: { $oid: "case-other" }, orderId: "o1", status: "open" }]
-    );
+    // Both reads go through the same pipeline: the order's own decided case, and the other
+    // case that holds it by being open with no reservation.
+    db.order_cases.aggregateRaw.mockImplementation(async () => [
+      { ...decidedCase(), _id: { $oid: "case-1" }, decidedAt: { $date: "2026-12-01T09:00:00.000Z" } },
+      { _id: { $oid: "case-other" }, orderId: "o1", status: "open" },
+    ]);
     mockPrisma.db = db;
 
     const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
@@ -1014,6 +1048,26 @@ describe("handing back a refund a chargeback closed", () => {
       amountMinor: 10000,
       reasonCode: "chargeback_won",
     });
+  });
+
+  it("picks the order's decided case, not a newer row that was never decided", async () => {
+    // The predicate asks for a decidedAt, and the row order matters: the newest row on this
+    // order is open and undecided, the decided one is older. A predicate that took any row
+    // would re-price the open case, which has no decision to re-price.
+    const { db } = makeDb({ caseRow: closedByChargeback({ decisionAmountMinor: 4200 }) });
+    db.order_cases.aggregateRaw.mockImplementation(async () => [
+      // Newest row on the order, never decided, and not holding the refund: the predicate has to
+      // pass over it. An "open" row here would be caught earlier by the one-holding-case guard,
+      // so the row that can actually reach this read is one the guard lets through.
+      { _id: { $oid: "case-open" }, orderId: "o1", status: "canceled", decidedAt: null, refundKey: null, refundStatus: null, decisionAmountMinor: 0 },
+      { ...closedByChargeback({ decisionAmountMinor: 4200 }), _id: { $oid: "case-1" }, decidedAt: { $date: "2026-12-01T09:00:00.000Z" } },
+    ]);
+    mockPrisma.db = db;
+
+    const result = await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    // The decided row's own figure, and no re-price of the open one.
+    expect(result.repriced).toEqual([{ orderId: "o1", caseId: "case-1", amountMinor: 4200 }]);
   });
 
   it("leaves a settled case alone when nothing on it records a chargeback close", async () => {

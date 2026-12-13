@@ -43,7 +43,7 @@ import {
 // one list, or the queue can gain a state and leave this arm silent about a row it lists.
 import { REFUND_QUEUE_STATUSES } from "./refund-queue-statuses";
 import { notifyBuyerRefundReinstated } from "./refund-notifications";
-import { countOrderCasesWhere } from "./order-case-rows";
+import { countOrderCasesWhere, readDecidedCases } from "./order-case-rows";
 
 export type RepriceResult = {
   /** The orders this call put a case's reservation back on, and for which case. */
@@ -257,10 +257,11 @@ const repriceForClearedLoss = async (
       continue;
     }
 
-    const orderCase = await db.order_cases.findFirst({
-      where: { orderId, decidedAt: { not: null } },
-      orderBy: { decidedAt: "desc" },
-    });
+    // Read in both types the column holds, newest first: a decided case whose orderId is a
+    // plain string is invisible to the typed filter, and this read is what decides whether the
+    // reinstatement has a case to re-price at all. Any row with a decidedAt counts here - the
+    // status table is the cancel route's question, not this one's.
+    const [orderCase] = await readDecidedCases(db, orderId, (row) => row.decidedAt !== null && row.decidedAt !== undefined);
     if (!orderCase) {
       result.skipped.push({
         orderId,

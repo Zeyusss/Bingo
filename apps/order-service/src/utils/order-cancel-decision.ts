@@ -28,6 +28,7 @@ import {
   cancelRefusedByDecisionSentence,
   cancelRefusedUnverifiedSentence,
 } from "./case-rules";
+import { readDecidedCases } from "./order-case-rows";
 
 /** What the cancel is told, or null when nothing decided still stands against it. */
 export type StandingDecisionRefusal = { message: string; caseId: string } | null;
@@ -132,11 +133,21 @@ export const standingDecisionRefusal = async (
     reopenedAt?: Date | string | null;
   }>;
   try {
-    cases = await client.order_cases.findMany({
-      where: { orderId, status: { in: [...DECIDED] } },
-      orderBy: [{ decidedAt: "desc" }, { id: "desc" }],
-      select: { id: true, status: true, decisionOutcome: true, refundKey: true, reopenedAt: true },
-    });
+    // Both types the column holds, newest decision first: a decided case whose orderId is a
+    // plain string is invisible to the typed filter, and this read is what decides whether a
+    // cancel is refused. The statuses asked for are this route's own table, which is why the
+    // predicate is here and the match is not.
+    // The rows carry these fields; the reader hands back the row as the database returned it,
+    // so the shape is asserted here rather than narrowed field by field in the reader.
+    cases = (await readDecidedCases(client, orderId, (row) =>
+      (DECIDED as readonly string[]).includes(String(row.status)),
+    )) as Array<{
+      id: string;
+      status: string;
+      decisionOutcome?: string | null;
+      refundKey?: string | null;
+      reopenedAt?: Date | string | null;
+    }>;
   } catch (e) {
     // A read that failed is not a read that found nothing. The cancel is refused rather than
     // allowed, because allowing it is the direction that pays money out - but the refusal says
