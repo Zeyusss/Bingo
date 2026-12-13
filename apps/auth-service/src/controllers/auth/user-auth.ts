@@ -3,7 +3,7 @@ import { issueRefreshToken, retireRefreshToken, revokeRefreshToken, revokeRefres
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { signAccessToken } from "../../utils/access-token";
-import { checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
+import { OTP_PURPOSE, checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
@@ -68,8 +68,8 @@ export const userRegistration = async (
     // Throttle first, and answer the same way whether or not the email is
     // already registered: a different answer here is an account-enumeration
     // oracle. When the email exists we just skip sending the OTP.
-    await checkOtpRestrictions(email, "register", req.ip);
-    await trackOtpRequests(email, "register", req.ip);
+    await checkOtpRestrictions(email, OTP_PURPOSE.registerUser, req.ip);
+    await trackOtpRequests(email, OTP_PURPOSE.registerUser, req.ip);
 
     if (existingUser) {
       await requestLogger.warning(
@@ -89,7 +89,7 @@ export const userRegistration = async (
       email,
       name,
       "user-activation-mail",
-      "register",
+      OTP_PURPOSE.registerUser,
       req.ip,
     );
     const otpDuration = Date.now() - otpStartTime;
@@ -153,7 +153,7 @@ export const verifyUserRegistrationOtp = async (
     validateRegistrationData(req.body, "user");
     // Prove the inbox first; only someone who read the OTP learns whether the
     // email already has an account.
-    await verifyOtp(email, otp, "register", req.ip);
+    await verifyOtp(email, otp, OTP_PURPOSE.registerUser, req.ip);
     const user = await prisma.users.findUnique({
       where: { email },
     });

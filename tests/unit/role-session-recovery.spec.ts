@@ -15,7 +15,18 @@ jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: { users: 
 jest.mock('@packages/libs/redis', () => ({ __esModule: true, default: { set: jest.fn(), get: jest.fn(), ttl: jest.fn() } }));
 jest.mock('@packages/libs/auth/session-revocation', () => ({ markSessionsRevoked: jest.fn() }));
 jest.mock('../../apps/auth-service/src/controllers/auth/shared', () => ({ logger: { forRequest: () => ({ info: jest.fn(), debug: jest.fn(), error: jest.fn(), authSuccess: jest.fn(), performanceMetric: jest.fn() }) }, stripe: {} }));
-jest.mock('../../apps/auth-service/src/utils/auth.helper', () => ({ normalizePhone: (s: string) => s, phoneVariants: (s: string) => [s], validateRegistrationData: jest.fn(), verifyUserRegistrationOtp: jest.fn(), checkOtpRestrictions: jest.fn(), sendOtp: jest.fn(), trackOtpRequests: jest.fn() }));
+// The real module for everything this spec does not stub, so the purposes the controllers
+// name come from the helper rather than from a copy of them kept here.
+jest.mock('../../apps/auth-service/src/utils/auth.helper', () => ({
+  ...jest.requireActual('../../apps/auth-service/src/utils/auth.helper'),
+  normalizePhone: (s: string) => s,
+  phoneVariants: (s: string) => [s],
+  validateRegistrationData: jest.fn(),
+  verifyUserRegistrationOtp: jest.fn(),
+  checkOtpRestrictions: jest.fn(),
+  sendOtp: jest.fn(),
+  trackOtpRequests: jest.fn(),
+}));
 jest.mock('../../apps/auth-service/src/utils/password-hash', () => ({ hashPassword: async () => 'hashed', rehashPasswordOnLogin: jest.fn() }));
 jest.mock('@packages/mail', () => ({ sendEmail: jest.fn() }));
 import prisma from '@packages/libs/prisma';

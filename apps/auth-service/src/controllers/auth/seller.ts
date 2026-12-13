@@ -14,7 +14,7 @@ import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
 import { AuthError, ConflictError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
-import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
+import { OTP_PURPOSE, checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
@@ -49,8 +49,8 @@ export const registerSeller = async (
     const { email, name } = req.body;
     // Throttle first, and answer the same way whether or not the account
     // already exists: a different answer here is an enumeration oracle.
-    await checkOtpRestrictions(email, "register", req.ip);
-    await trackOtpRequests(email, "register", req.ip);
+    await checkOtpRestrictions(email, OTP_PURPOSE.registerSeller, req.ip);
+    await trackOtpRequests(email, OTP_PURPOSE.registerSeller, req.ip);
 
     const existingSeller = await prisma.sellers.findUnique({
       where: { email },
@@ -75,7 +75,7 @@ export const registerSeller = async (
       // a person who has forgotten the account a code they can act on. The budget above
       // already ran on this exact address: it is the one the caller typed, so the owner's
       // own key is the one that was checked and counted, and it is not counted twice.
-      await sendOtp(existingSeller.email, existingSeller.name ?? "", "seller-activation-mail", "register", req.ip);
+      await sendOtp(existingSeller.email, existingSeller.name ?? "", "seller-activation-mail", OTP_PURPOSE.registerSeller, req.ip);
       return res.status(200).json({
         status: "success",
         message: "OTP sent to your email. Please check your inbox.",
@@ -109,21 +109,21 @@ export const registerSeller = async (
       // it reaches next() the same way it does on the fresh path.
       let ownerCanBeMailed = true;
       try {
-        await checkOtpRestrictions(phoneInUse.email, "register", req.ip);
-        await trackOtpRequests(phoneInUse.email, "register", req.ip);
+        await checkOtpRestrictions(phoneInUse.email, OTP_PURPOSE.registerSeller, req.ip);
+        await trackOtpRequests(phoneInUse.email, OTP_PURPOSE.registerSeller, req.ip);
       } catch (budgetSpent) {
         ownerCanBeMailed = false;
         logger.error(`Seller signup: the code for a taken phone number was not sent: ${(budgetSpent as Error)?.message}`);
       }
       if (ownerCanBeMailed) {
-        await sendOtp(phoneInUse.email, phoneInUse.name ?? "", "seller-activation-mail", "register", req.ip);
+        await sendOtp(phoneInUse.email, phoneInUse.name ?? "", "seller-activation-mail", OTP_PURPOSE.registerSeller, req.ip);
       }
       return res.status(200).json({
         status: "success",
         message: "OTP sent to your email. Please check your inbox.",
       });
     }
-    await sendOtp(email, name, "seller-activation-mail", "register", req.ip);
+    await sendOtp(email, name, "seller-activation-mail", OTP_PURPOSE.registerSeller, req.ip);
     return res.status(200).json({
       status: "success",
       message: "OTP sent to your email. Please check your inbox.",
@@ -151,7 +151,7 @@ export const verifySeller = async (
     validateRegistrationData(req.body, "seller");
     // Prove the inbox first; only someone who read the OTP learns whether the
     // email or phone is already taken.
-    await verifyOtp(email, otp, "register", req.ip);
+    await verifyOtp(email, otp, OTP_PURPOSE.registerSeller, req.ip);
     const existingSeller = await prisma.sellers.findUnique({
       where: { email },
     });

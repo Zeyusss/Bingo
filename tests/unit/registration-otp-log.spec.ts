@@ -35,6 +35,11 @@ jest.mock("@packages/libs/redis", () => ({
       store.set(k, String(next));
       return next;
     }),
+    ttl: jest.fn(async (k: string) => {
+      const at = expiresAt.get(k);
+      if (at === undefined) return store.has(k) ? -1 : -2;
+      return Math.max(0, Math.ceil((at - now()) / 1000));
+    }),
     expire: jest.fn(async (k: string, seconds: number) => {
       if (store.has(k)) expiresAt.set(k, now() + Number(seconds) * 1000);
       return 1;
@@ -113,8 +118,13 @@ it("records no external call for a send that was refused", async () => {
   expect(sendEmail).toHaveBeenCalledTimes(1);
   expect(mockRequestLog.externalApiCall).toHaveBeenCalledTimes(1);
 
-  // Another caller, same address. The address already holds a live code, so this
-  // request mailed nothing.
+  // Another caller, same address, while the first mail is still in flight: the slot is
+  // in the claimed state, not the mailed one, so this request mails nothing. That is the
+  // one state where a send is refused now - a mailed code is re-mailed to its owner
+  // instead, which is a mail that went out and belongs in the log.
+  for (const key of [...store.keys()]) {
+    if (key.startsWith("otp_mailed:")) store.delete(key);
+  }
   const second = await signUp("5.6.7.8");
 
   expect(sendEmail).toHaveBeenCalledTimes(1);

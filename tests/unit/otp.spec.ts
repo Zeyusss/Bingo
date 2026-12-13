@@ -145,10 +145,11 @@ describe("OTP", () => {
     await expect(verifyUserRegistrationOtp(email, "000000", "default", "1.2.3.4")).rejects.toThrow("2 attempts remaining");
     await expect(verifyUserRegistrationOtp(email, "000001", "default", "5.6.7.8")).rejects.toThrow("1 attempts remaining");
     await expect(verifyUserRegistrationOtp(email, "000002", "default", "7.7.7.7")).rejects.toThrow("still valid until it expires");
-    // The lock lands on the scoped key checkOtpRestrictions reads, for the address
-    // that crossed the cap; the old unscoped otp_lock:<email> write was dead and
-    // nothing enforced it.
-    expect(store.get(`otp_lock:default:${email}:7.7.7.7`)).toBe("locked");
+    // The lock lands on the key that names what it gates, for the address that crossed
+    // the cap. It is read where a code is requested and where a guess is judged, so the
+    // thirty minutes an address earns by spending an allowance stop its guessing rather
+    // than only refusing it a new code.
+    expect(store.get(`otp_guess_lock:default:${email}:7.7.7.7`)).toBe("locked");
     // The cap stops the guessing. The code its owner is holding is still in its slot,
     // and still opens the account.
     expect(store.get(`otp:default:${email}`)).toBe("123456");
@@ -241,10 +242,12 @@ describe("OTP", () => {
         verifyUserRegistrationOtp(email, "000002", "register", "5.6.7.8"),
       ).rejects.toThrow("still valid until it expires");
 
-      // A fresh code, at an address that already guessed at the old one.
+      // A fresh code, at an address that already guessed at the old one. Not 5.6.7.8:
+      // the address that crossed the cap carries the thirty-minute guess lock, and the
+      // next wrong guess from it is refused by that lock instead of being counted.
       store.set(`otp:register:${email}`, "654321");
       await expect(
-        verifyUserRegistrationOtp(email, "000000", "register", "5.6.7.8"),
+        verifyUserRegistrationOtp(email, "000000", "register", "6.6.6.6"),
       ).rejects.toThrow("2 attempts remaining");
       expect(store.get(`otp:register:${email}`)).toBe("654321");
     });
@@ -437,15 +440,22 @@ describe("OTP", () => {
       ).resolves.toBeUndefined();
     });
 
-    it("is replaced once, so a second send is refused exactly as it always was", async () => {
+    it("is replaced once, and the replacement is re-mailed rather than replaced again", async () => {
       await exhaust();
 
       await expect(
         sendOtp(email, "A", "tpl", "register", "9.9.9.9"),
       ).resolves.toBe(true);
+      const replacement = (sendEmail as jest.Mock).mock.calls.at(-1)[3].otp;
+      // The replacement went out, so the slot is in the mailed state: a further send
+      // mails that same code again rather than writing a third one over a code the owner
+      // may already be looking at. One replacement per locked code, and the code the
+      // owner ends up holding is the one that was mailed.
       await expect(
         sendOtp(email, "A", "tpl", "register", "9.9.9.8"),
-      ).resolves.toBe(false);
+      ).resolves.toBe(true);
+      expect((sendEmail as jest.Mock).mock.calls.at(-1)[3].otp).toBe(replacement);
+      expect(store.get(`otp:register:${email}`)).toBe(replacement);
     });
 
     it("keeps the marker no longer than the code it describes", async () => {
@@ -478,23 +488,25 @@ describe("OTP", () => {
     // keyed by the caller's address (otpKey), so a caller who knows an address
     // spends its own allowance into that address's slot. The slot itself carried
     // no caller address, so every send replaced the code the owner was holding.
-    it("is not replaced by a send from another address", async () => {
+    it("is not replaced by a send from another address, which re-mails the same code", async () => {
       await sendOtp(email, "A", "tpl", "register", "1.2.3.4");
       const firstCode = (sendEmail as jest.Mock).mock.calls[0][3].otp;
 
-      // A second caller: its own bucket, so the throttle lets it through.
+      // A second caller: its own bucket, so the throttle lets it through. The slot holds
+      // a mailed code, so this mails that same code again. The owner receives a second
+      // copy of the code they already have - never a different code - and the slot is
+      // untouched, which is what stops a caller who knows an address from replacing the
+      // code its owner is about to enter.
       await expect(
         sendOtp(email, "A", "tpl", "register", "5.6.7.8"),
-      ).resolves.toBe(false);
+      ).resolves.toBe(true);
+      expect((sendEmail as jest.Mock).mock.calls[1][3].otp).toBe(firstCode);
+      expect(store.get(`otp:register:${email}`)).toBe(firstCode);
 
       // The code the owner is holding still opens the account.
       await expect(
         verifyUserRegistrationOtp(email, firstCode, "register", "9.9.9.9"),
       ).resolves.toBeUndefined();
-      // The refusal is silent to the caller: the same answer, and no second mail.
-      // What it tells the code that called it is false rather than true, so the
-      // routes can log a refusal as a refusal instead of as a send.
-      expect(sendEmail).toHaveBeenCalledTimes(1);
     });
 
     it("is in the slot before the mail is handed to the provider", async () => {
@@ -508,10 +520,10 @@ describe("OTP", () => {
       expect(sendEmail).toHaveBeenCalledTimes(1);
     });
 
-    it("a refused send does not extend the live code's expiry", async () => {
-      // The refusal is a claim that did not happen, not a claim renewed. A later
-      // edit that adds an expire on the refusal arm, because keeping a live code
-      // alive feels helpful, would hand the caller control of the owner's window.
+    it("a re-mail does not extend the live code's expiry", async () => {
+      // The second send mails the code that is already there; it is not a claim renewed.
+      // A later edit that adds an expire on that arm, because keeping a live code alive
+      // feels helpful, would hand the caller control of the owner's window.
       const written = new Date("2026-12-10T10:00:00Z");
       nowMs = written.getTime();
       await sendOtp(email, "A", "tpl", "register", "1.2.3.4");
@@ -525,19 +537,21 @@ describe("OTP", () => {
       nowMs = new Date("2026-12-10T10:03:20Z").getTime();
       await sendOtp(email, "A", "tpl", "register", "5.6.7.8");
 
-      // The refusal wrote nothing: same code in the slot, same expiry on it.
+      // The re-mail wrote no new code and no new expiry: same code in the slot, same
+      // expiry on it.
       expect(store.get(`otp:register:${email}`)).toBe(firstCode);
       expect(expiresAt.get(`otp:register:${email}`)).toBe(writtenExpiry);
 
-      // And the slot is gone 300 seconds after it was written, not after the refusal.
+      // And the slot is gone 300 seconds after it was written, not after the re-mail.
       nowMs = new Date("2026-12-10T10:05:01Z").getTime();
       await expect(
         verifyUserRegistrationOtp(email, firstCode, "register", "9.9.9.9"),
       ).rejects.toThrow("Invalid or expired OTP");
 
-      // A send after the expiry is not refused by the slot that just lapsed.
+      // A send after the expiry claims the empty slot, so this is a third mail: the first
+      // code, its re-mail, and this one.
       await sendOtp(email, "A", "tpl", "register", "5.6.7.8");
-      expect(sendEmail).toHaveBeenCalledTimes(2);
+      expect(sendEmail).toHaveBeenCalledTimes(3);
     });
 
     it("is not left behind when the provider refuses the mail", async () => {

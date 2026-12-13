@@ -98,6 +98,41 @@ export const validateRegistrationData = (
   }
 };
 
+// The purposes a code can be issued for. One slot per purpose, per address, and the
+// purpose is part of the key - so the states below are states of one purpose's slot and
+// never of "the address's code" in general.
+//
+// This used to be the bare string "register" for both registration flows, and the two
+// flows share an address's slot: a seller's code sat in the same key a user registration
+// reads, so the seller flow's send refused the user flow's send and the seller's code
+// opened the user's registration. Naming the flow in the purpose is what makes the slot
+// belong to one flow.
+export const OTP_PURPOSE = {
+  registerUser: "register:user",
+  registerSeller: "register:seller",
+  passwordReset: "password-reset",
+} as const;
+
+// The five states one purpose's slot can be in, and where each one lives:
+//
+//   expired    no key. The code's life ran out, or nothing was ever issued. A send claims.
+//   claimed    the slot key, written with SET NX before the mail goes out. Nobody has the
+//              code yet, so a second send refuses: replacing here would mail a second code
+//              the first caller is already telling its user to expect.
+//   mailed     the slot key plus a marker keyed by the code's generation. The provider
+//              accepted the mail. A resend in this state re-mails the same code (see
+//              sendOtp), which is the state that used to strand a person whose mail never
+//              arrived: the slot was live, so every resend was refused for the code's whole
+//              life, and only a guesser could end that.
+//   delivered  the slot's DEL returned 1 in verify: the owner entered the code. Counters
+//              for that generation are cleared and the code cannot be used again.
+//   locked     the code answered its allowance or the judged ceiling. It stays in its slot
+//              for its owner, a send replaces it, and the address that spent it carries a
+//              thirty-minute guess lock.
+//
+// Nothing infers a state from "the key is there": claimed and mailed are both a live slot
+// and differ only by the marker, which is why the marker exists.
+
 // Throttle keys are scoped by purpose AND client address: keyed by email
 // alone, two anonymous registration attempts with someone's address locked
 // that person out of registration AND password reset for an hour - a cheap
@@ -135,6 +170,20 @@ const releaseSlotIfOurs = async (
 ): Promise<boolean> =>
   Number(await redis.eval(RELEASE_SLOT_IF_OURS, 1, otpCodeKey(scope, email), code)) === 1;
 
+// The claimed -> mailed transition, keyed by the code's generation so the marker cannot
+// describe a code other than the one it was written for. Its life is the code's own
+// remaining life, taken from the slot when the mail is accepted.
+const otpMailedKey = (scope: string, email: string, generation: string) =>
+  `otp_mailed:${scope}:${email}:${generation}`;
+
+// The thirty-minute lock an address carries after it spends a code's allowance. Named for
+// what it gates - guessing - because it used to be read only on the send path, where it
+// could not stop a guess and only ever told a sender about "OTP requests".
+const OTP_GUESS_LOCK_SECONDS = 1800;
+
+const otpGuessLockKey = (scope: string, email: string, ip: string) =>
+  `otp_guess_lock:${scope}:${email}:${ip || "unknown"}`;
+
 // How long a code stays usable, and therefore how long its slot is held.
 const OTP_TTL_SECONDS = 300;
 
@@ -143,9 +192,13 @@ export const checkOtpRestrictions = async (
   scope = "default",
   ip = "",
 ) => {
-  if (await redis.get(otpKey("lock", scope, email, ip))) {
+  // An address that spent a code's allowance is still refused a new code for thirty
+  // minutes: a fresh code is a fresh allowance of guesses. The sentence names the guesses,
+  // because that is what the address did - the old one told a sender it had made too many
+  // requests, which it had not.
+  if (await redis.get(otpGuessLockKey(scope, email, ip))) {
     throw new ValidationError(
-      "You have reached the maximum number of OTP requests. Please try again after 30min.",
+      "Too many incorrect attempts at a code from here. Please try again after 30min.",
     );
   }
   if (await redis.get(otpKey("spam_lock", scope, email, ip))) {
@@ -290,6 +343,17 @@ export const verifyUserRegistrationOtp = async (
     return;
   }
 
+  // The lock the cap writes, read here as well as on the send path. It used to be read
+  // only where a code is requested, so the thirty minutes an address earned by spending a
+  // code's allowance never stopped it guessing at the next code - it only refused that
+  // address a new code, which is a different sentence about a different act. It sits
+  // after the comparison above, so the person holding the code is never refused by it.
+  if (await redis.get(otpGuessLockKey(scope, email, ip))) {
+    throw new ValidationError(
+      "Too many incorrect attempts at a code from here. Please try again after 30min.",
+    );
+  }
+
   // The code's own count hangs off the code's generation and expires with the slot, so
   // a code issued after this one starts at zero attempts. The address's allowance is
   // deliberately the other way round, for the reason given at otpCallerAttemptsKey.
@@ -363,7 +427,7 @@ export const verifyUserRegistrationOtp = async (
     //
     // The lock is still written, and it is keyed by the guesser's own address, so it
     // throttles that caller's own requests and never the owner's.
-    await redis.set(otpKey("lock", scope, email, ip), "locked", "EX", 1800);
+    await redis.set(otpGuessLockKey(scope, email, ip), "locked", "EX", OTP_GUESS_LOCK_SECONDS);
     // Exhausted, not deleted. The marker is what lets the owner's next send replace this
     // code: without it the slot would read as live and the send would be refused, which
     // is the lockout this is fixing.
@@ -377,11 +441,29 @@ export const verifyUserRegistrationOtp = async (
   );
 };
 
-// True when this call claimed the address's slot and the mail went out. The one
-// false return is the refusal: the address already holds a live code, so nothing was
-// mailed and nothing was written. A send that fails does not answer false - it takes
-// the slot it claimed back and throws, so a failure and a refusal leave this function
-// by different doors.
+// True when a code for this purpose was mailed. Three things can happen to the slot, and
+// each one is a state named at the top of this file rather than a key that happens to be
+// there:
+//
+//   expired (or nothing)  the slot is claimed with SET NX and a fresh code is mailed.
+//   claimed               the slot holds a code whose mail is still in flight. Nothing is
+//                         mailed and nothing is written: replacing it here would mail a
+//                         second code while the first caller is telling its user to expect
+//                         the one it has not sent yet. Answers false.
+//   mailed                the slot holds a code the provider accepted. The SAME code is
+//                         mailed again. A person whose mail never arrived used to be
+//                         stranded for the code's whole life - the slot was live, so every
+//                         resend was refused, and only a guesser could end that. Re-mailing
+//                         the code that is already there adds no surface: a caller who knows
+//                         an address can only make the owner receive another copy of the
+//                         code the owner already has, and the caller's own budget bounds how
+//                         often.
+//   locked                the code answered its allowance. It is replaced, because the owner
+//                         must never be stranded on a code an unauthenticated caller spent.
+//
+// A send that fails does not answer false - it takes back the slot it wrote and throws, so
+// a failure and a refusal leave this function by different doors. It takes back only a slot
+// this call wrote: a failed re-mail must not delete the code the owner is holding.
 export const sendOtp = async (
   email: string,
   name: string,
@@ -389,7 +471,13 @@ export const sendOtp = async (
   scope = "default",
   ip = "",
 ): Promise<boolean> => {
-  const otp = crypto.randomInt(100000, 1000000).toString();
+  const freshCode = crypto.randomInt(100000, 1000000).toString();
+  // The code this call will mail. It is the fresh one unless the slot already holds a
+  // mailed code, in which case the owner gets that code again.
+  let otp = freshCode;
+  // Whether this call wrote the slot. Only a slot this call wrote may be taken back by a
+  // failed send below.
+  let wroteSlot = false;
   const otpStoreKey = otpCodeKey(scope, email);
   // Claim the slot before the mail goes out, and only while it is empty. Every
   // route that sends a code here is unauthenticated, and the budget in front of
@@ -400,11 +488,12 @@ export const sendOtp = async (
   // slot cannot both go on to mail a code.
   const claimed = await redis.set(
     otpStoreKey,
-    otp,
+    freshCode,
     "EX",
     OTP_TTL_SECONDS,
     "NX",
   );
+  wroteSlot = !!claimed;
   if (!claimed) {
     // The slot holds a code. If that code has answered its whole allowance it is
     // exhausted and this send replaces it, because the owner must never be stranded on a
@@ -421,11 +510,20 @@ export const sendOtp = async (
     // be the trap, because a write that lands and a delete that fails leaves a fresh live
     // code marked exhausted, which is the lockout itself.
     const held = await redis.get(otpStoreKey);
-    const replaced = held
-      ? await redis.del(otpExhaustedKey(scope, email, otpGeneration(held)))
-      : 0;
-    if (!replaced) return false;
-    await redis.set(otpStoreKey, otp, "EX", OTP_TTL_SECONDS);
+    if (!held) return false;
+    const heldGeneration = otpGeneration(held);
+    const replaced = await redis.del(otpExhaustedKey(scope, email, heldGeneration));
+    if (replaced) {
+      await redis.set(otpStoreKey, freshCode, "EX", OTP_TTL_SECONDS);
+      wroteSlot = true;
+    } else {
+      // Not locked, so the slot holds a code that was claimed. If its mail has gone out,
+      // this is the state a person who never received it is stuck in, and the same code
+      // goes out again. If the mail has not gone out yet, the first caller still owns the
+      // transition and this one mails nothing.
+      if (!(await redis.get(otpMailedKey(scope, email, heldGeneration)))) return false;
+      otp = held;
+    }
   }
   let sent = false;
   try {
@@ -438,13 +536,18 @@ export const sendOtp = async (
     // mail provider, both clear it first - and it takes back only the code this call
     // wrote, because by now the slot may hold a code a later send has written and
     // mailed to the owner.
-    if (!sent) await releaseSlotIfOurs(scope, email, otp);
+    if (!sent && wroteSlot) await releaseSlotIfOurs(scope, email, otp);
   }
   if (!sent) {
     throw new ValidationError(
       "Failed to send OTP email. Please try again later.",
     );
   }
+  // The claimed -> mailed transition, recorded for the code that was actually mailed and
+  // for as long as that code has left. Without it a live slot reads as claimed and a
+  // resend is refused, which is the stranding this fixes.
+  const slotTtl = Math.max(await redis.ttl(otpStoreKey), 1);
+  await redis.set(otpMailedKey(scope, email, otpGeneration(otp)), "1", "EX", slotTtl);
   // Same scoped key checkOtpRestrictions reads, or the resend cooldown is dead.
   // Set only on a send that happened: a refused or failed one mailed nothing, and
   // spending the caller's cooldown for it would slow its next real attempt without
@@ -497,15 +600,15 @@ export const handleForgetPassword = async (
     if (!user) {
       return res.status(200).json({ status: "success", message: sentMessage });
     }
-    await checkOtpRestrictions(email, "password-reset", req.ip);
-    await trackOtpRequests(email, "password-reset", req.ip);
+    await checkOtpRestrictions(email, OTP_PURPOSE.passwordReset, req.ip);
+    await trackOtpRequests(email, OTP_PURPOSE.passwordReset, req.ip);
     await sendOtp(
       email,
       user.name,
       userType === "user"
         ? "forgot-password-user-mail"
         : "forgot-password-seller-mail",
-      "password-reset",
+      OTP_PURPOSE.passwordReset,
       req.ip,
     );
     res.status(200).json({
@@ -559,7 +662,7 @@ export const verifyForgetPasswordOtp = async (
     if (!email || !otp) {
       throw new ValidationError("Email and OTP are required");
     }
-    await verifyUserRegistrationOtp(email, otp, "password-reset", req.ip);
+    await verifyUserRegistrationOtp(email, otp, OTP_PURPOSE.passwordReset, req.ip);
     await grantPasswordReset(userType, email);
     res.status(200).json({
       status: "success",
