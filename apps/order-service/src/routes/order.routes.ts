@@ -54,6 +54,7 @@ import {
   reassignCase,
   settleRefund,
   clearUnattributedRefund,
+  recordRefundOwed,
   clearReconciliation,
   closeLostChargeback,
   getReconciliationWorkItems,
@@ -337,6 +338,12 @@ router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdmin
 // An unattributed refund blocks every case on the payment until a person says
 // where the money went, so the action that unblocks them is the admin's too.
 router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, clearUnattributedRefund);
+
+// What an order's refund owes, from a person's input. Both no-cap refusals tell a person to
+// "record what is owed on the order first" and nothing wrote it from a person: this is the exit
+// those refusals point at. Admin and CSRF guarded like the case routes beside it, because it
+// changes a figure about someone's money.
+router.post("/admin/refund-owed/:id", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, recordRefundOwed);
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, userCsrf, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, userCsrf, createPaymentSession);

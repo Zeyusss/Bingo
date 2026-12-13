@@ -33,6 +33,9 @@ const RefundsTable = ({
   error,
   onSettle,
   settling,
+  onRecordOwed,
+  recordingOwed,
+  recordOwedError,
 }: {
   rows: RefundQueueRow[];
   loading?: boolean;
@@ -43,6 +46,19 @@ const RefundsTable = ({
     settleKind?: RefundQueueRow["settleKind"],
   ) => void;
   settling?: string;
+  /**
+   * Record what the row owes, on the row that says nothing is recorded.
+   *
+   * The refusal that sends a person here says "record what is owed on the order first", and until
+   * this control existed the row said "No amount recorded" and offered no way to do it: the exit was
+   * a route nobody could reach from the thing that named it. The amount box starts blank rather than
+   * at 0, because a blank means "not recorded" and a typed 0 means a recorded zero - the route keeps
+   * those apart and this control must not pre-fill one into the other.
+   */
+  onRecordOwed?: (id: string, amountText: string, reason: string) => void;
+  recordingOwed?: string;
+  /** The refusal that belongs to one row, shown under that row's control rather than the page's. */
+  recordOwedError?: { id: string; message: string } | null;
 }) => (
   // Two columns only when there is room for two. The right block is auto-sized, so
   // it takes its max-content width and never gives way: inside a 366px row it left
@@ -118,7 +134,64 @@ const RefundsTable = ({
               ) : row.settleThroughCase ? (
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">Paid by the provider</div>
               ) : owed === null ? (
-                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">No amount recorded</div>
+                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">
+                  No amount recorded
+                  {onRecordOwed ? (
+                    // One line from xl up, stacked below it. A column of controls at every width
+                    // made this the one row that stopped reading as a queue row (170px against 90px
+                    // for the row beneath it). The one-line row then landed at lg, which is 1024 -
+                    // exactly the width where three controls take 399px and crush the sentence into
+                    // five short lines, making the row taller than the layout it replaced. So the
+                    // direction change waits for xl; below it the controls stack and hug the right
+                    // edge from lg, which is the shape that measured well at 1024.
+                    <div data-record-owed className="mt-1 flex flex-col items-stretch gap-2 lg:items-end xl:flex-row xl:items-end xl:justify-end">
+                      <label className="flex flex-col gap-0.5 text-[11px] font-normal text-gray-600">
+                        Amount owed (piastres)
+                        <input
+                          aria-label="Amount owed, in piastres"
+                          data-record-owed-amount
+                          inputMode="numeric"
+                          placeholder="e.g. 25000"
+                          // A darker border than the row's own: at gray-300 with a grey placeholder
+                          // these read as the quiet non-interactive part of the row, and the only
+                          // thing that looked clickable was the button that is not a field.
+                          className="w-36 rounded border border-gray-500 bg-white px-2 py-1 text-xs text-gray-900 placeholder:text-gray-500"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-[11px] font-normal text-gray-600">
+                        Why
+                        <input
+                          aria-label="Why this amount is being recorded"
+                          data-record-owed-reason
+                          placeholder="What you checked"
+                          className="w-40 rounded border border-gray-500 bg-white px-2 py-1 text-xs text-gray-900 placeholder:text-gray-500"
+                        />
+                      </label>
+                      <button
+                        data-record-owed-submit
+                        disabled={recordingOwed === row.id}
+                        onClick={(event) => {
+                          // The control's own container, found by its marker rather than as the
+                          // button's parent: a layout change that wrapped the button on its own would
+                          // have made this read two empty strings, and an empty amount used to be a
+                          // clear. The values go up unparsed; the route is what judges them.
+                          const control = (event.currentTarget as HTMLElement).closest("[data-record-owed]");
+                          const amount = (control?.querySelector("[data-record-owed-amount]") as HTMLInputElement | null)?.value ?? "";
+                          const reason = (control?.querySelector("[data-record-owed-reason]") as HTMLInputElement | null)?.value ?? "";
+                          onRecordOwed(row.id, amount, reason);
+                        }}
+                        className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                      >
+                        {recordingOwed === row.id ? "Recording..." : "Record it"}
+                      </button>
+                      {recordOwedError?.id === row.id ? (
+                        <p data-record-owed-error className="max-w-56 text-xs text-red-700 lg:max-w-64">
+                          {recordOwedError.message}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               ) : owed > 0 ? (
                 <div className="whitespace-normal lg:whitespace-nowrap">
                   <span className="mr-1 text-xs text-gray-500">still owed</span>

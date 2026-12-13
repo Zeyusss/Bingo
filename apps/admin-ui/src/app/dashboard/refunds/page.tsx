@@ -30,6 +30,8 @@ const RefundsNeedingAttentionPage = () => {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [settling, setSettling] = useState("");
+  const [recordingOwed, setRecordingOwed] = useState("");
+  const [recordOwedError, setRecordOwedError] = useState<{ id: string; message: string } | null>(null);
   // A failed settlement is not a failed read: the rows are on screen and still
   // good, so it gets its own line and leaves the footer alone.
   const [settleError, setSettleError] = useState("");
@@ -87,6 +89,44 @@ const RefundsNeedingAttentionPage = () => {
   // what this records is a payout the person made by hand. "Have you already sent
   // this refund?" reads on a pending row as "yes, the provider sent it", which is
   // the opposite of what the route writes.
+  /**
+   * Record what a capless row owes, from the row itself.
+   *
+   * A blank amount is sent as null, which the route stores as "not recorded"; a typed 0 is sent as 0
+   * and stored as a recorded zero. Those are two different answers and this is the one place a person
+   * types either of them.
+   */
+  const recordOwed = async (id: string, amountText: string, reasonText: string) => {
+    setRecordingOwed(id);
+    setRecordOwedError(null);
+    setSettleError("");
+    setNotice("");
+    try {
+      // The typed string goes to the route uncoerced. Coercing it here is what turned "abc" into a
+      // clear: Number("abc") is NaN, JSON.stringify turns NaN into null, and the route read null as
+      // "not recorded" - so a typo erased a figure and reported it as done. The route parses and
+      // refuses; this only carries what the person typed.
+      await axiosInstance.post(
+        `/order/api/admin/refund-owed/${id}`,
+        { amountMinor: String(amountText ?? ""), reason: String(reasonText ?? "").trim() },
+        { requestOptions: { quiet: true } },
+      );
+      await load(page);
+      setNotice("The amount owed is recorded on this order.");
+    } catch (err: any) {
+      // Beside the row that failed, not in the page's single error line: with several capless rows on
+      // screen a person cannot tell which one a shared sentence belongs to.
+      setRecordOwedError({
+        id,
+        message:
+          err?.response?.data?.message ||
+          "The amount was not recorded. Nothing was written; reload and try again.",
+      });
+    } finally {
+      setRecordingOwed("");
+    }
+  };
+
   const settle = async (id: string, referenceText?: string) => {
     setSettling(id);
     setSettleError("");
@@ -219,6 +259,9 @@ const RefundsNeedingAttentionPage = () => {
             setPendingSettle({ id, refundStatus: status, settleKind: kind });
           }}
           settling={settling}
+          onRecordOwed={(id, amountText, reason) => void recordOwed(id, amountText, reason)}
+          recordingOwed={recordingOwed}
+          recordOwedError={recordOwedError}
         />
       </div>
 

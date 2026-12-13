@@ -704,6 +704,28 @@ describe("the refund queue table", () => {
     expect(html).not.toContain("days ago");
   });
 
+  it("carries the control that records the amount, on the row that says none is recorded", () => {
+    // The refusal that sends a person here says "record what is owed on the order first". A route
+    // that exists but is not on this row leaves the row stuck for a different reason, so the control
+    // is asserted where the person actually is: the row whose amount cell reads "No amount recorded".
+    const noAmount = { ...row, refundOwedMinor: null, canSettle: false };
+    const withControl = renderToStaticMarkup(
+      React.createElement(RefundsTable, { rows: [noAmount], onRecordOwed: () => {} }),
+    );
+    expect(withControl).toContain("No amount recorded");
+    expect(withControl).toContain("data-record-owed-amount");
+    expect(withControl).toContain("data-record-owed-reason");
+    expect(withControl).toContain("Record it");
+    // The amount box starts empty, not at 0: a typed 0 is a recorded zero and a blank is "not
+    // recorded", and the route keeps those two apart.
+    expect(withControl).not.toContain('value="0"');
+
+    // No handler, no control: the queue is rendered by tests and by other callers without one.
+    const withoutControl = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [noAmount] }));
+    expect(withoutControl).toContain("No amount recorded");
+    expect(withoutControl).not.toContain("data-record-owed-amount");
+  });
+
   it("shows the order, the money still owed, why it is there and the provider's reason", () => {
     const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
 
