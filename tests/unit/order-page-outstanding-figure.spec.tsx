@@ -272,3 +272,96 @@ it("reads the row's own settled figure when the order has no log", async () => {
     dateLine,
   ]);
 });
+
+// The amountless legacy arm: the fold adds `amountMinor ?? 0`, so a refund recorded without an
+// amount leaves the settled figure at 0 while the state says money moved. On fixture ORD-9301981
+// (80.00 EGP, one amountless refund_settled event) the page said "Part of the 80.00 EGP you paid
+// has been refunded" and then printed "Remaining 80.00 EGP" two lines under it.
+//
+// Today's code always writes an amount, so this arm is reachable through legacy rows rather than
+// through a new refund - but the rows exist, and one of them was on the landing database while
+// this was written. The case that matters is the pair: the sentence and the figures read together.
+it("does not print Remaining as the whole order when the refund has no amount recorded", async () => {
+  route(
+    order({
+      status: "Paid",
+      total: 80,
+      refundSettledMinor: 0,
+      state: state({
+        status: "Paid",
+        deliveryStatus: "Delivered",
+        headline: "placed",
+        moneyState: "partly_refunded",
+        refundedMinor: 0,
+      }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  // The pair, in one assertion: the sentence says money came back, and no figure on the block
+  // contradicts it. "Remaining is absent" alone would have passed on the broken build.
+  const lines = blockLines("Total Paid");
+  expect(screen.getByText(/Part of the 80 EGP you paid has been refunded/)).toBeTruthy();
+  // And the sentence beside the block says nothing either, for the same reason: no figure records
+  // how much came back, so neither the remainder nor the finish line may state one.
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(lines).toEqual(["Total Paid 80 EGP", dateLine]);
+});
+
+it("prints the remainder when the refund event carries an amount", async () => {
+  route(
+    order({
+      status: "Paid",
+      total: 80,
+      refundSettledMinor: 0,
+      state: state({
+        status: "Paid",
+        deliveryStatus: "Delivered",
+        headline: "placed",
+        moneyState: "partly_refunded",
+        refundedMinor: 3000,
+      }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(blockLines("Order total")).toEqual([
+    "Order total 80 EGP",
+    "Refunded 30 EGP",
+    "Remaining 50 EGP",
+    dateLine,
+  ]);
+});
+
+it("prints the remainder when a later event carries the amount", async () => {
+  // The arm that makes the recovery worth doing: the refunded event itself carries no amount and a
+  // later one does, and the fold's sum is what the figures read.
+  route(
+    order({
+      status: "Paid",
+      total: 80,
+      refundSettledMinor: 0,
+      state: state({
+        status: "Paid",
+        deliveryStatus: "Delivered",
+        headline: "placed",
+        moneyState: "partly_refunded",
+        refundedMinor: 5000,
+      }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(blockLines("Order total")).toEqual([
+    "Order total 80 EGP",
+    "Refunded 50 EGP",
+    "Remaining 30 EGP",
+    dateLine,
+  ]);
+});

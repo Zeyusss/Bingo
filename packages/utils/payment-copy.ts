@@ -371,12 +371,23 @@ export const paymentFiguresOf = ({
   // under "Taken back by your bank" named an amount the bank never took. So the figure is
   // the bank's own when the payload carries it, and absent when it does not - the sentence
   // above the figures already says the bank has the payment.
+  // A money state that says part of the payment came back, with no figure recording how much.
+  // The fold adds `amountMinor ?? 0`, so a refund recorded without an amount leaves the settled
+  // figure at 0 while the state says money moved - and `total - 0` then prints the whole order
+  // under "Remaining", two lines under a sentence saying part of it has been refunded. The
+  // remainder is unknown there, so it is not printed: a figure that contradicts the sentence
+  // above it is worse than no figure, and a money column that sometimes holds a word reads as a
+  // bug to the buyer and as a missing value to whoever styles it next.
+  const refundAmountUnknown =
+    Boolean(state) &&
+    (state?.moneyState === "partly_refunded" || state?.moneyState === "refunded") &&
+    settledBack === 0;
   const outstandingMinor =
     moneyOutcome?.kind === "taken_back_by_bank"
       ? typeof chargebackLostMinor === "number" && chargebackLostMinor > 0
         ? Math.round(chargebackLostMinor)
         : null
-      : totalMinor === null
+      : refundAmountUnknown || totalMinor === null
         ? null
         : totalMinor - settledBack;
   if (outstandingLabel && outstandingMinor !== null && outstandingMinor > 0) {
