@@ -164,6 +164,9 @@ const orderIdUses = (text) => {
     if (/^(order|orderId|ref|refundedOrder|orderCase|row|existingOrder|freshOrders)$/.test(name)) uses.add(name);
   }
   for (const match of text.matchAll(/\borderRef\(\s*([A-Za-z_$][\w$.]*)/g)) uses.add(`orderRef:${match[1]}`);
+  // The row-taking form. A body that prints the number this way is finished, and it still
+  // names an order - without this the count drops the moment the body is fixed.
+  for (const match of text.matchAll(/\borderReferenceOf\(\s*([A-Za-z_$][\w$.]*)/g)) uses.add(`orderReferenceOf:${match[1]}`);
   return [...uses];
 };
 

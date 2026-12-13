@@ -19,6 +19,7 @@ import {
   writeRatingsWatermark,
 } from '../utils/ratings-window';
 import { unset } from "@packages/libs/mongo/unset";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { buyableProductWhere } from "@packages/libs/mongo/buyable-product";
 import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
 import { reconcileReservedStock } from '../utils/stock-reconcile';
@@ -943,6 +944,8 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
       ...receiptSweepQuery(),
       select: {
         id: true,
+        // The reminder below names the order to the buyer, so it carries the number.
+        orderNumber: true,
         userId: true,
         deliveredAt: true,
         deliveryConfirmReminderSentAt: true,
@@ -1013,7 +1016,7 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
             await prisma.notifications.create({
               data: {
                 title: 'Did your order arrive?',
-                message: `Order ${order.id} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will be marked as received automatically.`,
+                message: `Order ${orderReferenceOf(order)} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will be marked as received automatically.`,
                 creatorId: order.userId,
                 receiverId: order.userId,
                 redirect_link: `/order/${order.id}`,

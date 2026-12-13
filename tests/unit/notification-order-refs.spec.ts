@@ -50,6 +50,19 @@ it("counts a body that prints the id as open, and says where the id comes from",
   expect(body.provenance[0].orderNumber).toBe(false);
 });
 
+it("counts a body that prints the number from the row as done, and still counts it", () => {
+  // `orderReferenceOf(row)` is the row-taking form: it prints the number, and a reader that
+  // only looked for the id would drop the body from the count the moment it was fixed - so the
+  // number printed and the order named are two separate questions.
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true } });",
+    create("`Order ${orderReferenceOf(order)} was closed.`"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.uses).toEqual(["orderReferenceOf:order"]);
+  expect(body.resolved).toBe(true);
+});
+
 it("counts a body that prints the number as done", () => {
   const source = [
     "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
@@ -174,7 +187,7 @@ describe("the register in the tree", () => {
     // seventeen, and the bodies built from a shorthand `message` made twenty. A body added or
     // fixed without the register is the next finding, not a silent regression.
     expect(bodies.length).toBe(20);
-    expect(bodies.filter((body: any) => body.resolved).length).toBe(3);
+    expect(bodies.filter((body: any) => body.resolved).length).toBe(7);
   });
 
   it("is exactly the list of open bodies, with no stale entries", () => {

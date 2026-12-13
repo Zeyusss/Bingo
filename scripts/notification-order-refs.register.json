@@ -3,12 +3,6 @@
   "entries": [
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "`We refunded ${orderAmount} ${String(charge.currency ?? \"\").toUpperCase()} for order ${refundedOrder.id}. It can take ${REFUND_WAITING_TIME} to appear",
-      "needs": "projection",
-      "why": "`refundedOrders` (read at 2363) selects the fields the refund needs and not `orderNumber`; the loop at 3270 prints `${refundedOrder.id}`. The projection has to carry the number before this body can."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "confirmReceiptAsk ? `Order ${orderId} was marked as delivered. Please confirm you received it, or report a problem - if we do not hear from you, it wi",
       "needs": "read",
       "why": "The handler holds `orderId` from the path and never reads the order row; the delivery status comes from the request body. Naming the order by number here needs a read this path does not do."
@@ -35,14 +29,14 @@
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "copy.message, creatorId: order.userId, receiverId: order.userId, redirect_link: `/order/${order.id}`, }, })",
-      "needs": "projection",
-      "why": "`order` (read at 6227) selects the refund and money fields and not `orderNumber`; the lead it passes to `buyerRefundCopy.refunded` is `Order ${order.id} was refunded`."
+      "needs": "helper",
+      "why": "The sentence is `buyerRefundCopy.refunded({ lead })`, whose own text is in another module: the lead it is given still says `Order ${order.id}`, and the copy builder is the contract the deferred orderRef cut owns. The read at 6227 selects the money fields and not `orderNumber` too, so both halves land together."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "copy.message, creatorId: order.userId, receiverId: order.userId, redirect_link: `/order/${orderId}`, }, })",
-      "needs": "read",
-      "why": "The handler has `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming it by number needs a read this path does not do."
+      "needs": "helper",
+      "why": "The sentence is `buyerRefundCopy.refunded({ lead })`, whose own text is in another module: the lead it is given still says `Order ${order.id}`, and the copy builder is the contract the deferred orderRef cut owns. The read at 6227 selects the money fields and not `orderNumber` too, so both halves land together."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
@@ -54,7 +48,7 @@
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "buyerCopy.message, creatorId, receiverId: order.userId, redirect_link: `/order/${order.id}`, }, })",
       "needs": "helper",
-      "why": "The buyer's copy is built by `buyerRefundCopy[refund]({ orderId: order.id, ... })`, whose every message prints the id. The number has to reach that helper, and it is the contract the deferred orderRef cut owns."
+      "why": "The sentence is `buyerRefundCopy.refunded({ lead })`, whose own text is in another module: the lead it is given still says `Order ${order.id}`, and the copy builder is the contract the deferred orderRef cut owns. The read at 6227 selects the money fields and not `orderNumber` too, so both halves land together."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
@@ -67,24 +61,6 @@
       "match": "`Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? \"payment method not recorded\"}) has ${words}, but the order could not be updated to s",
       "needs": "signature",
       "why": "The same helper's other notice, with the same narrowed parameter type."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "`Order ${order.id} was closed. Nothing was charged for it.`, creatorId: req.user?.id ?? req.seller?.id ?? order.id, receiverId: order.userId, redirect",
-      "needs": "projection",
-      "why": "`order` (read at 7650) selects the fields the close needs and not `orderNumber`."
-    },
-    {
-      "file": "apps/order-service/src/jobs/lifecycle-alerts.ts",
-      "match": "`Paid order ${order.id} is at least 5 days old and is not marked delivered. Check fulfillment and update the buyer. Do not mark delivered without evid",
-      "needs": "projection",
-      "why": "The page read at 123 selects `{ id, shop: { sellerId } }`; the reminder sentence prints `${order.id}`. Adding the field is the whole change."
-    },
-    {
-      "file": "apps/order-service/src/jobs/order-lifecycle.job.ts",
-      "match": "`Order ${order.id} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will",
-      "needs": "projection",
-      "why": "`candidates` (read at 939) selects the fields the lifecycle steps need and not `orderNumber`."
     },
     {
       "file": "apps/order-service/src/jobs/order-notifications.job.ts",

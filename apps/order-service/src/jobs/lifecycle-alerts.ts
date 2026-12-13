@@ -1,4 +1,5 @@
 import { adminRecipientId } from '@packages/libs/notify/admin-recipient';
+import { orderReferenceOf } from '@packages/utils/order-number';
 import { ADMIN_ROLE_WHERE, isActiveAdmin, unresolvedIntentAgeWhere, undeliveredCardWhere, awaitingShipmentCardWhere, REMINDER_CAP } from './lifecycle-alert-filters';
 
 export const UNRESOLVED_INTENT_ALERT_TITLE = 'Checkout payment intents need manual review';
@@ -121,7 +122,8 @@ export const reportUndeliveredCardOrders = async (prisma: any, log: any, now = D
   // Stable ID pagination, not a fixed oldest page which could starve new work.
   for (;;) {
     const orders = await prisma.orders.findMany({
-      where: due, select: { id: true, shop: { select: { sellerId: true } } },
+      // The number is what the reminder names: it is what a seller reads out to support.
+      where: due, select: { id: true, orderNumber: true, shop: { select: { sellerId: true } } },
       orderBy: { id: 'asc' }, take: 100,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
@@ -147,7 +149,7 @@ export const reportUndeliveredCardOrders = async (prisma: any, log: any, now = D
       if (sentSoFar >= REMINDER_CAP) continue;
       await prisma.notifications.create({ data: {
         title: CARD_DELIVERY_REMINDER_TITLE,
-        message: `Paid order ${order.id} is at least 5 days old and is not marked delivered. Check fulfillment and update the buyer. Do not mark delivered without evidence.`,
+        message: `Paid order ${orderReferenceOf(order)} is at least 5 days old and is not marked delivered. Check fulfillment and update the buyer. Do not mark delivered without evidence.`,
         creatorId: sellerId, receiverId: sellerId, redirect_link: link,
       } });
       reminded++;
