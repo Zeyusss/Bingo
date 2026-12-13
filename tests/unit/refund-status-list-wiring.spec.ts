@@ -102,8 +102,13 @@ describe("every list that enumerates refund statuses", () => {
     const setLists = [...text.matchAll(/new Set\(\[([^\]]*)\]\)/g)]
       .map((m) => m[1])
       .filter((list) => list.includes('"manual_pending"'));
-    expect(notInLists.length).toBe(3);
+    // Two, not three: the dispute guard's list is no longer written out in this file. It
+    // spreads `DISPUTE_SETTLED_OR_OWED_STATES`, so the words it carries are the set's, and the
+    // assertion below is what keeps that true - a literal creeping back in is caught here
+    // rather than only by the case that compares the guard to the set.
+    expect(notInLists.length).toBe(2);
     expect(setLists.length).toBe(1);
+    expect(text).toMatch(/refundStatus:\s*\{\s*notIn:\s*\[\.\.\.DISPUTE_SETTLED_OR_OWED_STATES\]/);
     for (const list of [...notInLists, ...setLists]) expect(list).toContain('"unverified"');
   });
 

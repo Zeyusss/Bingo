@@ -26,6 +26,25 @@ import type { Prisma } from "@prisma/client";
 
 const logger = createLogger("order-service");
 
+/**
+ * The refund states a closed decision neither overwrites nor plans a wallet sync from: the
+ * money is already the buyer's, or a refund is owed and the settle sweep is asking the
+ * provider about it. `unverified` is the last of those - a committed refund whose answer
+ * has not been read - and it is in the list for the same reason as `pending`: overwriting
+ * it loses the row the sweep is asking about, and the question is then never answered.
+ *
+ * Exported because the handler's own notice is counted from this population and the writes
+ * skip it: two copies of the list would be two answers to one question, and the one that
+ * went stale would be the copy nobody reads.
+ */
+export const DISPUTE_SETTLED_OR_OWED_STATES: ReadonlySet<string> = new Set([
+  "refunded",
+  "pending",
+  "manual",
+  "manual_pending",
+  "unverified",
+]);
+
 /** The orders of one payment, as the handler reads them and as the sweep re-reads them. */
 /**
  * The refund states a dispute must not overwrite.
@@ -38,13 +57,22 @@ const logger = createLogger("order-service");
  * The clause accepts null and absent too: Prisma on Mongo does not match `not` against an
  * absent refundStatus.
  *
+ * The list is `DISPUTE_SETTLED_OR_OWED_STATES` above, spread rather than written out again.
+ * The two are one fact asked two ways - which refunds a dispute may not overwrite, and which
+ * ones a closed decision neither overwrites nor plans a wallet sync from - and a second copy
+ * of the five words would be a second answer that can stop one word short. That is not
+ * cosmetic: a state added to the set alone would leave a dispute free to overwrite a refund
+ * state somebody had just decided was untouchable, and the diff would read as a one-line list
+ * change. A case pins the two together, so an edit to either without the other fails rather
+ * than passing as a tidy-up.
+ *
  * One definition for both arms below - the open dispute's write and a decision's claim -
  * because a second copy is a copy that can stop one word short, and the row it overwrites is
  * the one the settle sweep is asking the provider about.
  */
 const REFUND_STATE_A_DISPUTE_MUST_NOT_OVERWRITE = {
   OR: [
-    { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending", "unverified"] } },
+    { refundStatus: { notIn: [...DISPUTE_SETTLED_OR_OWED_STATES] } },
     { refundStatus: { isSet: false } },
   ],
 };
@@ -324,25 +352,6 @@ export const applyClosedDisputeWrites = async (
  * `{ isSet: true, equals: null }` matches the explicit null alone. The pair is stated
  * here rather than spelled inline at the three places that ask it.
  */
-/**
- * The refund states a closed decision neither overwrites nor plans a wallet sync from: the
- * money is already the buyer's, or a refund is owed and the settle sweep is asking the
- * provider about it. `unverified` is the last of those - a committed refund whose answer
- * has not been read - and it is in the list for the same reason as `pending`: overwriting
- * it loses the row the sweep is asking about, and the question is then never answered.
- *
- * Exported because the handler's own notice is counted from this population and the writes
- * skip it: two copies of the list would be two answers to one question, and the one that
- * went stale would be the copy nobody reads.
- */
-export const DISPUTE_SETTLED_OR_OWED_STATES: ReadonlySet<string> = new Set([
-  "refunded",
-  "pending",
-  "manual",
-  "manual_pending",
-  "unverified",
-]);
-
 export const disputeDecisionPendingWhere = () => ({
   ordersWrittenAt: { isSet: true, equals: null },
 });
