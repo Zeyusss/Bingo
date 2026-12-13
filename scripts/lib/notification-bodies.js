@@ -164,8 +164,16 @@ const orderIdUses = (text) => {
     if (/^(order|orderId|ref|refundedOrder|orderCase|row|existingOrder|freshOrders)$/.test(name)) uses.add(name);
   }
   for (const match of text.matchAll(/\borderRef\(\s*([A-Za-z_$][\w$.]*)/g)) uses.add(`orderRef:${match[1]}`);
+  // The row-taking forms. A body that prints the number this way names an order too, and
+  // leaving them out made the count drop the moment a body was fixed - which is the wrong
+  // direction for a number that is supposed to measure the work left.
+  for (const match of text.matchAll(/\borderReferenceOf\(\s*([A-Za-z_$][\w$.]*)/g)) uses.add(`orderReferenceOf:${match[1]}`);
+  for (const match of text.matchAll(/\borderNumberOf\(\s*([A-Za-z_$][\w$.]*)/g)) uses.add(`orderNumberOf:${match[1]}`);
   return [...uses];
 };
+
+/** The row a use reads, with the helper prefix and any index taken off: `orders[0]` -> `orders`. */
+const rowOf = (use) => use.replace(/^(?:orderRef|orderReferenceOf|orderNumberOf):/, "").replace(/\[[^\]]*\]$/, "");
 
 /**
  * Whether the text prints the order's short number rather than only its id.
@@ -181,21 +189,51 @@ const printsTheNumber = (text) =>
   /\borderNumberOf\(/.test(text) ||
   /\borderReferenceOf\(/.test(text);
 
+/**
+ * The line the enclosing function starts on, so a lookup cannot walk into the one above it.
+ *
+ * This is the boundary the reader needs and the fixed 120-line window was a bad proxy for it:
+ * the refund webhook's body sits 900 lines below the read that feeds it, so the window gave up
+ * and reported the body's source as unknown - while a body inside a helper that takes its order
+ * as a parameter would happily resolve to some unrelated `const order` in the function above.
+ * Both are the same bug in opposite directions.
+ */
+const FUNCTION_START = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\b|const\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?\(|class\b)/;
+
+const functionStartAbove = (lines, line) => {
+  for (let i = Math.min(lines.length - 1, line - 1); i >= 0; i--) {
+    if (FUNCTION_START.test(lines[i])) return i;
+  }
+  return 0;
+};
+
 /** Where `variable` comes from, inside the same function: a prisma read, a loop, a parameter. */
 const provenance = (source, line, variable) => {
   const lines = source.split("\n");
   const from = Math.min(lines.length - 1, line - 1);
-  for (let i = from; i >= 0; i--) {
+  const boundary = functionStartAbove(lines, line);
+  for (let i = from; i >= boundary; i--) {
     const text = lines[i];
     if (new RegExp(`(?:const|let)\\s+${variable}\\b\\s*(?::[^=]+)?=`).test(text)) {
       const read = lines.slice(i, i + 12).join(" ");
       const isRead = /\.orders\.find(?:Many|Unique|First)\(/.test(read);
+      // `select` or `include`, by which comes FIRST at the top level: an `include` whose nested
+      // relation carries its own `select` (the usual `include: { shop: { select: ... } }`) reads
+      // as a select read to a plain test, and a full row was being reported as one that might
+      // not carry the number.
+      const selectAt = read.search(/\bselect:\s*\{/);
+      const includeAt = read.search(/\binclude:\s*\{/);
+      const select = selectAt >= 0 && (includeAt < 0 || selectAt < includeAt);
       return {
         kind: isRead ? "prisma-read" : "assignment",
         at: i + 1,
         read: read.replace(/\s+/g, " ").slice(0, 200),
         orderNumber: /orderNumber/.test(read),
-        select: /select:\s*\{/.test(read),
+        select,
+        // Three answers, not two. A read with a select carries the number only if the select
+        // names it; a read with no select carries the whole row; anything else - a transaction,
+        // a parameter, a value built in another function - is UNKNOWN, and unknown is not a pass.
+        carriesNumber: isRead ? (select ? /orderNumber/.test(read) : true) : null,
       };
     }
     const loop = new RegExp(`for\\s*\\(\\s*const\\s+${variable}\\s+of\\s+([A-Za-z_$][\\w$]*)`).exec(text);
@@ -203,7 +241,6 @@ const provenance = (source, line, variable) => {
       const inner = provenance(source, i + 1, loop[1]);
       return { kind: "loop", at: i + 1, over: loop[1], ...inner, read: `for (const ${variable} of ${loop[1]}) -> ${inner.read ?? ""}` };
     }
-    if (new RegExp(`^\\s*(?:export\\s+)?const\\s+[A-Za-z_$][\\w$]*\\s*=`).test(text) && i < from - 120) break;
   }
   return { kind: "unknown", at: null, read: null, orderNumber: false, select: false };
 };
@@ -215,6 +252,49 @@ const provenance = (source, line, variable) => {
  * way, and the register has to say why it is not fixed yet. A helper-composed body has no
  * identifier to follow, so its provenance is the helper itself.
  */
+/**
+ * Whether the number a body prints actually comes from a row that carries one.
+ *
+ * `printsTheNumber` answers a question about words: does the sentence mention the number. This
+ * answers the one that matters, and the difference is a live defect - `orderReferenceOf(row)`
+ * falls back to `#` plus the last six characters of the id, so a body whose read stopped
+ * selecting `orderNumber` goes back to printing the fragment while every word-level check still
+ * calls it done. The reviewer found exactly that by deleting one field from one select.
+ *
+ * So each way of printing the number is held to what it can prove:
+ *
+ * - `orderRef(id, number)` with two arguments passes the number in. Done, whatever the row has.
+ * - `orderReferenceOf(row)` prints the number or the fragment, silently. Done only when the row
+ *   is known to carry it - an unknown row is not a pass, which is the whole point.
+ * - `${row.orderNumber}` is the same claim written out, and is held to the same rule.
+ * - `orderNumberOf(row)` answers null and makes the caller decide, so a body that branches on
+ *   the answer is done: the fallback there is a sentence somebody wrote, not a silent one.
+ */
+const readsTheNumber = (uses, provenanceOf, text) => {
+  const escaped = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const numberUses = uses.filter((use) => /^(?:orderRef|orderReferenceOf|orderNumberOf):/.test(use));
+
+  for (const use of numberUses) {
+    const found = provenanceOf.find((entry) => entry.use === use);
+    if (use.startsWith("orderRef:")) continue;
+    if (use.startsWith("orderNumberOf:")) {
+      const branches = /\borderNumber\s*\?/.test(text) || /if\s*\(\s*!?\s*orderNumber\b/.test(text);
+      if (!branches) return false;
+      continue;
+    }
+    if (found?.carriesNumber !== true) return false;
+  }
+
+  for (const use of uses.filter((entry) => !entry.includes(":"))) {
+    const printsField = new RegExp(`\\b${escaped(use)}\\.orderNumber\\b`).test(text);
+    if (!printsField) continue;
+    const found = provenanceOf.find((entry) => entry.use === use);
+    if (found?.carriesNumber !== true) return false;
+  }
+
+  return true;
+};
+
 const scan = (root, readFile, listFiles) => {
   const bodies = [];
   for (const file of listFiles(root)) {
@@ -227,6 +307,7 @@ const scan = (root, readFile, listFiles) => {
       if (!helper && uses.length === 0) continue;
       const relative = file.slice(root.length + 1);
       const fallbacks = fallbackCalls(text);
+      const provenanceOf = uses.map((use) => ({ use, ...provenance(source, call.line, rowOf(use)) }));
       bodies.push({
         file: relative,
         line: call.line,
@@ -234,11 +315,8 @@ const scan = (root, readFile, listFiles) => {
         uses,
         fallbacks,
         text: text.replace(/\s+/g, " ").slice(0, 160),
-        resolved: printsTheNumber(text) && fallbacks.length === 0,
-        provenance: uses.map((use) => ({
-          use,
-          ...provenance(source, call.line, use.replace(/^orderRef:/, "")),
-        })),
+        resolved: printsTheNumber(text) && fallbacks.length === 0 && readsTheNumber(uses, provenanceOf, text),
+        provenance: provenanceOf,
       });
     }
   }
@@ -293,6 +371,8 @@ module.exports = {
   fallbackCalls,
   orderIdUses,
   printsTheNumber,
+  readsTheNumber,
+  rowOf,
   provenance,
   scan,
   verify,

@@ -50,12 +50,126 @@ it("counts a body that prints the id as open, and says where the id comes from",
   expect(body.provenance[0].orderNumber).toBe(false);
 });
 
+it("counts a body that prints the number from the row as done, and still counts it", () => {
+  // `orderReferenceOf(row)` is the row-taking form: it prints the number, and a reader that
+  // only looked for the id would drop the body from the count the moment it was fixed - so the
+  // number printed and the order named are two separate questions.
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true } });",
+    create("`Order ${orderReferenceOf(order)} was closed.`"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.uses).toEqual(["orderReferenceOf:order"]);
+  expect(body.resolved).toBe(true);
+});
+
 it("counts a body that prints the number as done", () => {
   const source = [
     "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
     create("`Order ${orderRef(order.id, order.orderNumber)} was closed.`"),
   ].join("\n");
   const [body] = oneFile(source);
+  expect(body.resolved).toBe(true);
+});
+
+it("counts a row helper as done only when the read it prints from carries the number", () => {
+  // The reviewer's case, and it was live: `orderReferenceOf(row)` falls back to `#` plus the
+  // last six characters of the id, so deleting `orderNumber` from one select put the fragment
+  // back in the sentence while every word-level check still called the body fixed.
+  const withField = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true } });",
+    create("`Order ${orderReferenceOf(order)} was closed.`"),
+  ].join("\n");
+  const withoutField = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, select: { id: true, userId: true } });",
+    create("`Order ${orderReferenceOf(order)} was closed.`"),
+  ].join("\n");
+
+  expect(oneFile(withField)[0].resolved).toBe(true);
+  expect(oneFile(withoutField)[0].resolved).toBe(false);
+  // And the row it could not prove is reported as unknown rather than as false, so a body that
+  // reads a row built somewhere else is not silently passed either.
+  expect(oneFile(withoutField)[0].provenance[0].carriesNumber).toBe(false);
+});
+
+it("counts a row helper over a loop as done when the page read carries the number", () => {
+  const source = [
+    "const orders = await prisma.orders.findMany({ where: due, select: { id: true, orderNumber: true } });",
+    "for (const order of orders) {",
+    create("`Paid order ${orderReferenceOf(order)} is late.`"),
+    "}",
+  ].join("\n");
+  expect(oneFile(source)[0].resolved).toBe(true);
+});
+
+it("counts a helper printed straight through as open, because its null becomes the fragment", () => {
+  // `orderNumberOf` answers null for a row with no number. Printing it straight through is the
+  // silent fallback with extra steps; branching on it is a sentence somebody wrote on purpose,
+  // which is why the two are not the same answer here.
+  const straight = [
+    "const sentence = `Order ${orderNumberOf(row)} was closed.`;",
+    create("sentence"),
+  ].join("\n");
+  const [body] = oneFile(straight);
+  expect(body.uses).toEqual(["orderNumberOf:row"]);
+  expect(body.resolved).toBe(false);
+});
+
+it("counts the branched sentence the checkout writes as done", () => {
+  // shared.ts builds the placed sentence as `orderNumber ? ... : Order ID: <id>`, so the number
+  // is what it prints when the row has one, and the other branch is the old sentence written out.
+  const branched = [
+    "const orderNumber = orderNumberOf(orders[0]);",
+    "const placedSentence = orderNumber ? `Order ${orderNumber}` : `Order ID: ${orderId}`;",
+    create("placedSentence"),
+  ].join("\n");
+  const [body] = oneFile(branched);
+  expect(body.resolved).toBe(true);
+});
+
+it("counts a row built somewhere else as open, because unknown is not a pass", () => {
+  // The row here comes from a call, so the reader cannot say whether it carries a number. That
+  // third answer has to fail closed: a body whose read it cannot see is exactly the silent
+  // fallback one step further out, and treating unknown as a pass puts the fragment back.
+  const source = [
+    "const order = await loadOrderForNotice(orderId);",
+    create("`Order ${orderReferenceOf(order)} was closed.`"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.provenance[0].kind).toBe("assignment");
+  expect(body.provenance[0].carriesNumber).toBeNull();
+  expect(body.resolved).toBe(false);
+});
+
+it("does not walk into the function above to find the row", () => {
+  // Two functions in one file, and the body's `order` is a parameter of the second. Without a
+  // boundary the search finds the first function's read - which carries the number - and calls
+  // this body done on the strength of a different function's row.
+  const source = [
+    "const first = async () => {",
+    "  const order = await prisma.orders.findUnique({ where: { id }, select: { id: true, orderNumber: true } });",
+    "  return order;",
+    "};",
+    "const second = async (order: any) => {",
+    create("`Order ${orderReferenceOf(order)} was closed.`"),
+    "};",
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.provenance[0].kind).toBe("unknown");
+  expect(body.resolved).toBe(false);
+});
+
+it("counts an include read as carrying the number, even when the include has its own select", () => {
+  // `include: { shop: { select: ... } }` is the usual shape here, and a plain search for
+  // `select:` finds the nested one. Read that way, a full row looks like a projection that might
+  // not carry the number, and a finished body is reported as open.
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: { select: { sellerId: true } } } });",
+    create("`Order ${orderReferenceOf(order)} was closed.`"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.provenance[0].select).toBe(false);
+  expect(body.provenance[0].carriesNumber).toBe(true);
   expect(body.resolved).toBe(true);
 });
 
