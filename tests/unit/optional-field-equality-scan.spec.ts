@@ -125,7 +125,10 @@ const EXEMPT: { file: string; line: number; field: string; text: string; reason:
     // came from @packages/utils/write-conflict: that is five lines above this clause, so the
     // number went down rather than up, and the clause is the same `{ not: sessionId }` the reason
     // describes.
-    line: 1738,
+    // Moved again by the write-conflict consolidation, which split the two predicates above this
+    // clause: the clause itself is unchanged and was re-read at its new line rather than bumped
+    // blind, which is what the note above this list asks for.
+    line: 1756,
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
     reason:

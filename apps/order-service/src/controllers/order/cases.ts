@@ -1995,9 +1995,11 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // the CASE_MOVED sentence describes. Not retried: the abort is the answer, and reloading
     // shows the state the other writer left. Not widened to every code either - P2002 and P2025
     // still reach next(error), because a duplicate key or a missing row is not a conflict.
-    const transientLabel =
-      Array.isArray(error?.errorLabels) && error.errorLabels.includes("TransientTransactionError");
-    if (isWriteConflict(error) || transientLabel) {
+    // No local label arm: the shared predicate already tests errorLabels for
+    // TransientTransactionError, along with P2034, the driver's own conflict codes and the
+    // message arms. A second `||` here reads as though the shared answer were narrower than it
+    // is, and the next reader trusts the shorter list.
+    if (isWriteConflict(error)) {
       return sendApiError(
         res,
         409,

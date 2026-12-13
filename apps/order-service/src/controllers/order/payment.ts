@@ -542,24 +542,42 @@ export const createPaymentIntent = async (
     const FEE_WRITE_ATTEMPTS = 3;
 
     /**
+     * The connection and pool failures a second attempt can fix, for this loop only.
+     *
+     * This is this loop's threshold, not the tree's. chat-message.consumer.ts holds a wider set
+     * - ten codes plus PrismaClientInitializationError by name - because it answers a different
+     * question: drop the message or retry the batch, where dropping costs the message and
+     * retrying costs latency. Unifying the two would have to pick one of those costs for both
+     * callers. Five codes and four message arms are what a bounded three-attempt retry inside
+     * one request can afford to wait out, and a wider set here would keep a buyer waiting for
+     * failures this loop cannot fix.
+     */
+    const isConnectionFailure = (error: any): boolean =>
+      error?.code === "P1001" ||
+      error?.code === "P1002" ||
+      error?.code === "P1008" ||
+      error?.code === "P1017" ||
+      error?.code === "P2024" ||
+      /econnreset|etimedout|connection closed|server has closed the connection/i.test(
+        String(error?.message ?? error),
+      );
+
+    /**
      * The failures a second attempt can fix: the connection, the pool, or two writers
      * landing on the same document. Anything else - a bad value, a missing column, a
      * constraint - fails the same way however many times it is tried, and a duplicate
      * key is not retried here because the fee write keys on the order id, so a P2002
      * means something else is wrong with the row rather than a race to lose.
      */
+    // Two facts, kept apart on purpose. `isWriteConflict` answers "another writer got there
+    // first" and is the shared module's question, with one definition for the whole tree;
+    // `isConnectionFailure` answers "the write never reached the server", which is a different
+    // fact and is not a conflict - the write may not have arrived at all. Folding the second
+    // into the first would make the shared name mean both, which is the defect that module
+    // exists to end. A duplicate key is neither and is not retried here: the fee write keys on
+    // the order id, so a P2002 means something else is wrong with the row.
     const isRetryableFeeWriteError = (error: any): boolean =>
-      error?.code === "P1001" ||
-      error?.code === "P1002" ||
-      error?.code === "P1008" ||
-      error?.code === "P1017" ||
-      error?.code === "P2024" ||
-      error?.code === "P2034" ||
-      error?.code === 112 ||
-      error?.code === "112" ||
-      /writeconflict|write conflict|transienttransactionerror|deadlock|econnreset|etimedout|connection closed|server has closed the connection/i.test(
-        String(error?.message ?? error),
-      );
+      isWriteConflict(error) || isConnectionFailure(error);
 
     // The fee is a record, not a gate: the intent carries it whatever happens
     // here, so a failed write is logged and the checkout goes on.
