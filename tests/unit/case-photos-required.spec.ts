@@ -13,7 +13,7 @@ jest.mock("@packages/libs/prisma", () => {
     // the spec is asserting the route rather than a number it cannot see.
     order_items: { findMany: jest.fn() },
     products: { findMany: jest.fn() },
-    order_cases: { findFirst: jest.fn(), create: jest.fn() },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findFirst: jest.fn(), create: jest.fn() },
     case_events: { create: jest.fn() },
     help_requests: { findFirst: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     shops: { findUnique: jest.fn() },

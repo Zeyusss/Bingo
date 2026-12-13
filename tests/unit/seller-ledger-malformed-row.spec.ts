@@ -17,7 +17,7 @@ jest.mock("@packages/libs/prisma", () => ({
     withdrawal_requests: { findUnique: jest.fn(), findMany: jest.fn() },
     seller_payout_methods: { findFirst: jest.fn() },
     ledger_entries: { findMany: jest.fn(), findFirst: jest.fn(async () => null) },
-    order_cases: { findUnique: jest.fn(), findFirst: jest.fn() },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findUnique: jest.fn(), findFirst: jest.fn() },
     case_events: { findMany: jest.fn(), create: jest.fn() },
     orders: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),

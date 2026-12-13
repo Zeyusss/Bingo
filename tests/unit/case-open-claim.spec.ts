@@ -15,7 +15,7 @@
 // object handed back, a claim moved outside the callback passes just as happily,
 // and claim-before-create is the whole point of this route.
 const tx = {
-  order_cases: { create: jest.fn() },
+  order_cases: { aggregateRaw: jest.fn(async () => []), create: jest.fn() },
   help_requests: { updateMany: jest.fn() },
   // The order's frozen mark is the second claim: one transaction can take it from
   // unset, so two opens on two asks of one order cannot both create a case.
@@ -40,7 +40,7 @@ const prisma: any = {
   // counts if the pick is moved out of the transaction, instead of passing because
   // this double happened to be missing the method.
   users: { findMany: jest.fn(async () => [{ id: "outer-admin" }]) },
-  order_cases: { findFirst: jest.fn(), create: jest.fn() },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), findFirst: jest.fn(), create: jest.fn() },
   help_requests: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
   $transaction: jest.fn(async (fn: any) => fn(tx)),
@@ -121,6 +121,10 @@ beforeEach(() => {
   // this file seeds, then seed it, so every case sets up everything it asserts on.
   prisma.orders.findUnique.mockReset();
   prisma.order_cases.findFirst.mockReset();
+  prisma.order_cases.aggregateRaw.mockReset();
+  prisma.order_cases.aggregateRaw.mockResolvedValue([]);
+  prisma.order_cases.findMany.mockReset();
+  prisma.order_cases.findMany.mockResolvedValue([]);
   prisma.help_requests.findFirst.mockReset();
   prisma.help_requests.findUnique.mockReset();
   prisma.$transaction.mockReset();
@@ -526,3 +530,93 @@ describe("one order, two asks", () => {
     // Same arm, same return: the refusal leaves no case, so the photos go back here too.
     expect(remove).toHaveBeenCalledWith("f1");
   });
+
+it("refuses the open when the case on the order is one the typed read cannot see", async () => {
+  // The bug itself, in a double that can see it: the typed gate answers null because the row
+  // holds a plain-string orderId and Prisma casts the filter to an ObjectId, and the
+  // both-types read finds it. A buyer with a live case must not get a second one, and the
+  // partial unique index does not stop that - it treats a string key and an ObjectId key as
+  // different entries.
+  prisma.order_cases.findFirst.mockResolvedValue(null);
+  prisma.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: "case-string-id" } }]);
+  // The status filter has to be answered, not ignored: a double that returns this row for
+  // every query hands the decided arm an awaiting_seller case and refuses with "already has a
+  // case that was decided", which is a different sentence from the one this case is about and
+  // passes whether or not the open gate can see the row.
+  prisma.order_cases.findMany.mockImplementation(async ({ where }: any) => {
+    const statuses: string[] = where?.status?.in ?? [];
+    const row = { id: "case-string-id", status: "awaiting_seller", openedAt: new Date(Date.now() - 2 * DAY), decidedAt: null };
+    return statuses.includes(row.status) ? [row] : [];
+  });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(String(res.json.mock.calls[0]?.[0]?.message ?? "")).toContain("already has a case open");
+  // Nothing was created over the case that exists, and nothing claimed the order.
+  expect(tx.order_cases.create).not.toHaveBeenCalled();
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  // And the read that found it is the both-types one: `$in` carrying the ObjectId form and the
+  // string form, which is the only filter that matches a row of either type.
+  const [call] = prisma.order_cases.aggregateRaw.mock.calls[0];
+  const match = call.pipeline.find((stage: any) => stage.$match);
+  expect(match.$match.orderId.$in).toEqual([{ $oid: "order-1" }, "order-1"]);
+});
+
+it("refuses to open over a decided case the typed read cannot see", async () => {
+  // The decided arm of the same both-types read. A row whose orderId is a plain string is
+  // invisible to the typed filter, so without the fallback this order looks free to claim
+  // and the buyer's second case opens over a question already answered.
+  const decided = {
+    id: "case-decided-str",
+    orderId: "order-1",
+    status: "decided",
+    openedAt: new Date("2026-12-01T09:00:00Z"),
+    decidedAt: new Date("2026-12-05T09:00:00Z"),
+  };
+  prisma.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: "case-decided-str" } }]);
+  prisma.order_cases.findMany.mockImplementation(async (args: any) => {
+    const statuses: string[] = args?.where?.status?.in ?? [];
+    return statuses.includes("decided") ? [decided] : [];
+  });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(String(res.json.mock.calls[0][0].message)).toContain("a case that was decided");
+  expect(tx.order_cases.create).not.toHaveBeenCalled();
+});
+
+it("refuses the open when a case appeared between the gate and the transaction", async () => {
+  // The claim's own read, inside the transaction, has to ask in both types too: the gate ran
+  // before another open committed, so every typed read here answers nothing while the order
+  // holds a case whose orderId is a string. Only the fallback can answer, and if it does not
+  // this attempt creates a second case on an order that already has one.
+  prisma.order_cases.aggregateRaw
+    .mockResolvedValueOnce([]) // the gate's open read: nothing yet
+    .mockResolvedValueOnce([]) // the gate's decided read
+    .mockResolvedValue([{ _id: { $oid: "case-appeared" } }]); // the claim's read
+  prisma.order_cases.findMany.mockImplementation(async (args: any) => {
+    const statuses: string[] = args?.where?.status?.in ?? [];
+    return statuses.includes("awaiting_seller")
+      ? [{ id: "case-appeared", orderId: "order-1", status: "awaiting_seller", openedAt: new Date("2026-12-10T09:00:00Z") }]
+      : [];
+  });
+  // The claim itself matches nothing, which is the whole reason this arm runs: the other
+  // attempt took the request's flag (or the order's mark) first.
+  tx.help_requests.updateMany.mockResolvedValue({ count: 0 });
+  const remove = deleteCasePhoto as jest.Mock;
+  remove.mockClear();
+  const res = makeRes();
+
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(String(res.json.mock.calls[0][0].message)).toContain("already has a case open");
+  expect(tx.order_cases.create).not.toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledWith("f1");
+});
+

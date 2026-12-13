@@ -22,7 +22,7 @@ import {
   canTransition,
   buyerReasonSentence,
 } from "../../utils/case-rules";
-import { findOrderCaseId, helpRequestRefusal, orderReturnWindowDays } from "../../utils/order-support";
+import { findOrderCaseId, findOrderCasesWithStatus, helpRequestRefusal, orderReturnWindowDays } from "../../utils/order-support";
 export { orderReturnWindowDays } from "../../utils/order-support";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
@@ -272,15 +272,28 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
     // Read before the rule, not after: an open case on the order refuses another
     // one whatever the request's own flag says, and the answer the buyer reads has
     // to agree with the refusal the route would give.
-    const openCase = await prisma.order_cases.findFirst({
+    const typedOpenCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
+    // The typed read misses a row whose orderId is a plain string - six live rows hold one,
+    // and the partial unique index does not catch the second open either, because it treats a
+    // string key and an ObjectId key as different entries. So the miss is asked again in the
+    // database's own types. The common path on this route is an order with NO case, which is
+    // also a miss: it pays two extra aggregates, one per gate, not four, because the findMany
+    // behind them is skipped when the id list comes back empty. Said plainly because the
+    // earlier version of this comment claimed the common path cost nothing, and it does not.
+    const openCase =
+      typedOpenCase ??
+      ((await findOrderCasesWithStatus(order.id, ["open", "awaiting_seller"])).sort(byOpenedAtAsc)[0] ?? null);
     // Row 1185: the order's decided case, so a second one cannot open over a question
     // already answered. Read here rather than inside the rule, which is pure.
-    const decidedCase = await prisma.order_cases.findFirst({
+    const typedDecidedCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["decided", "closed"] } },
       orderBy: { decidedAt: "desc" },
     });
+    const decidedCase =
+      typedDecidedCase ??
+      ((await findOrderCasesWithStatus(order.id, ["decided", "closed"])).sort(byDecidedAtDesc)[0] ?? null);
     const eligibility = caseEligibility({
       order,
       helpRequest,
@@ -872,15 +885,28 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
     // The order, not the request: a second request on the same order has no flag
     // on it, so reading only the request let a second case open on an order that
     // already had one.
-    const openCase = await prisma.order_cases.findFirst({
+    const typedOpenCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
+    // The typed read misses a row whose orderId is a plain string - six live rows hold one,
+    // and the partial unique index does not catch the second open either, because it treats a
+    // string key and an ObjectId key as different entries. So the miss is asked again in the
+    // database's own types. The common path on this route is an order with NO case, which is
+    // also a miss: it pays two extra aggregates, one per gate, not four, because the findMany
+    // behind them is skipped when the id list comes back empty. Said plainly because the
+    // earlier version of this comment claimed the common path cost nothing, and it does not.
+    const openCase =
+      typedOpenCase ??
+      ((await findOrderCasesWithStatus(order.id, ["open", "awaiting_seller"])).sort(byOpenedAtAsc)[0] ?? null);
     // Row 1185: the order's decided case, so a second one cannot open over a question
     // already answered. Read here rather than inside the rule, which is pure.
-    const decidedCase = await prisma.order_cases.findFirst({
+    const typedDecidedCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["decided", "closed"] } },
       orderBy: { decidedAt: "desc" },
     });
+    const decidedCase =
+      typedDecidedCase ??
+      ((await findOrderCasesWithStatus(order.id, ["decided", "closed"])).sort(byDecidedAtDesc)[0] ?? null);
     const returnWindowDays = await orderReturnWindowDays(order.id);
     const eligibility = caseEligibility({
       order,
@@ -1020,10 +1046,15 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         res.status(200).json({ case: withoutCloseReason(mine) });
         return true;
       }
-      const openOnOrder = await prisma.order_cases.findFirst({
-        where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
-        orderBy: { openedAt: "asc" },
-      });
+      // The same both-types fallback as the gate above: this arm decides whether a buyer is
+      // told their order already has a case open, and a typed filter here would miss exactly
+      // the rows that can hold a second case.
+      const openOnOrder =
+        (await prisma.order_cases.findFirst({
+          where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
+          orderBy: { openedAt: "asc" },
+        })) ??
+        ((await findOrderCasesWithStatus(order.id, ["open", "awaiting_seller"])).sort(byOpenedAtAsc)[0] ?? null);
       if (openOnOrder) {
         // A different ask met an open case. The sentence names it and says plainly what happened
         // to this request's uploads, because they were discarded rather than attached to it.
@@ -1200,6 +1231,13 @@ export const listCases = async (req: Request, res: Response, next: NextFunction)
     return next(error);
   }
 };
+
+/** Oldest first, for the arm that names the case already open on an order. */
+const byOpenedAtAsc = (a: { openedAt?: Date | string | null }, b: { openedAt?: Date | string | null }) =>
+  (a.openedAt ? new Date(a.openedAt).getTime() : 0) - (b.openedAt ? new Date(b.openedAt).getTime() : 0);
+/** Newest decision first, for the arm that refuses over a question already answered. */
+const byDecidedAtDesc = (a: { decidedAt?: Date | string | null }, b: { decidedAt?: Date | string | null }) =>
+  (b.decidedAt ? new Date(b.decidedAt).getTime() : 0) - (a.decidedAt ? new Date(a.decidedAt).getTime() : 0);
 
 /** One case with its log. The buyer sees their own, the seller their shop's, an admin any. */
 export const getCase = async (req: Request, res: Response, next: NextFunction) => {

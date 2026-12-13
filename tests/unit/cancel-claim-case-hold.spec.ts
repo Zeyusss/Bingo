@@ -40,7 +40,7 @@ const tx = {
   order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
   help_requests: { updateMany: jest.fn() },
-  order_cases: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
   users: { findFirst: jest.fn() },
   products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -66,7 +66,17 @@ jest.mock("@packages/libs/prisma", () => ({
     order_items: { findMany: jest.fn(async () => []) },
     products: { findMany: jest.fn(async () => []) },
     help_requests: { findFirst: jest.fn(), updateMany: jest.fn() },
-    order_cases: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    // The gates read the ids of every case on the order against both types the column holds
+    // before they ask for rows, so the double answers that pipeline as empty: this fixture's
+    // orders have no case, which is what makes the cancel claim the only thing that refuses.
+    order_cases: {
+      aggregateRaw: jest.fn(async () => []),
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
     case_events: { create: jest.fn() },
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },

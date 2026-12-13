@@ -10,7 +10,7 @@
 // One case per shape below. Each is discriminated by a mutation in the commit body.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
+    order_cases: { aggregateRaw: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },

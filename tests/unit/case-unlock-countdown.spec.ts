@@ -15,7 +15,7 @@ const prisma: any = {
   order_items: { findMany: jest.fn(async () => []) },
   products: { findMany: jest.fn(async () => []) },
 
-  order_cases: { findFirst: jest.fn() },
+  order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), findFirst: jest.fn() },
   help_requests: { findFirst: jest.fn() },
 };
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
@@ -70,7 +70,21 @@ beforeEach(() => {
   jest.clearAllMocks();
   prisma.orders.findUnique.mockResolvedValue({ ...order });
   prisma.order_cases.findFirst.mockResolvedValue(null);
+  prisma.order_cases.aggregateRaw.mockResolvedValue([]);
+  prisma.order_cases.findMany.mockResolvedValue([]);
 });
+
+// A case the typed read cannot see, answered the way the database answers it: the pipeline
+// matches a plain-string orderId, and the typed reads by orderId match nothing.
+const stringRowCase = (status: string, extra: Record<string, any> = {}) => {
+  prisma.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: `case-${status}` } }]);
+  prisma.order_cases.findMany.mockImplementation(async ({ where }: any) => {
+    const statuses: string[] = where?.status?.in ?? [];
+    return statuses.includes(status)
+      ? [{ id: `case-${status}`, status, openedAt: at(DAY), decidedAt: status === "decided" ? at(2 * DAY) : null, ...extra }]
+      : [];
+  });
+};
 
 it("refuses a second case once the order's case has been decided", async () => {
   // Row 1185: the route reads the order's decided case and passes it to the rule, so the
@@ -182,4 +196,27 @@ it("states the deadline even when the buyer has not asked yet", async () => {
   expect(body.helpRequest).toBeNull();
   // The window is a fact about the order, not about the ask: it is already running.
   expect(body.closesAt.getTime()).toBeGreaterThan(estimate.getTime());
+});
+
+it("refuses a second case when the open one holds a plain-string order id", async () => {
+  // The arm nothing tested: the typed read answers nothing because the row's orderId is a
+  // string, and the both-types read is the only thing that sees the case that makes this
+  // screen's button unavailable.
+  prisma.help_requests.findFirst.mockResolvedValue(helpRequest(at(3 * DAY)));
+  stringRowCase("awaiting_seller");
+
+  const body = await read();
+
+  expect(body.canOpenCase).toBe(false);
+  expect(String(body.reason)).toContain("case");
+});
+
+it("refuses a second case when the decided one holds a plain-string order id", async () => {
+  prisma.help_requests.findFirst.mockResolvedValue(helpRequest(at(0)));
+  stringRowCase("decided");
+
+  const body = await read();
+
+  expect(body.canOpenCase).toBe(false);
+  expect(body.reason).toBe("case_already_decided");
 });

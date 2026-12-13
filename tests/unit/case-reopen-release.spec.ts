@@ -13,7 +13,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     // The seller-side guard reads the ledger and the shop's payouts; nothing

@@ -164,6 +164,69 @@ export const findOrderCaseId = async (orderId: string): Promise<string | null> =
   return raw === undefined || raw === null ? null : String(raw);
 };
 
+// Every case id on an order, matched against both types the column holds, newest first.
+//
+// The gates that decide whether a buyer may open a case read `order_cases` by a typed
+// `orderId`, so a row holding a plain string is invisible to them and a buyer with a live
+// case can open a second one - the partial unique index treats a string key and an ObjectId
+// key as different entries, so the index does not stop it either. This answers the ids; the
+// caller reads the rows it needs by `id`, which is an ObjectId in every row.
+export const findOrderCaseIds = async (orderId: string): Promise<string[]> => {
+  const client = prisma as unknown as {
+    order_cases: { aggregateRaw: (args: { pipeline: unknown[] }) => Promise<unknown> };
+  };
+  const answer = await client.order_cases.aggregateRaw({
+    pipeline: [
+      { $match: { orderId: { $in: [{ $oid: orderId }, orderId] } } },
+      { $sort: { _id: -1 } },
+      { $project: { _id: 1 } },
+    ],
+  });
+  if (answer === null || answer === undefined) return [];
+  if (!Array.isArray(answer)) {
+    throw new Error(`order cases for order ${orderId}: the database reply was not a list of rows`);
+  }
+  return answer
+    .map((row: any) => {
+      const raw = row?._id && typeof row._id === "object" ? row._id.$oid : row?._id;
+      return raw === undefined || raw === null ? null : String(raw);
+    })
+    .filter((id): id is string => id !== null);
+};
+
+// The cases on an order whose status is one of these, read by id after the both-types id
+// question. The gates that decide whether a buyer may open a case filter `order_cases` by a
+// typed `orderId`, so a row holding a plain string is invisible to them and a buyer with a
+// live case can open a second one - the partial unique index treats a string key and an
+// ObjectId key as different entries, so it does not stop that either. This is the fallback
+// those gates take when the typed read answers nothing, so a case that is there and typed
+// costs no extra query and the six string rows are still found.
+//
+// It reads through the module's client, not a transaction client, so it must not be called
+// from inside a transaction: a caller that decided on a snapshot and then read outside it is
+// a mistake no test here would catch. Every call site today is outside one.
+export type OrderCaseRow = NonNullable<Awaited<ReturnType<typeof prisma.order_cases.findFirst>>>;
+
+export const findOrderCasesWithStatus = async (
+  orderId: string,
+  statuses: readonly string[],
+): Promise<OrderCaseRow[]> => {
+  const ids = await findOrderCaseIds(orderId);
+  if (ids.length === 0) return [];
+  const client = prisma as unknown as {
+    order_cases: { findMany: (args: unknown) => Promise<unknown[]> };
+  };
+  // No `select`: the rows come back whole, exactly as the typed `findFirst` above them answers,
+  // because a caller cannot tell which read answered and must not have to. getHelpRequest sends
+  // the case it finds straight to the client and the case page draws that object as the card,
+  // so a narrowed row would draw a card with no reason, no log and no refund state - the six
+  // string rows would have got that instead of the case they actually have.
+  const rows = await client.order_cases.findMany({
+    where: { id: { in: ids }, status: { in: [...statuses] } },
+  });
+  return (rows ?? []) as OrderCaseRow[];
+};
+
 const readAnyOrderCase = async (
   orderId: string,
 ): Promise<{ status: string; openedAt: Date | null } | null> => {

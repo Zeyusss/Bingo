@@ -9,7 +9,7 @@
 // false refusal a "was there a payout" test would have produced.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },

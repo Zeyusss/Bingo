@@ -42,7 +42,7 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 693: the decision counts the order's holding cases before it releases.
     // Zero here, and an order this double returns without a fee, leaves the release
     // refused as an unknown earning, writing nothing.
-    order_cases: {
+    order_cases: { aggregateRaw: jest.fn(async () => []),
       update: jest.fn(),
       updateMany: jest.fn(),
       findMany: jest.fn(async () => []),

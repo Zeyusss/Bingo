@@ -22,7 +22,7 @@ jest.mock("@packages/libs/prisma", () => {
   const prisma: any = {
     orders: { findUnique: jest.fn() },
     help_requests: { findFirst: jest.fn() },
-    order_cases: { findFirst: jest.fn() },
+    order_cases: { aggregateRaw: jest.fn(async () => []), findFirst: jest.fn() },
     // Row 221: the gate reads the order's products for the return window the delivered
     // clock counts from. No items, so the window stays on the estimate plus 30 here.
     order_items: { findMany: jest.fn(async () => []) },

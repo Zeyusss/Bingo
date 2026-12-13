@@ -23,7 +23,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const build = (state: () => any) => ({
-    order_cases: { findMany: jest.fn(async () => []),
+    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []),
       update: jest.fn(async ({ data }: any) => Object.assign(state().case, data)),
       updateMany: jest.fn(async ({ where, data }: any) => {
         if (state().case.id !== where.id || state().case.status !== where.status) return { count: 0 };

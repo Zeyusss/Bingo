@@ -73,6 +73,41 @@ jest.mock("@packages/libs/prisma", () => {
         rows()
           .filter((row) => matches(row, where))
           .map((row) => ({ ...row })),
+      // The gates ask the id question in the database's own types before they trust a typed
+      // read, because a row whose orderId is a plain string is invisible to that read. The
+      // store has to answer the pipeline they send, or it would model a database that cannot
+      // hold the rows the real one does.
+      aggregateRaw: async ({ pipeline }: any) => {
+        let current = rows().slice();
+        for (const stage of pipeline) {
+          if (stage.$match) {
+            current = current.filter((row) =>
+              Object.entries(stage.$match).every(([key, condition]: [string, any]) => {
+                // The pipeline speaks Mongo, so the membership operator here is `$in` - the
+                // store's own `in` is what the typed reads use, and a double that only knew
+                // that spelling reported the read as unsupported instead of answering it.
+                if (isCondition(condition) && "$in" in condition) {
+                  return (condition.$in as any[]).some((value) =>
+                    value && typeof value === "object" && "$oid" in value
+                      ? String(row[key]) === String((value as any).$oid)
+                      : row[key] === value,
+                  );
+                }
+                return matchValue(row[key], condition);
+              }),
+            );
+          } else if (stage.$project) {
+            current = current.map((row) => {
+              const projected: Row = {};
+              for (const key of Object.keys(stage.$project)) {
+                projected[key] = key === "_id" ? { $oid: row.id } : row[key];
+              }
+              return projected;
+            });
+          }
+        }
+        return current.map((row) => ({ ...row }));
+      },
       create: async ({ data }: any) => {
         const row = { id: data.id ?? `${name}-${++sequence}`, ...data };
         rows().push(row);
