@@ -381,7 +381,7 @@ describe("the register in the tree", () => {
     // The count is the row's fact: a same-line grep found six, one level into the reads found
     // seventeen, and the bodies built from a shorthand `message` made twenty. A body added or
     // fixed without the register is the next finding, not a silent regression.
-    expect(bodies.length).toBe(20);
+    expect(bodies.length).toBe(21);
     expect(bodies.filter((body: any) => body.resolved).length).toBe(14);
   });
 

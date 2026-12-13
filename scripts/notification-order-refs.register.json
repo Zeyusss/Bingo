@@ -36,6 +36,12 @@
       "match": "helpNotificationBody(input), creatorId: input.userId, receiverId: shop.sellerId, // Where the seller can answer it (row 484): the notice used to point",
       "needs": "helper",
       "why": "The body is `helpNotificationBody(input)`, and `input` carries the help request's order id, not the order's number. The caller would have to read the order row before building the notice."
+    },
+    {
+      "file": "apps/order-service/src/utils/refund-notifications.ts",
+      "match": "reinstatedRefundSentence(amountMinor)",
+      "needs": "helper",
+      "why": "The reinstated-refund notice: a buyer whose refund the bank's reversal took back is told the money is owed to them again. The sentence is the shared copy and takes only the amount, and the order reaches the row through redirect_link, so naming it by short number needs an order read on a path that deliberately holds no order row - the notice is claimed and sent from the order id alone."
     }
   ]
 }

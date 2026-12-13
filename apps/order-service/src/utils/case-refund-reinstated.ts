@@ -42,6 +42,7 @@ import {
 // The queue's own list, not a copy: what a person sees and what this arm records on have to be
 // one list, or the queue can gain a state and leave this arm silent about a row it lists.
 import { REFUND_QUEUE_STATUSES } from "./refund-queue-statuses";
+import { notifyBuyerRefundReinstated } from "./refund-notifications";
 
 export type RepriceResult = {
   /** The orders this call put a case's reservation back on, and for which case. */
@@ -233,6 +234,9 @@ const repriceForClearedLoss = async (
         refundSettledBaseMinor: true,
         refundSettledAt: true,
         chargebackLostAt: true,
+        // The buyer this notice goes to, and nobody else: the restore is the one place in this
+        // file that writes to a person rather than to a row.
+        userId: true,
       },
     });
     if (!order) {
@@ -616,6 +620,19 @@ const repriceForClearedLoss = async (
       caseId: orderCase.id,
       amountMinor: decisionMinor,
     });
+    if (shape === "closed-by-chargeback") {
+      // The row is owed again, and until this the buyer had only seen a dispute resolve against
+      // them and a refund that never arrived. The claim inside is the decision path's own
+      // (refundNotifiedAt unset), so a redelivery of this event says nothing twice; a failure here
+      // is logged and never undoes the reservation, which is already committed.
+      await notifyBuyerRefundReinstated({
+        db,
+        orderId,
+        userId: (order as { userId?: string | null }).userId ?? null,
+        amountMinor: decisionMinor,
+        now,
+      });
+    }
   }
 
   return result;
@@ -649,8 +666,9 @@ export const repriceCaseRefundForReinstatedLoss = async (
  * the row, and writes the same reservation through the same writer with the same preconditions.
  * It is not a payout and it is not a second pricing path: the admin settles it from the refund
  * queue like any other hand refund, which is why the restore is safe to do without a person
- * asking for it. What it does not do is tell the buyer; nothing on this path sends the
- * manual-refund notice, which the decision path claims for itself (case-decision.ts:2482).
+ * asking for it. It does tell the buyer, through the same claim the decision path uses
+ * (refundNotifiedAt, case-decision.ts:2482): a row that was already notified when the refund
+ * needed a person says nothing here, and a row nobody told is told once.
  */
 export const restoreCaseRefundClosedByChargeback = async (
   db: any,
