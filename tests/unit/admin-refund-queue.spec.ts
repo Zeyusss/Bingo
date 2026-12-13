@@ -79,6 +79,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => {
 import prisma from "@packages/libs/prisma";
 import { netRevenueOf, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
+import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/utils/case-decision";
 import {
   getRefundsNeedingAttention,
   settleManualOrderRefund,
@@ -198,7 +199,9 @@ describe("getRefundsNeedingAttention", () => {
     const isSetFields = [...JSON.stringify(where).matchAll(/"([A-Za-z]+)":\{"isSet"/g)].map(
       (match) => match[1],
     );
-    expect(isSetFields).toEqual(["chargebackLostAt", "chargebackLostMinor"]);
+    // The drift arm's own absent-column test joins them: refundUnattributedAt is optional on the
+    // row, and the arm exists to find the rows where it is set.
+    expect(isSetFields).toEqual(["chargebackLostAt", "chargebackLostMinor", "refundUnattributedAt"]);
     // The owed-refund statuses, minus the orders the bank already took the money
     // back on: a lost chargeback is recorded on the order and carried in the ledger,
     // so a row here would ask a person to send money that is not owed. Both loss
@@ -504,6 +507,25 @@ describe("refundReason", () => {
     expect(refundReason({ id: "o", refundStatus: "something-new" })).toContain("needs a person");
   });
 
+  it("reads a row whose refund could not be attributed in the server's words, not its own", () => {
+    // The queue row and the case route answer the same question for the same mark, so they use
+    // the same sentence. A screen that composed its own would put two vocabularies on one state.
+    const row = {
+      id: "o",
+      refundStatus: "manual",
+      providerCheckNote: ORDER_REFUND_UNATTRIBUTED_MESSAGE,
+    };
+    expect(refundReason(row)).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+    expect(refundReason(row)).not.toBe(
+      "The payment provider could not send this refund, so it has to be sent by hand."
+    );
+    // The loss still speaks first: money the bank already took back is not a thing to go and
+    // check at the provider, it is a thing not to pay.
+    expect(refundReason({ ...row, handPayoutBlocked: "The bank took this payment back." })).toBe(
+      "The bank took this payment back."
+    );
+  });
+
   it("sends a manual_pending row with no recorded amount to the order, not to a payout", () => {
     // Row 2315. One sentence for every manual_pending row told a person to "Finish it, or
     // record where the money went" on a row whose amount cell reads "No amount recorded":
@@ -751,6 +773,36 @@ describe("the refund queue table", () => {
     expect(html).not.toContain("0.00 EGP");
   });
 
+  it("shows the row the record cannot place with the server's sentence and no payout button", () => {
+    // The row is on the screen for the first time in this change, and the screen's own generic
+    // words would send a person looking for a refund to send. It carries the sentence the case
+    // routes already return, and the server withholds canSettle on the same stamp, so the row
+    // cannot offer a payout the amount still owed cannot price.
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [
+          {
+            ...row,
+            refundStatus: "manual",
+            canSettle: false,
+            needsProviderCheck: true,
+            providerCheckNote: ORDER_REFUND_UNATTRIBUTED_MESSAGE,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("could not be attributed to an order");
+    // The sentence has to leave the row with the action that actually ends this state on this
+    // tree - clearing the mark on the order's case - rather than ending on what cannot be worked
+    // out, or naming a route that does not exist here yet.
+    // Up to the apostrophe: the rendered markup escapes it.
+    expect(html).toContain("Clear the unattributed refund on the order");
+    expect(html).not.toContain("could not send this refund, so it has to be sent by hand");
+    expect(html).not.toContain("Record a hand payout");
+    expect(html).not.toContain("Mark settled");
+  });
+
   it("tells the person which job a settleable row is, in the button and in the reason", () => {
     // Row 905. "manual" and a stuck "pending" are two different jobs - pay a buyer
     // nothing was sent to, or confirm a payout that may already have gone - and one
@@ -847,6 +899,80 @@ describe("which queue rows a person can settle", () => {
     total: 400,
     refundedMinor: 40000,
     ...over,
+  });
+
+  it("lists a row the provider and the record disagree on, and says it needs checking rather than paying", async () => {
+    // The row that had no arm: the drift handler stamps refundUnattributedAt and leaves the status
+    // as it found it, so a row whose refund still reads issued matched none of the three arms and no
+    // screen showed it. The fourth arm is the stamp itself.
+    // A refused case in the same read, so the arm's own exclusion is observable rather than
+    // vacuous: with no refused ids the clause is correctly absent and the mutation that removes
+    // it changes nothing.
+    db.order_cases.findMany.mockImplementation((args: any) =>
+      Promise.resolve(
+        args?.where?.decisionOutcome === "no_refund" ? [{ orderId: "order-refused" }] : [],
+      ),
+    );
+    db.orders.findMany.mockResolvedValue([
+      // "manual" on purpose: this row would be settleable on its status alone, so the stamp is
+      // the only thing standing between it and a hand payout recorded from the queue.
+      queueRow({
+        refundStatus: "manual",
+        refundAttempts: 1,
+        refundedMinor: 30000,
+        refundSettledMinor: 20000,
+        refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+
+    // The filter, not just the row: the fourth arm is what brings a drifted row here, so the
+    // clause has to match it and has to leave an ordinary row alone. Without this assertion the
+    // case is green with the arm deleted, because the fake answers whatever it is told.
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    const driftClause = (where.OR as Record<string, any>[]).find(
+      (clause) => "refundUnattributedAt" in clause,
+    );
+    expect(driftClause).toBeDefined();
+    // `isSet: true` is Prisma's "column is not null": a drifted row carries the stamp, an
+    // ordinary row does not, so the same clause sorts them apart.
+    // Read back out of the mock's arguments, not trusted from a fixture: two absences, asserted the
+    // same way. No status filter, because the row this arm exists for reads "refunded" on the order
+    // and filtering on the statuses the other arms read would leave it listing rows they already
+    // list. And no loss clause, because this is a display arm: a drifted row that also carries a
+    // recorded loss is still a row where the two records disagree, and the hand-payout guard refuses
+    // the payout on the loss. Only the refused case is excluded, because nothing is owed there.
+    expect(driftClause).toMatchObject({ refundUnattributedAt: { isSet: true } });
+    expect(driftClause).not.toHaveProperty("refundStatus");
+    expect(JSON.stringify(driftClause)).not.toContain("chargebackLost");
+    // The one thing it does exclude, read out of the same clause.
+    expect(driftClause!.id).toEqual({ notIn: ["order-refused"] });
+    expect(queueRow({ refundUnattributedAt: new Date() }).refundUnattributedAt).toBeInstanceOf(Date);
+    expect(queueRow({}).refundUnattributedAt).toBeFalsy();
+
+    const row = body(res).orders[0];
+    expect(row.needsProviderCheck).toBe(true);
+    // Not a payout: the drift is a fact to check at the provider before anything is recorded, so
+    // the queue does not offer one. This is the assertion the gate exists for - a "manual" row is
+    // settleable, and the stamp is what takes the button away.
+    expect(row.canSettle).toBe(false);
+    // And it says why in the server's words, the sentence both case routes return for this mark,
+    // rather than falling through to the screen's generic "needs a person".
+    expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+  });
+
+  it("does not mark an ordinary row as needing the provider checked", async () => {
+    db.orders.findMany.mockResolvedValue([queueRow({ refundStatus: "manual", refundOwedMinor: 5000 })]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+
+    expect(body(res).orders[0].needsProviderCheck).toBe(false);
+    expect(body(res).orders[0].canSettle).toBe(true);
+    // Nothing to explain, so the row keeps the sentence its state already gives it.
+    expect(body(res).orders[0].providerCheckNote).toBeNull();
   });
 
   it("says yes to a hand refund, and to a pending one the job has stopped retrying", async () => {
@@ -984,6 +1110,32 @@ describe("settleManualOrderRefund", () => {
     // form is an instruction, and an instruction is the defect (rows 1413, 1414).
     expect(body(res).message).not.toMatch(/(?<!do not )send it again/i);
     expect(body(res).message).toMatch(/reference/i);
+  });
+
+  it("refuses a hand payout on a payment carrying an unattributed refund, and writes nothing", async () => {
+    // The queue row is gated on this stamp, so without the same guard here the button and the
+    // route disagree: the screen withholds the action and the route still records the payout. The
+    // provider probe is not the answer - a refund list that comes back short answers "none" on
+    // exactly this payment.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+    });
+
+    const { res, next } = await settle("o1");
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+    // The select, not just the row: the fake answers with whatever it is told, so without this the
+    // guard could read a column the route never asks for and the case would still pass.
+    expect(db.orders.findUnique.mock.calls[0][0].select.refundUnattributedAt).toBe(true);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
   it("refuses a reference that is only spaces, because a blank field reads as a filled one", async () => {

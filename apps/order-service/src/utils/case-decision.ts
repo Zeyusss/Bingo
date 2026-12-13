@@ -446,7 +446,7 @@ export const setFundsFrozen = async (input: {
  * the hand-payout route is the one refusing - the suffix would point at a shut door.
  */
 export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
-  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order first, or settle it at the payment provider.";
+  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order's case, which is what ends this state, or settle it at the payment provider.";
 
 /**
  * The event id a decision's own refund is written under, in the ledger and in the order log.

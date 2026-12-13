@@ -9,6 +9,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
+import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import { cancelOrderClaim, cancelRefundPriceArms, cancelSafetyArms } from "../../utils/order-cancel";
@@ -6150,6 +6151,32 @@ export const getRefundsNeedingAttention = async (
         // person can close it, and the hand-payout guard refuses the payout on the loss. A
         // display is not a payout.
         ...(caseOrderIds.length ? [{ id: { in: caseOrderIds } }] : []),
+        // The fourth meaning, and the one that had no arm: the provider moved money this order
+        // cannot account for, so the two records disagree about what went back. The drift handler
+        // stamps refundUnattributedAt and leaves refundStatus as it found it (orders.ts:3134), so a
+        // stamped row whose refund still reads issued - or pending, or manual - matched none of the
+        // three arms above and was invisible to every screen, while both case routes refuse to
+        // price a decision on it (case-decision.ts:910, :1622). Someone has to check the difference
+        // at the provider before anything is paid or recorded, and this is the queue that asks.
+        // No status filter, deliberately, and the reason is the arm's purpose: the row it exists for
+        // reads "refunded" on the order - a refund recorded as issued, and a provider figure that says
+        // something else moved - so filtering on the statuses the other arms read would leave this arm
+        // listing only rows they already list. What it is, in one line: the row the record cannot
+        // place, whatever its refund status.
+        {
+          refundUnattributedAt: { isSet: true },
+          // The row the record cannot place, whatever its refund status: that is what this arm
+          // selects, and it is why it is keyed on the stamp alone.
+          //
+          // An order a no_refund case refused is out: nothing is owed on it, and a refund no order
+          // can account for does not change that. The loss clause is not here, and the omission is
+          // the same one arms 2 and 3 make: this is a display arm, and a drifted row that also
+          // carries a recorded loss is a row where money moved, a loss was recorded and nothing on
+          // any screen says the two disagree. Hiding it would put it back where it was before this
+          // arm existed. The hand-payout guard refuses the payout on the loss, so a display is not a
+          // payout here either.
+          ...(refusedOrderIds.length ? { id: { notIn: refusedOrderIds } } : {}),
+        },
       ],
     };
 
@@ -6185,6 +6212,9 @@ export const getRefundsNeedingAttention = async (
           // The figure it stood at when this row's cap was written, so a reader can tell
           // money that settled since the cap from money that settled before it (row 1300).
           refundSettledBaseMinor: true,
+          // The drift stamp: money moved that this order cannot account for, so the row is here to
+          // be checked at the provider rather than paid from here.
+          refundUnattributedAt: true,
           // Whether a chargeback stands between this row and a hand payout. The
           // screen cannot answer it: a queued refund keeps its status while the
           // payment is disputed, on purpose.
@@ -6224,6 +6254,11 @@ export const getRefundsNeedingAttention = async (
           disputeBlock.lost &&
           order.refundStatus === "pending" &&
           Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS;
+        // Money moved that this order cannot account for. Read once, because the row has to
+        // answer two questions with it: whether it may be settled from here, and what it says.
+        const needsProviderCheck = Boolean(
+          (order as { refundUnattributedAt?: unknown }).refundUnattributedAt,
+        );
         return {
         ...order,
         handPayoutBlocked: disputeBlock.blocked
@@ -6256,8 +6291,12 @@ export const getRefundsNeedingAttention = async (
           : null,
         // Kept, and derived, so the button and the route cannot disagree: a row is
         // settleable exactly when it has one of the two jobs above.
+        // The stamp joins the refusal, for the same reason the dispute does: the row is here
+        // because the provider and the record disagree, so a payout recorded from this screen
+        // would pay money that may already have gone, on a row nothing has checked yet.
         canSettle:
           !disputeBlock.blocked &&
+          !needsProviderCheck &&
           (order.refundStatus === "manual" ||
             (order.refundStatus === "pending" &&
               Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS)),
@@ -6266,6 +6305,14 @@ export const getRefundsNeedingAttention = async (
         // still owed money is exactly that case: the provider paid, the case was
         // decided by hand, and only the case route can close it.
         settleThroughCase: caseOrderIds.includes(order.id),
+        // The row is here because the provider and the record disagree about the money, not because
+        // a refund is waiting to be sent. The screen says which, so a person does not pay a row that
+        // has to be checked at the provider first.
+        needsProviderCheck,
+        // The words come from here, not from the screen: both case routes already refuse this mark
+        // with this sentence (case-decision.ts:448, :928, :1622), and a queue that composed its own
+        // would give one state two vocabularies. The same shape as handPayoutBlocked above.
+        providerCheckNote: needsProviderCheck ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : null,
         };
       }),
       currentPage: page,
@@ -6409,6 +6456,10 @@ export const settleManualOrderRefund = async (
         reconciliationKind: true,
         chargebackLostAt: true,
         chargebackLostMinor: true,
+        // Whether the payment carries a refund no order could account for. Without it this route
+        // prices a payout on a row the queue refuses to offer a button for, and the comment above
+        // canSettle would be a promise the route does not keep.
+        refundUnattributedAt: true,
       },
     });
     if (!order) return sendApiError(res, 404, "That order does not exist.");
@@ -6442,6 +6493,16 @@ export const settleManualOrderRefund = async (
     const disputeBlock = handPayoutBlockedByDispute(order as any);
     if (disputeBlock.blocked) {
       return sendApiError(res, 409, disputeBlock.message);
+    }
+
+    // The stamp the queue row is gated on, asked here so the button and the route cannot disagree.
+    // A refund that could not be attributed to an order leaves no figure on this row that answers
+    // "how much is still owed", and the provider probe below cannot answer it either: a refund list
+    // that comes back short or paginated answers "none" on exactly the payment this stamp marks, and
+    // "none" is the answer that lets a payout through. Same sentence as the case routes, one
+    // situation.
+    if ((order as { refundUnattributedAt?: unknown }).refundUnattributedAt) {
+      return sendApiError(res, 409, ORDER_REFUND_UNATTRIBUTED_MESSAGE);
     }
 
     // What the provider said, for the log line that records the hand payout: a

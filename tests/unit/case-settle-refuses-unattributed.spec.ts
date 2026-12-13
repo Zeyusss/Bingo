@@ -171,7 +171,7 @@ describe("a hand payout on a payment with an unattributed refund", () => {
     // The sentence is the one the decision path speaks, word for word: one situation,
     // one sentence, whichever route the person arrived on.
     expect((result as any).message).toBe(
-      "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order first, or settle it at the payment provider."
+      "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order's case, which is what ends this state, or settle it at the payment provider."
     );
   });
 

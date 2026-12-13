@@ -63,6 +63,22 @@ export interface RefundQueueRow {
   /** True when the loss is recorded; false when the dispute is still open. */
   handPayoutBlockedLost?: boolean | null;
   /**
+   * Set by the server on a row whose payment has a refund on it that could not be
+   * attributed to an order, with the sentence both case routes already return for that
+   * mark. The screen does not compose its own: one state, one sentence. A row carrying
+   * it is not settleable, because the amount still owed cannot be worked out from the
+   * record.
+   */
+  providerCheckNote?: string | null;
+  /**
+   * The server's own statement that this row is on the queue because the provider and
+   * the record disagree, rather than because a refund is waiting to be sent. The screen
+   * reads the sentence above, not this; the flag is here so the payload says which kind
+   * of row it is in the same way it says which job a settleable one is, and so a second
+   * reader of the payload does not have to infer it from a sentence's presence.
+   */
+  needsProviderCheck?: boolean | null;
+  /**
    * When the order was created. It is the floor an attempt cannot be under: a timestamp older
    * than the order is a default rather than an attempt, and `waitedFor` reads it that way so the
    * row says nothing was attempted instead of printing the distance to it.
@@ -164,6 +180,12 @@ export function refundReason(order: RefundQueueRow): string {
   // read as something to send. The server's sentence says why, and it replaces the
   // "send it by hand" line rather than sitting beside it.
   if (order.handPayoutBlocked) return order.handPayoutBlocked;
+  // Then the row whose money the record cannot place. Its sentence is the server's, the
+  // one both case routes return, because what has to happen here is the same thing: find
+  // out what the provider did before anything is written. No settle button sits under it -
+  // the server withholds canSettle on the same stamp - so the row cannot invite the payout
+  // it is warning about.
+  if (order.providerCheckNote) return order.providerCheckNote;
   // The provider's event writes "refunded" on the order, so the switch below has
   // no state to read: what needs a person is the case, not the money.
   if (order.settleThroughCase) {
