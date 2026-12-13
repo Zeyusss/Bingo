@@ -29,11 +29,12 @@
 import fs from "fs";
 import path from "path";
 import {
+  EMPTY_ORDER_STATE,
+  KNOWN_ORDER_EVENT_KINDS,
   applyOrderEvent,
   deriveOrderState,
   deriveOrderStateWithDetermined,
-  EMPTY_ORDER_STATE,
-  KNOWN_ORDER_EVENT_KINDS,
+  orderAxisOf,
   orderStageOf,
   type OrderStateFields,
 } from "@packages/utils/order-state";
@@ -151,6 +152,7 @@ const PAID: OrderStateFields = {
   problemResolved: false,
   caseOpen: false,
   wasDelivered: false,
+  wasCancelled: false,
   unknownKinds: [],
 };
 const EMPTY: OrderStateFields = { ...EMPTY_ORDER_STATE };
@@ -168,10 +170,12 @@ const EXPECTED: Record<string, Expectation> = {
   },
   payment_settled: { from: EMPTY, to: { ...EMPTY, status: "Paid", moneyState: "paid" } },
   payment_abandoned: { from: PAID, to: { ...PAID, status: "abandoned" } },
+  // The ending is its own field now, so each arm that ends an order sets it beside the
+  // status: the axis reads it, and the delivery column is free to keep the parcel's step.
   payment_expired: { from: PAID, to: { ...PAID, status: "abandoned" } },
-  completion_refused: { from: PAID, to: { ...PAID, status: "Cancelled" } },
-  order_closed: { from: PAID, to: { ...PAID, status: "Cancelled" } },
-  cancelled: { from: PAID, to: { ...PAID, status: "Cancelled", deliveryStatus: "Cancelled" } },
+  completion_refused: { from: PAID, to: { ...PAID, status: "Cancelled", wasCancelled: true } },
+  order_closed: { from: PAID, to: { ...PAID, status: "Cancelled", wasCancelled: true } },
+  cancelled: { from: PAID, to: { ...PAID, status: "Cancelled", deliveryStatus: "Cancelled", wasCancelled: true } },
   cancellation_reverted: {
     from: { ...PAID, status: "Cancelled", deliveryStatus: "Cancelled" },
     data: { status: "Paid", deliveryStatus: "Shipped" },
@@ -277,6 +281,7 @@ describe("what each kind means, written down rather than compared to itself", ()
     expect(applyOrderEvent(PAID, event("payment_expired", 1, { refundAlreadyBack: true }))).toEqual({
       ...PAID,
       status: "Cancelled",
+      wasCancelled: true,
     });
     expect(
       applyOrderEvent({ ...PAID, problemOpen: true }, event("dispute_resolved", 1, { outcome: "cancelled" })),
@@ -286,6 +291,7 @@ describe("what each kind means, written down rather than compared to itself", ()
       problemResolved: true,
       status: "Cancelled",
       deliveryStatus: "Cancelled",
+      wasCancelled: true,
     });
     // A settled amount is a figure from a payload, and a negative one is not a refund: the
     // arm clamps it rather than subtracting money from the order's total.
@@ -424,6 +430,47 @@ describe("orderStageOf", () => {
   ])("puts %s in %s", (_name, kinds, stage) => {
     expect(orderStageOf(fold(...(kinds as string[])))).toBe(stage);
   });
+
+// The two shapes one cancellation can arrive in, which is the point of `wasCancelled`.
+//
+// Today every cancellation writes "Cancelled" into the delivery column, so the axis could
+// read the status column and be right. The shape this slice exists to allow is the other
+// one: the column keeps the parcel's last real step - "Shipped" - and the log carries the
+// ending. Both have to answer "cancelled", and the second has to answer it without the
+// column's help, or dropping the column write leaves a cancelled order reading "shipped".
+describe("a cancelled order, in both shapes", () => {
+  it("answers cancelled when the status column carries it, which is every row written today", () => {
+    const state = deriveOrderState([
+      { seq: 1, kind: "order_placed", actorType: "system", at: new Date("2026-12-01T10:00:00Z"), data: null },
+      { seq: 2, kind: "cancelled", actorType: "buyer", at: new Date("2026-12-01T11:00:00Z"), data: null },
+    ])!;
+    expect(state.status).toBe("Cancelled");
+    expect(orderAxisOf(state)).toBe("cancelled");
+  });
+
+  it("answers cancelled from the log alone when the column still holds the parcel's step", () => {
+    // The state the writers will produce: the ending is in the log, the column was never
+    // overwritten. Written as a state literal rather than folded, because the fold cannot
+    // produce it until the `cancelled` arm stops writing the column - which is the next
+    // commit of this slice, and this case is what has to be green before that one lands.
+    // The status column must NOT say Cancelled here, or the arm this case exists to prove is
+    // never reached: `orderAxisOf` answers from `status === CANCELLED` first, and a fixture
+    // that carries it proves that arm instead. The first version of this case did exactly
+    // that, and deleting the `wasCancelled` arm left every case in the file green.
+    const state = {
+      status: "Paid",
+      deliveryStatus: "Shipped",
+      wasCancelled: true,
+    };
+    expect(orderAxisOf(state)).toBe("cancelled");
+    // And the column is still readable for what it is: where the parcel got to.
+    expect(state.deliveryStatus).toBe("Shipped");
+  });
+
+  it("does not answer cancelled for an order nothing ended", () => {
+    expect(orderAxisOf({ status: "Paid", deliveryStatus: "Shipped" })).toBe("confirmed");
+  });
+});
 
   it("puts a delivered order that was later refunded in completed, not cancelled", () => {
     // The decision the strip rests on: it counts the order's life. The parcel arrived, so the

@@ -384,6 +384,20 @@ export type DerivedOrderState = {
    * delivered arm and cleared by nothing: an ending is not an undelivery.
    */
   wasDelivered: boolean;
+  /**
+   * Whether the log ended this order, as a fact of its own.
+   *
+   * The same argument `wasDelivered` makes, in the other direction. A cancellation is the
+   * one event that overwrites the delivery column - `applyOrderEvent`'s `cancelled` arm
+   * writes "Cancelled" into it, and so do two database writers - so the column can say
+   * where the parcel got to or that the order ended, never both. Keeping the ending as its
+   * own field is what lets the axis answer "cancelled" without the column carrying it, and
+   * it is what makes the column free to keep the parcel's last real step.
+   *
+   * Set by every kind that ends an order - the same five `isCancellationEvent` names - and
+   * cleared by the revert, because a revert is the un-ending rather than another ending.
+   */
+  wasCancelled: boolean;
 };
 
 const CANCELLED = "Cancelled";
@@ -418,6 +432,8 @@ export type OrderStateFields = {
   caseOpen: boolean;
   /** Whether a delivery happened. See DerivedOrderState. */
   wasDelivered: boolean;
+  /** Whether the log ended this order. See DerivedOrderState. */
+  wasCancelled: boolean;
   unknownKinds: string[];
 };
 
@@ -439,6 +455,7 @@ export const EMPTY_ORDER_STATE: OrderStateFields = {
   problemResolved: false,
   caseOpen: false,
   wasDelivered: false,
+  wasCancelled: false,
   unknownKinds: [],
 };
 
@@ -570,13 +587,17 @@ export const applyOrderEvent = (
     case "payment_abandoned":
       return next({ status: "abandoned" });
     case "payment_expired":
-      return next({ status: data.refundAlreadyBack ? CANCELLED : "abandoned" });
+      return next(
+        data.refundAlreadyBack
+          ? { status: CANCELLED, wasCancelled: true }
+          : { status: "abandoned" },
+      );
     case "completion_refused":
-      return next({ status: CANCELLED });
+      return next({ status: CANCELLED, wasCancelled: true });
     case "order_closed":
-      return next({ status: CANCELLED });
+      return next({ status: CANCELLED, wasCancelled: true });
     case "cancelled":
-      return next({ status: CANCELLED, deliveryStatus: CANCELLED });
+      return next({ status: CANCELLED, deliveryStatus: CANCELLED, wasCancelled: true });
     case "cancellation_reverted": {
       // The undo restores the pair the cancellation replaced, which is the one
       // fact whose payload is a state: it has nothing else to say.
@@ -588,7 +609,16 @@ export const applyOrderEvent = (
       // `applyOrderEvent` a pre-seeded state and asks which fields this arm decided: passing
       // `state.status` through would report a decision the event did not make.
       const restored: Partial<OrderStateFields> = {};
-      if (data.status != null) restored.status = data.status;
+      if (data.status != null) {
+        restored.status = data.status;
+        // The undo restores the pair the cancellation replaced, so an undo that names a
+        // status un-ends the order and one that names nothing decides nothing - which is why
+        // this sits inside the status branch rather than being set unconditionally. It is
+        // the field's own rule applied to the arm's own payload: a revert that restores a
+        // status that is itself a cancellation has not un-ended anything, and leaves the
+        // fact standing.
+        if (data.status !== CANCELLED) restored.wasCancelled = false;
+      }
       if (data.deliveryStatus != null) restored.deliveryStatus = data.deliveryStatus;
       return next(restored);
     }
@@ -615,6 +645,7 @@ export const applyOrderEvent = (
           problemResolved: true,
           status: CANCELLED,
           deliveryStatus: CANCELLED,
+          wasCancelled: true,
         });
       }
       return next({ problemOpen: false, problemResolved: true, status: "Paid", moneyState: "paid" });
@@ -676,6 +707,7 @@ const derivedOf = (fields: OrderStateFields): DerivedOrderState => ({
   problemResolved: fields.problemResolved,
   caseOpen: fields.caseOpen,
   wasDelivered: fields.wasDelivered,
+  wasCancelled: fields.wasCancelled,
   refundedMinor: fields.refundedMinor,
   unknownKinds: fields.unknownKinds,
 });
@@ -770,6 +802,12 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
   // from a shape that never recorded the fact - a delivered order shown as never delivered.
   const wasDelivered = raw.wasDelivered;
   if (typeof wasDelivered !== "boolean") return null;
+  // Same rule as `wasDelivered`, and the same cost, stated rather than implied: a snapshot
+  // written before this field existed is unreadable, and null sends the reader back to the
+  // order's log, which is the answer rather than a guess. Those rows re-fold on their next
+  // read and are re-projected on their next write, so nothing needs a backfill.
+  const wasCancelled = raw.wasCancelled;
+  if (typeof wasCancelled !== "boolean") return null;
   return {
     version,
     status: raw.status,
@@ -781,6 +819,7 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
     problemResolved: raw.problemResolved as boolean,
     caseOpen: raw.caseOpen as boolean,
     wasDelivered,
+    wasCancelled,
     unknownKinds: raw.unknownKinds as string[],
   };
 };
@@ -860,9 +899,10 @@ export const deriveOrderStateFromProjection = (
  * and a snapshot carrying it would go stale on every row the moment the rule changed. Reading it
  * from the fields is what makes it impossible for it to disagree with them.
  *
- * Five values, and the five are every fact the log can produce today. There is no "closed" and
- * no "returned" because nothing writes a fact that would distinguish either, and a value nothing
- * can reach is a promise the fold cannot keep.
+ * Four values, and the four are every fact the log can produce today. There is no "returned"
+ * because nothing writes a fact that would distinguish it, and a value nothing can reach is a
+ * promise the fold cannot keep. (`closed` was named here as a missing fifth while the union
+ * below held four; the type is the truth and this comment now follows it.)
  */
 export type OrderAxis =
   | "awaiting_payment"
@@ -873,6 +913,18 @@ export type OrderAxis =
 export const orderAxisOf = (fields: {
   status: string | null;
   deliveryStatus: string | null;
+  /**
+   * The log's own ending, when the caller has it. Both shapes answer "cancelled": a row
+   * whose status column says Cancelled and a row whose log says so while the column still
+   * holds the parcel's last step. That is the point of the field - the axis stops depending
+   * on a column that cannot carry two facts at once.
+   *
+   * The `status === CANCELLED` arm below is not kept for the writers. It is kept for the
+   * rows already written: an order cancelled before this field existed carries "Cancelled"
+   * in its status column, nothing rewrites that column, and a reader that only asked the log
+   * would call those orders confirmed. They are the population the arm exists for.
+   */
+  wasCancelled?: boolean;
 }): OrderAxis | null => {
   // Nothing known is not "confirmed". A projection with neither field set is a row this cannot
   // read, and answering "confirmed" would be the axis asserting a fact about an order it has
@@ -880,6 +932,7 @@ export const orderAxisOf = (fields: {
   // column today, which is why this is unreachable rather than wrong, but a value nothing can
   // produce is not the same thing as a value that is true.
   if (fields.status == null && fields.deliveryStatus == null) return null;
+  if (fields.wasCancelled) return "cancelled";
   if (fields.status === CANCELLED) return "cancelled";
   if (fields.status === "abandoned") return "closed_unpaid";
   if (fields.status === "pending_payment") return "awaiting_payment";

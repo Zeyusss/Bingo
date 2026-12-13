@@ -77,6 +77,24 @@ describe("the state snapshot", () => {
     expect(db.order_events.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { orderId: "order-1" } }));
   });
 
+  it("refuses a snapshot written before the ending field existed, and reads the ending from the log", () => {
+    // The mirror of the case below, for the field this slice adds. Every row cancelled before
+    // it deployed carries a snapshot with no `wasCancelled`, and nothing rewrites those rows -
+    // so this arm is what keeps them reading as cancelled: the snapshot is refused, the log is
+    // folded instead, and the fold sets the fact. Answering false here instead would print a
+    // cancelled order as confirmed, which is the same lie the delivery field's arm prevents.
+    const cancelled = { ...placed, seq: 2, kind: "cancelled", actorType: "buyer", at: new Date("2026-12-05") };
+    const current = projectOrderState(projectOrderState(null, placed, 1), cancelled, 2) as any;
+    const { wasCancelled, ...withoutTheField } = current;
+    expect(wasCancelled).toBe(true);
+    expect(readOrderStateProjection(withoutTheField)).toBeNull();
+
+    // And the fallback answers with the ending, from the log the row still carries.
+    const state = orderStateForScreen(withoutTheField, 2, [placed, cancelled] as any);
+    expect(state?.wasCancelled).toBe(true);
+    expect(state?.status).toBe("Cancelled");
+  });
+
   it("refuses a snapshot that is valid in every field except the one this build added", async () => {
     // The shape every row written before the delivery field existed carries: every field the
     // validator knew about, and nothing about the delivery. The other unreadable case in this
