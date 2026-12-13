@@ -442,6 +442,7 @@ export default function CaseRefundPanel({
             ? "unprovable"
             : "covered";
   const amount = payableMinor === null ? null : formatEgp(payableMinor / 100);
+  const amountNotRecorded = !undecided && !recorded && !taken && noFigure === "unreadable";
   // What the provider returned on a row it has already covered. The covered sentence said
   // "the whole of this decision", which is true of a 450 marker against a 300 decision and
   // hides the 150 that went back beyond it: a person reading the panel cannot see that the
@@ -905,7 +906,7 @@ export default function CaseRefundPanel({
                 figure is telling a person to pay money twice, and so is one
                 where the provider already returned the money. And the reverse
                 of that: a waiting row this screen could not price kept the
-                label "Refund amount" over a cell reading "Unread", which
+                label "Refund amount" over a cell with no figure, which
                 promises a figure on the one row where the paragraph above has
                 just said there is none. Three states, three labels. */}
             <dt className="text-xs uppercase tracking-wide text-gray-400">
@@ -915,7 +916,7 @@ export default function CaseRefundPanel({
                   : "Hand payout"
                 : "Refund amount"}
             </dt>
-            <dd className="text-2xl font-bold text-amber-300">
+            <dd className={amountNotRecorded ? "font-semibold text-gray-300" : "text-2xl font-bold text-amber-300"}>
               {undecided
                 ? "Not decided"
                 : recorded || taken
@@ -947,7 +948,7 @@ export default function CaseRefundPanel({
                           : figureExpired
                             ? "Not in yet"
                             : "Unprovable"
-                        : "Unread")}
+                        : "Could not be read")}
             </dd>
           </div>
           <div>

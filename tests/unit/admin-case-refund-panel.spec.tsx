@@ -375,14 +375,14 @@ describe("the amount this screen tells a person to hand over", () => {
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
     expect(screen.getByText("Unprovable")).toBeTruthy();
-    expect(screen.queryByText("Unread")).toBeNull();
+    expect(screen.queryByText("Could not be read")).toBeNull();
     expect(screen.getByText("cannot be priced")).toBeTruthy();
     cleanup();
 
     getMock.mockResolvedValue({ data: { case: handCase() } });
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
-    expect(screen.getByText("Unread")).toBeTruthy();
+    expect(screen.getByText("Could not be read")).toBeTruthy();
     expect(screen.queryByText("Unprovable")).toBeNull();
     expect(screen.getByText("cannot be read")).toBeTruthy();
   });
@@ -492,7 +492,7 @@ describe("the amount this screen tells a person to hand over", () => {
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
 
     expect(screen.queryByText("1,250.00 EGP")).toBeNull();
-    expect(screen.getByText("Unread")).toBeTruthy();
+    expect(screen.getByText("Could not be read")).toBeTruthy();
     expect(screen.queryByText("Unprovable")).toBeNull();
     expect(screen.getByText(/could not read what the payment provider has already returned/)).toBeTruthy();
     expect(screen.queryByText(/already returned the whole of this decision/)).toBeNull();
@@ -760,4 +760,29 @@ it("keeps the detailed settlement note without repeating its reason code", async
   expect(await screen.findByText(note)).toBeTruthy();
   expect(screen.queryByText("provider_refund")).toBeNull();
   expect(screen.queryByText("The payment provider had already paid this refund.")).toBeNull();
+});
+
+it("shows missing refund money as a note rather than a figure on a settled case", async () => {
+  getMock.mockResolvedValue({ data: { case: handCase({ status: "decided", refundStatus: "manual_settled" }) } });
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  const fallback = await screen.findByText("Could not be read");
+  expect(screen.getByText("Refund amount").nextElementSibling).toBe(fallback);
+  expect(fallback.classList.contains("text-amber-300")).toBe(false);
+  expect(screen.queryByText("0.00 EGP")).toBeNull();
+});
+
+it("keeps the amber figure style on a row this screen could not price", async () => {
+  // The grey small style belongs to the row that has no figure to show. A row this screen
+  // could not price does name a state in the cell, so it keeps the figure style: the
+  // condition has to say which of the two no-figure states it is about.
+  getMock.mockResolvedValue(panelBody(handCase({ decisionAmountMinor: 30000, decidedAt: "2026-12-09T06:00:00.000Z" }), {
+    refundSettledMinor: 25000,
+    refundSettledBaseMinor: null,
+    refundSettledAt: "2026-12-09T07:00:00.000Z",
+  }));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  const cell = await screen.findByText("Unprovable");
+  expect(cell.previousElementSibling?.textContent).toBe("Hand payout");
+  expect(cell.classList.contains("text-amber-300")).toBe(true);
+  expect(cell.classList.contains("text-gray-300")).toBe(false);
 });
