@@ -8,6 +8,13 @@
 //
 // What it does not prove: the intents here are fixture ids, and the real provider would
 // answer 404 for them. This is the code path against a stand-in, not against Stripe.
+//
+// What this is not: a fix to the sweep. The sweep was never broken. Before #1585 the
+// stand-in had no `GET /v1/disputes` route, so every ask answered 404 and every payment on
+// the page read as failed - the page's own `asked > 0 && failed === asked` rule then turned
+// the run Failed, which is that rule working rather than a second defect. The other sweep
+// named in the row that filed this, `case_release_sweep`, is not a failing sweep either: its
+// unset start is a deliberate gate, and "fixing" it would remove the gate.
 import { spawn, type ChildProcess } from "child_process";
 import Stripe from "stripe";
 import { stripeClientOptions } from "@packages/libs/stripe/client";
