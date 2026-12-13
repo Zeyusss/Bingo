@@ -2,7 +2,7 @@ import { formatEgp, toMinorUnits } from "./currency";
 import { moneyOutcomeOf } from "./money-outcome";
 import { orderStatusView, STATE_MAY_BE_BEHIND_LINE, type DerivedOrderState, type OrderStatusContext } from "./order-state";
 import { isCashOnDelivery } from "./payment-method";
-import { partialRefundSentence, settledReachesTotal } from "./refund-copy";
+import { CHARGEBACK_LOST_LINE, partialRefundSentence, refundLabelFor, refundLineFor, settledReachesTotal } from "./refund-copy";
 import { partialRefundLabel, refundLabel, refundViewOf } from "./refund-status";
 
 /** Public display copy only. Never a transition, eligibility decision or money input. */
@@ -68,10 +68,33 @@ export function orderHeadlineForScreen(
       ...(refundSentence ? { refundDetail: { sentence: refundSentence, buyerUpdate: true } } : {}),
     };
   }
-  // Leave an overlap with a bank outcome in the existing detail readings. The
-  // common headline does not decide which of two different movements prevails.
+  // A disputed or clawed-back payment outranks the delivery step.
+  //
+  // It did not, and the two screens paid for it differently. A shipped order whose log says the
+  // payment was disputed kept the step's word - "Shipped" - with the money fact left to the
+  // detail readings: fine on the page, whose refund block says the bank took the money, and a
+  // plain shipping state on the list, the one surface with no block under it. A row with no log
+  // at all answered "we cannot show this order's status" about an order whose own refund column
+  // says "disputed", which is worse than the bare word it replaced.
+  //
+  // The words are the refund vocabulary's own, so nothing new is said: the label is the disputed
+  // label the list printed before this cut, and the sentence is whichever the refund reader
+  // already selected for this row (the loss line, the in-flight line, the stamp or the hold).
+  // The money fact rides in refundDetail rather than in `sentence`, because the page prints it in
+  // its refund block already and the step's own sentence still needs the sentence slot: a buyer
+  // looking at a shipped order still has to be told the parcel left the shop.
   if (moneyOutcome.kind === "taken_back_by_bank" || moneyOutcome.kind === "disputed_open" || state?.moneyState === "disputed") {
-    return ordinary ? { label: ordinary.label, sentence: "", buyerUpdate: false } : ORDER_HEADLINE_UNAVAILABLE;
+    const moneySpeaks = refund.kind === "status" || refund.kind === "settled" || refund.kind === "partial";
+    const moneySentence = (moneySpeaks ? refund.line : null) ??
+      (moneyOutcome.kind === "taken_back_by_bank" ? CHARGEBACK_LOST_LINE : refundLineFor("disputed"));
+    return {
+      label: moneySpeaks ? refund.label : refundLabelFor("disputed"),
+      // Only the step's own sentence survives in the slot, and a row with no log keeps the
+      // sentence that says why its progress is missing rather than losing it to this arm.
+      sentence: ordinary?.sentence ?? ORDER_HEADLINE_UNAVAILABLE.sentence,
+      buyerUpdate: ordinary?.buyerUpdate ?? false,
+      refundDetail: { sentence: moneySentence, buyerUpdate: true },
+    };
   }
   if (!cashOnDelivery) {
     // The buyer already uses the fold's partial sentence where no column-based

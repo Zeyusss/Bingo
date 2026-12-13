@@ -1,0 +1,239 @@
+// One order, two screens: the buyer's list and the order's own page must read one headline,
+// from one reader, rather than each deriving its own word.
+//
+// Before this the list had no headline at all. It built a word from `status` through
+// refundWordInsteadOfPaid, while the page printed the fold's sentence, so one order could
+// read "Paid" in the list and "Refund issued" on its own page - a contradiction the buyer
+// sees. The assertion below is not that the two strings are equal today: it is that both
+// come out of the same call, so a second derivation anywhere shows up as a difference the
+// moment the two readings disagree.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+}));
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findMany: jest.fn(), findUnique: jest.fn() },
+    order_events: { findMany: jest.fn(async () => []) },
+    order_cases: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+    ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+    products: { findMany: jest.fn(async () => []) },
+    shops: { findUnique: jest.fn(async () => ({ id: "shop-1", sellerId: "seller-1", name: "Shop" })) },
+    address: { findUnique: jest.fn(async () => null) },
+    discount_codes: { findUnique: jest.fn(async () => null) },
+    users: { findUnique: jest.fn(async () => ({ id: "buyer-1", name: "Buyer" })) },
+  },
+}));
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { webhooks: { constructEvent: jest.fn() } },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: jest.fn(),
+  handlePaidOrderCannotComplete: jest.fn(),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {
+    couponCode = "";
+    orderId = "";
+    reason = "cap";
+  },
+}));
+
+import prisma from "@packages/libs/prisma";
+import { getUserOrders, getOrderDetails } from "../../apps/order-service/src/controllers/order";
+import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
+import { orderStatusLabel } from "@packages/utils/order-status";
+import { CHARGEBACK_LOST_LINE, refundLineFor } from "@packages/utils/refund-copy";
+
+const db = prisma as any;
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const OID = "64b7f0f0f0f0f0f0f0f0f0f0";
+const req = (params: Record<string, any> = {}) =>
+  ({ role: "user", user: { id: "buyer-1" }, query: {}, params } as any);
+
+// The row both endpoints read. The money is fully back - the committed figure and the
+// marker are at the order's total, and the status column says "refunded" - and the log
+// carries one placement event, so the fold has something to read and the projection is
+// stale (null), which is what sends both handlers to the events.
+const orderRow = (over: Record<string, any> = {}) => ({
+  id: OID,
+  orderNumber: "B-1042",
+  userId: "buyer-1",
+  shopId: "shop-1",
+  status: "Paid",
+  deliveryStatus: "Delivered",
+  paymentMethod: "Credit Card",
+  total: 500,
+  discountAmount: 0,
+  createdAt: new Date("2026-12-01T10:00:00Z"),
+  estimatedDeliveryAt: null,
+  estimatedDeliverySource: null,
+  refundStatus: "refunded",
+  refundSettledMinor: 50_000,
+  stateProjection: null,
+  stateVersion: 3,
+  items: [{ productId: "product-1", quantity: 1, price: 500 }],
+  shippingAddressSnapshot: null,
+  ...over,
+});
+
+const placedEvent = {
+  orderId: OID,
+  seq: 1,
+  kind: "placed",
+  actorType: "buyer",
+  at: new Date("2026-12-01T10:00:00Z"),
+  data: { paymentTerms: "prepaid" },
+};
+
+const listOnce = async (row: any, events: any[] = [placedEvent]) => {
+  db.orders.findMany.mockResolvedValue([row]);
+  db.order_events.findMany.mockResolvedValue(events);
+  db.order_cases.findMany.mockResolvedValue([]);
+  db.ledger_entries.findMany.mockResolvedValue([]);
+  const res = makeRes();
+  await getUserOrders(req(), res, jest.fn());
+  return res.json.mock.calls[0][0].orders[0];
+};
+
+const detailOnce = async (row: any, events: any[] = [placedEvent]) => {
+  db.orders.findUnique.mockResolvedValue(row);
+  db.order_events.findMany.mockResolvedValue(events);
+  db.order_cases.findFirst.mockResolvedValue(null);
+  db.ledger_entries.findFirst.mockResolvedValue(null);
+  const res = makeRes();
+  const next = jest.fn();
+  await getOrderDetails(req({ id: OID }), res, next);
+  if (next.mock.calls.length) throw next.mock.calls[0][0];
+  if (!res.json.mock.calls.length) throw new Error(`detail did not answer; status calls: ${JSON.stringify(res.status.mock.calls)}`);
+  const payload = res.json.mock.calls[0][0];
+  if (!payload?.order) throw new Error(`no order in payload: ${JSON.stringify(payload)}`);
+  return payload.order;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
+
+it("reads one headline on the list and on the order's own page", async () => {
+  const row = orderRow();
+
+  const listed = await listOnce(row);
+  const page = await detailOnce(orderRow());
+
+  expect(listed.orderHeadline).toBeTruthy();
+  // The same answer, from the same reader - not two derivations that happen to agree.
+  expect(listed.orderHeadline).toEqual(page.orderHeadline);
+  // And it is not the status column's word wearing a different name: the list used to print
+  // exactly that, which is how one order came to read two ways.
+  expect(listed.orderHeadline.label).not.toBe(orderStatusLabel(row.status));
+});
+
+it("answers a silent log the same way on both screens", async () => {
+  // No log rows and no cached fold: the fold returns null, which is a different fact from a
+  // state the build cannot classify, and the reader has one answer for it.
+  const silent = () =>
+    orderRow({ stateProjection: null, stateVersion: 0, refundStatus: null, refundSettledMinor: null });
+
+  const listed = await listOnce(silent(), []);
+  const page = await detailOnce(silent(), []);
+
+  expect(listed.orderHeadline).toEqual(page.orderHeadline);
+  expect(listed.orderHeadline).toEqual(ORDER_HEADLINE_UNAVAILABLE);
+});
+
+it("answers an order whose kinds this build cannot read from the same reader", async () => {
+  // A log the fold cannot classify: the state comes back with unknownKinds, and the page
+  // says the status may be behind rather than inventing one. The list must not answer it a
+  // second way.
+  const unknownKinds = [
+    placedEvent,
+    { orderId: OID, seq: 2, kind: "a_kind_from_a_newer_build", actorType: "system", at: new Date(), data: null },
+  ];
+  const listed = await listOnce(orderRow(), unknownKinds);
+  const page = await detailOnce(orderRow(), unknownKinds);
+
+  expect(listed.orderHeadline).toEqual(page.orderHeadline);
+  expect(listed.orderHeadline.label).toBeTruthy();
+});
+
+// The two shapes the live pass found. Both printed "Payment disputed" before this cut - the
+// word the list derived from the money fact - and the headline gave them something worse.
+const shippedThen = (over: Record<string, any>) => ({
+  orderId: OID,
+  seq: 0,
+  actorType: "system",
+  at: new Date("2026-12-01T11:00:00Z"),
+  data: null,
+  ...over,
+});
+const paidAndShipped = [
+  placedEvent,
+  shippedThen({ seq: 2, kind: "payment_settled" }),
+  shippedThen({ seq: 3, kind: "shipped", actorType: "seller", at: new Date("2026-12-02T09:00:00Z") }),
+];
+
+it("does not let a shipment stand in for a payment the bank took back", async () => {
+  // Shape one: refundStatus is null, so the money fact lives in the log's chargeback event,
+  // and the order is shipped. The headline kept the step's word - "Shipped" - and put the
+  // dispute nowhere the list could read it, so a chargeback disappeared from the list while
+  // the order's own page still explained it. The money outranks the delivery step now.
+  const lost = () => orderRow({
+    refundStatus: null,
+    refundSettledMinor: null,
+    deliveryStatus: "Shipped",
+    chargebackLostAt: new Date("2026-12-03T09:00:00Z"),
+    chargebackLostMinor: 50_000,
+  });
+  const events = [...paidAndShipped, shippedThen({ seq: 4, kind: "chargeback_lost" })];
+
+  const listed = await listOnce(lost(), events);
+  const page = await detailOnce(lost(), events);
+
+  expect(listed.orderHeadline).toEqual(page.orderHeadline);
+  expect(listed.orderHeadline.label).toBe("Payment disputed");
+  // The row is shipped and that is not what the list says: the step may not speak for the money.
+  expect(listed.orderHeadline.label).not.toBe("Shipped");
+  // And the fact itself travels with the label, for the second line the list prints under it.
+  expect(listed.orderHeadline.refundDetail?.sentence).toBe(CHARGEBACK_LOST_LINE);
+});
+
+it("keeps the open-dispute tense on a shipped row the bank has not decided", async () => {
+  // The same shape before the bank answers: the label is the same money word, and the sentence
+  // is the in-flight one. A row that printed the loss line here would tell a buyer their money
+  // was gone while the bank was still deciding.
+  const open = () => orderRow({ refundStatus: null, refundSettledMinor: null, deliveryStatus: "Shipped" });
+  const events = [...paidAndShipped, shippedThen({ seq: 4, kind: "chargeback_opened" })];
+
+  const listed = await listOnce(open(), events);
+
+  expect(listed.orderHeadline.label).toBe("Payment disputed");
+  expect(listed.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
+});
+
+it("takes a dispute from the order's own column when there is no log to fold", async () => {
+  // Shape two, and the worse of the two: no events and no cached fold, so the state is null and
+  // the arm answered ORDER_HEADLINE_UNAVAILABLE - "we cannot show this order's status" - about a
+  // row whose own refundStatus says the payment is disputed. The list used to print that word.
+  const noLog = () => orderRow({
+    stateProjection: null,
+    stateVersion: 0,
+    refundStatus: "disputed",
+    refundSettledMinor: null,
+  });
+
+  const listed = await listOnce(noLog(), []);
+  const page = await detailOnce(noLog(), []);
+
+  expect(listed.orderHeadline).toEqual(page.orderHeadline);
+  expect(listed.orderHeadline.label).toBe("Payment disputed");
+  expect(listed.orderHeadline.label).not.toBe(ORDER_HEADLINE_UNAVAILABLE.label);
+  expect(listed.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
+});

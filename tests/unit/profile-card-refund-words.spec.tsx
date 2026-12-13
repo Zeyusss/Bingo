@@ -3,12 +3,16 @@
  */
 // The profile page, where two surfaces describe one order's money.
 //
-// The orders table prints the refund words for a row. The profile card's
-// recent-orders row printed the delivery chip and the amount and never read
-// refundStatus, so an order the table showed as "Refund issued" - paid, delivered
-// and refunded - read on the same screen as delivered with nothing said about the
-// money. Both now print the words from refund-status.ts, and these cases pin that
-// they print the same thing, because the defect was two screens each deciding.
+// The profile card's recent-orders row printed the delivery chip and the amount and never
+// read refundStatus, so an order the table showed as "Refund issued" - paid, delivered and
+// refunded - read on the same screen as delivered with nothing said about the money. Both
+// surfaces now print the refund's word, and these cases pin that they print the same one.
+//
+// What the table prints changed under this comparison: it now renders the orderHeadline the
+// server sends (the same reader the order's own page uses) rather than deriving its own word
+// from the fold. So the served row here carries that headline, and the equality below is
+// between the card's own reading and the headline's label - the comparison that catches the
+// card being left behind on its own derivation.
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -61,6 +65,7 @@ jest.mock("apps/user-ui/src/shared/components/cards/quick-action.card", () => ({
   default: () => <div />,
 }));
 
+import { CHARGEBACK_LOST_LINE } from "@packages/utils/refund-copy";
 import ProfilePage from "../../apps/user-ui/src/app/(routes)/profile/page";
 
 afterEach(cleanup);
@@ -97,10 +102,15 @@ const delivered = {
   createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
 };
 
+// What the server sends for a row: the headline it folds from the order's log, in the same
+// shape the detail serves. The list prints this; the card derives its own word. The two
+// agreeing is the point of these cases, so the headline is built from the same copy module
+// the card reads rather than hand-typed.
+const headline = (label: string, sentence = "") => ({ label, sentence, buyerUpdate: false });
 const openOrdersTable = () => fireEvent.click(screen.getByRole("button", { name: /My Orders/i }));
 
 it("tells the card and the table the same thing about a delivered order that was refunded", async () => {
-  serve([{ ...delivered, refundStatus: "refunded" }]);
+  serve([{ ...delivered, refundStatus: "refunded", orderHeadline: headline("Refund issued") }]);
 
   renderPage();
 
@@ -111,19 +121,26 @@ it("tells the card and the table the same thing about a delivered order that was
 
   openOrdersTable();
 
-  // The table, on the same screen, says the same words about the same order. The
-  // table renders its phone cards and its desktop table together, so both are read.
-  const tableWords = await screen.findAllByText("Refund issued");
-  expect(tableWords.length).toBeGreaterThan(0);
-  tableWords.forEach((element) => expect(element.textContent).toBe(cardWords.textContent));
+  // The table, on the same screen, prints the headline's label for the same order - and it
+  // is the same string the card derived. The cell is found by its own hook rather than by its
+  // text: a cell located by the text it is supposed to print cannot tell the headline's label
+  // from a word the cell derived itself, which is how the old comparison would have stayed
+  // green while the card was left behind.
+  const cells = await screen.findAllByTestId("order-list-headline");
+  expect(cells.length).toBeGreaterThan(0);
+  cells.forEach((cell) => {
+    expect(cell.textContent).toContain(cardWords.textContent);
+    // And the row's own status word is not what the cell prints: the fixture's column says
+    // "Paid", and a cell that fell back to it would say so here.
+    expect(cell.textContent).not.toContain("Paid");
+  });
 });
 
-it("prints the refund's word in the status cell instead of Paid, and prints it once", async () => {
+it("prints the refund's word in the status position instead of Paid, and prints it once", async () => {
   // The list printed the column's status with the refund words underneath it, so a refunded
   // row read "Paid" over "Refund issued" - the same two answers the order page had, one line
-  // apart. The cell now prints the refund's word in the status position, from the same
-  // function the page uses, and does not print it a second time underneath.
-  serve([{ ...delivered, refundStatus: "refunded" }]);
+  // apart. Both surfaces print the refund's word in the status position now.
+  serve([{ ...delivered, refundStatus: "refunded", orderHeadline: headline("Refund issued") }]);
 
   renderPage();
 
@@ -142,7 +159,7 @@ it("prints the refund's word in the status cell instead of Paid, and prints it o
 });
 
 it("says nothing about a refund on an order that has none", async () => {
-  serve([delivered]);
+  serve([{ ...delivered, orderHeadline: headline("Paid", "The shop has your payment.") }]);
 
   renderPage();
 
@@ -180,4 +197,41 @@ it("keeps a cash order's refund line off the card, the way the table does", asyn
 
   await screen.findByText(/Order #/);
   expect(screen.queryByText(/refund/i)).toBeNull();
+});
+
+it("prints the money word on a shipped row whose payment was taken back, with one line of the fact under it", async () => {
+  // The row the live pass found: shipped, and the payment taken back through a chargeback. The
+  // list printed "Shipped" with nothing under it, so the dispute disappeared from the one surface
+  // that has no refund block on it, while the order's own page still explained it. The label is
+  // the money word now, and the fact rides under it on one clamped line.
+  serve([
+    {
+      ...delivered,
+      deliveryStatus: "Shipped",
+      refundStatus: "disputed",
+      orderHeadline: {
+        label: "Payment disputed",
+        sentence: "It has left the shop.",
+        buyerUpdate: false,
+        refundDetail: { sentence: CHARGEBACK_LOST_LINE, buyerUpdate: true },
+      },
+    },
+  ]);
+
+  renderPage();
+  await screen.findByText("Payment disputed");
+  openOrdersTable();
+
+  const cells = await screen.findAllByTestId("order-list-headline");
+  expect(cells.length).toBeGreaterThan(0);
+  cells.forEach((cell) => {
+    // The step does not speak for the money: the row is shipped and says so nowhere here.
+    expect(cell.textContent).toContain("Payment disputed");
+    expect(cell.textContent).not.toContain("Shipped");
+    // The chargeback travels with the label, on the second line.
+    expect(cell.textContent).toContain(CHARGEBACK_LOST_LINE);
+    // And the explanatory sentence stays off the table: printed under every label it made each
+    // row a paragraph and cost the list half its density. The card and the order's page keep it.
+    expect(cell.textContent).not.toContain("It has left the shop.");
+  });
 });

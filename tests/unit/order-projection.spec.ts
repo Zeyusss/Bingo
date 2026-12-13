@@ -919,8 +919,13 @@ describe("the buyer's order list", () => {
     // for an order whose own page shows money back is two answers about one payment, and
     // the list label needs the figure to know which order that is. No other refund
     // figure travels on a list.
+    //
+    // orderHeadline is the one status a row carries now, computed on the server by the same
+    // reader the order's own page uses: a label, a sentence and the refund detail. It is the
+    // only status the list prints - the status column's word no longer becomes a second
+    // answer on the client.
     expect(Object.keys(orders[0]).sort()).toEqual(
-      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "orderNumber", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "refundSweepStopped", "sessionId", "status", "total"].sort(),
+      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "orderHeadline", "orderNumber", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "refundSweepStopped", "sessionId", "status", "total"].sort(),
     );
   });
 

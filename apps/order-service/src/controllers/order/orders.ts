@@ -5610,7 +5610,7 @@ export const getUserOrders = async (
         // not see them in their order history.
         isDeleted: false,
       },
-      select: orderListQuerySelect("buyer"),
+      select: { ...orderListQuerySelect("buyer"), stateProjection: true, stateVersion: true },
       orderBy: {
         createdAt: "desc",
       },
@@ -5634,25 +5634,61 @@ export const getUserOrders = async (
       string,
       { outcome: string; decidedAt: string | null; reasonCode: string | null }
     >();
-    if (orders.length) {
-      const caseRows = await prisma.order_cases.findMany({
-        where: { orderId: { in: orders.map((order: any) => order.id) } },
-        orderBy: { openedAt: "desc" },
-        select: { orderId: true, refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
-      });
-      for (const row of caseRows) {
-        // Newest first, so the first row seen for an order is its latest case.
-        if (latestCaseRefund.has(row.orderId)) continue;
-        latestCaseRefund.set(row.orderId, row.refundStatus);
-        if (row.decisionOutcome === "no_refund") {
-          latestCaseDecision.set(row.orderId, {
-            outcome: "no_refund",
-            decidedAt: row.decidedAt ? new Date(row.decidedAt).toISOString() : null,
-            reasonCode: row.reasonCode ?? null,
-          });
-        }
+    const orderIds = orders.map((order: any) => order.id);
+    // The cached fold is only re-read where it cannot answer: a stale projection, or a
+    // cancellation, whose actor and cause the projection does not carry. The seller's list
+    // narrows the same way, and for the same reason - the log is the expensive part.
+    const historyIds = orders
+      .filter((order: any) => {
+        const projection = order.stateProjection;
+        return !projectionIsCurrent(projection, order.stateVersion) || projection.status === "Cancelled";
+      })
+      .map((order: any) => order.id);
+    const [caseRows, eventRows, handPaidRows] = await Promise.all([
+      orderIds.length
+        ? prisma.order_cases.findMany({
+            where: { orderId: { in: orderIds } },
+            orderBy: [{ openedAt: "desc" }, { id: "desc" }],
+            select: { orderId: true, ...HEADLINE_CASE_SELECT },
+          })
+        : [],
+      historyIds.length
+        ? prisma.order_events.findMany({
+            where: { orderId: { in: historyIds } },
+            orderBy: { seq: "asc" },
+            select: { orderId: true, ...HEADLINE_EVENT_SELECT },
+          })
+        : [],
+      orderIds.length
+        ? prisma.ledger_entries.findMany({
+            where: { orderId: { in: orderIds }, entryType: HEADLINE_CASH_ENTRY },
+            select: { orderId: true },
+          })
+        : [],
+    ]);
+    const casesByOrder = new Map<string, (typeof caseRows)[number]>();
+    for (const row of caseRows) {
+      // Newest first, so the first row seen for an order is its latest case: the one that
+      // decides the refund label and the headline alike.
+      if (latestCaseRefund.has(row.orderId)) continue;
+      latestCaseRefund.set(row.orderId, row.refundStatus);
+      casesByOrder.set(row.orderId, row);
+      if (row.decisionOutcome === "no_refund") {
+        latestCaseDecision.set(row.orderId, {
+          outcome: "no_refund",
+          decidedAt: row.decidedAt ? new Date(row.decidedAt).toISOString() : null,
+          reasonCode: row.reasonCode ?? null,
+        });
       }
     }
+    const eventsByOrder = new Map<string, StoredOrderEvent[]>();
+    for (const row of eventRows) {
+      const event = storedHeadlineEvent(row);
+      const events = eventsByOrder.get(row.orderId);
+      if (events) events.push(event);
+      else eventsByOrder.set(row.orderId, [event]);
+    }
+    const handPaidOrders = new Set(handPaidRows.map((row) => row.orderId));
 
     res.status(200).json({
       success: true,
@@ -5660,6 +5696,20 @@ export const getUserOrders = async (
       // response should be decided by the projection even if the row is wider.
       orders: orders.map((order: any) => ({
         ...orderResponse(order, orderListSelect("buyer")),
+        // The same headline the order's own page prints, from the same function and the
+        // same facts. The list used to re-derive a word from `status` through
+        // refundWordInsteadOfPaid, so one order could read one way here and another way on
+        // its own page - a contradiction the buyer sees, not a cosmetic difference. Null
+        // state (a log with no rows, or a build that cannot read its kinds) answers
+        // ORDER_HEADLINE_UNAVAILABLE from the same reader, so the list cannot invent a
+        // second answer for it either.
+        orderHeadline: readHeadlineForOrder(
+          order,
+          orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? []),
+          casesByOrder.get(order.id),
+          handPaidOrders.has(order.id),
+          cancellationForHeadline(eventsByOrder.get(order.id) ?? []),
+        ),
         // Beside the refund status rather than as a fourth value of it:
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.

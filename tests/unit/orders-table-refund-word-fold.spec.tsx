@@ -1,23 +1,16 @@
 /**
  * @jest-environment jsdom
  */
-// The list cell's refund word, driven through the reader that maps a money state to it.
+// The list cell prints the order's headline, and nothing of its own.
 //
-// MONEY_STATE_TO_REFUND_STATE is a table over MoneyFactState, and a table case pins the
-// table. It does not pin that anything reads it. Dropping `refund_unverified` from the table
-// reddens one case in refund-status.spec.ts and leaves every page spec green, because those
-// rows also carry refundStatus "unverified" and the reader's fall-through answers the same
-// word from the column.
-//
-// The buyer's order page cannot hold this pin. On a row that carries a fold its money
-// sentences come from the status view (moneyLineOf), the refund block is gated on
-// !stateCarriesMoneyFact, and refundWordInsteadOfPaid - the one place the table reaches that
-// page's markup - renders only in the branch where order.state is absent, which is a row
-// with no money state to map. So the pin belongs where the table's answer is printed: the
-// orders list, which reads refundWordsFor on every row.
-//
-// The row below carries the fold and a column that says something else, so the word on the
-// cell can only be the fold's.
+// This file used to pin the opposite: the list derived its word from the fold through
+// refundWordsFor, and the page printed the fold's sentence, so one order could read two ways.
+// The list now prints the headline the server sends - the same reader the order's own page
+// uses - so the pin moved to what the cell reads. The row below carries a headline that says
+// one thing and a status column that says another, and the cell must print the headline: a
+// cell that went back to deriving from `status` prints the column's word, and a row with no
+// headline at all prints the shared "cannot show this order's status" answer rather than
+// inventing one from the column.
 jest.mock("@tanstack/react-query", () => ({ useQuery: jest.fn() }));
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {} }) }));
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
@@ -29,6 +22,7 @@ import { render, screen, cleanup } from "@testing-library/react";
 import { useQuery } from "@tanstack/react-query";
 import OrdersTable from "../../apps/user-ui/src/shared/components/tables/orders-table";
 import { refundLabelFor } from "@packages/utils/refund-copy";
+import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 
 const useQueryMock = useQuery as unknown as jest.Mock;
 
@@ -41,6 +35,13 @@ const row = (over: Record<string, any> = {}) => ({
   // The column says the refund is still pending. The log says the provider could not be
   // read. The buyer must read the log.
   refundStatus: "pending",
+  // What the server sends: the headline, folded from the log, and the same answer the
+  // order's own page prints for this row.
+  orderHeadline: {
+    label: "Checking your refund",
+    sentence: "We are checking with the payment provider.",
+    buyerUpdate: false,
+  },
   state: {
     status: "Paid",
     deliveryStatus: "Ordered",
@@ -58,15 +59,27 @@ const row = (over: Record<string, any> = {}) => ({
 
 afterEach(cleanup);
 
-it("prints the folded refund's word on a row whose column says otherwise", () => {
+it("prints the payload's headline on a row whose column says otherwise", () => {
   useQueryMock.mockReturnValue({ data: [row()], isLoading: false });
 
   render(<OrdersTable enabled />);
 
-  // The label the table answers for refund_unverified, and not the pending one the column
-  // carries: dropping the money state from the table leaves the reader with the column, and
-  // this assertion is the one that sees it.
-  expect(screen.getAllByText(refundLabelFor("unverified")).length).toBeGreaterThan(0);
+  // The headline's label and sentence, not the status column's word: a cell that derives its
+  // own word from `status` prints "Paid" here, which is the contradiction this closes.
+  expect(screen.getAllByText("Checking your refund").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("We are checking with the payment provider.").length).toBeGreaterThan(0);
+  expect(screen.queryByText("Paid")).toBeNull();
   expect(screen.queryByText(refundLabelFor("pending"))).toBeNull();
+});
+
+it("answers a row with no headline the way the page does, instead of inventing one", () => {
+  // A row the server could not classify carries no headline. The list must not fall back to
+  // the status column: that is the second answer this change removes.
+  const { orderHeadline, ...withoutHeadline } = row();
+  useQueryMock.mockReturnValue({ data: [withoutHeadline], isLoading: false });
+
+  render(<OrdersTable enabled />);
+
+  expect(screen.getAllByText(ORDER_HEADLINE_UNAVAILABLE.label).length).toBeGreaterThan(0);
   expect(screen.queryByText("Paid")).toBeNull();
 });

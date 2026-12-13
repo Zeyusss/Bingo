@@ -16,6 +16,10 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: { findMany: jest.fn() },
     products: { findMany: jest.fn() },
     order_cases: { findMany: jest.fn() },
+    // The headline the list now serves is folded from the log, so the payload's read asks
+    // for the page's events and for the cash rows that name a hand payout.
+    order_events: { findMany: jest.fn(async () => []) },
+    ledger_entries: { findMany: jest.fn(async () => []) },
   },
 }));
 jest.mock("@packages/error-handler", () => ({
@@ -46,6 +50,8 @@ beforeEach(() => {
   db.orders.findMany.mockResolvedValue([]);
   db.products.findMany.mockResolvedValue([]);
   db.order_cases.findMany.mockResolvedValue([]);
+  db.order_events.findMany.mockResolvedValue([]);
+  db.ledger_entries.findMany.mockResolvedValue([]);
 });
 
 afterEach(cleanup);
@@ -91,6 +97,14 @@ describe("the order list's refund column", () => {
           total: 487,
           createdAt: new Date().toISOString(),
           refundFailed: true,
+          // What the server sends for this row: the headline, with the failure as its
+          // refund detail. The table prints this, not a word it derived itself.
+          orderHeadline: {
+            label: "Paid",
+            sentence: "The shop has your payment.",
+            buyerUpdate: false,
+            refundDetail: { sentence: "Refund failed", buyerUpdate: true },
+          },
         },
       ],
       isLoading: false,
