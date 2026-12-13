@@ -2591,6 +2591,25 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           recordedElsewhere = "already_recorded";
         }
       }
+      // The seller's side of the money this decision moved, on the path that returns early.
+      // The success path syncs the ledger after its commit and this branch never reaches it, so
+      // the reversal waited for the repair sweep - a window of up to one sweep interval in which
+      // the wallet still reads the refunded share as the seller's and a withdrawal request can
+      // pass its balance check. The condition is the success path's own, because only a settled
+      // refund has a row to write: a hand refund is a reservation the writer refuses on its gate,
+      // and a refund still pending at the provider has nothing to reverse. The event id is this
+      // decision's, so a replay answers already-settled instead of writing a second reversal, and
+      // a decision after a reopen gets one of its own. Quiet, like the success path: the money is
+      // recorded and the case is the winner's, so a ledger failure must not change what the admin
+      // is told.
+      if (check.refunds && refundStatus === "refunded") {
+        await syncSellerLedgerQuietly(existing.orderId, logger, {
+          refundEventId:
+            generation > 0
+              ? `case-decision:${input.caseId}:${generation}`
+              : `case-decision:${input.caseId}`,
+        });
+      }
       await release();
       return {
         ok: false,

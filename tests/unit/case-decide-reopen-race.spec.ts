@@ -188,6 +188,35 @@ it("a reopened case that moves again under a decision is recorded under its own 
   );
 });
 
+it("writes the seller's reversal on the recovery path, under this decision's event", async () => {
+  // The recovery returns before the success path's sync, so without this the wallet kept the
+  // refunded share until the repair sweep - a window a withdrawal passes its balance check
+  // inside. The event id is the decision's own, so a replay of the same decision answers
+  // already-settled rather than writing a second reversal.
+  const { syncSellerLedgerQuietly } = require("../../apps/order-service/src/utils/seller-ledger-write");
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  expect(syncSellerLedgerQuietly).toHaveBeenCalledTimes(1);
+  expect(syncSellerLedgerQuietly).toHaveBeenCalledWith("order-1", expect.anything(), {
+    refundEventId: "case-decision:case-1",
+  });
+});
+
+it("leaves the ledger alone on the recovery path when the decision refunded nothing", async () => {
+  // The success path's own condition: only a settled refund has a row to write. A decision the
+  // buyer keeps the money on moves no refund, so there is nothing to reverse and nothing to say.
+  const { syncSellerLedgerQuietly } = require("../../apps/order-service/src/utils/seller-ledger-write");
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  expect(syncSellerLedgerQuietly).not.toHaveBeenCalled();
+});
+
 it("records the status the money's arrival names when the figure reaches the order's total", async () => {
   // The loser's provider call sent the whole order back, so the recovery records it and
   // the row now says what happened. Before this the order carried the committed figure
