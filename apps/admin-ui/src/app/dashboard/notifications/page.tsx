@@ -33,6 +33,9 @@ interface NotificationResponse {
     currentPage: number;
     totalPages: number;
     unreadCount: number;
+    // The rows the delete takes, counted on the server with the delete's own predicate. The
+    // Read tile, the confirmation and the button's guard all read this one number.
+    readCount: number;
   };
 }
 
@@ -107,7 +110,13 @@ const NotificationsPage = () => {
   });
 
   const notifications = notificationData?.data || [];
-  const meta = notificationData?.meta || { totalNotifications: 0, currentPage: 1, totalPages: 0, unreadCount: 0 };
+  const meta = notificationData?.meta || { totalNotifications: 0, currentPage: 1, totalPages: 0, unreadCount: 0, readCount: 0 };
+  // One number, read from the server, for the Read tile, the confirmation and the button's
+  // guard. It is the server's count of rows whose status is exactly "Read" - the predicate the
+  // delete uses - so the sentence cannot promise a number the delete does not take. It is not
+  // `total - unread`: `notifications.status` is a free string, and a row holding "Seen" is
+  // neither, which made the difference of the two counters disagree with the delete.
+  const readCount = meta.readCount ?? 0;
   // Deleting the last row on the last page, or "delete all read" while sitting
   // there, leaves the screen past the end. Clamp on the fetched total only.
   useEffect(() => {
@@ -123,6 +132,45 @@ const NotificationsPage = () => {
     
     return matchesSearch && matchesStatus;
   });
+
+  // The delete has no undo - the route is a deleteMany, not a soft delete - and its scope is
+  // every admin's read rows, so it is asked before it runs and it says how many it will take.
+  // The count is the server's, so the sentence and the delete cannot disagree about the size
+  // of what is about to happen.
+  const deleteAllRead = () => {
+    if (readCount === 0) return;
+    const what = readCount === 1 ? "1 read notification" : `${readCount} read notifications`;
+    // "across all admin accounts", not "for every admin": the route deletes one set of rows that
+    // spans the accounts, so "for every admin" read as that many per account.
+    if (!window.confirm(`Delete ${what} across all admin accounts? This cannot be undone.`)) return;
+    deleteAllReadMutation.mutate();
+  };
+
+  // The empty state speaks for the page and the search, never for the account. The heading
+  // mattered as much as the line under it: "No notifications found" printed above
+  // "No read notifications on this page." beside tiles of 20 / 20 / 0 - the block contradicted
+  // the page's own counters in one frame, which is the class of sentence this cut exists to
+  // stop. Both lines now say what is empty (this page, this filter, this search) and the
+  // sub-line says where the numbers above it come from.
+  const emptyState = searchQuery
+    ? {
+        heading: "No notifications match your search",
+        detail: "Try a different word, or clear the search to see this page's notifications.",
+      }
+    : statusFilter === "Read"
+      ? {
+          heading: "No read notifications on this page",
+          detail: "The Read tile above counts every page, not the one you are looking at.",
+        }
+      : statusFilter === "Unread"
+        ? {
+            heading: "No unread notifications on this page",
+            detail: "The Unread tile above counts every page, not the one you are looking at.",
+          }
+        : {
+            heading: "No notifications on this page",
+            detail: "The tiles above count every page, not the one you are looking at.",
+          };
 
   const formatDate = (dateString: string) => {
     return new Date(dateString).toLocaleDateString("en-US", {
@@ -277,7 +325,7 @@ const NotificationsPage = () => {
             <Check className="h-8 w-8 text-green-600" />
             <div className="ml-4">
               <p className="text-sm font-medium text-gray-600">Read</p>
-              <p className="text-2xl font-bold text-gray-900">{meta.totalNotifications - meta.unreadCount}</p>
+              <p className="text-2xl font-bold text-gray-900">{readCount}</p>
             </div>
           </div>
         </div>
@@ -325,8 +373,8 @@ const NotificationsPage = () => {
               Mark All Read
             </button>
             <button
-              onClick={() => deleteAllReadMutation.mutate()}
-              disabled={deleteAllReadMutation.isPending || (meta.totalNotifications - meta.unreadCount) === 0}
+              onClick={deleteAllRead}
+              disabled={deleteAllReadMutation.isPending || readCount === 0}
               className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Trash2 className="h-4 w-4" />
@@ -350,10 +398,8 @@ const NotificationsPage = () => {
         ) : filteredNotifications.length === 0 ? (
           <div className="p-8 text-center">
             <Bell className="h-12 w-12 text-gray-400 mx-auto mb-4" />
-            <p className="text-gray-600 text-lg font-medium">No notifications found</p>
-            <p className="text-gray-500 mt-1">
-              {searchQuery ? "Try adjusting your search terms" : "You're all caught up!"}
-            </p>
+            <p className="text-gray-600 text-lg font-medium">{emptyState.heading}</p>
+            <p className="text-gray-500 mt-1">{emptyState.detail}</p>
           </div>
         ) : (
           <div className="divide-y divide-gray-200">
