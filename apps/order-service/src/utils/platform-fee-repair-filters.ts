@@ -15,6 +15,9 @@
 // the query already has, and their shape is asserted in
 // tests/unit/optional-column-filters.spec.ts.
 import { unset } from "@packages/libs/mongo/unset";
+// The one test for "is this cash on delivery", shared with the paths that decide whether money
+// moved, so the report below and the repair's own candidates cannot disagree about a rail.
+import { isCashOnDelivery } from "@packages/utils/payment-method";
 // The card sweep's own window: the refusal below is the same fact read from the other side, so it
 // uses the sweep's constant rather than a second copy of 30.
 import { CARD_EARNING_WINDOW_DAYS, cardEarningWindowStart } from "./seller-ledger-repair-filters";
@@ -232,3 +235,16 @@ export const unpricedPopulationLine = (rows: UnpricedRow[]): string => {
     "was, and the order total does not answer it - each row needs a person to price it."
   );
 };
+
+/**
+ * The rows from an unpriced read that a person actually has to price: everything but cash on
+ * delivery.
+ *
+ * A COD order never had a fee to record, so it is not a row anyone can price and it would
+ * otherwise be the bulk of the list. That is the decision this pass makes, so it is a function
+ * with a test rather than a filter written inline where the report is printed - the same reason
+ * the line itself lives here: the reviewer's point is that the code decides something and the
+ * sentence only describes it, and both have to be held.
+ */
+export const unpricedRowsOf = <T extends { paymentMethod?: string | null }>(rows: T[]): T[] =>
+  rows.filter((row) => !isCashOnDelivery(row.paymentMethod));

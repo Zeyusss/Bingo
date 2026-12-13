@@ -6,6 +6,7 @@ import {
   sessionSplitRowsWhere,
   unpricedPopulationLine,
   unpricedRowLabel,
+  unpricedRowsOf,
 } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
 
 // A repair recomputes a fee that the checkout failed to write. Two things have to be true
@@ -381,12 +382,30 @@ describe("the line the fee repair prints for rows no intent can price", () => {
     expect(line).toContain(", and 1 more");
   });
 
-  it("still says what the reader is looking at, in both cases", () => {
-    const rows = [{ id: "ORD-1", shopId: "s1", total: 5, createdAt: at }];
-    expect(unpricedPopulationLine(rows)).toContain("this run cannot plan them");
-    expect(unpricedPopulationLine(rows)).toContain("each row needs a person to price it");
-    expect(unpricedPopulationLine(rows)).toContain(
-      "The seller's wallet counts each one as an unknown fee",
+  // The whole sentence, not fragments: the claim that the amount exists nowhere is the one that
+  // justifies asking a person to supply it, and a fragment test leaves it invertible. Rewriting
+  // "the order total does not answer it" to "the order total is a fair starting point" leaves
+  // every fragment assertion above green.
+  it("says, in full, that the wallet counts the row as unknown and the total does not answer it", () => {
+    const rows = [{ id: "ORD-1099", shopId: "65f0a1", total: 80, createdAt: at }];
+    expect(unpricedPopulationLine(rows)).toBe(
+      "1 paid order(s) carry no recorded fee and no payment intent, so no intent holds their " +
+        "fee and this run cannot plan them: ORD-1099 (shop 65f0a1, 80 on 2026-12-05). The " +
+        "seller's wallet counts each one as an unknown fee until someone records what it was, " +
+        "and the order total does not answer it - each row needs a person to price it.",
     );
+  });
+
+  // The decision the pass makes, held by a test: cash on delivery never had a fee, so it is not
+  // a row to price by hand. Written as a filter inline at the print, deleting it left every gate
+  // green - the sentence in the doc said COD was dropped and nothing held it.
+  it("drops cash on delivery and keeps every row that could have carried a fee", () => {
+    const kept = unpricedRowsOf([
+      { id: "ORD-1", paymentMethod: "Credit Card" },
+      { id: "ORD-2", paymentMethod: "Cash on Delivery" },
+      { id: "ORD-3", paymentMethod: "COD" },
+      { id: "ORD-4", paymentMethod: null },
+    ]);
+    expect(kept.map((row) => row.id)).toEqual(["ORD-1", "ORD-4"]);
   });
 });

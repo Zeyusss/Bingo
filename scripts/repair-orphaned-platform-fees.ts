@@ -56,6 +56,7 @@ import { stripe } from "../apps/order-service/src/controllers/order/shared";
 import {
   feeUnknownWithoutIntentWhere,
   unpricedPopulationLine,
+  unpricedRowsOf,
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
@@ -230,7 +231,7 @@ const main = async () => {
     paymentMethod: string | null;
     createdAt: Date | null;
   }>;
-  const unpriced = unreached.filter((row) => !isCashOnDelivery(row.paymentMethod));
+  const unpriced = unpricedRowsOf(unreached);
   // The line itself is a tested function in the filters module: an operator acts on it, so it
   // does not live in a template string here where a reformat is free.
   console.log(unpricedPopulationLine(unpriced));
