@@ -1,4 +1,6 @@
-// The where clauses the platform-fee repair reads and writes with.
+// The where clauses the platform-fee repair reads and writes with, and the one line it prints
+// for a row it cannot price. The line is here rather than in the script because it is what an
+// operator acts on: a printed line nothing tests drifts the first time someone reformats it.
 //
 // `platformFeeRecordedAt` is optional and no writer ever sets it to null: the only
 // orders.create in the app leaves it out, so on a real database every recorded order has
@@ -181,4 +183,52 @@ export const splitFeeRepairWrites = (args: {
     else writes.push(share);
   }
   return { writes, declined };
+};
+
+/** A row the repair cannot price, as the script read it. */
+export type UnpricedRow = {
+  id: string;
+  shopId?: string | null;
+  total?: number | null;
+  createdAt?: Date | null;
+};
+
+/** How many of them the line names before it counts the rest. */
+export const UNPRICED_NAMED_LIMIT = 20;
+
+/**
+ * The line naming one row an operator has to price by hand.
+ *
+ * The shop is here because the population has no shop scope: a list of order ids with no shop
+ * is not something a person can act on, and the field is on the row the pass already reads.
+ * Absent values print as words rather than as "null", because this line is read by someone
+ * deciding who to ask about money.
+ */
+export const unpricedRowLabel = (row: UnpricedRow): string =>
+  `${row.id} (shop ${row.shopId ?? "unknown"}, ${row.total ?? "no total"} on ${
+    row.createdAt ? row.createdAt.toISOString().slice(0, 10) : "no date"
+  })`;
+
+/**
+ * The closing line of the fee repair's unpriced pass, whole.
+ *
+ * A function with a test rather than a template string in the script: this is the line an
+ * operator acts on, and a printed line nothing tests drifts the first time someone reformats it.
+ * The cap is here rather than at the call site so the "and N more" tail is decided by the same
+ * number that decided how many were named - a limit read in two places is how a count and a
+ * list come to disagree.
+ */
+export const unpricedPopulationLine = (rows: UnpricedRow[]): string => {
+  if (rows.length === 0) {
+    return "No paid order carries a missing fee with no intent: nothing to price by hand.";
+  }
+  const named = rows.slice(0, UNPRICED_NAMED_LIMIT).map(unpricedRowLabel);
+  const more = rows.length - named.length;
+  return (
+    `${rows.length} paid order(s) carry no recorded fee and no payment intent, so no intent ` +
+    `holds their fee and this run cannot plan them: ${named.join(", ")}` +
+    (more > 0 ? `, and ${more} more` : "") +
+    ". The seller's wallet counts each one as an unknown fee until someone records what it " +
+    "was, and the order total does not answer it - each row needs a person to price it."
+  );
 };

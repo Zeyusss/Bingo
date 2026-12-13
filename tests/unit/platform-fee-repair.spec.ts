@@ -1,8 +1,11 @@
 import { planFeeRepair, splitSessionFee } from "../../packages/utils/platform-fee";
 import {
+  UNPRICED_NAMED_LIMIT,
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
+  unpricedPopulationLine,
+  unpricedRowLabel,
 } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
 
 // A repair recomputes a fee that the checkout failed to write. Two things have to be true
@@ -315,5 +318,75 @@ describe("the split population (clause E): the session's unrecorded rows, or row
     const done = order("done", recorded(5000));
     expect(matches(done, orphanedFeeWhere("s1") as any)).toBe(false);
     expect(matches(done, orphanedFeeWriteWhere("done") as any)).toBe(false);
+  });
+});
+
+// The repair cannot price a row with no intent, so the run names those rows and a person prices
+// them. That printed line is what the operator acts on: it has to say who to ask, it has to be
+// readable when the row carries nothing but its id, and its count and its list have to agree.
+describe("the line the fee repair prints for rows no intent can price", () => {
+  const at = new Date("2026-12-05T09:14:00.000Z");
+
+  it("names the row, its shop, its total and the day it was placed", () => {
+    expect(unpricedRowLabel({ id: "ORD-1099", shopId: "65f0a1", total: 80, createdAt: at })).toBe(
+      "ORD-1099 (shop 65f0a1, 80 on 2026-12-05)",
+    );
+  });
+
+  it("prints words rather than null when the row carries nothing to print", () => {
+    expect(unpricedRowLabel({ id: "ORD-1" })).toBe("ORD-1 (shop unknown, no total on no date)");
+    expect(
+      unpricedRowLabel({ id: "ORD-2", shopId: null, total: null, createdAt: null }),
+    ).toBe("ORD-2 (shop unknown, no total on no date)");
+  });
+
+  it("says there is nothing to price when the population is empty", () => {
+    expect(unpricedPopulationLine([])).toBe(
+      "No paid order carries a missing fee with no intent: nothing to price by hand.",
+    );
+  });
+
+  // The cap is a fact here, not the constant read back: the rows and the ordinals are literal,
+  // so changing the constant fails this test. A test built from UNPRICED_NAMED_LIMIT agrees with
+  // whatever the constant says and pins nothing - the first version of this test was that, and
+  // raising the cap to 25 left it green.
+  it("names the first twenty rows when there are exactly twenty, and adds no tail", () => {
+    expect(UNPRICED_NAMED_LIMIT).toBe(20);
+    const rows = Array.from({ length: 20 }, (_, index) => ({
+      id: `ORD-${index}`,
+      shopId: "shop-1",
+      total: 10,
+      createdAt: at,
+    }));
+    const line = unpricedPopulationLine(rows);
+    expect(line.startsWith("20 paid order(s) carry no recorded fee")).toBe(true);
+    expect(line).toContain("ORD-0 (shop shop-1, 10 on 2026-12-05)");
+    expect(line).toContain("ORD-19 (shop shop-1, 10 on 2026-12-05)");
+    // The tail is the only place " more" appears; ", and " would also match the sentence that
+    // follows the list ("and the order total does not answer it"), which is not a count.
+    expect(line).not.toContain(" more");
+  });
+
+  it("stops naming at twenty and counts the rest, so the count and the list cannot disagree", () => {
+    const rows = Array.from({ length: 21 }, (_, index) => ({
+      id: `ORD-${index}`,
+      shopId: "shop-1",
+      total: 10,
+      createdAt: at,
+    }));
+    const line = unpricedPopulationLine(rows);
+    expect(line.startsWith("21 paid order(s) carry")).toBe(true);
+    expect(line).toContain("ORD-19 (");
+    expect(line).not.toContain("ORD-20 (");
+    expect(line).toContain(", and 1 more");
+  });
+
+  it("still says what the reader is looking at, in both cases", () => {
+    const rows = [{ id: "ORD-1", shopId: "s1", total: 5, createdAt: at }];
+    expect(unpricedPopulationLine(rows)).toContain("this run cannot plan them");
+    expect(unpricedPopulationLine(rows)).toContain("each row needs a person to price it");
+    expect(unpricedPopulationLine(rows)).toContain(
+      "The seller's wallet counts each one as an unknown fee",
+    );
   });
 });

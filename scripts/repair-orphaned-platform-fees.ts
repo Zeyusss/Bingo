@@ -55,6 +55,7 @@ import { isCashOnDelivery } from "../packages/utils/payment-method";
 import { stripe } from "../apps/order-service/src/controllers/order/shared";
 import {
   feeUnknownWithoutIntentWhere,
+  unpricedPopulationLine,
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
@@ -230,23 +231,9 @@ const main = async () => {
     createdAt: Date | null;
   }>;
   const unpriced = unreached.filter((row) => !isCashOnDelivery(row.paymentMethod));
-  if (unpriced.length === 0) {
-    console.log("No paid order carries a missing fee with no intent: nothing to price by hand.");
-  } else {
-    const named = unpriced.slice(0, 20).map(
-      (row) =>
-        `${row.id} (shop ${row.shopId ?? "unknown"}, ${row.total ?? "no total"} on ${
-          row.createdAt ? row.createdAt.toISOString().slice(0, 10) : "no date"
-        })`,
-    );
-    console.log(
-      `${unpriced.length} paid order(s) carry no recorded fee and no payment intent, so no intent ` +
-        `holds their fee and this run cannot plan them: ${named.join(", ")}` +
-        (unpriced.length > named.length ? `, and ${unpriced.length - named.length} more` : "") +
-        ". The seller's wallet counts each one as an unknown fee until someone records what it " +
-        "was, and the order total does not answer it - each row needs a person to price it.",
-    );
-  }
+  // The line itself is a tested function in the filters module: an operator acts on it, so it
+  // does not live in a template string here where a reformat is free.
+  console.log(unpricedPopulationLine(unpriced));
 
   console.log(
     `Repairable ${repairable}, unrepairable ${unrepairable}, rows written ${written}, ` +
