@@ -443,6 +443,27 @@ describe("releaseReservation", () => {
     expect(logger.warning).not.toHaveBeenCalledWith(expect.stringContaining("does not cover it"));
   });
 
+  it("retries a release that lost the race to a driver code 112, which carries no message", async () => {
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    // The same conflict as the case above, in the driver's other spelling: a code and no
+    // message. A predicate that reads only P2034 or the text calls this an under-cover and
+    // reports the row stuck for a race a retry wins.
+    db.$transaction
+      .mockRejectedValueOnce({ code: 112 })
+      .mockImplementationOnce(async (fn: any) => fn(tx()));
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 1, stuck: 0 });
+  });
+
   it("gives up after three attempts and reports the row as stuck", async () => {
     db.stock_reservations.count.mockResolvedValue(1);
     db.stock_reservations.findMany.mockResolvedValue([

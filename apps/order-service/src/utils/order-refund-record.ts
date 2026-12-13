@@ -17,6 +17,7 @@ import prisma from "@packages/libs/prisma";
 import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 /**
  * A filter term that matches the figure a request read, in both shapes that figure takes:
@@ -750,11 +751,7 @@ export const raiseRefundedMinorToTotal = async (input: {
  * matches and Mongo aborts it at commit as a write conflict, which Prisma throws
  * as P2034. Both shapes mean the same thing, so both take the same retry.
  */
-export const isWriteConflict = (error: any): boolean => {
-  const code = error?.code ?? error?.meta?.code;
-  const message = String(error?.message ?? "");
-  return code === "P2034" || /write conflict|deadlock/i.test(message);
-};
+
 
 /**
  * Did the database refuse a write because the row it writes is already there?

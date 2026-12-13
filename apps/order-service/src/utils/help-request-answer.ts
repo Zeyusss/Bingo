@@ -86,11 +86,7 @@ export const helpAnswerNotification = (input: {
  * nothing at all and the answer is to read the state that is now committed -
  * not to answer the seller a 500 over a click they can safely repeat.
  */
-export const isWriteConflict = (error: any): boolean =>
-  String(error?.code) === "P2034" ||
-  String(error?.code) === "112" ||
-  String(error?.codeName) === "WriteConflict" ||
-  (Array.isArray(error?.errorLabels) && error.errorLabels.includes("TransientTransactionError"));
+
 
 /**
  * What the request records, read after a failure rather than assumed from it.

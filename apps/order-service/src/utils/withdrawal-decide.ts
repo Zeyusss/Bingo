@@ -17,7 +17,6 @@ import {
 import {
   WALLET_LOCK_RETRY_ATTEMPTS,
   bumpWalletLock,
-  isWriteConflict,
   sleep,
   walletLockBackoffMsFor,
 } from "./wallet-lock";
@@ -38,6 +37,7 @@ import {
   type WithdrawalAction,
   type WithdrawalDecisionInput,
 } from "@packages/utils/seller-withdrawal-decision";
+import { isUncommittedAbort, isWriteConflict } from "@packages/utils/write-conflict";
 
 /**
  * A ledger the payout read could not convert, so the balance it would pay from is a sum over
@@ -293,7 +293,10 @@ export const decideWithdrawalById = async (
         message: withdrawalLedgerIncompleteMessage(unreadable.count),
       };
     }
-        if (!isWriteConflict(error)) throw error;
+        // Both facts, asked for by name: another writer won the race, or the transaction ended
+        // and the client cannot say whether it committed. The second is only retryable here,
+        // where the write is keyed and the retry re-reads the row.
+        if (!isWriteConflict(error) && !isUncommittedAbort(error)) throw error;
         if (attempt === WALLET_LOCK_RETRY_ATTEMPTS) {
           return {
             ok: false,

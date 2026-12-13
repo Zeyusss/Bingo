@@ -33,6 +33,7 @@ import Stripe from "stripe";
 import { recordOrderEventOnly, withOrderEvent } from "../../utils/order-events";
 import { allocateOrderNumbers } from "../../utils/order-number";
 import { orderNumberIndexName, orderNumberIndexNames } from "../../utils/order-number-index";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 /**
  * Did Stripe itself say the object does not exist?
@@ -1273,12 +1274,6 @@ export const createPaymentSession = async (
     // ReservationRaceError), real exhaustion is a ValidationError, and the coupon claim answers
     // its own collisions - so an unnamed one is a defect, and it is answered once as a 500 that
     // somebody will read instead of ten times as "busy" that nobody will.
-    const isWriteConflict = (error: any) =>
-      error?.code === "P2034" ||
-      error?.name === "ReservationRaceError" ||
-      /WriteConflict|TransientTransactionError/i.test(
-        String(error?.message ?? error),
-      );
 
     // The coupon row is read before the transaction, and the buyer's allowance
     // document is created before it too. An insert inside a MongoDB transaction

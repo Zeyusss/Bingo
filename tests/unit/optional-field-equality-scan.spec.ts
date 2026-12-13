@@ -121,7 +121,11 @@ const EXEMPT: { file: string; line: number; field: string; text: string; reason:
     file: "apps/order-service/src/controllers/order/payment.ts",
     // Moved again when the checkout began binding its duplicate key to the order insert: the
     // clause itself is unchanged, and it was re-read at its new line rather than bumped blind.
-    line: 1743,
+    // Moved once more when this file's local `isWriteConflict` copy was deleted and the predicate
+    // came from @packages/utils/write-conflict: that is five lines above this clause, so the
+    // number went down rather than up, and the clause is the same `{ not: sessionId }` the reason
+    // describes.
+    line: 1738,
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
     reason:

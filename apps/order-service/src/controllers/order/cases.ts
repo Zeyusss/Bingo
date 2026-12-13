@@ -46,7 +46,6 @@ import {
 } from "../../utils/case-chat";
 import {
   isHelpAnswer,
-  isWriteConflict,
   orderRef,
   readAnswerState,
   recordHelpAnswer,
@@ -69,6 +68,7 @@ import {
 } from "../../utils/seller-ledger-write";
 import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "../../utils/seller-ledger-malformed";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 // One sentence for one fact: the reopen's transaction lost its rows to another writer and nothing
 // was written. Two arms reach it - a transaction abort that the server refused, and the status pin

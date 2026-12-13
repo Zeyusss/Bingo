@@ -3,6 +3,7 @@ import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { imagekit } from "@packages/libs/imagekit";
 import { scheduleJob } from "@packages/libs/lifecycle";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 export type ProductCleanupDeps = {
     prisma: any;
@@ -74,10 +75,7 @@ export const cleanupPurgedProductImages = async (
 // Order-service has the same predicate in order-refund-record.ts; there is no
 // shared home for it yet, and this job needs its own rather than reaching across
 // an app boundary.
-const isWriteConflict = (error: any): boolean => {
-    const code = error?.code ?? error?.meta?.code;
-    return code === "P2034" || /write conflict|deadlock/i.test(String(error?.message ?? ""));
-};
+
 
 // A reserve writes the same product document this job deletes, so a hold that
 // lands between the gate read and the delete makes one of the two abort. That is

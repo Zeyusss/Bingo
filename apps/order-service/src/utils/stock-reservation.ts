@@ -1,7 +1,7 @@
 import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { isWriteConflict } from "./order-refund-record";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 const logger = createLogger("order-service");

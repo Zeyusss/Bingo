@@ -21,6 +21,7 @@ import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
 import { recordOrderEvent, withOrderEvent } from "../../utils/order-events";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -835,8 +836,6 @@ export const completeOrders = async (
     // conflict. That race is transient, so retry: the loser then finds the
     // order already claimed and leaves with nothing, which the caller turns
     // into a 409 instead of a 500.
-    const isWriteConflict = (e: any) =>
-      e?.code === "P2034" || /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
     // The unique index on coupon_redemptions.dedupeKey (row 698). A duplicate key inside a
     // Mongo transaction aborts the whole transaction, so it cannot be caught where the row is
     // written - it surfaces here, at the boundary, which is where the retry already lives.

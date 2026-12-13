@@ -78,7 +78,6 @@ import {
 } from "../../utils/case-rules";
 import {
   isDuplicateKey,
-  isWriteConflict,
   lowerSettledMarkerForFailedRefund,
   orderTotalMinor,
   raiseRefundedMinorToTotal,
@@ -132,6 +131,7 @@ import {
   recordOrderEventIn,
   withOrderEvent,
 } from "../../utils/order-events";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -5295,9 +5295,6 @@ export const resolveDeliveryDispute = async (
         return true;
       });
 
-    const isWriteConflict = (e: any) =>
-      e?.code === "P2034" ||
-      /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
     let claimed: boolean;
     try {
       claimed = await claimAndRestock();
@@ -7143,8 +7140,6 @@ export const cancelOrder = async (
       });
     // Two cancels at the same time can collide in Mongo with a write conflict.
     // That race is transient, so try once more, then answer 409 like any lost race.
-    const isWriteConflict = (e: any) =>
-      e?.code === "P2034" || /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
     type Claim = {
       salesRestored: Set<string>;
       // One entry per redemption row the cancel deleted, carrying the row's own

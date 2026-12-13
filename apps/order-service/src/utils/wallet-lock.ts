@@ -1,3 +1,4 @@
+import { isWriteConflict } from "@packages/utils/write-conflict";
 // One document per shop, written only so that two money movements on the same shop cannot
 // both commit from the same snapshot.
 //
@@ -35,13 +36,7 @@ const BACKOFF_CEILING_MS = 40;
  * raw command or a future client version surfaces those instead, and P2034 because Prisma
  * documents it as the transaction-conflict code.
  */
-export const isWriteConflict = (error: any): boolean =>
-  error?.code === "P2034" ||
-  error?.code === 112 ||
-  error?.codeName === "WriteConflict" ||
-  /writeconflict|write conflict|transienttransactionerror|deadlock|has been aborted/i.test(
-    String(error?.message ?? ""),
-  );
+
 
 /** Full jitter over a growing window, so contenders spread instead of colliding in step. */
 export const walletLockBackoffMsFor = (attempt: number): number => {

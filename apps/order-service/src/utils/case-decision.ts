@@ -63,7 +63,6 @@ import { orderRef } from "./help-request-answer";
 import { sellerClosedWithoutRefundMessage } from "./seller-chargeback-close-notice";
 import {
   isDuplicateKey,
-  isWriteConflict,
   sameNumberAsRead,
   orderTotalMinor as orderTotalMinorOf,
   recordRefundedMinor,
@@ -79,6 +78,7 @@ import {
   releaseOrderMoneyAfterCommit,
   releaseOrderMoneyIfLastCaseClosed,
 } from "./case-release";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 const logger = createLogger("order-service");
 

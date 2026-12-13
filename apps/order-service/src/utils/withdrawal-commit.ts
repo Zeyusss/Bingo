@@ -1,5 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 // Where a withdrawal request stops being a decision and becomes a commitment.
 //
@@ -100,13 +101,7 @@ const isDuplicateKey = (error: any): boolean =>
  * callback carries the label in its message. Any of them means the same thing - the
  * transaction wrote nothing and can be tried again against a fresh snapshot.
  */
-const isWriteConflict = (error: any): boolean =>
-  error?.code === "P2034" ||
-  error?.code === 112 ||
-  error?.codeName === "WriteConflict" ||
-  /writeconflict|write conflict|transienttransactionerror|deadlock/i.test(
-    String(error?.message ?? ""),
-  );
+
 
 export type WithdrawalCommitOutcome =
   | { ok: true; row: any; replay: boolean; attempts: number }

@@ -123,6 +123,19 @@ describe("cancelOrder", () => {
     expect(data.refundOwedMinor).toBeNull();
   });
 
+  it("retries the claim when the lost race is a driver code 112 with no message", async () => {
+    // The claim is retried once on a conflict. A 112 is the driver's own spelling of the same
+    // fact and it carries no message, so a predicate that reads only P2034 or the text refuses
+    // it and the cancel answers 409 for a race a retry wins. This is the site where the
+    // difference between the shared predicate and the narrow copy it replaced is pinned.
+    processRefund.mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." });
+    db.$transaction.mockRejectedValueOnce({ code: 112 });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
   it("carries the buyer's outcome in the refund it returns when the record write failed (row 599)", async () => {
     // The refund landed and the order's record of it did not. The toast then says
     // the refund is being confirmed, and the page builds its refund line from this

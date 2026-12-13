@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 // Which payout destination is a shop's default is decided by one write, and that write has to
 // be exclusive.
@@ -39,13 +40,7 @@ const isDuplicateKey = (error: any): boolean =>
  * label in its message. Any of them means the transaction wrote nothing and can be tried again
  * against a fresh snapshot.
  */
-const isWriteConflict = (error: any): boolean =>
-  error?.code === "P2034" ||
-  error?.code === 112 ||
-  error?.codeName === "WriteConflict" ||
-  /writeconflict|write conflict|transienttransactionerror|deadlock/i.test(
-    String(error?.message ?? ""),
-  );
+
 
 /** The shop's guard row, created once. A duplicate here is the row already existing. */
 const ensureGuard = async (client: any, shopId: string): Promise<void> => {

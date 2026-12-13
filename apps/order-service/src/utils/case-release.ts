@@ -33,6 +33,7 @@ import {
   RELEASE_REFUSED_EARNING_UNKNOWN,
   RELEASE_REFUSED_FEE_ABOVE_KEPT,
 } from "@packages/utils/release-refusal";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 export type ReleaseOutcome =
   | { released: true; amountMinor: number; reason: "released" }
@@ -231,10 +232,7 @@ const logger = createLogger("order-service");
 // Mongo's answer to two transactions writing the same document, spelled the way
 // `order-refund-record.ts` spells it. Not imported from there on purpose: that module
 // imports the Prisma client at the top, and this one must not.
-const isWriteConflict = (error: any): boolean => {
-  const code = error?.code ?? error?.meta?.code;
-  return code === "P2034" || /write conflict|deadlock/i.test(String(error?.message ?? ""));
-};
+
 
 /** A transaction runner, injectable so a spec can drive these without a store. */
 export type ReleaseTransaction = (work: (tx: any) => Promise<ReleaseOutcome>) => Promise<ReleaseOutcome>;

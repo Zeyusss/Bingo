@@ -34,6 +34,7 @@
 
 import { applyOrderEvent, EMPTY_ORDER_STATE, projectOrderState, readOrderStateProjection } from "@packages/utils/order-state";
 import type { OrderEventActor, OrderEventKind, OrderStateFields } from "@packages/utils/order-state";
+import { isWriteConflict } from "@packages/utils/write-conflict";
 
 export type OrderEventInput = {
   orderId: string;
@@ -320,9 +321,7 @@ export const recordOrderEventOnly = async (
   return { count: 1, seq };
 };
 
-const isWriteConflict = (error: any): boolean =>
-  error?.code === "P2034" ||
-  /WriteConflict|TransientTransactionError/i.test(String(error?.message ?? ""));
+
 
 /**
  * Run a writer in a transaction, when the call site has none of its own.
