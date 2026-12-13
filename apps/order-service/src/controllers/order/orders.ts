@@ -5893,7 +5893,12 @@ export const getReconciliationQueue = async (
 // and has not finished) - plus the "pending" refunds the reconciliation job has
 // retried past the point where retrying can help, which look exactly like a
 // refund still in flight unless they are listed separately.
-export const REFUND_QUEUE_STATUSES = ["manual", "manual_pending"] as const;
+// Defined beside the reinstatement arm that also decides from it, and re-exported here so every
+// existing importer reads the same one list. See utils/refund-queue-statuses.ts for why it is not
+// spelled in two places. Imported and then re-exported rather than `export ... from`, because this
+// module reads the value itself below and a re-export alone leaves no local binding to read.
+import { REFUND_QUEUE_STATUSES } from "../../utils/refund-queue-statuses";
+export { REFUND_QUEUE_STATUSES };
 
 /**
  * What a row says when it is listed with nothing left to do: a refund that stopped retrying

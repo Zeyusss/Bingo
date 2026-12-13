@@ -35,6 +35,9 @@ import {
   HOLDING_CASE_STATUSES,
   RESERVATION_HOLDING_REFUND_STATUSES,
 } from "./case-release";
+// The queue's own list, not a copy: what a person sees and what this arm records on have to be
+// one list, or the queue can gain a state and leave this arm silent about a row it lists.
+import { REFUND_QUEUE_STATUSES } from "./refund-queue-statuses";
 
 export type RepriceResult = {
   /** The orders this call put a case's reservation back on, and for which case. */
@@ -66,6 +69,20 @@ export const REPRICE_REFUSALS_A_PERSON_SEES: ReadonlySet<string> = new Set([
   "conflict",
   "amount_above_total",
   "case_gone",
+  // The order already records the refund as owed to the buyer. It reads like an answer - the
+  // row carries a state, so there is nothing to re-price - and for most states it is one. On
+  // the two the refund queue lists it is not, and the two fail differently:
+  //   - `manual_pending`: the queue's settle route refuses it outright ("A case owns this
+  //     refund. Settle it from the case"), and that case route needs the case at
+  //     `manual_pending`, which is the value that moved. The row is stranded: listed, and
+  //     every action on it refuses.
+  //   - `manual`: the queue's settle route does not refuse. It settles the row and never reads
+  //     the case, so on a case that already records the payout as made this row is a second
+  //     payment waiting for whoever works the queue. The record is what stops it.
+  // Both are the divergence this arm cannot repair, and the second is the more urgent of the
+  // two, so the skip carries a token and the caller records it rather than leaving the
+  // obligation in a log line.
+  "order_refund_already_queued",
 ]);
 
 const OWED_AGAIN_NOTE =
@@ -184,18 +201,6 @@ export const repriceCaseRefundForReinstatedLoss = async (
       });
       continue;
     }
-    // The gap this fills is a row the close left with no refund state at all. A row that
-    // already carries one is somebody else's answer - a queued refund, a hand refund
-    // somebody started, a completed one - and re-pricing over it would be a second
-    // reservation on money that already has a decision.
-    const refundStatus = String(order.refundStatus ?? "").trim();
-    if (refundStatus) {
-      result.skipped.push({
-        orderId,
-        why: `the order already carries a refund state ("${refundStatus}"), so there is no released reservation to put back`,
-      });
-      continue;
-    }
     // A loss still recorded on the row means this win did not clear it, and a reservation
     // put back under a standing loss is a hold over money the bank kept.
     if (order.chargebackLostAt) {
@@ -218,6 +223,33 @@ export const repriceCaseRefundForReinstatedLoss = async (
       continue;
     }
     const caseRefundStatus = String(orderCase.refundStatus ?? "").trim();
+    // The gap this fills is a row the close left with no refund state at all. A row that already
+    // carries one is somebody else's answer - a queued refund, a hand refund somebody started, a
+    // completed one - and re-pricing over it would be a second reservation on money that already
+    // has a decision. It is judged here, with the case in hand, rather than before the case was
+    // read: the two rows together are what tell apart a state this arm wrote itself on an earlier
+    // delivery from one another path left behind.
+    const refundStatus = String(order.refundStatus ?? "").trim();
+    if (refundStatus) {
+      // Most of these skips are answers and stay log lines: the money is back, a queued refund is
+      // walking it, or the case is still waiting for the hand refund the order records - which on
+      // a redelivery is the state this arm itself wrote, so a record there would send a person to
+      // check work that was just done. `pending` is one of the answers: the queue's stuck-pending
+      // arm settles through the same route once its attempts run out, with no case read, so that
+      // row is not stranded. The divergence is the other one - the order queued for a hand payout
+      // the queue lists while the case has moved off `manual_pending` - and what a person then
+      // meets depends on the state: on `manual_pending` every action refuses, and on `manual` the
+      // queue's own settle would pay a second time against a case that already records the payout.
+      // That skip carries a token and the caller records it.
+      const queued = (REFUND_QUEUE_STATUSES as readonly string[]).includes(refundStatus);
+      const caseStillWaiting = caseRefundStatus === "manual_pending";
+      result.skipped.push({
+        orderId,
+        why: `the order already carries a refund state ("${refundStatus}"), so there is no released reservation to put back`,
+        ...(queued && !caseStillWaiting ? { reason: "order_refund_already_queued" } : {}),
+      });
+      continue;
+    }
     if (caseRefundStatus !== "manual_pending") {
       result.skipped.push({
         orderId,

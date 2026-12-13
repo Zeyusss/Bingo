@@ -28,6 +28,9 @@ import {
   repriceCaseRefundForReinstatedLoss,
   REPRICE_REFUSALS_A_PERSON_SEES,
 } from "../../apps/order-service/src/utils/case-refund-reinstated";
+// The queue's own list, which the arm reads rather than restates: one constant, so a third state
+// added for the queue cannot leave this arm silent about a row the queue lists.
+import { REFUND_QUEUE_STATUSES } from "../../apps/order-service/src/utils/refund-queue-statuses";
 
 type OrderRow = {
   id: string;
@@ -498,12 +501,67 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(db.orders.update).not.toHaveBeenCalled();
   });
 
+  // The order-state gate decides before the case is ever read, so what it says is the whole of
+  // what a person hears about that order. Most states it meets are answers - the money is back,
+  // or a queued refund is walking it - and a record there asks a person to check money that is
+  // already accounted for. The two the refund queue lists are the divergence: on `manual_pending`
+  // every action on the row refuses, and on `manual` the queue's own settle would pay a second
+  // time against a case that already records the payout. So the token rides on those two and
+  // nothing else, and both directions are pinned here.
+  it("reads the refund queue's own list rather than a copy of it", () => {
+    // Not a comparison of two lists: the arm imports this one. The assertion pins the value the
+    // queue works, so a change to it is visible in a spec that touches the arm as well as in the
+    // queue's own, and the states below stay tied to what a person actually sees.
+    expect([...REFUND_QUEUE_STATUSES]).toEqual(["manual", "manual_pending"]);
+  });
+
+  it("records the order-state skip only where the refund queue lists the row and the case has moved", async () => {
+    // The divergence, and the one a record exists for: the order is queued for a hand payout the
+    // queue lists, and the case has moved off `manual_pending`. On `manual_pending` the row's
+    // actions all refuse; on `manual` the queue's settle would pay again over a settled case.
+    const stranded: Array<[string, boolean]> = [
+      ["manual", true],
+      ["manual_pending", true],
+      ["pending", false],
+      ["unverified", false],
+      ["refunded", false],
+      ["disputed", false],
+    ];
+    for (const [refundStatus, recorded] of stranded) {
+      const { db } = makeDb({
+        caseRow: decidedCase({ refundStatus: "manual_settled" }),
+        order: { refundStatus },
+      });
+      mockPrisma.db = db;
+      const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+      expect(result.repriced).toEqual([]);
+      expect(result.skipped).toHaveLength(1);
+      expect(result.skipped[0].why).toContain(`the order already carries a refund state ("${refundStatus}")`);
+      expect(result.skipped[0].reason).toBe(recorded ? "order_refund_already_queued" : undefined);
+      expect(db.orders.update).not.toHaveBeenCalled();
+    }
+  });
+
+  // The other direction, and the one that keeps the record from becoming noise: a redelivery of
+  // the same event finds the order carrying the state this arm wrote and the case still waiting
+  // for that hand refund, which is agreement, not a divergence.
+  it("stays silent when the order and the case agree on a hand refund still waiting", async () => {
+    const { db } = makeDb({ caseRow: decidedCase(), order: { refundStatus: "manual_pending" } });
+    mockPrisma.db = db;
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped).toHaveLength(1);
+    expect(result.skipped[0].reason).toBeUndefined();
+    expect(REPRICE_REFUSALS_A_PERSON_SEES.has("order_refund_already_queued")).toBe(true);
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
   // The token, next to the sentence. The sentence is what a person reads in the log; the token
   // is what the caller turns into a queued record, so a refusal that reads right and carries no
   // token is a refusal nobody is told about. Each of the six refusals is pinned here against the
   // set the caller records on, so a token that drifts (or a new one that arrives without a
   // decision about who sees it) fails on the set rather than silently going quiet.
-  it("carries the refusal's own token, and only the three that leave the money owed reach a person", async () => {
+  it("carries the refusal's own token, and only the refusals that leave the money owed reach a person", async () => {
     const gone = makeDb({ caseRow: decidedCase(), thenCase: null });
     mockPrisma.db = gone.db;
     const goneResult = await repriceCaseRefundForReinstatedLoss(gone.db, {
@@ -522,12 +580,13 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(movedResult.skipped[0].reason).toBe("case_moved_on");
     expect(REPRICE_REFUSALS_A_PERSON_SEES.has(movedResult.skipped[0].reason!)).toBe(false);
 
-    // The boundary the record set draws, stated once: the three that are a gap, the three that
+    // The boundary the record set draws, stated once: the four that are a gap, the three that
     // are an answer somebody made on purpose.
     expect([...REPRICE_REFUSALS_A_PERSON_SEES].sort()).toEqual([
       "amount_above_total",
       "case_gone",
       "conflict",
+      "order_refund_already_queued",
     ]);
   });
 
