@@ -30,6 +30,9 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
+    // The cancel route now reads the order's log (order-cancel-refund-on-record.ts). These fixtures
+    // carry no events, so an empty log is the answer a real empty log gives.
+    order_events: { findMany: jest.fn().mockResolvedValue([]) },
 
     order_cases: { findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },},

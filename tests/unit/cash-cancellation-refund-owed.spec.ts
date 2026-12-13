@@ -25,7 +25,10 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis 
 
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    order_events: {
+    // The cancel route now reads the order's log (order-cancel-refund-on-record.ts). These fixtures
+    // carry no events, so an empty log is the answer a real empty log gives.
+    findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
