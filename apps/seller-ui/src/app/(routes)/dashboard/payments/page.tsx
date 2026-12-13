@@ -141,19 +141,29 @@ const SellerPayments = () => {
         },
       },
       {
-        accessorKey: 'status',
+        // The word the server sent, not the raw collection status. `status` is "Paid" on a
+        // row whose money has gone back and on one whose refund the provider has not
+        // confirmed, so printing it put a green "Paid" under a pill counting exactly those
+        // rows as money still to send. The fallback is there so a row from an older payload
+        // still prints something rather than a blank cell.
+        accessorKey: 'paymentWord',
         header: 'Status',
-        cell: ({ row }: any) => (
-          <span
-            className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${
-              row.original.status === 'Paid'
-                ? 'bg-green-100 text-green-700'
-                : 'bg-gray-100 text-gray-700'
-            }`}
-          >
-            {row.original.status}
-          </span>
-        ),
+        cell: ({ row }: any) => {
+          const word = row.original.paymentWord ?? row.original.status;
+          return (
+            <span
+              className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${
+                word === 'Paid'
+                  ? 'bg-green-100 text-green-700'
+                  : word !== row.original.status
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-gray-100 text-gray-700'
+              }`}
+            >
+              {word}
+            </span>
+          );
+        },
       },
       {
         accessorKey: 'createdAt',

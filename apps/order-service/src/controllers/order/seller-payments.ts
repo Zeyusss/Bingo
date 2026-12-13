@@ -8,6 +8,7 @@ import { NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf } from
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { orderMoneyOf } from "@packages/utils/order-money";
+import { sellerPaymentWordOf } from "@packages/utils/refund-status";
 
 // The seller's payments page: the orders the platform has collected money for,
 // with the totals the page reports.
@@ -266,6 +267,12 @@ export const getSellerPayments = async (
           // answer, and it has two causes: a cash order, which takes no fee
           // online, and a card order charged at a waived (0%) commission.
           feeRecorded: money.feeRecorded,
+          // The Status column's word. It is the same reading the counts above are built from,
+          // so the pill and the rows cannot name different populations: a fully refunded row,
+          // one whose refund the provider has not confirmed and one holding a refund nobody
+          // priced each say so in their own row instead of reading a green "Paid" under a pill
+          // that counts them.
+          paymentWord: sellerPaymentWordOf(order),
         };
       }),
       pagination: {

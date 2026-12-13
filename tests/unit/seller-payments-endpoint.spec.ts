@@ -112,6 +112,33 @@ describe("getSellerPayments summary", () => {
     expect(res.body.summary.owedUnknownCount).toBe(1);
   });
 
+  it("sends each row the word its Status column prints, from the same reading as the counts", async () => {
+    // The table printed the raw collection status, so every one of these rows read a green
+    // "Paid" while the counts above named them. The word is computed where the counts are, so
+    // the two cannot name different populations.
+    db.orders.findMany.mockImplementation(async (args: any) => {
+      const rows = [
+        { ...pageOrder("o1", 300), refundStatus: "refunded", refundSettledMinor: 30000 },
+        { ...pageOrder("o2", 300), refundStatus: "unverified", refundOwedMinor: 30000 },
+        { ...pageOrder("o3", 300), refundStatus: "manual", refundOwedMinor: null },
+        pageOrder("o4", 300),
+      ];
+      return args?.take ? rows : rows;
+    });
+
+    const { res } = await call();
+
+    expect(res.body.payments.map((payment: any) => payment.paymentWord)).toEqual([
+      "Refund issued",
+      "Refund not confirmed",
+      "Refund amount not recorded",
+      "Paid",
+    ]);
+    // And the status those rows carry is still "Paid" on every one of them, which is what the
+    // column used to print.
+    expect(res.body.payments.every((payment: any) => payment.status === "Paid")).toBe(true);
+  });
+
   it("reports nothing owed on the three healthy orders that used to add up to 2,700.00", async () => {
     // The tile read the sum of every paid order's total, because a healthy order carries
     // no refundStatus and the reader priced a null status as a cap of the whole order.

@@ -10,6 +10,7 @@
 // money back.
 
 import { formatEgp } from "@packages/utils/currency";
+import { refundOwedReading } from "@packages/utils/order-status";
 import type { MoneyOutcome } from "@packages/utils/money-outcome";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import type { MoneyFactState } from "@packages/utils/order-state";
@@ -263,6 +264,36 @@ export const refundWordInsteadOfPaid = (
   const view = refundViewOf(order);
   const speaks = view.kind === "settled" || (view.kind === "status" && view.status !== "failed");
   return speaks ? view.label : null;
+};
+
+/**
+ * The word the seller's payments table prints for a row, which is not the collection status.
+ *
+ * The column used to print `status`, so a fully refunded row, a row whose refund the provider
+ * has not confirmed and a row holding a refund nobody priced all read a green "Paid" - while
+ * the pill above the table counted exactly those rows as things the seller has to know about.
+ * One screen, two answers about one row.
+ *
+ * The two states the pill names in its own words get their own words here, because the
+ * buyer-facing labels do not fit a seller's screen: `unverified` reads "Checking your refund"
+ * in the buyer's copy, and "your" on the seller's table reads as the seller's own money coming
+ * back. Everything else is `refundWordInsteadOfPaid`, so the row and the buyer's order page
+ * cannot disagree about a refund that settled, and a row with nothing to say keeps the word
+ * the collection status gives it.
+ */
+export const sellerPaymentWordOf = (
+  order: OrderRefund & {
+    status?: string | null;
+    total?: number | null;
+    refundOwedMinor?: number | null;
+    refundSettledMinor?: number | null;
+    refundSettledBaseMinor?: number | null;
+  },
+): string => {
+  const owed = refundOwedReading(order);
+  if (owed.kind === "verifying") return "Refund not confirmed";
+  if (owed.kind === "unpriced") return "Refund amount not recorded";
+  return refundWordInsteadOfPaid(order, order.status) ?? order.status ?? "";
 };
 
 export const refundWordsFor = (order: OrderRefund): string | null => {
