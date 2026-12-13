@@ -152,6 +152,11 @@ const log = mockJobLogger;
 const SCHEMA = {
   orders: [
     "id", "stateVersion", "stateProjection", "lastEventAt", "shopId", "userId", "user", "products", "total", "status",
+    // The column the buyer's notices now name the order by. This list is a copy of the
+    // schema, so a read that selects a field missing here is rejected by the double and the
+    // notice is swallowed by the try/catch around it - which reads as "no message was sent"
+    // rather than "the double does not know the column".
+    "orderNumber",
     "sessionId", "paymentIntentId", "deliveryStatus", "address", "paymentMethod", "couponCode",
     "discount", "shippingFee", "notes", "shippingAddressId", "shippingAddressSnapshot",
     "discountAmount", "createdAt", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts",

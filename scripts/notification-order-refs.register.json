@@ -3,12 +3,6 @@
   "entries": [
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "`We refunded ${orderAmount} ${String(charge.currency ?? \"\").toUpperCase()} for order ${refundedOrder.id}. It can take ${REFUND_WAITING_TIME} to appear",
-      "needs": "projection",
-      "why": "`refundedOrders` (read at 2363) selects the fields the refund needs and not `orderNumber`; the loop at 3270 prints `${refundedOrder.id}`. The projection has to carry the number before this body can."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "confirmReceiptAsk ? `Order ${orderId} was marked as delivered. Please confirm you received it, or report a problem - if we do not hear from you, it wi",
       "needs": "read",
       "why": "The handler holds `orderId` from the path and never reads the order row; the delivery status comes from the request body. Naming the order by number here needs a read this path does not do."
@@ -17,32 +11,32 @@
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "receiverId === order.userId ? buyerMessage : sellerMessage, creatorId: req.user.id, receiverId, redirect_link: `/order/${order.id}`, }, })",
       "needs": "import",
-      "why": "`order` comes from a `findUnique` with `include`, so it already carries `orderNumber` - the only thing missing is the helper: `orderRef` lives in utils/help-request-answer and orders.ts does not import it. Both messages are built at 5416-5434 from `order.id`."
+      "why": "`order` comes from a `findUnique` with `include`, so the row already carries `orderNumber`. The only thing missing is the helper: `orderRef` lives in utils/help-request-answer and this controller does not import it. Both messages are built just above the call from `order.id`."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "const message = `The buyer reported a problem with the delivery of order ${order.id}${note ? `: ${note}` : \".\"} The order will not be auto-confirmed w",
       "needs": "import",
-      "why": "The delivery-dispute notice, same function as 5438: the row is in hand with `orderNumber`, and the sentence needs `orderRef`, which this file does not import."
+      "why": "The delivery-dispute notice: the row is in hand with `orderNumber` (same `include` read), and the sentence needs `orderRef`, which this file does not import."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "const message = `The buyer reported a problem with the delivery of order ${order.id}${note ? `: ${note}` : \".\"} The order will not be auto-confirmed w",
-      "occurrence": 2,
       "needs": "import",
-      "why": "The same sentence as 5512, written once for the buyer and once for the seller from one `message` variable. Same missing import."
+      "why": "The delivery-dispute notice: the row is in hand with `orderNumber` (same `include` read), and the sentence needs `orderRef`, which this file does not import.",
+      "occurrence": 2
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "copy.message, creatorId: order.userId, receiverId: order.userId, redirect_link: `/order/${order.id}`, }, })",
-      "needs": "projection",
-      "why": "`order` (read at 6227) selects the refund and money fields and not `orderNumber`; the lead it passes to `buyerRefundCopy.refunded` is `Order ${order.id} was refunded`."
+      "needs": "helper",
+      "why": "The sentence is `buyerRefundCopy.refunded({ lead: `Order ${order.id} was refunded` })`, whose text is in the copy module, and the read in this handler selects the refund and money fields and not `orderNumber`. Both halves land together with the copy builder, which the deferred orderRef contract cut owns."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "copy.message, creatorId: order.userId, receiverId: order.userId, redirect_link: `/order/${orderId}`, }, })",
       "needs": "read",
-      "why": "The handler has `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming it by number needs a read this path does not do."
+      "why": "The handler holds `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming the order by number here needs a read this path does not do - and the copy builder's own text is the contract cut's, so the two land together."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
@@ -54,13 +48,13 @@
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "buyerCopy.message, creatorId, receiverId: order.userId, redirect_link: `/order/${order.id}`, }, })",
       "needs": "helper",
-      "why": "The buyer's copy is built by `buyerRefundCopy[refund]({ orderId: order.id, ... })`, whose every message prints the id. The number has to reach that helper, and it is the contract the deferred orderRef cut owns."
+      "why": "`buyerCopy` is `buyerRefundCopy[refund]({ orderId: order.id, ... })` inside `notifyCancellation`, whose message text is in the copy module. The order this function is handed is typed `{ id, shopId, userId, total, paymentMethod }`, so it has no number to give either."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
       "match": "`Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? \"payment method not recorded\"}) was cancelled and its refund has to be settled by han",
       "needs": "signature",
-      "why": "`alertAdminsRefundNeedsManual` types its order as `{ id, total, paymentMethod }`; the sentence has no number to print."
+      "why": "`alertAdminsRefundNeedsManual` types its order as `{ id, total, paymentMethod }`; the sentence has no number to print. Widening the parameter is the whole change, and its callers pass full rows."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
@@ -69,28 +63,10 @@
       "why": "The same helper's other notice, with the same narrowed parameter type."
     },
     {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "`Order ${order.id} was closed. Nothing was charged for it.`, creatorId: req.user?.id ?? req.seller?.id ?? order.id, receiverId: order.userId, redirect",
-      "needs": "projection",
-      "why": "`order` (read at 7650) selects the fields the close needs and not `orderNumber`."
-    },
-    {
-      "file": "apps/order-service/src/jobs/lifecycle-alerts.ts",
-      "match": "`Paid order ${order.id} is at least 5 days old and is not marked delivered. Check fulfillment and update the buyer. Do not mark delivered without evid",
-      "needs": "projection",
-      "why": "The page read at 123 selects `{ id, shop: { sellerId } }`; the reminder sentence prints `${order.id}`. Adding the field is the whole change."
-    },
-    {
-      "file": "apps/order-service/src/jobs/order-lifecycle.job.ts",
-      "match": "`Order ${order.id} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will",
-      "needs": "projection",
-      "why": "`candidates` (read at 939) selects the fields the lifecycle steps need and not `orderNumber`."
-    },
-    {
       "file": "apps/order-service/src/jobs/order-notifications.job.ts",
       "match": "`The buyer of order ${orderId} has paid and has not been sent a confirmation after ${attempts} attempts. Last error: ${group[0].lastNotifyError ?? 'un",
       "needs": "read",
-      "why": "The job holds `orderId` from `orderIdOf(group)` - the notice is written for a confirmation that could not be sent - and never reads the order row. Naming it by number needs a read this path does not do."
+      "why": "The job holds `orderId` from `orderIdOf(group)` - this is the notice that a confirmation could not be sent - and never reads the order row. Naming it by number needs a read this path does not do."
     },
     {
       "file": "apps/order-service/src/utils/case-escalation.ts",

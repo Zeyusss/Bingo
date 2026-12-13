@@ -288,7 +288,7 @@ describe("the register in the tree", () => {
     // seventeen, and the bodies built from a shorthand `message` made twenty. A body added or
     // fixed without the register is the next finding, not a silent regression.
     expect(bodies.length).toBe(20);
-    expect(bodies.filter((body: any) => body.resolved).length).toBe(3);
+    expect(bodies.filter((body: any) => body.resolved).length).toBe(7);
   });
 
   it("is exactly the list of open bodies, with no stale entries", () => {

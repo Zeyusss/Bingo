@@ -203,6 +203,10 @@ beforeEach(() => {
   // One order, paid, with the case a buyer opened on it.
   store.orders.push({
     id: "order-1",
+    // The number the buyer's refund notice names this order by. A row without one prints the
+    // six-character fragment instead, which is the fallback the screens keep for a database
+    // before the backfill - not what a seeded row should be asserting against.
+    orderNumber: "ORD-1042",
     userId: "buyer-1",
     total: 500,
     status: "Paid",
@@ -312,7 +316,7 @@ describe("a case the provider paid while a person was working it", () => {
       "We still owe you this refund",
       "Your payment was refunded",
     ]);
-    expect(buyerNotices[1].message).toMatch(/We refunded 500\.00 EGP for order order-1/);
+    expect(buyerNotices[1].message).toMatch(/We refunded 500\.00 EGP for order ORD-1042/);
     // The admins hear twice, about two different facts: the decision left this refund
     // for a person to pay, which is the notice that makes the queue visible at all, and
     // the provider's own event then recorded the payment. Neither repeats the other.

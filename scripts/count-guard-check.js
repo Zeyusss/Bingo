@@ -220,8 +220,8 @@ const ALLOW = [
     stmt:
       "prisma.orders.updateMany({ where: { id: order.id, AND: [unset('deliveryConfirmReminderAttemptedAt')] }, data: { deliveryConfirmReminderAttemptedAt: new Date() }, })",
     reason:
-      "The failure path's attempt write. The count is not read because zero means the field was already set, which means another run of this job recorded the attempt for the same order - benign, and the next run's confirm gate sees an attempt either way, so the two outcomes are the same fact. Reading the count would only separate 'recorded now' from 'already recorded' in a log line, and nobody acts on that distinction.",
-    fnHash: "b433facbd76311db",
+      "The failure path's attempt write. The count is not read because zero means the field was already set, which means another run of this job recorded the attempt for the same order - benign, and the next run's confirm gate sees an attempt either way, so the two outcomes are the same fact. Reading the count would only separate 'recorded now' from 'already recorded' in a log line, and nobody acts on that distinction. The hash moved on 2026-12-13 and this entry was re-read on that move: the reminder sentence in this function now names the order by its short number, and the read above it carries `orderNumber` for that. Neither reaches this write - the where is still the order id with the attempt field unset, the data is still the stamp, and zero here still means only that the attempt was already recorded.",
+    fnHash: "55030e2c5e0f3cfc",
   },
   {
     rule: "A",

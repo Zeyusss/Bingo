@@ -8,6 +8,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import { cancelOrderClaim, cancelRefundPriceArms, cancelSafetyArms } from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
@@ -2364,6 +2365,9 @@ export const createOrder = async (
         where: { paymentIntentId: intentId, isDeleted: false },
         select: {
           id: true,
+          // The number the buyer is told: the refund notice names the order the way their
+          // order page does, rather than by the id.
+          orderNumber: true,
           total: true,
           status: true,
           refundStatus: true,
@@ -2949,8 +2953,11 @@ export const createOrder = async (
               status: true,
               refundStatus: true,
               refundedMinor: true,
-              // Kept identical to the first read: the plan is rebuilt from these rows
-              // and typed by the first one's shape.
+              // Kept identical to the first read: the plan is rebuilt from these rows and
+              // `asPlanInput` is typed from the first one's shape, so a field on one and not
+              // the other does not type-check where the two meet. `orderNumber` is here for
+              // that reason as well as for the notice above, which names the order by it.
+              orderNumber: true,
               refundSettledMinor: true,
               // The figure it stood at when this row's cap was written, so a reader can tell
               // money that settled since the cap from money that settled before it (row 1300).
@@ -3274,7 +3281,7 @@ export const createOrder = async (
             await prisma.notifications.create({
               data: {
                 title: "Your payment was refunded",
-                message: `We refunded ${orderAmount} ${String(charge.currency ?? "").toUpperCase()} for order ${refundedOrder.id}. It can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
+                message: `We refunded ${orderAmount} ${String(charge.currency ?? "").toUpperCase()} for order ${orderReferenceOf(refundedOrder)}. It can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
                 creatorId: buyerId,
                 receiverId: buyerId,
                 redirect_link: `/order/${refundedOrder.id}`,
@@ -7651,6 +7658,8 @@ export const closeUncollectedCodOrder = async (
       where: { id: orderId },
       select: {
         id: true,
+        // The close notice names the order to the buyer, so it carries the number.
+        orderNumber: true,
         userId: true,
         shopId: true,
         status: true,
@@ -7745,7 +7754,7 @@ export const closeUncollectedCodOrder = async (
       await prisma.notifications.create({
         data: {
           title: "Order closed",
-          message: `Order ${order.id} was closed. Nothing was charged for it.`,
+          message: `Order ${orderReferenceOf(order)} was closed. Nothing was charged for it.`,
           creatorId: req.user?.id ?? req.seller?.id ?? order.id,
           receiverId: order.userId,
           redirect_link: `/order/${order.id}`,
