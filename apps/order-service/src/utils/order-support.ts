@@ -4,7 +4,7 @@ import { isDisputeReconciliation, type ReconciliationStamp } from "@packages/uti
 import { EMPTY_BUYER_SUPPORT, type BuyerCaseState, type BuyerOrderSupport } from "@packages/utils/order-support";
 import type { DerivedOrderState } from "@packages/utils/order-state";
 import { refundStatusOf } from "@packages/utils/refund-status";
-import { BUYER_REASON_SENTENCES, caseEligibility, caseWindowClosesAtForOrder, refundLimitAtForOrder } from "./case-rules";
+import { BUYER_REASON_SENTENCES, CASE_STATUSES, caseEligibility, caseWindowClosesAtForOrder, refundLimitAtForOrder, type CaseStatus } from "./case-rules";
 
 // Row 221. The delivered clock counts from the product's own return window, and the order
 // does not carry it: it lives on the products the order's items point at, so the caller
@@ -107,7 +107,20 @@ type SupportOrder = Parameters<typeof helpRequestRefusal>[0] & {
 // Read through `aggregateRaw` and not `$runCommandRaw` for the reason product-line-totals
 // records: the raw command answers with a cursor, and a cursor id has to come back through
 // the engine's encoder on a pooled connection. `aggregateRaw` drains its own.
-const ORDER_CASE_STATES = ["open", "awaiting_seller", "decided", "closed"];
+// What the buyer is offered for each status the case model can hold, and the catch-all for
+// a row whose status the model does not name. The map is exhaustive on purpose: adding a
+// status to CASE_STATUSES fails to compile until someone decides what the buyer sees for
+// it, so this cannot drift behind the model the way a hand-kept list does.
+const BUYER_ACTION_FOR_STATUS: Record<CaseStatus, "view_case" | "none"> = {
+  open: "view_case",
+  awaiting_seller: "view_case",
+  // The screen can only resolve a case through the order's help request, so these two are
+  // "none" here and the `ask?.caseOpenedAt` arm decides - unchanged by this cut.
+  decided: "none",
+  closed: "none",
+};
+const isCaseStatus = (status: string): status is CaseStatus =>
+  (CASE_STATUSES as readonly string[]).includes(status);
 type RawCaseRow = { status?: unknown; openedAt?: { $date?: unknown } | unknown };
 
 const readAnyOrderCase = async (
@@ -118,7 +131,12 @@ const readAnyOrderCase = async (
   };
   const answer = await client.order_cases.aggregateRaw({
     pipeline: [
-      { $match: { orderId: { $in: [{ $oid: orderId }, orderId] }, status: { $in: ORDER_CASE_STATES } } },
+      // Any row, whatever its status. "Does a case exist" is not a question about status:
+      // a row in a state this build cannot name is still a case the buyer must not be
+      // invited to open again, and filtering here is what made two live `awaiting_admin`
+      // rows invisible and put "Report a problem" back on both orders. The status decides
+      // only what the buyer is shown, further down.
+      { $match: { orderId: { $in: [{ $oid: orderId }, orderId] } } },
       { $sort: { _id: -1 } },
       { $limit: 1 },
       { $project: { status: 1, openedAt: 1 } },
@@ -156,7 +174,19 @@ export async function readBuyerOrderSupport(
     // case row with neither is a link to a page with nothing on it.
     readAnyOrderCase(order.id),
   ]);
-  const caseRunning = caseRow?.status === "open" || caseRow?.status === "awaiting_seller";
+  // A named status is offered what the map says. A status the model does not name is
+  // treated as live, because the one thing the payload must never do is invite a second
+  // case over a row that exists.
+  const caseStatus = caseRow?.status ?? null;
+  const named = caseStatus !== null && isCaseStatus(caseStatus);
+  const caseRunning =
+    caseStatus === null
+      ? false
+      : named
+        ? BUYER_ACTION_FOR_STATUS[caseStatus as CaseStatus] === "view_case"
+        : true;
+  const buyerCaseState: BuyerCaseState | null =
+    caseStatus === null ? null : named ? (caseStatus as CaseStatus) : "in_review";
   const caseShown = Boolean(caseRunning || ask?.caseOpenedAt);
   const windowSpent = Boolean(caseRow || ask?.caseOpenedAt);
   const step = state?.deliveryStatus ?? order.deliveryStatus;
@@ -189,7 +219,7 @@ export async function readBuyerOrderSupport(
     return {
       action,
       ...EMPTY_BUYER_SUPPORT,
-      caseState: (caseRow?.status ?? "open") as BuyerCaseState,
+      caseState: buyerCaseState ?? "open",
       reportedAt: (ask?.createdAt ?? caseRow?.openedAt ?? null)?.toISOString() ?? null,
     };
   }

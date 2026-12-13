@@ -168,12 +168,14 @@ export const cancelRefusedUnverifiedSentence = (): string =>
 export { NO_REFUND_REASONS, noRefundReasonClause } from "@packages/utils/refund-copy";
 export type { NoRefundReason } from "@packages/utils/refund-copy";
 
-// open            the case exists and no admin has asked the seller for anything
-// awaiting_seller the admin asked, and the seller's 48 hours are running
-// decided         a decision is recorded; the money has been dealt with or is owed
-// closed          filed away, and the only way back is an admin reopen
-export const CASE_STATUSES = ["open", "awaiting_seller", "decided", "closed"] as const;
-export type CaseStatus = (typeof CASE_STATUSES)[number];
+// The statuses and their own doc live in @packages/utils/case-status, which the buyer's
+// page and the buyer's payload type can also read. Re-exported here so every server
+// import of them keeps one address, and so there is one list rather than a copy per
+// reader.
+import { CASE_STATUSES, type CaseStatus } from "@packages/utils/case-status";
+// Imported and re-exported rather than re-exported alone: this file names CaseStatus in its
+// own transition table, and a bare `export ... from` does not put the name in scope.
+export { CASE_STATUSES, type CaseStatus };
 
 import { isDisputeReconciliation } from "@packages/utils/reconciliation-reason";
 

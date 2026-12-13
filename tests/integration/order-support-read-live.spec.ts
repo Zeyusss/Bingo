@@ -27,9 +27,9 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 const { assertTestDatabase } = require("../support/test-database");
 const id = () => randomBytes(12).toString("hex");
 const buyerId = id(), sellerId = id(), shopId = id();
-const askedOrderId = id(), openedOnlyOrderId = id(), stringFormOrderId = id();
-const askedRequestId = id(), askedCaseId = id(), openedOnlyCaseId = id(), stringFormCaseId = id();
-const orderIds = [askedOrderId, openedOnlyOrderId, stringFormOrderId];
+const askedOrderId = id(), openedOnlyOrderId = id(), stringFormOrderId = id(), unnamedStateOrderId = id();
+const askedRequestId = id(), askedCaseId = id(), openedOnlyCaseId = id(), stringFormCaseId = id(), unnamedStateCaseId = id();
+const orderIds = [askedOrderId, openedOnlyOrderId, stringFormOrderId, unnamedStateOrderId];
 const reportedAt = new Date("2026-12-08T10:00:00Z");
 const openedOnlyAt = new Date("2026-12-09T15:30:00Z");
 let db: PrismaClient;
@@ -69,6 +69,13 @@ beforeAll(async () => {
     // No request row for this one: the buyer's day has to come from the case itself.
     { id: openedOnlyCaseId, orderId: openedOnlyOrderId, userId: buyerId, shopId, helpRequestId: id(),
       status: "open", type: "other", openedAt: openedOnlyAt },
+    // The state nothing in the tree writes, on two live rows. The buyer payload used to
+    // filter its read on a list of four statuses, so a row like this was invisible and the
+    // order answered `report`. A unit double cannot show that the filter is gone - it
+    // answers whatever the test told it to whatever the pipeline says - so the proof lives
+    // here, against a real read.
+    { id: unnamedStateCaseId, orderId: unnamedStateOrderId, userId: buyerId, shopId, helpRequestId: id(),
+      status: "awaiting_admin", type: "other", openedAt: openedOnlyAt },
   ] });
 
   // The third order's case, written the way the six live rows are: a raw insert, with the
@@ -149,6 +156,16 @@ it("reads a case whose order id was stored as a plain string, so the page cannot
   // the one action a buyer with a case already open must not be offered.
   expect(order.orderSupport.action).not.toBe("report");
   expect(order.orderSupport).toMatchObject({ action: "view_case", caseState: "open", reportedAt: openedOnlyAt.toISOString() });
+});
+
+it("shows a case in a state the model does not name, instead of offering to report it again", async () => {
+  const order = await detailAs({ role: "user", user: { id: buyerId }, params: { id: unnamedStateOrderId } });
+  // The two live orders this came from answered `report` over a case that existed.
+  expect(order.orderSupport.action).toBe("view_case");
+  // The state is the catch-all, not the raw status: the page prints a sentence per state
+  // and a build that cannot name this one must not print a guess about where the case is.
+  expect(order.orderSupport.caseState).toBe("in_review");
+  expect(order.orderSupport.reportedAt).toBe(openedOnlyAt.toISOString());
 });
 
 it("keeps both fields out of the seller's and the admin's copy of the same order", async () => {

@@ -161,13 +161,18 @@ const mockOrderCase = (orderId: string, row: { status: string; openedAt: Date } 
   db.order_cases.aggregateRaw.mockImplementation(async (args: any) => {
     const match = args?.pipeline?.[0]?.$match ?? {};
     const asked: unknown[] = Array.isArray(match.orderId?.$in) ? match.orderId.$in : [];
-    const statuses: unknown[] = Array.isArray(match.status?.$in) ? match.status.$in : [];
     // Both forms, not either: the read's whole point is that it asks for the ObjectId form and
     // the plain string in one $in, so a fixture satisfied by one of them would go on passing
     // after the other was dropped.
     const wanted =
       asked.includes(orderId) && asked.some((value) => (value as any)?.$oid === orderId);
-    if (!wanted || !row || !statuses.includes(row.status)) return null;
+    // The double answers the pipeline it was handed, the way Mongo would: a status condition,
+    // if the query carries one, hides rows outside it. That is what makes the case below
+    // meaningful - putting the filter back reds it here rather than only against a real
+    // database.
+    const statuses: unknown[] | null = Array.isArray(match.status?.$in) ? match.status.$in : null;
+    if (!wanted || !row) return null;
+    if (statuses && !statuses.includes(row.status)) return null;
     return [{ status: row.status, openedAt: { $date: row.openedAt.toISOString() } }];
   });
 };
@@ -1686,6 +1691,13 @@ describe("the buyer order support summary", () => {
     mockOrderCase(ORDER_ID, { status: "decided", openedAt: new Date("2026-01-02T10:00:00Z") });
     expect((await runDetail("user")).orderSupport).toMatchObject({
       action: "none", closesAt: null, refundLimitAt: null,
+    });
+    // A row in a state the model does not name - the two live `awaiting_admin` rows - is a
+    // case the buyer is shown, and the state it carries is the catch-all rather than the raw
+    // string, because the page prints a sentence per state it can name.
+    mockOrderCase(ORDER_ID, { status: "awaiting_admin", openedAt: new Date("2026-01-05T10:00:00Z") });
+    expect((await runDetail("user")).orderSupport).toMatchObject({
+      action: "view_case", caseState: "in_review", reportedAt: "2026-01-05T10:00:00.000Z",
     });
     db.order_cases.findFirst.mockResolvedValue(null);
   db.order_cases.aggregateRaw.mockResolvedValue(null);

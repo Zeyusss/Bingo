@@ -181,18 +181,33 @@ const page = () => {
   // One sentence per state the case model already has, in the buyer's terms. No deadline and
   // no promise: the case screen is where the decision and anything next are written, and a
   // second sentence here saying them again would be a second voice for one fact.
-  const CASE_STATE_SENTENCE: Record<BuyerCaseState, string> = {
+  // A sentence for every state the build can name. `in_review` gets none, and that is the
+  // point of the null: it stands for a case row whose status this build does not know, and
+  // a sentence here would be a claim about where the case is made by the same build that
+  // has just admitted it cannot tell. What it says instead is only what the page knows -
+  // that the problem was reported - and the link to the case is the same one every other
+  // state gets. The map is exhaustive over the type, so a state added without a decision
+  // fails to compile rather than printing a guess to a buyer.
+  const CASE_STATE_SENTENCE: Record<BuyerCaseState, string | null> = {
     open: "Our team is looking at it.",
     awaiting_seller: "The shop is looking at it.",
     decided: "A decision has been made.",
     closed: "A decision has been made.",
+    in_review: null,
   };
+  const REPORTED_ONLY_SENTENCE = "You've already reported a problem on this order.";
   // What a buyer who reported a problem three days ago came to the page to find out. The
   // link alone told them what they already knew.
-  const caseStateSentence =
-    supportAction === "view_case" && support.caseState
-      ? `You reported a problem${support.reportedAt ? ` on ${buyerDay(support.reportedAt)}` : ""}. ${CASE_STATE_SENTENCE[support.caseState]}`
-      : null;
+  const caseStateSentence = (() => {
+    if (supportAction !== "view_case" || !support.caseState) return null;
+    // Total at runtime, not only at compile time. `caseState` arrives as a string over the
+    // network, so a service that ships ahead of this build hands the map a key it has never
+    // seen - and an index miss here is `undefined`, which is what printed "You reported a
+    // problem on 10 Dec 2026. undefined" on a live row. The `?? null` is the whole guard.
+    const named = (CASE_STATE_SENTENCE as Record<string, string | null | undefined>)[support.caseState] ?? null;
+    if (named === null) return REPORTED_ONLY_SENTENCE;
+    return `You reported a problem${support.reportedAt ? ` on ${buyerDay(support.reportedAt)}` : ""}. ${named}`;
+  })();
 
   const cashOrder = order ? isCashOnDelivery(order.paymentMethod) : false;
   // Where the buyer's money is, decided once. The card's stage line, its refund sentence and
