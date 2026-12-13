@@ -1,0 +1,4 @@
+// Raising a conflict for the retry above is not classifying one.
+export const raise = () => {
+  throw Object.assign(new Error("refundedMinor was written by another caller"), { code: "P2034" });
+};

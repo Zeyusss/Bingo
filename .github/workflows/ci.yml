@@ -510,6 +510,23 @@ jobs:
       - name: Every write to the order's refund status is a known write
         run: node scripts/check-refund-status-one-writer.js --strict
 
+      # One answer to "did another writer get there first". The rule lived in twelve places in
+      # seven sets before packages/utils/write-conflict.ts, and they disagreed about the driver's
+      # own codes, so the same request could retry a conflict and then hand the same shape to code
+      # that refused it.
+      #
+      # It looks for the arms rather than a name, because the defect is the classification and not
+      # the spelling: a comparison against P2034 or 112, a comparison against the driver's codeName
+      # "WriteConflict", a TransientTransactionError label test, or a message regex naming a
+      # conflict. It does not fire on constructing a conflict for the retry above it, on a comment,
+      # or on the two neighbouring facts that are not conflicts: a dead connection and an
+      # uncommitted abort.
+      #
+      # There is no allow-list. The tree has no legitimate second copy, so an entry would be the
+      # beginning of one. What it cannot see is in the script's header.
+      - name: A write conflict is classified in one place
+        run: node scripts/check-write-conflict-one-way.js --strict
+
       # Required, not advisory. The defect this catches is exactly the one that
       # bit us with CONTACT_INBOX_EMAIL: the code refuses to run without the
       # variable and neither .env.example nor DEPLOY.md mentions it, so a fresh

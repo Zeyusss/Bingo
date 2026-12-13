@@ -1,0 +1,6 @@
+// Two facts that are NOT conflicts and live outside the shared module on purpose.
+export const isConnectionFailure = (error: any): boolean =>
+  error?.code === "P1001" || error?.code === "P2024";
+
+export const isUncommittedAbort = (error: any): boolean =>
+  String(error?.code) === "P2028" || /has been aborted/i.test(String(error?.message ?? ""));

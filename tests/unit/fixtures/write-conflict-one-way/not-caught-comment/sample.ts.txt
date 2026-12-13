@@ -1,0 +1,2 @@
+// A comment about P2034, code 112 and a write conflict is prose, and prose is not a rule.
+export const untouched = (error: any) => Boolean(error);

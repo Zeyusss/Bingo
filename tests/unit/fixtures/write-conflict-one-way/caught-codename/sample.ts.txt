@@ -1,0 +1,2 @@
+export const looksLikeConflict = (error: any): boolean =>
+  String(error?.codeName) === "WriteConflict";

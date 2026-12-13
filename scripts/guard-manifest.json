@@ -329,6 +329,12 @@
     "purge-case-photos.mjs": {
       "kind": "tool",
       "why": "A retention sweep for case photos and a collector for the objects no case row references. It needs a live bucket and a database, so it is run by hand and there is nothing to enforce on every build; the rules it applies are pinned by tests/unit/case-photo-sweep.spec.ts."
+    },
+    "check-write-conflict-one-way.js": {
+      "kind": "guard",
+      "step": "A write conflict is classified in one place",
+      "covers": "Every source file under apps, packages and scripts, in .ts, .tsx, .js, .mjs and .cjs, that classifies a write conflict on its own: a comparison against a conflict code (P2034, or 112 as a string or a number, including an includes(...) over one), a comparison against the driver's codeName \"WriteConflict\", a test for the TransientTransactionError label, or a message regex naming write conflict, writeconflict, transienttransactionerror or deadlock. It is scoped to the arms rather than to a name, because a local predicate is free to be called isRetryable or nothing at all, and the defect is the classification. The shared module packages/utils/write-conflict.ts and the check itself are not read: the first is where the arms belong and the second is the rule rather than a copy of it. The census on this base is zero findings, and the same check reads four findings in payment.ts's isRetryableFeeWriteError at 03cd718, the commit before the consolidation landed, so the green is the consolidation rather than a rule that cannot see.",
+      "doesNotCover": "Constructing a conflict, `Object.assign(new Error(...), { code: \"P2034\" })`, which is how a caller raises one for the retry above it and is not a classification. Comments and doc strings, which it parses past rather than reads. The two neighbouring facts that are not conflicts and live outside the shared module on purpose: a connection or pool failure (P1001, P1002, P1008, P1017, P2024 and the reset messages) and an uncommitted abort (P2028, \"has been aborted\"). It also cannot see a conflict decided by a code computed at runtime rather than written as a literal, and it says nothing about whether a caller that imports isWriteConflict uses the answer correctly; that is each retry loop's own business."
     }
   },
   "pinnedChecks": {

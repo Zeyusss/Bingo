@@ -1,0 +1,2 @@
+export const looksLikeConflict = (error: any): boolean =>
+  /write conflict|deadlock/i.test(String(error?.message ?? ""));

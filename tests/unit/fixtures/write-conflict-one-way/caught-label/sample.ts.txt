@@ -1,0 +1,2 @@
+export const retryable = (error: any): boolean =>
+  Array.isArray(error?.errorLabels) && error.errorLabels.includes("TransientTransactionError");

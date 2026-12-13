@@ -1,0 +1,2 @@
+export const isRetryable = (error: any): boolean =>
+  error?.code === "P2034" || error?.code === 112;
