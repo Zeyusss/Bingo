@@ -211,7 +211,7 @@ const tellSellerAboutTheDecision = async (
     title = "A case on your order was decided";
     // Shared with the reconciliation close that records the same loss without a case in
     // front of it, so the shop is told one thing about one event on both paths.
-    message = sellerClosedWithoutRefundMessage(orderCase.orderId);
+    message = sellerClosedWithoutRefundMessage(orderCase.orderId, orderNumber);
   } else if (refundStatus === "manual_pending") {
     title = "A case on your order was decided";
     message = `A refund of ${amount} EGP was agreed for order ${ref}, and it is paid out to the buyer by hand. No action is needed from you.`;
