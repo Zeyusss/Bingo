@@ -165,6 +165,102 @@ it("hides the button on a row the route would now allow, because the page cannot
   expect(button()).toBeNull();
 });
 
+it("says who is finishing the rest of a partly refunded order", async () => {
+  // The buyer's only route when the cancel door is closed by the refund already on the order: the
+  // page printed "150.00 EGP of 500.00 EGP has been refunded" and then nothing about the other
+  // 350.00. The sentence says who is finishing it and prints the remainder rather than the total -
+  // both figures are on this page and only one of them is still owed.
+  route(
+    row({
+      total: 500,
+      refundedMinor: 15000,
+      refundSettledMinor: 15000,
+      state: state({ moneyState: "partly_refunded" }),
+    }),
+  );
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+
+  const line = screen.getByTestId("refund-finishing");
+  // The remainder, not the order total: 350 is owed, 500 is what was paid.
+  expect(line.textContent).toContain("350 EGP");
+  expect(line.textContent).not.toContain("500 EGP");
+  // Nothing handed back to the buyer to do: the work is ours, so the sentence does not tell them
+  // to get in touch about something we already know.
+  expect(line.textContent?.toLowerCase()).not.toContain("contact");
+  // And the button is gone, which is why the sentence has to exist.
+  expect(button()).toBeNull();
+});
+
+it("takes the remainder from the committed figure when the settlement is not recorded", async () => {
+  // The shape that shipped wrong: the state says money came back, the committed figure says 150.00,
+  // and the settlement marker is empty. Reading the settled figure alone put the whole 500 in the
+  // sentence, two elements under a line saying 150.00 had been refunded - two figures disagreeing on
+  // one screen. The record holds the answer, so the sentence prints it.
+  route(
+    row({
+      total: 500,
+      refundedMinor: 15000,
+      refundSettledMinor: null,
+      state: state({ moneyState: "partly_refunded", refundedMinor: 15000 }),
+    }),
+  );
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+
+  const line = screen.getByTestId("refund-finishing");
+  expect(line.textContent).toContain("350 EGP");
+  expect(line.textContent).not.toContain("500 EGP");
+});
+
+it("says nothing when neither figure records what came back", async () => {
+  // Both empty and the state still says partly refunded: there is no figure the record holds, so
+  // there is no sentence. Suppressed rather than printed against the total.
+  route(
+    row({
+      total: 500,
+      refundedMinor: null,
+      refundSettledMinor: null,
+      state: state({ moneyState: "partly_refunded", refundedMinor: 0 }),
+    }),
+  );
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+});
+
+it("says nothing about finishing a refund on an order with no refund on it", async () => {
+  // The other half of the predicate: nothing has come back, so nothing is being finished - the
+  // buyer's own cancel is the route and it is still there. This is the case that pins the predicate
+  // rather than the remainder: the remainder on this row is the whole order, and a line that only
+  // asked "is anything outstanding" would print here.
+  route(row({ total: 500, state: state({ moneyState: "paid" }) }));
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(button()).toBeTruthy();
+});
+
+it("says nothing about finishing a refund on a fully refunded order", async () => {
+  // The failure this direction usually breaks: a sentence promising a finish to something already
+  // finished. Nothing is outstanding, so nothing is owed and the line is absent everywhere.
+  route(
+    row({
+      total: 500,
+      refundedMinor: 50000,
+      refundSettledMinor: 50000,
+      state: state({ moneyState: "refunded", refundedMinor: 50000 }),
+    }),
+  );
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(screen.queryByText(/finishing the rest of the refund/)).toBeNull();
+});
+
 it("hides the button when the row cannot price the remainder at all", async () => {
   // The fail-closed arm: money came back and the page has no total to measure a remainder
   // against, so it cannot show that nothing is left. It refuses, which is the side that cannot

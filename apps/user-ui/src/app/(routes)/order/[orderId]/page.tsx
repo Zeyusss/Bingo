@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderReferenceOf } from "@packages/utils/order-number";
-import { refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { outstandingRefundMinor, refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { refundCaveatOf, refundFailedLine, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
 import {
   MONEY_STATES_THAT_SAY_THE_FAILURE,
@@ -614,6 +614,49 @@ const page = () => {
     statusView.sentence !== orderHeadline.sentence
       ? statusView.sentence
       : null;
+  // What the buyer is still owed, and the only sentence that says so. When money has already come
+  // back the cancel door is closed by that refund (the same predicate the button asks), so the
+  // rest is ours to finish rather than theirs to ask for - and until this line the page printed the
+  // two figures and then said nothing about the difference. The figure is the remainder, not the
+  // order's total: both are on this page and only one of them is still owed.
+  // What has actually come back, from the two places it can be recorded. The settled figure is the
+  // one that is money, and it is the one this sentence used to read alone - which put the whole
+  // order in the sentence on a row whose settlement was never recorded, two elements under a line
+  // saying 150.00 had been refunded. The committed figure is the fallback: on a partly refunded row
+  // the record says what went back even when the settlement marker is empty. With neither, the
+  // figure is unknown and the sentence is suppressed rather than printed against the total.
+  const moneyBackMinor =
+    order?.refundSettledMinor != null
+      ? order.refundSettledMinor
+      : order?.refundedMinor != null
+        ? order.refundedMinor
+        : null;
+  // A money state that says money came back with no figure recording how much is the amountless
+  // legacy arm: the fold adds `amountMinor ?? 0`, so the committed figure is 0 while the state says
+  // part of the payment returned. The remainder is then unknown, and the sentence is suppressed -
+  // it printed the whole order there, which is the same disagreement the figures had.
+  const refundAmountUnknown =
+    Boolean(order?.state) &&
+    (order?.state?.moneyState === "partly_refunded" || order?.state?.moneyState === "refunded") &&
+    Math.max(0, Math.round(Number(moneyBackMinor ?? 0))) === 0;
+  const refundRemainderMinor =
+    moneyBackMinor == null || refundAmountUnknown
+      ? null
+      : outstandingRefundMinor({
+        totalMinor: order?.total == null ? null : Math.round(Number(order.total) * 100),
+        refundSettledMinor: moneyBackMinor,
+        moneyState: order?.state?.moneyState,
+      });
+  const refundFinishLine =
+    order && refundRemainderMinor != null && refundRemainderMinor > 0 &&
+    refundOnRecordRefusesCancel({
+      refundSettledMinor: order?.refundSettledMinor,
+      moneyState: order?.state?.moneyState,
+      totalMinor: order?.total == null ? null : Math.round(Number(order.total) * 100),
+      refundedMinor: order?.refundedMinor,
+    })
+      ? `We are finishing the rest of the refund for you: ${formatEgp(refundRemainderMinor / 100)} of this order has not come back yet.`
+      : null;
   const partialRefundLine = refundView.kind === "partial"
     ? refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))
     : null;
@@ -1135,6 +1178,14 @@ const page = () => {
               <p className="text-xs text-gray-500">{refundView.note}</p>
             ) : null}
           </>
+        ) : null}
+        {refundFinishLine ? (
+          // A div rather than a p: the money block is a run of <p> figures, and the readers that
+          // enumerate that block (order-page-outstanding-figure, money-block-enumeration) take
+          // every paragraph in it. This line is a sentence beside the block, not a figure in it.
+          <div data-testid="refund-finishing" className="mt-1 text-sm text-gray-700">
+            {refundFinishLine}
+          </div>
         ) : null}
         {!stateAlreadySaysTheFailure && refundCaveat && (
           <p>
