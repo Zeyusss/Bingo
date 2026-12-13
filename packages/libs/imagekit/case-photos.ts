@@ -30,14 +30,16 @@ export const CASE_PHOTO_FOLDER = "/case_photos";
 export const CASE_PHOTO_URL_TTL_SECONDS = 10 * 60;
 
 /**
- * The retention a sweep will use for a case's photos once that sweep exists.
+ * The retention the case-photo sweep holds a photo to.
  *
- * NO SWEEP EXISTS YET. Nothing reads this constant today, so a photo is currently kept
- * indefinitely: this is the number a sweep will hold to, not a policy the system keeps.
- * Saying which one it is matters, because a constant described as a policy is a promise
- * nothing in the code makes.
+ * `scripts/purge-case-photos.mjs` enforces it: it takes the photos of a case that has been
+ * decided or closed for longer than this, clears them out of the row in the same run, and
+ * then collects the objects in the folder that no row references at all. The number is read
+ * there as a literal because the script runs outside the TS build, and
+ * `tests/unit/case-photo-sweep.spec.ts` asserts the two agree - so a change here that the
+ * script does not follow is a red test rather than a policy that quietly stops applying.
  *
- * The sweep is one copy-paste away, and the repo already has the shape twice:
+ * The shape it follows is the one the repo already had twice:
  * scripts/purge-unreferenced-blog-images.mjs lists the ImageKit /blogs folder, collects
  * every path a live row still references, deletes the files nothing points at, runs dry
  * unless given --apply and writes its misses to JSON;
