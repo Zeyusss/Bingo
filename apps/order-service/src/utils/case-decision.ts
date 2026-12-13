@@ -449,6 +449,25 @@ export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
   "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order first, or settle it at the payment provider.";
 
 /**
+ * The event id a decision's own refund is written under, in the ledger and in the order log.
+ *
+ * One spelling because it is now asked for in three places that must agree: the reversal the
+ * decision writes inside its own transaction, the discriminator of the `refund_settled` event
+ * that says the money came back, and the quiet sync that runs after the commit (and, on the
+ * recovery path, after the money is recorded a second time). A second spelling of the same id is
+ * how one movement gets two names, and the ledger's index cannot see across writers to catch it.
+ *
+ * The generation is the decision's, not the case's: a reopened case decides again, and its refund
+ * has to be able to write its own reversal. At generation 0 the suffix is dropped, which is the
+ * shape the ids already in production carry - see the note on the hand-settled family below for
+ * why that one does the opposite. The claim key (`claimKey`, above) happens to spell the
+ * generation-0 form too, and they do not collide because they live in different stores: one is a
+ * Redis claim, the other a ledger and log id.
+ */
+const caseDecisionRefundEventId = (caseId: string, generation: number): string =>
+  generation > 0 ? `case-decision:${caseId}:${generation}` : `case-decision:${caseId}`;
+
+/**
  * The event id a hand-settled refund's shop-side reversal is written under.
  *
  * One per decision, because an order can carry more than one hand-settled refund: a second
@@ -2299,10 +2318,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // this decision answers already-settled instead of writing a second reversal.
           if (check.refunds && refundStatus === "refunded" && released?.count === 1) {
             await syncSellerLedgerInTransaction(existing.orderId, tx, {
-              refundEventId:
-                generation > 0
-                  ? `case-decision:${input.caseId}:${generation}`
-                  : `case-decision:${input.caseId}`,
+              refundEventId: caseDecisionRefundEventId(input.caseId, generation),
             });
             // The refund is a fact in the order's log, not only a column on the order.
             // Every reader that folds the log - the buyer's page, the seller's view,
@@ -2321,10 +2337,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 kind: "refund_settled",
                 actorType,
                 actorId: input.actorId ?? null,
-                discriminator:
-                  generation > 0
-                    ? `case-decision:${input.caseId}:${generation}`
-                    : `case-decision:${input.caseId}`,
+                discriminator: caseDecisionRefundEventId(input.caseId, generation),
                 at: now,
                 data: {
                   amountMinor: check.amountMinor,
@@ -2604,10 +2617,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // is told.
       if (check.refunds && refundStatus === "refunded") {
         await syncSellerLedgerQuietly(existing.orderId, logger, {
-          refundEventId:
-            generation > 0
-              ? `case-decision:${input.caseId}:${generation}`
-              : `case-decision:${input.caseId}`,
+          refundEventId: caseDecisionRefundEventId(input.caseId, generation),
         });
       }
       await release();
@@ -2676,10 +2686,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // the window this block exists to close, reopened in the one shape the code says must
     // work. `generation` is the same value the provider key above is built from.
     await syncSellerLedgerQuietly(existing.orderId, logger, {
-      refundEventId:
-        generation > 0
-          ? `case-decision:${input.caseId}:${generation}`
-          : `case-decision:${input.caseId}`,
+      refundEventId: caseDecisionRefundEventId(input.caseId, generation),
     });
   }
 
