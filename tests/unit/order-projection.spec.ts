@@ -924,8 +924,12 @@ describe("the buyer's order list", () => {
     // reader the order's own page uses: a label, a sentence and the refund detail. It is the
     // only status the list prints - the status column's word no longer becomes a second
     // answer on the client.
+    //
+    // orderStage is the profile strip's bucket, from the same fold: in progress, completed or
+    // cancelled. It rides the list because the strip used to count the row's deliveryStatus
+    // column and the numbers did not add up to the orders on the page.
     expect(Object.keys(orders[0]).sort()).toEqual(
-      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "orderHeadline", "orderNumber", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "refundSweepStopped", "sessionId", "status", "total"].sort(),
+      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "orderHeadline", "orderNumber", "orderStage", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "refundSweepStopped", "sessionId", "status", "total"].sort(),
     );
   });
 

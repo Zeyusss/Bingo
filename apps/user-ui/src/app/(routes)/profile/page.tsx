@@ -33,6 +33,7 @@ import {
   Users,
   Star,
   X,
+  XCircle,
   Search,
   Filter
 } from 'lucide-react';
@@ -46,7 +47,6 @@ import { formatEgp } from "@packages/utils/currency";
 import {
   deliveryClassOf,
   deliveryLabelOf,
-  isDeliveryInProgress,
 } from "@packages/utils/delivery-status";
 import { refundWordsFor } from 'apps/user-ui/src/shared/refund-status';
 import { formatDay } from "@packages/utils/date";
@@ -144,14 +144,16 @@ function ProfileContent() {
   // axios, which cannot refresh a session the way the app's instance does.
   const { orders } = useUserOrders(!!user);
   const totalOrders = orders.length || 0;
-  // The card says "In progress", so it counts the deliveries that are still
-  // ahead of the buyer: not delivered and not cancelled. It used to be called
-  // "Processing" and counted everything that was not Delivered and not null,
-  // which swept cancelled orders into a word the server never wrote (row 893).
-  const inProgressOrders = orders.filter((order: any) =>
-    isDeliveryInProgress(order.deliveryStatus)
-  ).length || 0;
-  const completedOrders = orders.filter((order: any) => order.deliveryStatus === 'Delivered').length || 0;
+  // The strip counts the order's life, from the stage the list's own fold produces: in
+  // progress, completed (delivered) and cancelled, which together are the order count.
+  // It used to count the deliveryStatus column - "in progress" was everything not Delivered
+  // and not Cancelled, "completed" was Delivered - so a delivered order that a case later
+  // refunded counted as completed, a cancelled order counted as neither, and the two numbers
+  // did not add up to the orders on the page. That is the column answering while the list
+  // under it answered from the fold (row 893 kept the word honest; this keeps the count so).
+  const inProgressOrders = orders.filter((order: any) => order.orderStage === "in_progress").length;
+  const completedOrders = orders.filter((order: any) => order.orderStage === "completed").length;
+  const cancelledOrders = orders.filter((order: any) => order.orderStage === "cancelled").length;
   const recentOrders = orders.slice(0, 3) || [];
 
   useEffect(() => {
@@ -192,8 +194,10 @@ function ProfileContent() {
     </button>
   );
 
-  const StatCard = ({ icon: Icon, title, value, color, trend }: any) => (
-    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 hover:shadow-md transition-shadow">
+  // `testId` because the strip is a measured surface now: its three buckets have to add up to
+  // the order count, and a title-only lookup finds the same word on the rows below the strip.
+  const StatCard = ({ icon: Icon, title, value, color, trend, testId }: any) => (
+    <div data-testid={testId} className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 hover:shadow-md transition-shadow">
       <div className="flex items-center gap-4 mb-4">
         <div className={`p-3 rounded-lg ${
           color === 'blue' ? 'bg-blue-100' : 
@@ -686,25 +690,38 @@ function ProfileContent() {
           <div className="lg:w-1/2">
             {activeTab === "Profile" && (
               <div className="space-y-6">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {/* Four tiles rather than three: the three buckets add up to the total, and
+                    a strip that folded cancelled orders into one of the others to keep the
+                    layout would be the same defect in a quieter form. Two across at sm and
+                    up, one column on a phone, so no tile is ever squeezed off the card. */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                   <StatCard
                     icon={ShoppingBag}
                     title="Total Orders"
+                    testId="tile-total"
                     value={totalOrders}
                     color="blue"
                   />
                   <StatCard
                     icon={Clock}
                     title="In progress"
+                    testId="tile-in-progress"
                     value={inProgressOrders}
                     color="orange"
                   />
                   <StatCard
                     icon={CheckCircle}
                     title="Completed"
+                    testId="tile-completed"
                     value={completedOrders}
                     color="green"
-                  
+                  />
+                  <StatCard
+                    icon={XCircle}
+                    title="Cancelled"
+                    testId="tile-cancelled"
+                    value={cancelledOrders}
+                    color="gray"
                   />
                 </div>
                 <Section 

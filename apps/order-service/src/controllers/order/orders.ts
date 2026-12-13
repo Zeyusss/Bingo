@@ -23,6 +23,7 @@ import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { uncollectedCodCloseAnswer, uncollectedCodCloseRefusal } from "../../utils/uncollected-cod-close";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import {
+  orderStageOf,
   orderStateForScreen,
   projectionIsCurrent,
   type StoredOrderEvent,
@@ -5691,7 +5692,12 @@ export const getUserOrders = async (
       success: true,
       // Picked rather than passed through: the query is already narrow, and the
       // response should be decided by the projection even if the row is wider.
-      orders: orders.map((order: any) => ({
+      orders: orders.map((order: any) => {
+        // Folded once and read twice: the headline the row prints and the stage the
+        // profile strip counts. Two folds of one order is two answers, which is the defect
+        // this list has already paid for once.
+        const state = orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? []);
+        return {
         ...orderResponse(order, orderListSelect("buyer")),
         // The same headline the order's own page prints, from the same function and the
         // same facts. The list used to re-derive a word from `status` through
@@ -5702,11 +5708,16 @@ export const getUserOrders = async (
         // second answer for it either.
         orderHeadline: readHeadlineForOrder(
           order,
-          orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? []),
+          state,
           casesByOrder.get(order.id),
           handPaidOrders.has(order.id),
           cancellationForHeadline(eventsByOrder.get(order.id) ?? []),
         ),
+        // Which of the strip's three buckets this order belongs to, from the same fold the
+        // headline reads. The strip counted the row's deliveryStatus column, so a delivered
+        // order that was later refunded counted as completed and a cancelled one counted as
+        // neither - two numbers that did not add up to the orders on the page.
+        orderStage: orderStageOf(state),
         // Beside the refund status rather than as a fourth value of it:
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.
@@ -5719,7 +5730,8 @@ export const getUserOrders = async (
         // shape, and the absence of the key reads as "no decision" rather than as
         // a field every list row has to carry.
         ...(latestCaseDecision.has(order.id) ? { caseDecision: latestCaseDecision.get(order.id) } : {}),
-      })),
+        };
+      }),
     });
   } catch (error) {
     return next(error);

@@ -930,6 +930,53 @@ export const ORDER_HEADLINE_LABEL: Record<OrderHeadline, string> = {
   closed_unpaid: "Closed without payment",
 };
 
+/**
+ * Which of the profile strip's three buckets an order belongs to.
+ *
+ * The strip counted the row's `deliveryStatus` column: "in progress" was everything that was
+ * not Delivered and not Cancelled, and "completed" was Delivered. So a delivered order that a
+ * case later refunded counted as completed, a cancelled order counted as neither, and the two
+ * numbers did not add up to the orders on the page - the column answering while the list under
+ * it answered from the fold.
+ *
+ * The buckets count the order's life, not its money: a delivered order that was refunded
+ * afterwards still arrived, and the list beside the strip names the money on every row. The
+ * delivery fact is read from the fold, because the fold is what the list reads; the headline
+ * cannot be the bucket, because every refund shape carries the money word, so a test on the
+ * label cannot tell the delivered-then-refunded row from the ones that never arrived.
+ *
+ * A row with no log at all has no derived state, and it lands in "in progress" rather than in
+ * a bucket of its own: the strip's three numbers have to add up to the order count, and an
+ * order nobody can classify is not known to be finished.
+ */
+export type OrderStage = "in_progress" | "completed" | "cancelled";
+
+export const orderStageOf = (state: DerivedOrderState | null): OrderStage => {
+  if (!state) return "in_progress";
+  // The parcel arriving is the completion, whatever the money did afterwards: a delivered
+  // order that a case later refunded still arrived, and that is the fact the strip counts.
+  if (state.deliveryStatus === "Delivered") return "completed";
+  // Everything else that is over is cancelled - a cancelled or closed order, and an order whose
+  // money came back in full. Nothing is coming on any of them, so "in progress" would be a
+  // promise nobody is keeping. The state, not the headline label: every refund shape carries
+  // the money word, so the label cannot tell the delivered-then-refunded row (completed) from
+  // the ones that never arrived (cancelled), and the label is what the row prints rather than
+  // what the strip counts.
+  //
+  // `moneyState` is named rather than "a refund": a partly refunded order that never arrived
+  // stays in progress on purpose. Part of the money came back and the rest of the parcel may
+  // still come - the strip counts the life, and the row below names the money.
+  if (
+    state.deliveryStatus === "Cancelled" ||
+    state.headline === "cancelled" ||
+    state.headline === "closed_unpaid" ||
+    state.moneyState === "refunded"
+  ) {
+    return "cancelled";
+  }
+  return "in_progress";
+};
+
 /** Whether nothing more will happen to an order in this state. */
 export const isTerminalHeadline = (headline: OrderHeadline): boolean =>
   headline === "cancelled" || headline === "refunded" || headline === "closed_unpaid";

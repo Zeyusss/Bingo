@@ -34,6 +34,7 @@ import {
   deriveOrderStateWithDetermined,
   EMPTY_ORDER_STATE,
   KNOWN_ORDER_EVENT_KINDS,
+  orderStageOf,
   type OrderStateFields,
 } from "@packages/utils/order-state";
 import type { StoredOrderEvent } from "@packages/utils/order-state";
@@ -398,5 +399,44 @@ describe("what the log actually decided", () => {
     const events = log(["order_placed", "payment_settled"]);
     expect(applyOrderEvent(EMPTY_ORDER_STATE, event("order_placed", 1))).not.toHaveProperty("determined");
     expect(deriveOrderState(events)).not.toHaveProperty("determined");
+  });
+});
+
+// The profile strip's three buckets, written down rather than compared to the function.
+describe("orderStageOf", () => {
+  const fold = (...kinds: string[]) =>
+    deriveOrderState(kinds.map((kind, i) => ({
+      seq: i + 1,
+      kind,
+      actorType: "system",
+      at: new Date("2026-12-01T10:00:00Z"),
+      // The refund arm needs its own amount and whether it was the whole order.
+      data: kind === "refund_settled" ? { amountMinor: 5000, full: true } : null,
+    })));
+
+  it.each([
+    ["an order nobody has shipped", ["order_placed", "payment_settled"], "in_progress"],
+    ["a parcel on its way", ["order_placed", "payment_settled", "shipped"], "in_progress"],
+    ["a delivered order", ["order_placed", "payment_settled", "shipped", "delivered"], "completed"],
+    ["a cancelled order", ["order_placed", "payment_settled", "cancelled"], "cancelled"],
+    ["an abandoned checkout", ["order_placed", "payment_abandoned"], "cancelled"],
+    ["a refund on an order that never arrived", ["order_placed", "payment_settled", "refund_settled"], "cancelled"],
+  ])("puts %s in %s", (_name, kinds, stage) => {
+    expect(orderStageOf(fold(...(kinds as string[])))).toBe(stage);
+  });
+
+  it("puts a delivered order that was later refunded in completed, not cancelled", () => {
+    // The decision the strip rests on: it counts the order's life. The parcel arrived, so the
+    // order is completed whatever the money did afterwards.
+    const state = fold("order_placed", "payment_settled", "shipped", "delivered", "refund_settled");
+    // The fold answers null for a log with no rows, so the case says which shape it is
+    // asserting on rather than reading a field off a maybe.
+    if (!state) throw new Error("the log above is not empty, so the fold must answer a state");
+    expect(state.moneyState).toBe("refunded");
+    expect(orderStageOf(state)).toBe("completed");
+  });
+
+  it("puts a row with no log in progress, because it is not known to be finished", () => {
+    expect(orderStageOf(null)).toBe("in_progress");
   });
 });

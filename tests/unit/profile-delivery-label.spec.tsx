@@ -6,12 +6,21 @@
 import { render, screen, cleanup, within } from "@testing-library/react";
 import { orderReferenceOf } from "@packages/utils/order-number";
 
-const card = (id: string, deliveryStatus: string | null, orderNumber?: string) => ({
+// The strip's bucket is the server's, from the same fold the list reads, so each row states
+// the stage it is meant to be counted in rather than letting a fixture re-derive the rule -
+// the rule itself is pinned in order-state-fold-reduce and in the list handler's spec.
+const card = (
+  id: string,
+  deliveryStatus: string | null,
+  orderNumber?: string,
+  orderStage: "in_progress" | "completed" | "cancelled" = "in_progress",
+) => ({
   id,
   ...(orderNumber ? { orderNumber } : {}),
   total: 500,
   createdAt: "2026-12-09T10:00:00.000Z",
   deliveryStatus,
+  orderStage,
 });
 
 // The page shows three recent orders, so each case sets the list it needs.
@@ -128,9 +137,9 @@ describe("the buyer's delivery word and colour", () => {
 
   it("counts in-flight deliveries under the card's own name", () => {
     withOrders([
-      card("order-packed", "Packed"),
-      card("order-none", null),
-      card("order-delivered", "Delivered"),
+      card("order-packed", "Packed", undefined, "in_progress"),
+      card("order-none", null, undefined, "in_progress"),
+      card("order-delivered", "Delivered", undefined, "completed"),
     ]);
     render(<ProfilePage />);
     // Packed and the row with no status are in progress; Delivered is not.
@@ -142,9 +151,9 @@ describe("the buyer's delivery word and colour", () => {
 
   it("does not count a cancelled order as in progress", () => {
     withOrders([
-      card("order-cancelled", "Cancelled"),
-      card("order-packed", "Packed"),
-      card("order-shipped", "Shipped"),
+      card("order-cancelled", "Cancelled", undefined, "cancelled"),
+      card("order-packed", "Packed", undefined, "in_progress"),
+      card("order-shipped", "Shipped", undefined, "in_progress"),
     ]);
     render(<ProfilePage />);
     const label = screen.getByText("In progress");

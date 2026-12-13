@@ -237,3 +237,35 @@ it("takes a dispute from the order's own column when there is no log to fold", a
   expect(listed.orderHeadline.label).not.toBe(ORDER_HEADLINE_UNAVAILABLE.label);
   expect(listed.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
 });
+
+// The profile strip's buckets come from the same fold, not from the row's columns.
+it("counts the order's stage from the log, not from the delivery column", async () => {
+  // The column says the parcel arrived and the log says nothing was ever shipped: a stale
+  // column, which is what the fold exists to answer over. The stage must follow the log.
+  const staleColumn = () => orderRow({ deliveryStatus: "Delivered", refundStatus: null, refundSettledMinor: null });
+
+  const listed = await listOnce(staleColumn(), [placedEvent]);
+
+  expect(listed.orderStage).toBe("in_progress");
+});
+
+it("counts a delivered order that was later refunded as completed", async () => {
+  // The decision behind the strip: the buckets count the order's life, not its money. The
+  // parcel arrived, so it is completed, whatever the refund says afterwards.
+  const deliveredThenRefunded = () => orderRow({
+    deliveryStatus: "Delivered",
+    refundStatus: "refunded",
+    refundSettledMinor: 50_000,
+  });
+  const events = [
+    placedEvent,
+    shippedThen({ seq: 2, kind: "payment_settled" }),
+    shippedThen({ seq: 3, kind: "shipped", actorType: "seller", at: new Date("2026-12-02T09:00:00Z") }),
+    shippedThen({ seq: 4, kind: "delivered", actorType: "seller", at: new Date("2026-12-03T09:00:00Z") }),
+    shippedThen({ seq: 5, kind: "refund_settled", at: new Date("2026-12-04T09:00:00Z"), data: { amountMinor: 50_000, full: true } }),
+  ];
+
+  const listed = await listOnce(deliveredThenRefunded(), events);
+
+  expect(listed.orderStage).toBe("completed");
+});
