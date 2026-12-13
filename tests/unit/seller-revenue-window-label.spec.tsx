@@ -28,6 +28,10 @@ jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
       error: null,
     };
   },
+  // The chart draws two bases on two hooks; this case is about the revenue window label, so
+  // the money series is present and empty rather than absent - a hook the component calls and the
+  // mock does not provide is a crash, not a case.
+  useMoneyData: () => ({ data: [], isLoading: false, error: null }),
 }));
 
 // nivo measures the DOM; the props are what this test reads.

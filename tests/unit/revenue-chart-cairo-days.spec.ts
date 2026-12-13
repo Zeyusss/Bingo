@@ -112,7 +112,7 @@ it("puts a sale on either side of Cairo midnight in the Cairo column, not the UT
 // netRevenueOf, which subtracts the refunds and no loss, so on a month where the bank
 // took a payment the bars counted money the shop does not have and the card did not -
 // a gap of exactly the loss, with nothing on screen explaining it.
-it("plots the reported basis, so a lost chargeback is not money on the chart", async () => {
+it("plots the sales basis, and leaves the loss to the money chart", async () => {
   jest.setSystemTime(new Date("2026-12-06T10:00:00.000Z"));
   db.orders.findMany.mockResolvedValue([
     {
@@ -129,9 +129,12 @@ it("plots the reported basis, so a lost chargeback is not money on the chart", a
   const series: any = await fetchShopRevenueData("seller-1", "7d");
   const byLabel = Object.fromEntries(series[0].data.map((p: any) => [p.x, p.y]));
 
-  // 300.00 taken, 100.00 lost to the bank: the card prints 200.00 and the bar says the
-  // same. Under netRevenueOf this bar read 300.00.
-  expect(byLabel["Dec 06"]).toBe(200);
-  // And the query asks for the column that decides it, or the loss is invisible here.
+  // 300.00 sold on this day, 100.00 taken by the bank on a later one. The sales bar says what
+  // the shop sold: 300.00. The loss belongs to the money chart, bucketed by the day the ledger
+  // recorded the debit, because subtracting it here moved money backwards in time and left the
+  // day the balance actually dropped with nothing to explain it.
+  expect(byLabel["Dec 06"]).toBe(300);
+  // The column is still selected: the money chart's own read and the card's headline both use
+  // it, and a projection that dropped it would price the loss as zero there.
   expect(db.orders.findMany.mock.calls[0][0].select.chargebackLostMinor).toBe(true);
 });

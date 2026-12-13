@@ -37,6 +37,9 @@ jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
   __esModule: true,
   useSystemStats: () => ({ data: stats, isLoading: false, error: null, refetch: () => undefined }),
   useRevenueData: () => ({ data: revenue, isLoading: false, error: null, refetch: () => undefined }),
+  // The chart draws two bases now; this file's subject is the card, so the second series is
+  // empty here rather than a second fixture to keep in step.
+  useMoneyData: () => ({ data: [], isLoading: false, error: null, refetch: () => undefined }),
 }));
 
 import prisma from "@packages/libs/prisma";
@@ -165,16 +168,18 @@ describe("the deduction is not called refunds when part of it is a chargeback lo
 });
 
 describe("the two neighbours name the deduction their own figure leaves out", () => {
-  it("says the trends total is net of refunds and recorded losses, which is now what it sums", () => {
+  it("states both chart bases, and names the loss on the one that carries it", () => {
     revenue = [{ id: "revenue", data: [{ x: "2026-12-01", y: 1650 }] }];
     const text = visibleText(renderToStaticMarkup(<RevenueChart />));
 
     // The whole caption, including the fee qualifier: the `before fees` assertions elsewhere
     // in this file render the card, not the chart, so they never reach this sentence - and a
     // caption that drops the qualifier stayed green until this line covered it.
-    expect(text).toContain(
-      "Total, net of refunds and recorded chargeback losses, before fees",
-    );
+    // Two series now, each with its own total and its own basis: sales by order date, net of
+    // refunds; money moved by day, net of recorded chargeback losses. Only the second may say
+    // "net of recorded chargeback losses", because only it is bucketed by the day it happened.
+    expect(text).toContain("Sales, by order date, net of refunds");
+    expect(text).toContain("Money moved, by day, net of recorded chargeback losses");
     // The label used to say "before recorded chargeback losses" over a sum that was
     // netRevenueOf; the bars now read reportedRevenueOf, so the label says what the
     // figure is rather than what it leaves out.

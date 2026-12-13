@@ -42,6 +42,10 @@ let mockRevenue: { data: any; isLoading: boolean; error: any } = {
 jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
   __esModule: true,
   useRevenueData: () => mockRevenue,
+  // The chart draws two bases on two hooks; this case is about the axis and the hook order, so
+  // the money series is present and empty rather than absent - a hook the component calls and the
+  // mock does not provide is a crash, not a case.
+  useMoneyData: () => ({ data: [], isLoading: false, error: null }),
 }));
 
 import { Component, type ReactNode } from "react";
@@ -167,7 +171,7 @@ describe("the revenue chart feeds its own width to the x axis", () => {
     );
 
     expect((globalThis as any).__lineProps).toBeUndefined();
-    expect(document.body.textContent).not.toContain("Revenue Trends");
+    expect(document.body.textContent).not.toContain("Sales and money moved");
 
     mockRevenue = loadedRevenue();
     view.rerender(
@@ -179,7 +183,7 @@ describe("the revenue chart feeds its own width to the x axis", () => {
     expect(document.body.textContent).not.toContain("boundary caught it");
     expect((globalThis as any).__lineProps).toBeDefined();
     expect((globalThis as any).__lineProps.axisBottom.tickValues).toHaveLength(3);
-    expect(document.body.textContent).toContain("Revenue Trends");
+    expect(document.body.textContent).toContain("Sales and money moved");
     // The transition must be clean. In this jsdom setup React 19 reports the hook-order failure by
     // logging rather than throwing - the line it writes is an internal one, so the assertion is
     // "nothing was logged" rather than a match on that wording. In a browser the same failure

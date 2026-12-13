@@ -143,12 +143,15 @@ export async function fetchShopRevenueData(
       ...saleOrderWhere(),
       shop: { sellerId },
     },
-    // Net of refunds AND of a recorded chargeback loss: a refunded order keeps
-    // `Paid`, so a chart summed over total showed money that had already been given
-    // back, and the bars used to read `netRevenueOf`, which subtracts the refunds and
-    // no loss - so on a month where the bank took a payment the bars counted money
-    // the shop does not have while the Total Revenue card above them did not. One
-    // basis, `reportedRevenueOf`, on both.
+    // This is the SALES chart, and its basis is the order's own money on the day the
+    // order was placed: net of refunds, and NOT net of a chargeback loss.
+    //
+    // It used to read `reportedRevenueOf` so that it agreed with the card above it, and that
+    // agreement is what put two different questions in one series. A loss decided today on an
+    // order placed forty days ago left the seller's balance today; subtracting it from the
+    // day the order was placed moves money backwards in time and leaves the day it actually
+    // left unexplained. The loss belongs to the money chart, which is bucketed by the day the
+    // movement happened, and only that one may say "net of recorded chargeback losses".
     select: {
       total: true,
       refundedMinor: true,
@@ -168,7 +171,7 @@ export async function fetchShopRevenueData(
     if (point) {
       revenueByLabel.set(
         point.label,
-        (revenueByLabel.get(point.label) || 0) + reportedRevenueOf(order),
+        (revenueByLabel.get(point.label) || 0) + netRevenueOf(order),
       );
     }
   }
@@ -180,9 +183,67 @@ export async function fetchShopRevenueData(
 
   return [
     {
-      id: "revenue",
+      id: "sales",
       color: "hsl(190, 80%, 60%)",
       data,
+    },
+  ];
+}
+
+/**
+ * The seller's money chart: what moved in their balance, bucketed by the day it moved.
+ *
+ * The sales chart above answers "what did this shop sell, by the day it sold it". This one
+ * answers the question the seller asks when the balance drops: what moved, and when. They
+ * are different bases and they must stay different, because a loss decided today on an order
+ * placed forty days ago belongs to today on this chart and to forty days ago on the other -
+ * and a single series cannot do both without being wrong about one of them.
+ *
+ * Built from the ledger rather than from the orders, because the ledger is the record of what
+ * moved: a credit is money into the wallet, a debit is money out of it, and the day the row
+ * was written is the day it happened. `availableAt` is not that day - it is when a credit
+ * becomes withdrawable, which is a promise about the future rather than a movement - so the
+ * bucket is the row's own creation time.
+ *
+ * This is the only chart that may say "net of recorded chargeback losses", because it is the
+ * only one where a chargeback loss is on the day it happened.
+ */
+export async function fetchShopMoneyChart(
+  sellerId: string,
+  period: "7d" | "30d" | "90d" = "30d",
+) {
+  const days = period === "7d" ? 7 : period === "30d" ? 30 : 90;
+  const dataPoints = businessDaysIn(days);
+  const startDate = dataPoints[0].start;
+  const endDate = dataPoints[dataPoints.length - 1].end;
+
+  const shop = await prisma.shops.findUnique({ where: { sellerId }, select: { id: true } });
+  if (!shop) return [{ id: "money", color: "hsl(150, 70%, 45%)", data: dataPoints.map((d) => ({ x: d.label, y: 0 })) }];
+
+  // Every row the shop's ledger holds in the window. The amount is in minor units and the
+  // direction is the row's own field, so the sum is a subtraction rather than a sign the
+  // reader has to infer: a credit adds, a debit subtracts, and anything that is neither is
+  // refused by the ledger's writer rather than guessed at here.
+  const rows = (await prisma.ledger_entries.findMany({
+    where: { shopId: shop.id, createdAt: { gte: startDate, lte: endDate } },
+    select: { amountMinor: true, direction: true, createdAt: true },
+  })) as Array<{ amountMinor?: number | null; direction?: string | null; createdAt?: Date | null }>;
+
+  const byLabel = new Map(dataPoints.map((d) => [d.label, 0]));
+  for (const row of rows) {
+    if (!row.createdAt) continue;
+    const point = dataPoints.find((d) => row.createdAt! >= d.start && row.createdAt! <= d.end);
+    if (!point) continue;
+    const amount = Math.round(Number(row.amountMinor ?? 0)) / 100;
+    const signed = String(row.direction) === "debit" ? -amount : amount;
+    byLabel.set(point.label, (byLabel.get(point.label) || 0) + signed);
+  }
+
+  return [
+    {
+      id: "money",
+      color: "hsl(150, 70%, 45%)",
+      data: dataPoints.map((d) => ({ x: d.label, y: byLabel.get(d.label) || 0 })),
     },
   ];
 }

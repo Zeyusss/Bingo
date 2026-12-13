@@ -8,7 +8,7 @@ import {
   CardDescription,
 } from "./ui/Card";
 import { Skeleton } from "./ui/Skeleton";
-import { useRevenueData } from "../../../hooks/useDashboardData";
+import { useMoneyData, useRevenueData } from "../../../hooks/useDashboardData";
 import { TrendingUp, Banknote } from "lucide-react";
 import { formatEgp, formatEgpCompact } from "@packages/utils/currency";
 import { formatDayShort } from "@packages/utils/date";
@@ -29,6 +29,11 @@ const REVENUE_PERIOD: keyof typeof REVENUE_WINDOW_LABELS = "30d";
 
 const RevenueChart: React.FC = () => {
   const { data, isLoading, error } = useRevenueData(REVENUE_PERIOD);
+  // The second base, on its own query and its own series: sales are bucketed by the day the
+  // order was placed, money by the day it moved. A single series could not be both, and the
+  // defect this replaces was one series quietly doing the first while its caption described
+  // the second.
+  const { data: moneyData } = useMoneyData(REVENUE_PERIOD);
 
   // Every hook this component owns is declared here, above the two early returns below - the
   // loading skeleton and the error card - and in a fixed order. It had none before the axis cut,
@@ -97,6 +102,44 @@ const RevenueChart: React.FC = () => {
       (sum: number, point: any) => sum + (point.y || 0),
       0
     ) || 0;
+  const totalMoved =
+    moneyData?.[0]?.data?.reduce(
+      (sum: number, point: any) => sum + (point.y || 0),
+      0
+    ) || 0;
+  // The two series, named for their bases. The names are the legend and the caption both, so
+  // there is one place a reader can learn which line is which.
+  // One colour per series, and the palette is the same list the legend chips read: a legend
+  // whose swatches are one colour maps neither label to either line. The server sends a colour
+  // per series and it is used when present, so the two surfaces cannot disagree about which
+  // line is which.
+  const SERIES_COLOURS = ["#3b82f6", "#10b981"];
+  const series = [
+    ...(data ?? []).map((entry: any, index: number) => ({
+      ...entry,
+      id: "Sales, by order date",
+      color: entry.color ?? SERIES_COLOURS[index % SERIES_COLOURS.length],
+    })),
+    ...(moneyData ?? []).map((entry: any) => ({
+      ...entry,
+      id: "Money moved, by day",
+      color: SERIES_COLOURS[1],
+    })),
+  ];
+
+  // The domain has to include what the money series actually does. A money line that goes
+  // below zero on a scale pinned at zero is not a cosmetic problem: the line leaves the plot,
+  // the area fill bleeds past the axis, and there is no negative tick to read - so the one day
+  // the two bases separate is the day the chart cannot show. Computed from the points rather
+  // than left to `min: 0`.
+  const allValues = series.flatMap((entry: any) =>
+    (entry.data ?? []).map((point: any) => Number(point.y) || 0),
+  );
+  const lowest = allValues.length ? Math.min(...allValues) : 0;
+  const highest = allValues.length ? Math.max(...allValues) : 0;
+  const yMin = Math.min(0, lowest);
+  // A little headroom above the highest point, and a floor of zero when nothing is positive.
+  const yMax = highest > 0 ? highest * 1.1 : 0;
 
   // One label every few points. Thirty ISO dates at 13px do not fit across a card
   // this wide however far they are rotated, and a rotated axis whose labels collide
@@ -130,11 +173,18 @@ const RevenueChart: React.FC = () => {
           <div>
             <CardTitle className="flex items-center gap-2">
               <Banknote className="h-6 w-6 text-orange-600" />
-              Revenue Trends
+              Sales and money moved
             </CardTitle>
+            {/* Two bases, each stated with its own total, because the two lines answer two
+                questions and only one of them is net of a chargeback loss.
+                Sales is the order's own money on the day the order was placed, net of refunds.
+                Money moved is what left or entered the balance, by the day it did - so a loss
+                decided today on an order placed forty days ago is on today's bar here and on
+                forty days ago's bar there, and neither chart is lying. */}
             <CardDescription>
-              {REVENUE_WINDOW_LABELS[REVENUE_PERIOD]} • Total, net of refunds and
-              recorded chargeback losses, before fees: {formatEgp(totalRevenue)}
+              {REVENUE_WINDOW_LABELS[REVENUE_PERIOD]} • Sales, by order date, net of refunds:{" "}
+              {formatEgp(totalRevenue)} • Money moved, by day, net of recorded chargeback
+              losses: {formatEgp(totalMoved)}
             </CardDescription>
           </div>
           <div className="flex items-center gap-1 text-sm text-green-600">
@@ -149,13 +199,13 @@ const RevenueChart: React.FC = () => {
             measured. */}
         <div className="h-80" data-chart="revenue-trends" ref={chartRef}>
           <ResponsiveLine
-            data={data || []}
+            data={series}
             margin={{ top: 30, right: 30, bottom: 60, left: yAxis.marginLeft }}
             xScale={{ type: "point" }}
             yScale={{
               type: "linear",
-              min: 0,
-              max: "auto",
+              min: yMin,
+              max: yMax,
               stacked: false,
               reverse: false,
             }}
@@ -181,7 +231,7 @@ const RevenueChart: React.FC = () => {
               tickSize: 0,
               tickPadding: 12,
               tickRotation: 0,
-              legend: "Revenue",
+              legend: "EGP",
               // Derived from the widest label the axis will print, not pinned: the fixed
               // -88 cleared "1,000 EGP" and sat inside "10,000 EGP". revenue-axis.ts holds
               // the arithmetic and its measurement.
@@ -194,12 +244,19 @@ const RevenueChart: React.FC = () => {
             pointBorderWidth={3}
             pointBorderColor={{ from: "serieColor" }}
             pointLabelYOffset={-12}
-            enableArea={true}
-            areaBaselineValue={0}
-            areaOpacity={0.15}
+            // No area fill on either series. A fill means "volume under this line", and with
+            // two lines it means that twice: the two translucent areas overlap into a third
+            // colour that belongs to neither series and is the largest coloured shape on the
+            // card, so a seller reads a teal block with two lines on top of it rather than two
+            // lines. It was the single-series default carried over; nothing depended on it -
+            // the totals are in the caption and the strokes and points carry each series.
+            enableArea={false}
             useMesh={true}
             enableSlices="x"
-            colors={["#3b82f6"]}
+            // One colour per series, in series order: a single-colour palette draws both
+            // lines the same and makes every legend swatch identical, which is a legend that
+            // cannot do the one thing a legend is for.
+            colors={series.map((entry: any) => entry.color)}
             theme={{
               background: "transparent",
               axis: {
@@ -267,7 +324,8 @@ const RevenueChart: React.FC = () => {
                         className="w-3 h-3 rounded-full"
                         style={{ backgroundColor: point.seriesColor }}
                       />
-                      <span className="text-sm text-gray-600">Revenue:</span>
+
+                      <span className="text-sm text-gray-600">{String(point.seriesId)}:</span>
                       <span className="text-sm font-semibold text-gray-900">
                         {point.data.yFormatted}
                       </span>
@@ -277,6 +335,23 @@ const RevenueChart: React.FC = () => {
               );
             }}
           />
+        </div>
+        {/* The legend is HTML rather than the chart library's. Two 190px SVG items cannot fit a
+            308px phone plot, and the library cuts the first label to "y day" rather than
+            wrapping it - a legend that hides one of two labels looks complete and is worse than
+            none. A wrapped row of chips cannot be clipped by the plot area, and the swatch is
+            the only thing that ties a colour to a line. */}
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600">
+          {series.map((entry: any) => (
+            <span key={entry.id} className="inline-flex items-center gap-1.5">
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: entry.color }}
+                aria-hidden="true"
+              />
+              {entry.id}
+            </span>
+          ))}
         </div>
       </CardContent>
     </Card>

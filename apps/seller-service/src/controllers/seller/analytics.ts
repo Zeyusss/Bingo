@@ -3,6 +3,7 @@ import { NotFoundError, AuthError, ValidationError } from "@packages/error-handl
 import prisma from "@packages/libs/prisma";
 import { recordShopVisitor } from "@packages/utils/record-shop-visitor";
 import { fetchShopRevenueData, fetchShopStats, fetchShopRecentOrders, fetchShopDeviceUsage, fetchShopWorldActivity, fetchShopVisitorAnalytics, fetchShopTopSellingProducts } from "../../utils/dashboardData";
+import { fetchShopMoneyChart } from "../../utils/dashboardData";
 
 // get shop analytics
 export const getShopAnalytics = async (
@@ -71,12 +72,29 @@ export const getShopRevenue = async (
     }
 
     const period = (req.query.period as "7d" | "30d" | "90d") || "30d";
-    const data = await fetchShopRevenueData(req.seller.id, period);
+    // One endpoint, two bases. The chart asks this same route for the ledger's series with
+    // series=money rather than adding a route of its own: the sales series is what the shop
+    // sold by the day it sold it, the money series is what the ledger recorded by the day it
+    // recorded it, and a loss decided today on an order placed forty days ago belongs to
+    // today in one and to forty days ago in the other. Absent, this answers the sales series
+    // exactly as it did before, so no existing caller changes.
+    const data =
+      req.query.series === "money"
+        ? await fetchShopMoneyChart(req.seller.id, period)
+        : await fetchShopRevenueData(req.seller.id, period);
     res.status(200).json(data);
   } catch (error) {
     return next(error);
   }
 };
+
+/**
+ * The money chart: what moved in the seller's balance, by the day it moved.
+ *
+ * A separate route from the revenue chart on purpose. They are two bases - sales by order
+ * date, money by the day the movement happened - and one route returning both would invite a
+ * reader to plot them on one axis as if they answered one question.
+ */
 
 export const getShopStats = async (
   req: any,

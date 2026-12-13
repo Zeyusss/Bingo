@@ -163,6 +163,24 @@ export function useRevenueData(period: "7d" | "30d" | "90d" = "30d") {
   });
 }
 
+/**
+ * The money chart's series: what moved in the seller's balance, by the day it moved.
+ *
+ * A separate query from the revenue chart because it is a separate base. The revenue chart
+ * answers what the shop sold by the day it sold it; this answers what moved, by the day it
+ * moved - and a loss decided today on an order placed forty days ago belongs to today here
+ * and to forty days ago there.
+ */
+export function useMoneyData(period: "7d" | "30d" | "90d" = "30d") {
+  return useQuery<RevenueData[]>({
+    queryKey: [...QUERY_KEYS.REVENUE, "money", period],
+    queryFn: () =>
+      fetcher(`${BASE_URL}/seller/api/dashboard/revenue?period=${period}&series=money`),
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+}
+
 export function useDeviceUsage() {
   return useQuery<DeviceUsageData[]>({
     queryKey: QUERY_KEYS.DEVICE_USAGE,
