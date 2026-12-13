@@ -218,10 +218,13 @@ const main = async () => {
   // nowhere in the database, so each one is a person's to price.
   const unreached = (await prisma.orders.findMany({
     where: feeUnknownWithoutIntentWhere(sessionArg) as any,
-    select: { id: true, total: true, paymentMethod: true, createdAt: true },
+    select: { id: true, shopId: true, total: true, paymentMethod: true, createdAt: true },
     orderBy: { id: "asc" },
   })) as Array<{
     id: string;
+    // On the row already, so naming the shop costs no join. The person reading twenty ids has
+    // to know who to ask, and a population with no shop scope is unreadable without it.
+    shopId: string | null;
     total: number | null;
     paymentMethod: string | null;
     createdAt: Date | null;
@@ -232,7 +235,7 @@ const main = async () => {
   } else {
     const named = unpriced.slice(0, 20).map(
       (row) =>
-        `${row.id} (${row.total ?? "no total"} on ${
+        `${row.id} (shop ${row.shopId ?? "unknown"}, ${row.total ?? "no total"} on ${
           row.createdAt ? row.createdAt.toISOString().slice(0, 10) : "no date"
         })`,
     );
