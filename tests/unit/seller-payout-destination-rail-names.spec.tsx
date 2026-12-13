@@ -55,6 +55,20 @@ describe("the rail names and their fields", () => {
     }
   });
 
+  it("holds the bank card rail's whole sentence, not a fragment of it", () => {
+    // The rail #1645 renamed and explained, and until this case the only rail in the file whose
+    // hint nothing held: `bank_card` did not appear in this spec at all, so its sentence could be
+    // reworded, shortened or emptied with every gate green. The comment on the bank wallet's
+    // assertion above is the reason this is a whole-sentence `toBe` rather than a match: a
+    // fragment passes while the sentence changes around it, and the half that matters here is
+    // the second one - the bank code beside the field is what routes the money, for a card, an
+    // account number and an IBAN alike. A rail that stopped saying that would still match
+    // "card number".
+    expect(destinationCapability("bank_card")?.identifierHint).toBe(
+      "A card number, an account number, or an IBAN. Whichever you enter, the bank code below is what tells us which bank to send it to.",
+    );
+  });
+
   it("renders that hint under the field, and only for the rail that has one", () => {
     render(<PayoutDestinationForm onSaved={jest.fn()} onCancel={jest.fn()} />);
 
@@ -63,6 +77,20 @@ describe("the rail names and their fields", () => {
 
     chooseRail("bank_wallet");
     expect(screen.getByText(/registered with your bank/i)).toBeTruthy();
+  });
+
+  it("renders the bank card rail's hint, attached to its field as the description", () => {
+    // The capability assertion above holds the words; this holds that they reach the screen. An
+    // assertion on the table alone would pass with the form never reading it - which is the shape
+    // the row was filed about, one layer down.
+    render(<PayoutDestinationForm onSaved={jest.fn()} onCancel={jest.fn()} />);
+    chooseRail("bank_card");
+
+    const sentence = destinationCapability("bank_card")?.identifierHint as string;
+    const field = screen.getByLabelText("Account number or IBAN") as HTMLInputElement;
+    const describedBy = field.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy as string)?.textContent).toBe(sentence);
   });
 
   // The hint is a description of the field, not part of its name. It sat inside the label once,
