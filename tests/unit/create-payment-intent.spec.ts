@@ -1191,6 +1191,59 @@ describe("createPaymentIntent", () => {
     logged.mockRestore();
   });
 
+  // The retry predicate accepts the driver's numeric write-conflict code as well as the
+  // Prisma one, and until this case only the Prisma code was driven. Mongo reports a
+  // conflict as 112, so an edit that dropped the numeric arms would leave every case above
+  // green while a real conflict stopped being retried - and the fee it left unrecorded is
+  // the state feeUnknownForShop refuses to repair.
+  it("tries the fee write again when the driver reports the numeric write-conflict code", async () => {
+    let attempts = 0;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (!("platformFeeMinor" in (args?.data ?? {}))) return { count: 1 };
+      attempts += 1;
+      if (attempts === 1) {
+        // A neutral message on purpose: the code alone has to be what makes this
+        // retryable, or the case would pass on the message arm and leave the numeric
+        // arms unpinned - which is what the first version of this case did.
+        throw Object.assign(new Error("operation refused by the storage engine"), { code: 112 });
+      }
+      return { count: 1 };
+    });
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    const logged = jest.spyOn(logger, "error");
+
+    const { res } = await call(validBody);
+
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    expect(attempts).toBe(2);
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  // The other arm of the same predicate, and the one the code documents as a decision
+  // rather than an omission: the fee write keys on the order id, so a duplicate key is
+  // something wrong with the row rather than a race to lose, and three attempts cannot
+  // change it. The case above covers "a failure a second attempt cannot fix" with a value
+  // error; this one holds the exclusion itself, so adding P2002 to the retryable set - or
+  // widening it to a P2 prefix - reds here instead of passing as a friendlier retry.
+  it("tries a duplicate-key fee write exactly once", async () => {
+    let attempts = 0;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (!("platformFeeMinor" in (args?.data ?? {}))) return { count: 1 };
+      attempts += 1;
+      throw Object.assign(new Error("E11000 duplicate key error collection: orders"), { code: "P2002" });
+    });
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    const logged = jest.spyOn(logger, "error");
+
+    await call(validBody);
+
+    expect(attempts).toBe(1);
+    const said = logged.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(said).toContain("after 1 attempt.");
+    logged.mockRestore();
+  });
+
   // Bounded: three attempts, then the log. The count is in the message so a
   // reader knows how many tries the gap survived without reading the code.
   it("gives up after three attempts and says how many it made", async () => {
