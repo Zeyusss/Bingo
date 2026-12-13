@@ -358,7 +358,15 @@ const OrdersTable = () => {
                       (row.original as any).orderHeadline ?? ORDER_HEADLINE_UNAVAILABLE;
                     if (!headline.sentence && !headline.refundDetail) return null;
                     return (
-                      <TableRow className="md:hidden hover:bg-transparent">
+                      // The same tint as the row above, because at this width the row IS this band
+                      // plus that one: amount, date and the money sentence live here, and a marker
+                      // that stops at the cell band leaves the two things a seller opens the row to
+                      // read outside it.
+                      <TableRow
+                        className={`md:hidden hover:bg-transparent ${
+                          openRowId === (row.original as any).id ? "bg-orange-50/60" : ""
+                        }`}
+                      >
                         <TableCell
                           colSpan={table.getVisibleLeafColumns().length}
                           className="pt-0 pb-3 text-left align-top font-[Work Sans]"

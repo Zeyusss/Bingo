@@ -171,6 +171,14 @@ describe("the seller orders table fits its card", () => {
 
     expect(host.querySelector("#order-panel-66f1a2b3c4d5e6f708091200")).not.toBeNull();
     expect(host.querySelector('[data-testid="row-affordance"]')!.getAttribute("aria-expanded")).toBe("true");
+    // The marker covers the whole row at this width: the cell band and the sub-line band that
+    // carries the amount, the date and the money sentence. A tint that stops at the cells leaves
+    // the two things a seller opens the row to read outside it.
+    const openRows = Array.from(host.querySelectorAll("tr")).filter((tr) =>
+      tr.className.includes("bg-orange-50/60"),
+    );
+    expect(openRows.length).toBe(2);
+    expect(openRows[1].className).toContain("md:hidden");
   });
 
   it("gives the affordance column a label and a touch target", () => {
