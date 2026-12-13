@@ -5429,7 +5429,7 @@ export const resolveDeliveryDispute = async (
         : // Same words the cancel path uses when it could not confirm the refund,
           // so one order reads the same way whichever path cancelled it.
           refundUnknown
-          ? buyerRefundCopy.pending({ orderId: order.id, method: refundMethodFor(order) }).message
+          ? buyerRefundCopy.pending({ orderId: order.id, orderNumber: order.orderNumber, method: refundMethodFor(order) }).message
           : `${cancelledLead}${disputeRefundClause[refundState]("buyer")}.`;
     // The seller does not get the buyer's promise with it: the confirmation the
     // pending message promises is sent to the buyer alone when the sweep settles
@@ -5460,7 +5460,7 @@ export const resolveDeliveryDispute = async (
     // toast: this order's refund could not be confirmed, and we keep checking.
     return res.status(200).json({
       success: true,
-      message: refundUnknown ? cancelledMessage("pending", order.id, "buyer", refundMethodFor(order)) : title,
+      message: refundUnknown ? cancelledMessage("pending", order, "buyer", refundMethodFor(order)) : title,
       resolution,
       // What the record says, not what this run meant to write: a failed write
       // leaves the order silent about the refund, and an API answer that reports
@@ -6717,7 +6717,12 @@ export const settleManualOrderRefund = async (
 // money.
 const cancelledMessage = (
   refund: BuyerRefundState,
-  orderId: string,
+  // The row, not just its id. The buyer's sentence names the order the way every other screen
+  // does, and that needs the number: with the id alone `orderReferenceOf` prints the
+  // six-character fragment, so this toast called the order `#F0F0F0` while the notification for
+  // the same cancellation called it `ORD-1042`. Required, like `notifyCancellation`'s, so the
+  // compiler holds the next caller that has a whole row and hands over only its id.
+  order: { id: string; orderNumber: string | null },
   by: "buyer" | "operator" = "buyer",
   method: "cash" | "card" = "card",
   // The write that records the refund on the order failed. The money moved and the
@@ -6727,7 +6732,8 @@ const cancelledMessage = (
   // toast was the one place that did not, so the screen said the money was back
   // while the row underneath said nothing had happened (row 599).
   unrecorded = false,
-): string => buyerRefundCopy[refund]({ orderId, by, method, unrecorded }).message;
+): string =>
+  buyerRefundCopy[refund]({ orderId: order.id, orderNumber: order.orderNumber, by, method, unrecorded }).message;
 
 // A cancellation that stands has to reach both sides, whichever way the refund
 // went: the seller's dashboard, stock and payout all changed without a word
@@ -6785,6 +6791,8 @@ const notifyCancellation = async (
   // tracking, and telling them it is done is the one thing this must not say.
   const buyerCopy = buyerRefundCopy[refund]({
     orderId: order.id,
+    // The row carries the number: `notifyCancellation`'s parameter requires it.
+    orderNumber: order.orderNumber,
     by,
     method: refundMethodFor(order),
     unrecorded: !refundRecorded,
@@ -7162,7 +7170,7 @@ export const cancelOrder = async (
         return res.status(200).json({
           success: true,
           message:
-            cancelledMessage("pending", order.id, by, refundMethodFor(order)),
+            cancelledMessage("pending", order, by, refundMethodFor(order)),
           refund: { refunded: false, pending: true },
         });
       } else if (refundAnswer === "provider-refused") {
@@ -7176,7 +7184,7 @@ export const cancelOrder = async (
         await notifyCancellation(order, req.user.id, "pending", by);
         return res.status(200).json({
           success: true,
-          message: cancelledMessage("pending", order.id, by, refundMethodFor(order)),
+          message: cancelledMessage("pending", order, by, refundMethodFor(order)),
           refund: { refunded: false, pending: true },
         });
       } else if (
@@ -7197,7 +7205,7 @@ export const cancelOrder = async (
         return res.status(200).json({
           success: true,
           message:
-            cancelledMessage("pending", order.id, by, refundMethodFor(order)),
+            cancelledMessage("pending", order, by, refundMethodFor(order)),
           refund: { refunded: false, pending: true },
         });
       } else if (refundAnswer === "not-issued") {
@@ -7424,7 +7432,7 @@ export const cancelOrder = async (
         await notifyCancellation(order, req.user.id, "pending", by);
         return res.status(200).json({
           success: true,
-          message: cancelledMessage("pending", order.id, by, refundMethodFor(order)),
+          message: cancelledMessage("pending", order, by, refundMethodFor(order)),
           refund: { refunded: false, pending: true },
         });
       }
@@ -7600,7 +7608,7 @@ export const cancelOrder = async (
       success: true,
       message: lossRecorded
         ? CHARGEBACK_LOSS_NO_REFUND_NOTE
-        : cancelledMessage(outcome, order.id, by, refundMethodFor(order), !refundRecorded),
+        : cancelledMessage(outcome, order, by, refundMethodFor(order), !refundRecorded),
       refund:
         buyerOutcome !== outcome && refundResult
           ? { ...refundResult, buyerOutcome }

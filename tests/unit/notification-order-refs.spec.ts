@@ -203,6 +203,70 @@ it("counts a helper's order as carrying the number when its type says so, and as
   expect(withoutNumber.resolved).toBe(false);
 });
 
+it("follows the two consts a ternary chooses between, so a sentence fixed in both branches reads as fixed", () => {
+  // `message: receiverId === order.userId ? buyerMessage : sellerMessage` is how one notice goes to
+  // two readers. Reading only the value at the key saw a ternary and nothing else, so a sentence
+  // whose every branch had been fixed still read as printing the id.
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
+    "const buyerMessage = `Order ${orderReferenceOf(order)} was cancelled.`;",
+    "const sellerMessage = `Order ${orderReferenceOf(order)} was cancelled for the buyer.`;",
+    create("receiverId === order.userId ? buyerMessage : sellerMessage"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.resolved).toBe(true);
+});
+
+it("counts a ternary as done only when every branch prints the number", () => {
+  // Half a notice is not a notice. With one branch printing the number and the other printing the
+  // id, the readers of the second branch get the fragment while the register calls the body done -
+  // and this is the shape the delivery-dispute notice uses, so it is the one that matters.
+  const mixed = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
+    "const buyerMessage = `Order ${orderReferenceOf(order)} was cancelled.`;",
+    "const sellerMessage = `Order ${order.id} was cancelled for the buyer.`;",
+    create("isBuyer ? buyerMessage : sellerMessage"),
+  ].join("\n");
+  const [body] = oneFile(mixed);
+  expect(body.branches).toBe(2);
+  expect(body.resolved).toBe(false);
+});
+
+it("counts an inline ternary the same way, which is the older half of the same defect", () => {
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
+    create("isDelivered ? `Order ${orderReferenceOf(order)} arrived.` : `Order ${order.id} is late.`"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.resolved).toBe(false);
+});
+
+it("follows a dotted message to the const that builds it", () => {
+  // `message: buyerCopy.message` - the builder's answer held in a const. Without following it the
+  // body reads as printing nothing about an order at all.
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
+    "const buyerCopy = buyerRefundCopy.refunded({ orderId: order.id, orderNumber: order.orderNumber, scope: \"order\" });",
+    create("buyerCopy.message"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.resolved).toBe(true);
+});
+
+it("counts the number handed to a copy builder as the number printed", () => {
+  // The builder's own text is in another module, so the proof available at the call site is that
+  // the number is in the argument list. Without it, the contract this cut adds would look like a
+  // body that still printed the id.
+  const source = [
+    "const order = await prisma.orders.findUnique({ where: { id: orderId }, include: { shop: true } });",
+    "const copy = buyerRefundCopy.pending({ orderId: order.id, orderNumber: order.orderNumber });",
+    create("copy.message"),
+  ].join("\n");
+  const [body] = oneFile(source);
+  expect(body.text).toContain("orderNumber: order.orderNumber");
+  expect(body.resolved).toBe(true);
+});
+
 it("counts a one-argument orderRef as open, because the number is the argument it did not pass", () => {
   // The fallback is silent: orderRef(orderId) returns the six-character fragment, and nothing
   // in the type system or in a grep for the word `orderRef` says so.
@@ -318,7 +382,7 @@ describe("the register in the tree", () => {
     // seventeen, and the bodies built from a shorthand `message` made twenty. A body added or
     // fixed without the register is the next finding, not a silent regression.
     expect(bodies.length).toBe(20);
-    expect(bodies.filter((body: any) => body.resolved).length).toBe(12);
+    expect(bodies.filter((body: any) => body.resolved).length).toBe(14);
   });
 
   it("is exactly the list of open bodies, with no stale entries", () => {

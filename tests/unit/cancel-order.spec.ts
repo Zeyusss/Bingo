@@ -752,16 +752,16 @@ describe("cancelOrder", () => {
     // promise that they would hear when it is done would be false.
     expect(buyer.title).toBe("We still owe you this refund");
     expect(buyer.message).toBe(
-      `Order ${oid} was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      `Order ORD-1042 was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
     );
     expect(buyer.message).not.toMatch(/person is settling|on it now|you will be told/i);
     // No promise of automatic checking: the reconcile job only scans "pending",
     // so a "manual" order is never looked at again.
     expect(buyer.message).not.toMatch(/keep checking|will tell you when it clears/i);
-    // The toast says the same thing as the notification.
-    expect(res.json.mock.calls[0][0].message).toBe(
-      `Order ${oid} was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
-    );
+    // The toast says the same sentence as the notification, word for word: both name the
+    // order by the number the buyer's order page shows, and neither falls back to the
+    // six-character fragment.
+    expect(res.json.mock.calls[0][0].message).toBe(buyer.message);
   });
 
   it("says only what it can keep, on every refund state the buyer can be left in", async () => {
@@ -771,7 +771,7 @@ describe("cancelOrder", () => {
     // walks all four states through the buyer's own route and pins the exact
     // sentence, so a change here is visible as a failure rather than as a phrase
     // quietly disappearing.
-    const oidText = `Order ${oid} was cancelled.`;
+    const oidText = `Order ORD-1042 was cancelled.`;
     const expected = {
       refunded: `${oidText} The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
       pending: `${oidText} We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
@@ -848,7 +848,7 @@ describe("cancelOrder", () => {
       paymentIntentId: "pi_1",
     });
     expect(res.json.mock.calls[0][0].message).toBe(
-      `Order ${oid} was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      `Order ORD-1042 was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
     );
   });
 

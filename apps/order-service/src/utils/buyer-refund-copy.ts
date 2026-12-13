@@ -1,4 +1,5 @@
 import { REFUND_WAITING_TIME } from "@packages/utils/refund-copy";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "@packages/utils/currency";
 import { isCashOnDelivery } from "./payment-method";
 import { MANUAL_REFUND_PROMISE_BUYER } from "@packages/utils/refund-copy";
@@ -69,6 +70,14 @@ export type RefundFollowUp = "reconciled" | "none";
 export type BuyerRefundCopyOptions = {
   /** The order the buyer will read about, used to build the opening clause. */
   orderId?: string;
+  /**
+   * The order's short number, when the caller has the row. The buyer reads it out to support
+   * and it is what their order page shows, so a refund sentence naming the hex id is the one
+   * screen that names the order differently. Optional because a caller may have only an id -
+   * and because a row written before the column existed answers null - and `orderReferenceOf`
+   * is what turns either of those into the six-character fragment the rest of the product uses.
+   */
+  orderNumber?: string | null;
   /** Who cancelled. An operator's cancellation must not read as the buyer's. */
   by?: "buyer" | "operator";
   /** Replaces the opening clause, for a path that did not cancel an order. */
@@ -104,10 +113,13 @@ export type BuyerRefundCopyOptions = {
   unrecorded?: boolean;
 };
 
-const openingClause = ({ orderId, by, lead }: BuyerRefundCopyOptions): string => {
+const openingClause = ({ orderId, orderNumber, by, lead }: BuyerRefundCopyOptions): string => {
   if (lead) return lead;
   if (!orderId) return "This order was cancelled";
-  return by === "operator" ? `Our team cancelled order ${orderId}` : `Order ${orderId} was cancelled`;
+  // The product's own rule for naming an order, not a second copy of it: the number when the
+  // row has one, the six-character fragment when it does not.
+  const reference = orderReferenceOf({ id: orderId, orderNumber });
+  return by === "operator" ? `Our team cancelled order ${reference}` : `Order ${reference} was cancelled`;
 };
 
 // A hand payout is cash handed over: no payment method took this money, no

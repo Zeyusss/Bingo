@@ -97,15 +97,34 @@ const declarationOf = (source, call, name) => {
   return best;
 };
 
-/** The text a body really prints: a literal, or the `const` it names in the same file. */
+/**
+ * The text a body really prints: a literal, or the pieces the sentence is made of in this file.
+ *
+ * A message is often not one value. `message: buyerCopy.message` is a const holding the builder's
+ * answer; `message: receiverId === order.userId ? buyerMessage : sellerMessage` is two consts
+ * chosen between. Reading only the value at the key sees neither, which is how a sentence whose
+ * every branch had been fixed still read as printing the id.
+ *
+ * So the names in the value are followed to their declarations, bounded: a name is followed only
+ * when it is declared in this file and its declaration builds a sentence (a template literal or a
+ * call), and at most three of them. Following everything a message mentions would pull in the
+ * order read itself and make every body look like it printed whatever the read carried.
+ */
 const bodyText = (source, call) => {
   const raw = call.message ?? "";
-  const named = /^([A-Za-z_$][\w$]*)\s*,/.exec(raw);
+  const named = /^([A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)?\s*[,}]/.exec(raw);
   if (named) {
     const at = declarationOf(source, call, named[1]);
     if (at !== null && at >= 0) return source.slice(at, at + 800);
   }
-  return raw;
+  // A value chosen between two consts: `receiverId === order.userId ? buyerMessage : sellerMessage`.
+  const parts = [raw];
+  const ternary = /^[^?]*\?\s*([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)\s*[,}]/.exec(raw);
+  for (const name of ternary ? [ternary[1], ternary[2]] : []) {
+    const at = declarationOf(source, call, name);
+    if (at !== null && at >= 0) parts.push(source.slice(at, at + 800));
+  }
+  return parts.join(" ");
 };
 
 /**
@@ -164,6 +183,98 @@ const fallbackCalls = (text) => {
   return found;
 };
 
+/**
+ * The top-level `?` and its matching `:`, if this value is a ternary.
+ *
+ * Strings are skipped rather than searched: a `?` inside a template literal is text, and a
+ * notice whose sentence contains a question mark is not a branch.
+ */
+const skipString = (value, start) => {
+  const quote = value[start];
+  for (let i = start + 1; i < value.length; i++) {
+    if (value[i] === "\\") i += 1;
+    else if (value[i] === quote) return i;
+  }
+  return value.length;
+};
+
+const splitTernary = (value) => {
+  let depth = 0;
+  let question = -1;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (c === "`" || c === '"' || c === "'") { i = skipString(value, i); continue; }
+    if (OPEN[c]) depth += 1;
+    else if (c === ")" || c === "}" || c === "]") depth -= 1;
+    else if (c === "?" && depth === 0) { question = i; break; }
+  }
+  if (question < 0) return null;
+  let nested = 0;
+  depth = 0;
+  for (let i = question + 1; i < value.length; i++) {
+    const c = value[i];
+    if (c === "`" || c === '"' || c === "'") { i = skipString(value, i); continue; }
+    if (OPEN[c]) depth += 1;
+    else if (c === ")" || c === "}" || c === "]") depth -= 1;
+    else if (c === "?" && depth === 0) nested += 1;
+    else if (c === ":" && depth === 0) {
+      if (nested === 0) {
+        return [value.slice(0, question).trim(), value.slice(question + 1, i).trim(), value.slice(i + 1).trim()];
+      }
+      nested -= 1;
+    }
+  }
+  return null;
+};
+
+/**
+ * Where the `message` value ends inside the call text.
+ *
+ * The value is sliced with a fixed window, so it runs past the message and into the next
+ * properties (`..., creatorId: req.user.id`). For a ternary that matters: the tail turns the
+ * second branch into "sellerMessage, creatorId: ...", which is not a name and prints nothing.
+ */
+const valueEnd = (raw) => {
+  let depth = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (c === "`" || c === '"' || c === "'") { i = skipString(raw, i); continue; }
+    if (OPEN[c]) depth += 1;
+    else if (c === ")" || c === "}" || c === "]") depth -= 1;
+    // The value ends at the first thing that closes it: the property's comma, or the object or
+    // call it sits in. Anything after that is the next property, not part of the sentence.
+    else if (depth === 0 && (c === "," || c === "}" || c === ")")) return i;
+  }
+  return raw.length;
+};
+
+/**
+ * The texts a body prints, one per branch.
+ *
+ * A ternary is not one sentence: `isBuyer ? buyerMessage : sellerMessage` prints whatever that
+ * branch holds, and asking whether the JOIN of them mentions the number lets one branch answer
+ * for the other. Half the readers then get the fragment while the register calls the body done -
+ * which is exactly the delivery-dispute notice this reader was extended to see.
+ */
+const bodyBranches = (source, call, text) => {
+  const raw = (call.message ?? "").trim();
+  // A shorthand `message` and a plain literal are one text each: `bodyText` already resolved
+  // them, and there is no branch to split.
+  if (!raw) return [text];
+  const value = raw.slice(0, valueEnd(raw));
+  const split = splitTernary(value);
+  if (!split) return [text];
+  const [, yes, no] = split;
+  return [yes, no].flatMap((branch) => {
+    const named = /^([A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)?$/.exec(branch.replace(/[,}]$/, "").trim());
+    if (named) {
+      const at = declarationOf(source, call, named[1]);
+      if (at !== null && at >= 0) return [source.slice(at, at + 800)];
+    }
+    return [branch];
+  });
+};
+
 /** The order identifiers a piece of body text uses. */
 const orderIdUses = (text) => {
   const uses = new Set();
@@ -177,6 +288,9 @@ const orderIdUses = (text) => {
   // direction for a number that is supposed to measure the work left.
   for (const match of text.matchAll(/\borderReferenceOf\(\s*([A-Za-z_$][\w$.]*)/g)) uses.add(`orderReferenceOf:${match[1]}`);
   for (const match of text.matchAll(/\borderNumberOf\(\s*([A-Za-z_$][\w$.]*)/g)) uses.add(`orderNumberOf:${match[1]}`);
+  // The row whose number is handed to a builder: `orderNumber: order.orderNumber`. The sentence
+  // is built elsewhere, but the row it names is this one, and that is what provenance needs.
+  for (const match of text.matchAll(/\borderNumber\s*:\s*([A-Za-z_$][\w$]*)\.orderNumber\b/g)) uses.add(match[1]);
   return [...uses];
 };
 
@@ -340,6 +454,9 @@ const scan = (root, readFile, listFiles) => {
       const relative = file.slice(root.length + 1);
       const fallbacks = fallbackCalls(text);
       const provenanceOf = uses.map((use) => ({ use, ...provenance(source, call.line, rowOf(use)) }));
+      // Every branch has to print the number on its own; one branch printing it is how half the
+      // readers of a notice end up with the fragment while the body reads as fixed.
+      const branches = bodyBranches(source, call, text);
       bodies.push({
         file: relative,
         line: call.line,
@@ -347,7 +464,11 @@ const scan = (root, readFile, listFiles) => {
         uses,
         fallbacks,
         text: text.replace(/\s+/g, " ").slice(0, 160),
-        resolved: printsTheNumber(text) && fallbacks.length === 0 && readsTheNumber(uses, provenanceOf, text),
+        resolved:
+          branches.every((branch) => printsTheNumber(branch)) &&
+          fallbacks.length === 0 &&
+          readsTheNumber(uses, provenanceOf, text),
+        branches: branches.length,
         provenance: provenanceOf,
       });
     }

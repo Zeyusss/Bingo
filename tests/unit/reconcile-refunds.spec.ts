@@ -99,6 +99,10 @@ const cancelledAt = new Date(Date.now() - 20 * MINUTE);
 
 const makeOrder = (overrides: any = {}) => ({
   id: "order-1",
+  // The number the buyer's refund sentence names the order by. A row without one prints the
+  // six-character fragment instead, which is the fallback for a database before the backfill -
+  // not what a seeded row should be asserting against.
+  orderNumber: "ORD-1042",
   userId: "user-1",
   paymentMethod: "Credit Card",
   paymentIntentId: "pi_1",
@@ -534,7 +538,7 @@ describe("settlePendingRefund", () => {
     // What the buyer IS told, in full, so the copy cannot drift into something
     // else true-sounding while the banned phrases stay absent.
     expect(buyer.message).toBe(
-      "Order order-1 was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.",
+      "Order ORD-1042 was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.",
     );
     expect(buyer.message).not.toMatch(/on it now|settling it by hand|you will be told|when it is done/i);
   });
@@ -575,7 +579,7 @@ describe("settlePendingRefund", () => {
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("Your refund was issued");
     expect(buyer.message).toBe(
-      "Order order-1 was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
+      "Order ORD-1042 was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
     );
     expect(buyer.message).not.toMatch(/on its way/i);
   });
@@ -589,7 +593,7 @@ describe("settlePendingRefund", () => {
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("We are still confirming your refund");
     expect(buyer.message).toBe(
-      "Order order-1 was cancelled. We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+      "Order ORD-1042 was cancelled. We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
     );
     // The two lies the old sentence told: that a provider had it, and that a day
     // bounded the escalation. Both are asserted absent so either can come back only

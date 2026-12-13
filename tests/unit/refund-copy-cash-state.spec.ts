@@ -147,8 +147,10 @@ describe("the dispute builder's pending call", () => {
       join(__dirname, "../../apps/order-service/src/controllers/order/orders.ts"),
       "utf8",
     );
-    expect(source).toContain(
-      "buyerRefundCopy.pending({ orderId: order.id, method: refundMethodFor(order) }).message",
-    );
+    // The two arguments the module needs, in one call, in either order of the object's keys:
+    // pinning the whole call text made an unrelated field added to it fail a test about `method`.
+    const pendingCall = /buyerRefundCopy\.pending\(\{([^}]*)\}\)\.message/.exec(source)?.[1] ?? "";
+    expect(pendingCall).toContain("orderId: order.id");
+    expect(pendingCall).toContain("method: refundMethodFor(order)");
   });
 });

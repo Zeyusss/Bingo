@@ -148,6 +148,9 @@ export const UNVERIFIED_REFUND_NOTE =
 
 export const PENDING_REFUND_SELECT = {
   id: true,
+  // The number the buyer's refund sentence names the order by. This projection is shared with
+  // the CLI, so both paths carry it or neither does.
+  orderNumber: true,
   userId: true,
   paymentMethod: true,
   paymentIntentId: true,
@@ -186,6 +189,8 @@ export const PENDING_REFUND_SELECT = {
 
 export type PendingRefundOrder = {
   id: string;
+  /** The order's short number, when the row carries one. */
+  orderNumber?: string | null;
   /** "pending" or "unverified": which question this row is. */
   refundStatus?: string | null;
   userId?: string | null;
@@ -322,6 +327,7 @@ export const settlePendingRefund = async (
     // Omitted, this call answers "card" for every order it sends.
     const { title, message } = buyerRefundCopy[state]({
       orderId: order.id,
+      orderNumber: order.orderNumber,
       method: refundMethodFor(order),
     });
     try {

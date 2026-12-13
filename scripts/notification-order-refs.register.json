@@ -9,27 +9,15 @@
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "receiverId === order.userId ? buyerMessage : sellerMessage, creatorId: req.user.id, receiverId, redirect_link: `/order/${order.id}`, }, })",
+      "match": "const copy = buyerRefundCopy.refunded({ lead: `Order ${order.id} was refunded`, scope: \"order\", method: \"card\", }); await prisma.notifications.create(",
       "needs": "helper",
-      "why": "Two of the three branches now print the number: `cancelledLead`, the delivered branch and the seller's line all go through `orderReferenceOf(order)`. The `refundUnknown` branch does not - it is `buyerRefundCopy.pending({ orderId: order.id }).message` - so the ternary still prints the id on that branch, and this entry closes with the copy builder's contract rather than here."
+      "why": "The sentence is `buyerRefundCopy.refunded({ lead: `Order ${order.id} was refunded` })`: the lead is the caller's text, so the copy builder's new `orderNumber` option does not reach it. Two things are needed and they belong together - the lead printed through `orderReferenceOf(order)`, and `orderNumber: true` on the read in this handler, which selects the refund and money fields and not the number."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "copy.message, creatorId: order.userId, receiverId: order.userId, redirect_link: `/order/${order.id}`, }, })",
-      "needs": "helper",
-      "why": "The sentence is `buyerRefundCopy.refunded({ lead: `Order ${order.id} was refunded` })`, whose text is in the copy module, and the read in this handler selects the refund and money fields and not `orderNumber`. Both halves land together with the copy builder, which the deferred orderRef contract cut owns."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "copy.message, creatorId: order.userId, receiverId: order.userId, redirect_link: `/order/${orderId}`, }, })",
+      "match": "const copy = buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded`, scope: \"order\", method: \"cash\", amountMinor: owedMinor, }); await prism",
       "needs": "read",
-      "why": "The handler holds `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming the order by number here needs a read this path does not do, and the copy builder's own text is the contract cut's, so the two land together."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "buyerCopy.message, creatorId, receiverId: order.userId, redirect_link: `/order/${order.id}`, }, })",
-      "needs": "helper",
-      "why": "`buyerCopy` is `buyerRefundCopy[refund]({ orderId: order.id, ... })` inside `notifyCancellation`. The order that function is handed now REQUIRES `orderNumber` in its parameter type, so a caller passing a row from a select that omits the field does not compile - measured, not assumed. What is left is the copy builder's own text, which prints the id it is given."
+      "why": "The handler holds `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming the order by number here needs a read this path does not do - the copy builder's `orderNumber` option cannot help, because the lead replaces its opening clause."
     },
     {
       "file": "apps/order-service/src/jobs/order-notifications.job.ts",
