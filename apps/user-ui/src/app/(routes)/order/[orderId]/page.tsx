@@ -634,6 +634,14 @@ const page = () => {
       Date.now();
   const parcelMoving =
     order?.deliveryStatus === "Shipped" || order?.deliveryStatus === "Out for Delivery";
+  const foldedStep = order.state?.deliveryStatus;
+  const unshippedStep = (step: unknown) => step === "Ordered" || step === "Packed";
+  // The unshipped arm needs a record that actually says the parcel has not left: the column, or
+  // the fold. A null column is the absence of a record, not a record of absence - on that row the
+  // box above this line prints "We cannot show this order's status", and "the shop has not shipped
+  // it yet" is a shipping fact the page has just said it cannot produce. Same sentence the strip's
+  // bucket rests on: absence of a record is not a record of absence.
+  const unshippedRecorded = unshippedStep(order?.deliveryStatus) || unshippedStep(foldedStep);
   const lateLine =
     estimatePassed &&
     !terminalState &&
@@ -641,13 +649,13 @@ const page = () => {
     order?.deliveryStatus !== "Cancelled"
       ? parcelMoving
         ? "This order is past the date it was promised. The parcel is with the carrier."
-        : "This order is past the date it was promised, and the shop has not shipped it yet."
+        : unshippedRecorded
+          ? "This order is past the date it was promised, and the shop has not shipped it yet."
+          : null
       : null;
   // The missed estimate is the buyer's current status when an ordinary parcel is
   // still unshipped. Don't let that clock replace a refund, problem, or payment
   // decision, or claim an unshipped step when either record says it moved.
-  const foldedStep = order.state?.deliveryStatus;
-  const unshippedStep = (step: unknown) => step === "Ordered" || step === "Packed";
   const lateUnshippedHeadline = Boolean(lateLine) && unshippedStep(foldedStep) &&
     (order.deliveryStatus == null || unshippedStep(order.deliveryStatus)) &&
     (order.state.headline === "placed" || order.state.headline === "packed") &&

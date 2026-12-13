@@ -284,6 +284,62 @@ describe("a legacy order the fold cannot answer", () => {
     expect(screen.queryByTestId("status-late")).toBeNull();
   });
 
+  it("says nothing about shipping on a late row whose record says nothing at all", async () => {
+    // The row the UI reviewer drove: a null delivery column with a promise that has gone by. The
+    // box says the page cannot show the order's status, and sixteen pixels below it the amber line
+    // said "the shop has not shipped it yet" - a shipping fact produced by the same page that had
+    // just disclaimed it. A null column is the absence of a record, not a record of absence, so the
+    // unshipped arm stays silent and the row is left with the box's own sentence.
+    answer(legacy({ deliveryStatus: null, estimatedDeliveryAt: yesterday }));
+    render(<OrderPage />);
+
+    const block = await screen.findByTestId("status-block");
+    expect(block.textContent).toContain("We cannot show this order's status.");
+    expect(screen.queryByTestId("status-late")).toBeNull();
+    expect(screen.queryByText(/has not shipped it yet/)).toBeNull();
+  });
+
+  it("keeps the unshipped sentence on a late row whose column is the only record it has", async () => {
+    // The other half of the predicate, and the half a legacy row depends on: no fold at all, so
+    // the column is the only record there is. A column saying Ordered is a record of absence, and
+    // the line must speak on it - with the column half gone, this row would go silent exactly like
+    // the null one the case above is about, and a buyer whose parcel has not left would be told
+    // nothing.
+    answer(legacy({ deliveryStatus: "Ordered" }));
+    render(<OrderPage />);
+
+    const late = await screen.findByTestId("status-late");
+    expect(late.textContent).toContain("has not shipped it yet");
+    expect(screen.getByTestId("status-block").contains(late)).toBe(false);
+  });
+
+  it("keeps the unshipped sentence on a late row whose fold is the only record it has", async () => {
+    // The mirror of the two cases above: the fold says the parcel has not left and the column is
+    // empty. The sentence renders in the HEADLINE here rather than the late line, because the
+    // headline arm needs a non-null late line and this arm is what makes it non-null on a row with
+    // no column - so removing the fold half tells the buyer nothing at all on a row the fold says
+    // has not left.
+    //
+    // Reachability, stated rather than assumed: I cannot point at a live order with delivery events
+    // and a null deliveryStatus, so this shape is not proved reachable today. What is proved live is
+    // its sibling - ORD-9301981 carries a refund_settled event with both refund columns empty - so a
+    // row whose log speaks and whose columns are silent is a shape this database produces. The case
+    // pins the branch anyway: a branch with a defined behaviour is a decision, and this is where it
+    // is written down.
+    const state = deriveOrderState(["order_placed", "payment_settled"].map((kind, i) => ({ seq: i + 1, kind })));
+    answer(order({
+      deliveryStatus: null,
+      estimatedDeliveryAt: yesterday,
+      state,
+      orderHeadline: orderHeadlineForScreen(state, { paymentMethod: "Credit Card", total: 200 }),
+    }));
+    render(<OrderPage />);
+
+    const sentence = await screen.findByTestId("order-headline-sentence");
+    expect(sentence.textContent).toBe("This order is past its estimated delivery date and has not shipped yet.");
+    expect(screen.queryByText(/has not shipped it yet\.$/)).toBeNull();
+  });
+
   it("leaves a row with a log exactly as it was", async () => {
     answer(paidParcel("shipped", yesterday));
     render(<OrderPage />);
