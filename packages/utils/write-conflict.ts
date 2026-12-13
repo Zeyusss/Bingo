@@ -21,8 +21,13 @@
 // message saying the transaction has been aborted. That is NOT a write conflict, and it must not
 // be folded into one: the retry after it is only safe where the write is keyed and the retry
 // re-reads the row, which is withdrawal-decide.ts:296 and nowhere else. Folding it in would put
-// the abort behind the "Nothing was changed" sentence at cases.ts:1983, which is a lie when the
+// the abort behind the "Nothing was changed" sentence in cases.ts, which is a lie when the
 // commit may have landed, and case-reopen-release.spec.ts pins that sentence against it.
+// (Named by its symbol and not by a line: the sentence is CASE_MOVED_ON_REOPEN_MESSAGE, defined
+// once in that file and used twice. The cite this replaces named cases.ts:1983, which at the
+// revision it was written against was a comment line inside reopenCase's transaction-lost
+// handling - the P2028 arm that must never speak that sentence - so it was wrong rather than
+// stale, and no re-read of that line would ever have caught it.)
 //
 // A key collision is neither: it has its own names, isDuplicateKey and isRedemptionDuplicate,
 // because "the row is already there" is not "another writer won the race".

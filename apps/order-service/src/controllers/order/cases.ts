@@ -2269,7 +2269,20 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           // Only the status and the reservation fields are written, not refundRecord's
           // own refundedMinor assignment: this route must never move a figure it has
           // just guarded on.
-          if (refundedTotal >= orderTotalMinor(order.total)) {
+          // The conjunct the decision's own promotion has always carried, and this one did
+          // not. A total of zero is an unknown price rather than a free order, and
+          // `refundedTotal >= orderTotalMinor(total)` is true for every figure against it, so
+          // promoting there would claim the refund is complete when nothing established what
+          // complete was.
+          //
+          // It changes nothing on this route today, and that is worth saying rather than
+          // implying: recordRefundedMinor refuses a zero-total row at the cap before this line
+          // is reached, and the block is inside `amountMinor > 0`, so no reachable call gets
+          // here with a total of zero. It is here so the two promotions answer the same two
+          // figures, and so a loosened cap cannot turn an unknown price into a finished
+          // refund. The case below pins the refusal that makes it unreachable rather than the
+          // line itself, because a case for an unreachable line proves nothing.
+          if (orderTotalMinor(order.total) > 0 && refundedTotal >= orderTotalMinor(order.total)) {
             const promotion = refundRecord(true);
             const statusPromotion = refundStatusPromotion({
               orderId: order.id,

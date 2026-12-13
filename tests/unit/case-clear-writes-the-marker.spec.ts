@@ -179,6 +179,21 @@ describe("a clear that reaches the order's total", () => {
     expect(markerWrites()).toHaveLength(1);
   });
 
+  it("refuses a row with no total before it can call the order refunded", async () => {
+    // A total of zero is an unknown price, not a free order: `refundedTotal >= 0` is true for
+    // every figure, and the cap that prices this route cannot add money against a total nobody
+    // knows. So the refusal happens at the cap, before the promotion is reached - which is why
+    // the promotion's own zero-total conjunct is unreachable here and is kept for the shape of
+    // the two gates rather than for this route. This case holds the refusal, because the
+    // refusal is what stands between a zero-total row and a status claiming a finished refund.
+    readAs(row({ total: 0, refundedMinor: 300_00 }));
+    const res = await run({ amountMinor: 200_00 });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(promotions()).toHaveLength(0);
+    expect(markerWrites()).toHaveLength(0);
+  });
+
   it("leaves a row whose own refund is still queued queued", async () => {
     // The money that arrived here is not the refund this row is waiting for: it came back
     // outside the row's own refund, so the queued one is still live money. Flipping the
