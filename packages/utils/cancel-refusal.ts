@@ -33,27 +33,82 @@ export const refundStateRefusesCancel = (refundStatus: string | null | undefined
  *   the event predates `amountMinor` (row 1981: 80.00 EGP, `refundedMinor` and
  *   `refundSettledMinor` empty, the refund only in the log).
  *
- * Both are "money has come back on this order", which is the fact this cancellation cannot
- * price: the claim records the order total less the committed figure, and the provider request
- * asks for the order total. On the settled-partial row the recorded remainder is right and the
- * provider request is not; on the amountless row neither is, because the part that came back
- * cannot be priced at all. So the door is closed for both, and a person settles it - the same
- * answer the status guard above gives every recorded refund, and the same answer
- * `caseHandRefundPrice` gives a row it cannot prove.
+ * Both are "money has come back on this order". What this cancellation can price is the
+ * remainder: the claim records the order total less the committed figure, and the provider
+ * request asks for the order total. Where that remainder is zero the committed figure already
+ * covers the order, so there is nothing left for the claim to misprice and the cancel is the
+ * buyer's - the row that taught this is a 300.00 order committed to a 300.00 refund with 200.00
+ * of it settled, where the claim queues a cap of 0 and the case that pins it is
+ * hand-settle-double-pay.spec.ts. Where the remainder is positive the claim would price a payout
+ * on money part of which has already gone back: on the settled-partial row the recorded
+ * remainder is right and the provider request is not, and on the amountless row neither is,
+ * because the part that came back cannot be priced at all. Those are refused, and a person
+ * settles it - the same answer the status guard above gives every recorded refund, and the same
+ * answer `caseHandRefundPrice` gives a row it cannot prove.
  *
- * The two facts are the ones the buyer's page carries (`refundSettledMinor` and the fold's
- * `moneyState`), and not `refundedMinor`: the page's payload does not carry the committed
- * figure, and a rule the page cannot ask is a button that comes back 409 - the drift this file
- * exists to prevent (row 2101). No writer commits a refund without writing the status beside
- * it, so a committed figure with nothing settled is already refused by the rule above.
+ * So the rule asks two questions rather than one: has money come back, and is there a remainder
+ * left for the claim to price. A guard that stopped at the first question refused a cancel the
+ * buyer was entitled to on the row above, where the arithmetic was already complete.
+ *
+ * The route prices the remainder because it holds the row. The buyer's page does not: its
+ * payload carries the settled figure and deliberately not the committed one, because that figure
+ * counts a decision's reservation and a pending payout would read on the buyer's page as money
+ * already returned (order-detail-buyer-refund-view.spec.ts pins it). So the page answers the
+ * second question with "cannot say", and that answer refuses - the unknown side is the side that
+ * cannot be shown to be safe, and a card that hides a cancel the door would allow is the one
+ * disagreement this rule tolerates, beside the chargeback-lost row the card already hides.
  */
 export type CancelRefundRecord = {
   refundSettledMinor?: number | null;
   /** The money state the order's own log folds to, from `orderStateForScreen`. */
   moneyState?: string | null;
+  /**
+   * The order's total in minor units, and what the row has already committed to refund. The
+   * claim prices its remainder as the first less the second, so these two are what say whether
+   * a remainder is left to price at all.
+   */
+  totalMinor?: number | null;
+  refundedMinor?: number | null;
 };
 
-export const refundOnRecordRefusesCancel = (order: CancelRefundRecord): boolean =>
-  Math.round(Number(order.refundSettledMinor ?? 0)) > 0 ||
-  order.moneyState === "partly_refunded" ||
-  order.moneyState === "refunded";
+export const refundOnRecordRefusesCancel = (order: CancelRefundRecord): boolean => {
+  const moneyCameBack =
+    Math.round(Number(order.refundSettledMinor ?? 0)) > 0 ||
+    order.moneyState === "partly_refunded" ||
+    order.moneyState === "refunded";
+  if (!moneyCameBack) return false;
+  const totalMinor = Math.round(Number(order.totalMinor ?? Number.NaN));
+  const committedMinor = Math.round(Number(order.refundedMinor ?? 0));
+  // A reader that cannot say what the order totals cannot show the remainder is zero, so it
+  // refuses. Every caller in the codebase passes the total; this arm is for the one that
+  // forgets, and it fails closed.
+  if (!Number.isFinite(totalMinor)) return true;
+  // Nothing left to send: the money that came back already covers the order, so a cancel here
+  // would ask the provider for a refund of zero. That is not a cancellation this door performs.
+  if (outstandingRefundMinor(order) === 0) return true;
+  return Math.max(0, totalMinor - committedMinor) > 0;
+};
+
+/**
+ * What the buyer is still owed: the order total less the money that actually went back.
+ *
+ * This is the figure a refund request may ask the provider to move, and it is not the figure the
+ * claim records as its cap. The cap is the total less what the row has COMMITTED (`refundedMinor`,
+ * reservations included), so a row with 300.00 committed and 200.00 settled has a cap of 0 while
+ * 100.00 is still owed. Asking the provider for the total, or for the cap, is wrong in opposite
+ * directions on that row: the total asks for money the buyer already has back, and the cap asks
+ * for nothing while 100.00 is outstanding.
+ *
+ * The fold answers when the columns cannot: `moneyState` "refunded" means the whole payment came
+ * back, whatever the settled column records, so nothing is owed.
+ */
+export const outstandingRefundMinor = (order: {
+  totalMinor?: number | null;
+  refundSettledMinor?: number | null;
+  moneyState?: string | null;
+}): number => {
+  if (order.moneyState === "refunded") return 0;
+  const totalMinor = Math.round(Number(order.totalMinor ?? 0));
+  const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  return Math.max(0, totalMinor - settledMinor);
+};

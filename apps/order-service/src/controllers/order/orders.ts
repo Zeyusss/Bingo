@@ -7107,8 +7107,12 @@ export const cancelOrder = async (
     // and ask the provider for the order's whole total on money part of which has already gone
     // back (order-cancel-refund-on-record.ts says why neither can be trusted). The buyer's page
     // asks the same predicate of the same two facts, so the button and the door agree.
+    // One read answers both halves of the question: whether this door may take the order, and how
+    // much a refund request may ask the provider to move. The second figure is the total less the
+    // money that actually went back - not the total, which asks for money the buyer already has,
+    // and not the claim's cap, which subtracts what was committed rather than what was settled.
     const refundOnRecord = await refundOnRecordRefusal(prisma, order);
-    if (refundOnRecord) return sendApiError(res, 409, refundOnRecord.message);
+    if (refundOnRecord.message) return sendApiError(res, 409, refundOnRecord.message);
 
     // An open case holds this order's money, and its decision is the only path
     // that may refund it. Cancelling here would refund under this route's key
@@ -7216,11 +7220,15 @@ export const cancelOrder = async (
         : lossRecorded
           ? { refunded: false, pending: false, message: CHARGEBACK_LOSS_NO_REFUND_NOTE }
           : await processRefund({
-            id: order.id,
-            paymentMethod: order.paymentMethod,
-            paymentIntentId: order.paymentIntentId,
-            total: order.total,
-          });
+              id: order.id,
+              paymentMethod: order.paymentMethod,
+              paymentIntentId: order.paymentIntentId,
+              total: order.total,
+              // The amount this send moves: what is still owed. Without it the request is the
+              // order's whole total, which on a partly settled row asks the provider for money
+              // the buyer already has back.
+              amountMinor: refundOnRecord.outstandingMinor,
+            });
     } catch (refundError) {
       logger.error(`Refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
       // The refund call may have reached the provider even though its answer
@@ -7240,6 +7248,9 @@ export const cancelOrder = async (
           // Without the order's share, the check cannot tell this order's
           // refund from another order's on the same intent.
           total: order.total,
+          // The amount the failed send would have moved: a check against the order's whole
+          // share would miss the refund this request was for and match one it was not.
+          amountMinor: refundOnRecord.outstandingMinor,
         });
       } catch { /* provider-unreadable: nothing is issued on a guess */ }
       if (refundAnswer === "issued") {

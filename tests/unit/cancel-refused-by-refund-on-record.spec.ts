@@ -204,6 +204,43 @@ describe("a cancel on an order that has already had money back", () => {
     expect(mockProcessRefund).not.toHaveBeenCalled();
   });
 
+  it("cancels an order whose committed figure already covers it, because nothing is left to price", async () => {
+    // The hand-settle row: 300.00 paid, the whole order committed to a refund, 200.00 of it
+    // settled. The claim prices its remainder as the order total less the committed figure, so
+    // the remainder is 0 and there is no hand payout to misprice - the cancel the buyer is
+    // entitled to is not refused. This is the shape the guard was first written too wide for, and
+    // the other side of the pair: the settled partial above must still refuse.
+    const committedInFull = {
+      ...paidCardOrder,
+      total: 300,
+      refundedMinor: 30000,
+      refundSettledMinor: 20000,
+      items: [{ productId: "p1", quantity: 1, price: 300 }],
+    };
+
+    const res = await runCancel(committedInFull);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The figure the provider is asked to move, pinned rather than the call: the order is 300.00,
+    // 200.00 of it has settled, so 100.00 is outstanding. The total (300.00) would ask for money
+    // the buyer already has back, and the claim's cap (0) would ask for nothing while 100.00 is
+    // still owed.
+    expect(mockProcessRefund).toHaveBeenCalledWith(expect.objectContaining({ amountMinor: 10000 }));
+    // The cap the claim prices is 0: the whole order was already committed, so there is no hand
+    // payout left to get wrong, and the sweep has nothing to send. This is the figure the
+    // narrowing is about, read off the claim's own write rather than the record write that
+    // follows it.
+    const claimWrite = mdb.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .find((data: any) => data && data.status === "Cancelled");
+    expect(claimWrite.refundOwedMinor).toBe(0);
+    // The record write then marks the whole order refunded, and that is only true because the
+    // request above was the remainder: 200.00 already settled plus the 100.00 this send asks for
+    // is the whole 300.00. The write records the order's total on purpose - the sum is what makes
+    // it honest - so a request priced at the total would make this line a lie by 200.00.
+    expect(refundRecordWrites()[0].refundStatus).toBe("refunded");
+  });
+
   it("refuses a settled partial whose row still has the snapshot of the settlement", async () => {
     const res = await runCancel(
       { ...settledPartial, stateVersion: 2 },
@@ -253,6 +290,31 @@ describe("a cancel on an order that has already had money back", () => {
     expect(res.json.mock.calls[0]?.[0]?.message).toContain("already being refunded");
     expect(refundRecordWrites()).toHaveLength(0);
     expect(mdb.order_events.findMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses a row whose money is already back in full, rather than asking for a zero refund", async () => {
+    // The other end of the priced request: the settled figure covers the order, so there is
+    // nothing to send. The provider is not asked for a refund of zero, and the row is not closed
+    // by this door - the same refusal the settled partial gets, for the opposite reason.
+    const settledInFull = {
+      ...paidCardOrder,
+      refundedMinor: 50000,
+      refundSettledMinor: 50000,
+    };
+
+    const res = await runCancel(settledInFull);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0]?.[0]?.message).toBe(CANCEL_REFUSED_BY_REFUND_ON_RECORD);
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+  });
+
+  it("asks the provider for the whole order when nothing has come back", async () => {
+    // The other side of the same figure: no settled money, so what is outstanding is the total.
+    const res = await runCancel(paidCardOrder);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(mockProcessRefund).toHaveBeenCalledWith(expect.objectContaining({ amountMinor: 50000 }));
   });
 
   it("still cancels an order with no refund on it at all", async () => {

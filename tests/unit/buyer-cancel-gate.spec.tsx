@@ -134,6 +134,49 @@ it("hides the button on a row whose partial refund has settled", async () => {
   expect(button()).toBeNull();
 });
 
+it("hides the button on a row the route would now allow, because the page cannot price it", async () => {
+  // The second screen-only exception, and the only one this cut adds. hand-settle-double-pay's
+  // row - 300.00 paid, the whole order committed to a refund, 200.00 settled - is allowed by the
+  // route, because the claim's remainder is 0 and there is nothing left to misprice. The card
+  // cannot ask that question: the buyer's payload carries the settled figure and deliberately not
+  // the committed one, since a reservation would read on this page as money already returned
+  // (order-detail-buyer-refund-view.spec.ts pins that). So the card answers "cannot say", and
+  // cannot say refuses. Hiding a cancel the door would allow is the direction this rule tolerates;
+  // offering one that comes back 409 is the direction row 2101 was.
+  expect(
+    refundOnRecordRefusesCancel({
+      refundSettledMinor: 20000,
+      moneyState: "partly_refunded",
+      totalMinor: 30000,
+      refundedMinor: 30000,
+    }),
+  ).toBe(false);
+  expect(refundOnRecordRefusesCancel({ refundSettledMinor: 20000, moneyState: "partly_refunded" })).toBe(true);
+
+  route(
+    row({
+      total: 300,
+      refundSettledMinor: 20000,
+      state: state({ moneyState: "partly_refunded" }),
+    }),
+  );
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+  expect(button()).toBeNull();
+});
+
+it("hides the button when the row cannot price the remainder at all", async () => {
+  // The fail-closed arm: money came back and the page has no total to measure a remainder
+  // against, so it cannot show that nothing is left. It refuses, which is the side that cannot
+  // be wrong in the buyer's direction.
+  expect(refundOnRecordRefusesCancel({ refundSettledMinor: 20000, moneyState: "partly_refunded" })).toBe(true);
+
+  route(row({ total: null, refundSettledMinor: 20000, state: state({ moneyState: "partly_refunded" }) }));
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+  expect(button()).toBeNull();
+});
+
 it("hides the button on a row whose refund is recorded only in its log", async () => {
   // The amount is not on the row at all: the fold is the only thing that says money came back.
   expect(refundOnRecordRefusesCancel({ refundSettledMinor: null, moneyState: "partly_refunded" })).toBe(true);

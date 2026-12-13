@@ -33,7 +33,8 @@ import {
   projectionIsCurrent,
   readOrderStateProjection,
 } from "@packages/utils/order-state";
-import { refundOnRecordRefusesCancel } from "@packages/utils/cancel-refusal";
+import { outstandingRefundMinor, refundOnRecordRefusesCancel } from "@packages/utils/cancel-refusal";
+import { orderTotalMinor } from "./order-refund-record";
 import { HEADLINE_EVENT_SELECT, storedHeadlineEvent } from "./order-headline";
 
 /**
@@ -45,7 +46,14 @@ import { HEADLINE_EVENT_SELECT, storedHeadlineEvent } from "./order-headline";
 export const CANCEL_REFUSED_BY_REFUND_ON_RECORD =
   "This order already has a refund on it, so it cannot be cancelled here. Contact us and our team will finish it for you.";
 
-export type RefundOnRecordRefusal = { message: string } | null;
+/**
+ * The refusal, or null, and the figure a refund request may ask the provider to move.
+ *
+ * Both come from one read of the row and its log, because they are one question asked twice: who
+ * may cancel here, and how much is left to send. A caller that priced its own request from the
+ * total would ask for money the buyer already has back on the row this guard now allows.
+ */
+export type RefundOnRecordAnswer = { message: string | null; outstandingMinor: number };
 
 /**
  * The log this question needs. Structural rather than the Prisma type, so a spec can hand over
@@ -87,11 +95,30 @@ export const logMoneyState = async (
  */
 export const refundOnRecordRefusal = async (
   client: Readable,
-  order: { id: string; refundSettledMinor?: number | null; stateProjection?: unknown; stateVersion?: number | null },
-): Promise<RefundOnRecordRefusal> =>
-  refundOnRecordRefusesCancel({
+  order: {
+    id: string;
+    refundSettledMinor?: number | null;
+    stateProjection?: unknown;
+    stateVersion?: number | null;
+    /** The order's total as the row stores it, converted here to the unit the cap uses. */
+    total?: number | null;
+    refundedMinor?: number | null;
+  },
+): Promise<RefundOnRecordAnswer> => {
+  const moneyState = await logMoneyState(client, order);
+  const figures = {
     refundSettledMinor: order.refundSettledMinor,
-    moneyState: await logMoneyState(client, order),
-  })
-    ? { message: CANCEL_REFUSED_BY_REFUND_ON_RECORD }
-    : null;
+    moneyState,
+    // The two figures the claim prices its remainder from (order-cancel.ts:294), read off the
+    // same row the claim will read: the question is whether that remainder is zero, not whether
+    // money ever came back.
+    totalMinor: orderTotalMinor(order.total),
+    refundedMinor: order.refundedMinor,
+  };
+  return {
+    message: refundOnRecordRefusesCancel(figures) ? CANCEL_REFUSED_BY_REFUND_ON_RECORD : null,
+    // What a request may ask for: the total less the money that actually went back, which is a
+    // different figure from the cap above whenever part of the commitment has not settled.
+    outstandingMinor: outstandingRefundMinor(figures),
+  };
+};
