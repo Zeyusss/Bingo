@@ -6,10 +6,15 @@
 // exists for: a buyer-only fact that leaks sideways, or a state the buyer's card prints that
 // the query never fetched.
 //
-// Two orders, because the sentence needs the day the buyer reported:
+// Three orders, because the sentence needs the day the buyer reported, and because the case
+// row's own order id is stored two ways in this collection:
 // - one with a request carrying the report date and a case awaiting the shop;
 // - one whose case is open with no request row at all, where the day falls back to the day
-//   the case was opened.
+//   the case was opened;
+// - one whose only case row was inserted with a plain string orderId, the form six live rows
+//   carry. Prisma's `@db.ObjectId` coerces a typed query to the ObjectId form, so that row
+//   used to be invisible here and the buyer was offered "Report a problem" on an order that
+//   already had a case open.
 import { randomBytes } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 
@@ -22,9 +27,9 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 const { assertTestDatabase } = require("../support/test-database");
 const id = () => randomBytes(12).toString("hex");
 const buyerId = id(), sellerId = id(), shopId = id();
-const askedOrderId = id(), openedOnlyOrderId = id();
-const askedRequestId = id(), askedCaseId = id(), openedOnlyCaseId = id();
-const orderIds = [askedOrderId, openedOnlyOrderId];
+const askedOrderId = id(), openedOnlyOrderId = id(), stringFormOrderId = id();
+const askedRequestId = id(), askedCaseId = id(), openedOnlyCaseId = id(), stringFormCaseId = id();
+const orderIds = [askedOrderId, openedOnlyOrderId, stringFormOrderId];
 const reportedAt = new Date("2026-12-08T10:00:00Z");
 const openedOnlyAt = new Date("2026-12-09T15:30:00Z");
 let db: PrismaClient;
@@ -65,11 +70,36 @@ beforeAll(async () => {
     { id: openedOnlyCaseId, orderId: openedOnlyOrderId, userId: buyerId, shopId, helpRequestId: id(),
       status: "open", type: "other", openedAt: openedOnlyAt },
   ] });
+
+  // The third order's case, written the way the six live rows are: a raw insert, with the
+  // order's id as a plain string. `createMany` cannot produce this row - the schema's
+  // `@db.ObjectId` coerces the string to an ObjectId - so the fixture goes around it, which
+  // is exactly how the live rows came to exist.
+  await db.$runCommandRaw({
+    insert: "order_cases",
+    documents: [{
+      _id: { $oid: stringFormCaseId },
+      orderId: stringFormOrderId,
+      userId: { $oid: buyerId },
+      shopId: { $oid: shopId },
+      helpRequestId: { $oid: id() },
+      status: "open",
+      type: "other",
+      openedAt: { $date: openedOnlyAt.toISOString() },
+      updatedAt: { $date: openedOnlyAt.toISOString() },
+    }],
+  });
 });
 
 afterAll(async () => {
   if (!db) return;
   await db.order_cases.deleteMany({ where: { orderId: { in: orderIds } } });
+  // The string-form row is invisible to that delete for the same reason it was invisible to
+  // the read, so it is removed the way it was written.
+  await db.$runCommandRaw({
+    delete: "order_cases",
+    deletes: [{ q: { orderId: stringFormOrderId }, limit: 0 }],
+  });
   await db.help_requests.deleteMany({ where: { orderId: { in: orderIds } } });
   await db.orders.deleteMany({ where: { id: { in: orderIds } } });
   await db.shops.deleteMany({ where: { id: shopId } });
@@ -111,6 +141,14 @@ it("falls back to the day the case was opened when no request is on the order", 
     caseState: "open",
     reportedAt: openedOnlyAt.toISOString(),
   });
+});
+
+it("reads a case whose order id was stored as a plain string, so the page cannot offer to report it", async () => {
+  const order = await detailAs({ role: "user", user: { id: buyerId }, params: { id: stringFormOrderId } });
+  // The point of the case: without the tolerant read this order answers `report`, which is
+  // the one action a buyer with a case already open must not be offered.
+  expect(order.orderSupport.action).not.toBe("report");
+  expect(order.orderSupport).toMatchObject({ action: "view_case", caseState: "open", reportedAt: openedOnlyAt.toISOString() });
 });
 
 it("keeps both fields out of the seller's and the admin's copy of the same order", async () => {

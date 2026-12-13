@@ -28,7 +28,7 @@ jest.mock("@packages/libs/prisma", () => ({
     notifications: { create: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     ledger_entries: { findFirst: jest.fn(), findMany: jest.fn() },
-    order_cases: { findFirst: jest.fn(), findMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), aggregateRaw: jest.fn() },
     help_requests: { findFirst: jest.fn() },
   },
 }));
@@ -150,6 +150,26 @@ const makeRes = () => {
   res.json = jest.fn().mockReturnValue(res);
   res.send = jest.fn().mockReturnValue(res);
   return res;
+};
+
+// The support read asks for a case with one $in holding both forms of the order's id - the
+// ObjectId Prisma writes and the plain string a row inserted outside it carries - so a stub
+// that answered rows regardless would pass for a read that never looked. This answers the
+// pipeline it is handed: rows only when the order id given here is one of the values the
+// match asks for, in either form, and only when the status asked for is the row's own.
+const mockOrderCase = (orderId: string, row: { status: string; openedAt: Date } | null) => {
+  db.order_cases.aggregateRaw.mockImplementation(async (args: any) => {
+    const match = args?.pipeline?.[0]?.$match ?? {};
+    const asked: unknown[] = Array.isArray(match.orderId?.$in) ? match.orderId.$in : [];
+    const statuses: unknown[] = Array.isArray(match.status?.$in) ? match.status.$in : [];
+    // Both forms, not either: the read's whole point is that it asks for the ObjectId form and
+    // the plain string in one $in, so a fixture satisfied by one of them would go on passing
+    // after the other was dropped.
+    const wanted =
+      asked.includes(orderId) && asked.some((value) => (value as any)?.$oid === orderId);
+    if (!wanted || !row || !statuses.includes(row.status)) return null;
+    return [{ status: row.status, openedAt: { $date: row.openedAt.toISOString() } }];
+  });
 };
 
 const runDetail = async (role: "user" | "seller" | "admin", user = { id: BUYER_ID, isDeleted: false }) => {
@@ -334,6 +354,7 @@ beforeEach(() => {
   db.ledger_entries.findFirst.mockResolvedValue(null);
   db.ledger_entries.findMany.mockResolvedValue([]);
   db.order_cases.findFirst.mockResolvedValue(null);
+  db.order_cases.aggregateRaw.mockResolvedValue(null);
   db.help_requests.findFirst.mockResolvedValue(null);
   db.order_cases.findMany.mockResolvedValue([]);
   db.orders.findMany.mockResolvedValue([fullOrderRow()]);
@@ -1654,7 +1675,7 @@ describe("the buyer order support summary", () => {
 
   it("offers the case link only where the case screen can resolve the case", async () => {
     db.orders.findUnique.mockResolvedValue(paid());
-    db.order_cases.findFirst.mockResolvedValue({ id: "open-case", status: "open", openedAt: new Date("2026-01-05T10:00:00Z") });
+    mockOrderCase(ORDER_ID, { status: "open", openedAt: new Date("2026-01-05T10:00:00Z") });
     expect((await runDetail("user")).orderSupport).toMatchObject({
       action: "view_case", closesAt: null, caseState: "open", reportedAt: "2026-01-05T10:00:00.000Z",
     });
@@ -1662,11 +1683,23 @@ describe("the buyer order support summary", () => {
     // it fetches the case from the request's caseOpenedAt or its own openCase, so a link
     // there would open a page with nothing on it. Nothing is offered, and no deadline
     // either, because the window that case used is spent.
-    db.order_cases.findFirst.mockResolvedValue({ id: "old-case", status: "decided", openedAt: new Date("2026-01-02T10:00:00Z") });
+    mockOrderCase(ORDER_ID, { status: "decided", openedAt: new Date("2026-01-02T10:00:00Z") });
     expect((await runDetail("user")).orderSupport).toMatchObject({
       action: "none", closesAt: null, refundLimitAt: null,
     });
     db.order_cases.findFirst.mockResolvedValue(null);
+  db.order_cases.aggregateRaw.mockResolvedValue(null);
+  });
+
+  it("asks for the order's case in both forms of the id it is stored under", async () => {
+    db.orders.findUnique.mockResolvedValue(paid());
+    mockOrderCase(ORDER_ID, { status: "open", openedAt: new Date("2026-01-05T10:00:00Z") });
+    await runDetail("user");
+    // The read's own request, not its answer: a case row can be stored with the order's id as
+    // an ObjectId or as a plain string, and a read that names only one of them leaves the
+    // other invisible - which is how five orders offered "Report a problem" over a live case.
+    const match = db.order_cases.aggregateRaw.mock.calls[0][0].pipeline[0].$match;
+    expect(match.orderId.$in).toEqual(expect.arrayContaining([{ $oid: ORDER_ID }, ORDER_ID]));
   });
 
   it("offers the case link from the request's own marker, and no deadline beside it", async () => {

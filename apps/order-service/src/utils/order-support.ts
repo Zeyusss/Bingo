@@ -91,6 +91,52 @@ type SupportOrder = Parameters<typeof helpRequestRefusal>[0] & {
   paymentMethod?: string | null;
 };
 
+// A case row stores the order's id in one of two forms, and the buyer's page must not be
+// able to tell: `order_cases.orderId` is an ObjectId on every row Prisma writes, and a plain
+// string on rows inserted outside it. A typed `findFirst({ where: { orderId } })` is coerced
+// to the ObjectId form by the schema's `@db.ObjectId`, so a string row is invisible to it -
+// and an invisible case is the page offering "Report a problem" on an order that already has
+// one open. That is what six string rows did on five real buyer orders (ORD-1113, ORD-1115,
+// ORD-1116, ORD-1117, ORD-1118): every one of them answered `action: "report"`.
+//
+// So the match names both forms in one `$in` rather than converting the column. The `$in`
+// holds two values and Mongo answers it from the `orderId` index the schema declares, one
+// index lookup per value - the same index the typed query used. A `$toObjectId`/`$toString`
+// conversion is the version that cannot use it, and on a buyer's page that is a scan.
+//
+// Read through `aggregateRaw` and not `$runCommandRaw` for the reason product-line-totals
+// records: the raw command answers with a cursor, and a cursor id has to come back through
+// the engine's encoder on a pooled connection. `aggregateRaw` drains its own.
+const ORDER_CASE_STATES = ["open", "awaiting_seller", "decided", "closed"];
+type RawCaseRow = { status?: unknown; openedAt?: { $date?: unknown } | unknown };
+
+const readAnyOrderCase = async (
+  orderId: string,
+): Promise<{ status: string; openedAt: Date | null } | null> => {
+  const client = prisma as unknown as {
+    order_cases: { aggregateRaw: (args: { pipeline: unknown[] }) => Promise<unknown> };
+  };
+  const answer = await client.order_cases.aggregateRaw({
+    pipeline: [
+      { $match: { orderId: { $in: [{ $oid: orderId }, orderId] }, status: { $in: ORDER_CASE_STATES } } },
+      { $sort: { _id: -1 } },
+      { $limit: 1 },
+      { $project: { status: 1, openedAt: 1 } },
+    ],
+  });
+  // No case at all is the ordinary answer for most orders, and the engine may render an
+  // empty result as null rather than []. Any other non-list reply is a failed read, and
+  // reading that as "no case" would put the report button back on a live case.
+  if (answer === null || answer === undefined) return null;
+  if (!Array.isArray(answer)) {
+    throw new Error(`order cases for order ${orderId}: the database reply was not a list of rows`);
+  }
+  const row = answer[0] as RawCaseRow | undefined;
+  if (!row) return null;
+  const raw = row.openedAt && typeof row.openedAt === "object" ? (row.openedAt as { $date?: unknown }).$date : row.openedAt;
+  return { status: String(row.status ?? "open"), openedAt: raw ? new Date(String(raw)) : null };
+};
+
 export async function readBuyerOrderSupport(
   order: SupportOrder,
   state: DerivedOrderState | null,
@@ -108,11 +154,7 @@ export async function readBuyerOrderSupport(
     // because the link is only offered when that screen can actually resolve the case:
     // it reads the order's request for the caseOpenedAt marker or its openCase, so a
     // case row with neither is a link to a page with nothing on it.
-    prisma.order_cases.findFirst({
-      where: { orderId: order.id, status: { in: ["open", "awaiting_seller", "decided", "closed"] } },
-      orderBy: { id: "desc" },
-      select: { id: true, status: true, openedAt: true },
-    }),
+    readAnyOrderCase(order.id),
   ]);
   const caseRunning = caseRow?.status === "open" || caseRow?.status === "awaiting_seller";
   const caseShown = Boolean(caseRunning || ask?.caseOpenedAt);
