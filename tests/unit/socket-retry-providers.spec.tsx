@@ -28,7 +28,10 @@ class FakeWS {
     FakeWS.instances.push(this);
   }
   close() { if (this.onclose) this.onclose(); }
-  fireClose() { if (this.onclose) this.onclose(); }
+  // Defaults to the auth close: the cases in this file are about what a refresh does, and 4001
+  // is the one close the server sends when the connection was refused on auth or the session died
+  // (apps/chatting-service/src/websocket.ts). Cases that care about other codes pass one.
+  fireClose(code = 4001) { if (this.onclose) this.onclose({ code }); }
   fireOpen() { if (this.onopen) this.onopen(); }
 }
 (global as any).WebSocket = FakeWS;

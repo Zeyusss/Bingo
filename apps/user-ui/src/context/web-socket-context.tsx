@@ -1,6 +1,6 @@
 'use client'
 
-import { ReconnectBudget, chatSocketUrl } from "@packages/utils/socket-retry";
+import { ReconnectBudget, SOCKET_CLOSE_UNAUTHORIZED, chatSocketUrl } from "@packages/utils/socket-retry";
 import { csrfFetch } from "@packages/libs/auth/csrf-client";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 
@@ -64,29 +64,39 @@ export const WebSocketProvider =({
       // onerror is always followed by onclose, which drives the retry.
       ws.onerror = ()=>{};
 
-      ws.onclose = async ()=>{
+      ws.onclose = async (event?: CloseEvent)=>{
+          const closeCode = event?.code;
           setWsReady(false);
           if (closedByUs) return;
 
           // Get a fresh access token first: an expired one is the usual reason
           // the socket closed, and reconnecting with it is refused again.
-          try {
-            // The role is explicit here, the same as on the axios refresh. Without
-            // it the server reads whichever refresh cookie comes first, and a
-            // browser still holding an admin cookie re-minted an admin session
-            // from the storefront's socket reconnect - which is what kept chat and
-            // the blog refusing a buyer after his role changed.
-            // Row 297: the refresh is a cookie-authenticated write, so it
-            // carries the CSRF token; csrfFetch retries once when the tab had
-            // none yet, and never treats the refusal as a sign-out.
-            await csrfFetch("user", `${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`, {
-              method: "POST",
-              credentials: "include",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ role: "user" }),
-            });
-          } catch {
-            // Offline, or the refresh failed; the backoff below still applies.
+          // A refresh only helps when the server refused the connection on auth: 4001 is what
+          // apps/chatting-service/src/websocket.ts closes with for a refused handshake and for a
+          // session that died. Any other close - a service that is down (1006), a tab going away, a
+          // proxy restart - leaves a valid token in place, and refreshing on those rotated a
+          // single-use refresh token on every retry: two reconnects 10ms apart, the loser presenting
+          // the token the winner had just retired, and the 400 branch clearing the cookies it was
+          // handed. That is how a broken socket looked like a sign-out.
+          if (closeCode === SOCKET_CLOSE_UNAUTHORIZED) {
+            try {
+              // The role is explicit here, the same as on the axios refresh. Without
+              // it the server reads whichever refresh cookie comes first, and a
+              // browser still holding an admin cookie re-minted an admin session
+              // from the storefront's socket reconnect - which is what kept chat and
+              // the blog refusing a buyer after his role changed.
+              // Row 297: the refresh is a cookie-authenticated write, so it
+              // carries the CSRF token; csrfFetch retries once when the tab had
+              // none yet, and never treats the refusal as a sign-out.
+              await csrfFetch("user", `${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`, {
+                method: "POST",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ role: "user" }),
+              });
+            } catch {
+              // Offline, or the refresh failed; the backoff below still applies.
+          }
           }
 
           // The refresh above is awaited, and the component can unmount while
