@@ -797,7 +797,15 @@ const WithdrawalsPage = () => {
   // that owns the rule, so the screen and the response cannot say two different things.
   const destinationWait = destinationVerificationWait(
     selectedDestination?.verifiedStatus ?? null,
+    // Not the request route: nothing has been queued yet. Its sentence ends "Nothing is lost:
+    // your request is in the queue", which is true beside a request the route just wrote and
+    // false on this page, whose own list below reads "Nothing yet" until one is made.
+    { queued: false },
   );
+  // A rail we have no account on is not holding the money for a name check: the capability
+  // reason under the field says what is, and printing both reads as two causes for one hold.
+  const railState = selectedDestination?.capability?.state ?? "live";
+  const waitIsWhatHoldsTheMoney = railState === "live";
   const amountMinor = Math.round(Number(amount.replace(/[^\d.]/g, "")) * 100) || 0;
   // The ceiling the request route will actually accept, computed by the module that owns the
   // rules: the balance, the channel's floor, the wallet's per-request, daily and monthly caps,
@@ -1128,15 +1136,26 @@ const WithdrawalsPage = () => {
             {/* Only with a destination in hand: the wait is a sentence about an account, and
                 with nothing selected there is no account to describe. Left ungated it printed
                 "this account has not been checked yet" over a select that said no destination
-                could receive money, which asserts an account the seller does not have. */}
-            {open && selectedDestination && destinationWait ? (
+                could receive money, which asserts an account the seller does not have.
+
+                Not gated on `open`, though: the state of the account is a fact about the
+                account, not about whether withdrawals are open today. While the panel is
+                closed this was the only line that said an address had not been checked, and
+                gating it here meant a seller read "Vodafone Cash · •••• 2222" and nothing
+                else - the suffix that used to say it was removed from the option because it
+                was ellipsised. */}
+            {selectedDestination && waitIsWhatHoldsTheMoney && destinationWait ? (
               <span className="mt-1 block text-xs text-amber-700">{destinationWait}</span>
             ) : null}
             {/* A destination added or changed today cannot be paid yet, and the seller reads
                 that here rather than as a 400 after typing an amount. The wait is the request
                 route's own sentence, and the hour it opens is printed beside it: "cannot be
-                paid yet" with no time is a fact the seller can do nothing with. */}
-            {open && selectedDestination && selectedCooling ? (
+                paid yet" with no time is a fact the seller can do nothing with.
+
+                Ungated on `open` for the same reason as the line above: the cooling clock runs
+                whether or not the panel is open, and a seller waiting for it is exactly who
+                needs to read when it ends. */}
+            {selectedDestination && selectedCooling ? (
               <span className="mt-1 block text-xs text-amber-700">{selectedCooling}</span>
             ) : null}
             {/* A rail we have no account on yet: offered, because the address is kept for the

@@ -961,15 +961,22 @@ export const destinationDecisionRefusal = (input: {
  * act on: they cannot check their own account and the check is the platform's. This is the
  * sentence the request route returns beside the request it just wrote, and the withdrawals
  * page prints beside the destination it is going to.
+ *
+ * The last clause - "your request is in the queue" - is about a request the route has just
+ * written, and it is true only there. A caller that is not answering a request passes
+ * `queued: false` and gets the same sentence without it: the page that prints this line sits
+ * above a list of the seller's requests, and with none made it would otherwise say a request
+ * is in the queue one line above "Nothing yet".
  */
 export const destinationVerificationWait = (
   verifiedStatus?: string | null,
+  options?: { queued?: boolean },
 ): string | null => {
   if (clean(verifiedStatus) === "verified") return null;
   return (
     "This account has not been checked yet. The platform checks the name on the account " +
-    "before it sends money, so a payout to it waits until that check is recorded. Nothing is " +
-    "lost: your request is in the queue."
+    "before it sends money, so a payout to it waits until that check is recorded." +
+    (options?.queued ?? true ? " Nothing is lost: your request is in the queue." : "")
   );
 };
 
