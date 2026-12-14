@@ -54,7 +54,7 @@ const About: React.FC = () => {
               >
                 <img
                   src={member.photo}
-                  alt=""
+                  alt={member.name}
                   className="w-[200px] h-[300px] border-4 border-gray-400 mb-4 object-cover rounded"
                 />
                 <h3 className="text-lg font-semibold text-gray-900 text-center">{member.name}</h3>
