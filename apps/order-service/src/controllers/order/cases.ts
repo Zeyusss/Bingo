@@ -131,9 +131,17 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
     const refusal = helpRequestRefusal(order);
     if (refusal) return sendApiError(res, 409, refusal);
 
-    const openCase = await prisma.order_cases.findFirst({
+    // The same both-types fallback the open route's gates carry, and this is the one open-case gate
+    // in this file that did not have it. A typed filter misses a row whose orderId is a plain
+    // string, so the buyer whose order already holds one was told nothing here and went on to ask
+    // again - and a second request is the thing that makes a second case possible on a route that
+    // claims per request rather than per order.
+    const typedOpenCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
+    const openCase =
+      typedOpenCase ??
+      ((await findOrderCasesWithStatus(order.id, ["open", "awaiting_seller"])).sort(byOpenedAtAsc)[0] ?? null);
     if (openCase) return sendApiError(res, 409, "This order already has a case open.");
 
     const now = new Date();

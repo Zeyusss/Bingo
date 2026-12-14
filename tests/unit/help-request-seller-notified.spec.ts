@@ -19,12 +19,16 @@ jest.mock("@packages/libs/prisma", () => {
     help_requests: { update: jest.fn(), updateMany: jest.fn() },
     message: { create: jest.fn() },
     // The answer can move an open case back to a person, in the same transaction.
-    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(),
+      // The ask route asks the open-case question in the database's own types as well as through
+      // the typed filter, and that read is aggregateRaw. A double without it throws, the route
+      // answers through next(err), and every case here reads as a missing notification.
+      aggregateRaw: jest.fn(async () => []) },
     case_events: { create: jest.fn() },
   };
   const prisma: any = {
     orders: { findUnique: jest.fn() },
-    order_cases: { findFirst: jest.fn(), findMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     help_requests: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn() },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
