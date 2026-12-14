@@ -6,6 +6,7 @@ import { RELEASE_IF_OURS } from "@packages/libs/cron-lock";
 import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { formatDay } from "@packages/utils/date";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { cancelledInLogRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
@@ -4947,13 +4948,13 @@ export const updateDeliveryStatus = async (
     // order afterwards.
     const promiseLine =
       isShipped && promisedAt
-        ? ` Estimated delivery: ${promisedAt.toLocaleDateString("en-GB", {
-            // One date for everyone: the promise is a calendar date, not an instant.
-            timeZone: "UTC",
-            day: "numeric",
-            month: "short",
-            year: "numeric",
-          })}.`
+        ? // The promise is an instant, and a day is only true in a zone: one instant must not print
+          // as two days. This used to pin UTC and say "one date for everyone", which rounded the
+          // day down for the people reading it - a promise of 22:30Z is already 01:00 the next day
+          // in Cairo, so an Egyptian buyer was told a day it could not arrive on. Both sides of
+          // this marketplace read the day in Cairo, and formatDay is the same reader every other
+          // day on the site goes through.
+          ` Estimated delivery: ${formatDay(promisedAt)}.`
         : "";
     try {
       await prisma.notifications.create({

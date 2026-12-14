@@ -126,13 +126,10 @@ const buildEmail = async (
     estimateTimes.length > 0 && estimateTimes.every((time) => Number.isFinite(time))
       ? new Date(Math.max(...estimateTimes))
       : null;
-  const estimatedDeliveryAt = quotedEstimate
-    ? quotedEstimate.toLocaleDateString("en-GB", {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      })
-    : null;
+  // formatDay, not toLocaleDateString with no zone: without a timeZone that call reads whatever
+  // zone the server happens to be in, so the same promise printed a different day in the email
+  // than on the order page and nobody could reproduce it.
+  const estimatedDeliveryAt = quotedEstimate ? formatDay(quotedEstimate) : null;
 
   const orderItems = group.flatMap((order) =>
     order.items.map((item) => ({
