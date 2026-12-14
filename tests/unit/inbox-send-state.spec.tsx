@@ -118,3 +118,74 @@ for (const [side, Inbox] of [["buyer", BuyerInbox], ["seller", SellerInbox]] as 
   });
 }
 
+
+// The socket that could not be built at all: the provider exposes `socketUnavailable`, and "Try
+// again when connected" is a promise nothing can keep when there is no socket to connect. The
+// image path has its own guard and its own sentence, so it is driven separately on both sides.
+describe("when the socket could not be built", () => {
+  beforeEach(() => {
+    (context as any).socketUnavailable = true;
+    socket.readyState = WebSocket.CLOSED;
+  });
+  afterEach(() => {
+    delete (context as any).socketUnavailable;
+  });
+
+  for (const [side, Inbox] of [["buyer", BuyerInbox], ["seller", SellerInbox]] as const) {
+    it(`${side} says chat is unavailable, not that it will reconnect, when text is refused`, () => {
+      render(<Inbox />);
+      fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "keep this draft" } });
+      fireEvent.click(screen.getByText("Send text"));
+
+      expect(screen.getByText("Chat is unavailable right now. Your message was not sent.")).toBeTruthy();
+      expect(
+        screen.queryByText("Chat is reconnecting. Your message was not sent. Try again when connected."),
+      ).toBeNull();
+      // The draft is still the reader's, and nothing was drawn or sent.
+      expect((screen.getByLabelText("Draft") as HTMLInputElement).value).toBe("keep this draft");
+      expect(client.setQueryData).not.toHaveBeenCalled();
+      expect(socket.send).not.toHaveBeenCalled();
+    });
+
+    it(`${side} says the image was not sent, without promising a retry that cannot work`, () => {
+      render(<Inbox />);
+      fireEvent.click(screen.getByText("Send image"));
+
+      expect(screen.getByText("Chat is unavailable right now. Your image was not sent.")).toBeTruthy();
+      expect(
+        screen.queryByText("Chat is reconnecting. Your image was not sent. Try again when connected."),
+      ).toBeNull();
+      expect(client.setQueryData).not.toHaveBeenCalled();
+      expect(socket.send).not.toHaveBeenCalled();
+    });
+  }
+});
+
+// The other half of the ternary: with the socket merely down (not unavailable) the page must say
+// the reconnecting sentence, exactly. The cases above assert /Your message was not sent/, which
+// both sentences match - so making the guard say "unavailable" unconditionally would have red
+// nothing. These pin the words that distinguish the two states, on both pages and both guards.
+describe("when the socket is down but the URL is fine", () => {
+  for (const [side, Inbox] of [["buyer", BuyerInbox], ["seller", SellerInbox]] as const) {
+    it(`${side} says the reconnecting sentence on the text guard, exactly`, () => {
+      render(<Inbox />);
+      fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "hello" } });
+      fireEvent.click(screen.getByText("Send text"));
+
+      expect(
+        screen.getByText("Chat is reconnecting. Your message was not sent. Try again when connected."),
+      ).toBeTruthy();
+      expect(screen.queryByText("Chat is unavailable right now. Your message was not sent.")).toBeNull();
+    });
+
+    it(`${side} says the reconnecting sentence on the image guard, exactly`, () => {
+      render(<Inbox />);
+      fireEvent.click(screen.getByText("Send image"));
+
+      expect(
+        screen.getByText("Chat is reconnecting. Your image was not sent. Try again when connected."),
+      ).toBeTruthy();
+      expect(screen.queryByText("Chat is unavailable right now. Your image was not sent.")).toBeNull();
+    });
+  }
+});
