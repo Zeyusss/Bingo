@@ -1,19 +1,26 @@
-// The team, in one place, because both pages that show it had their own copy.
+// Who is on the team, in one place, because both pages that show it had their own copy.
 //
 // The two arrays were identical and lived in about-us and our-team, so every correction had to be
 // made twice and the pages were one edit away from disagreeing about who is on the team. This is
 // the one list; both pages import it.
 //
-// Two things about the data are deliberate rather than unfinished:
+// It holds one person, and that is the fact rather than an unfinished list. The three other cards
+// this list used to carry - two more front-end developers and a Flutter developer, each with the
+// same photograph and the same sentence about three years of experience - were names the owner had
+// put there as placeholders. Nobody else has worked on this project, so the cards said a team
+// existed where there is one person. They are gone, and the guard in
+// tests/unit/team-members-one-person.spec.tsx keeps them gone: a seed or a fixture that puts a name
+// back has to red that case first.
 //
-// - No social links. All four cards carried the same four links, all pointing at one person, so a
-//   visitor who clicked what looked like somebody else's LinkedIn landed on Zeyad's. A link comes
-//   back per person when that person gives us one: the card renders the row whenever a member has
-//   at least one link, so supplying one is the whole change.
-// - One photograph for all four members, and it is Zeyad's. The cards render the image with an
-//   empty alt because the person's name is the heading directly under it: announcing "Mostafa
-//   Amin, image" over a photograph of somebody else is worse than announcing nothing. Real
-//   portraits are the owner's to supply.
+// Two consequences of the size, both deliberate:
+//
+// - The photograph is his own. While there were four cards they all showed this one file, which is
+//   why the cards read as four people over one face; with one card the image and the name under it
+//   are the same person.
+// - No social links. The four cards all carried the same four links, all pointing at him, so a
+//   visitor who clicked what looked like somebody else's LinkedIn landed on his. A link comes back
+//   when there is a person to attach it to: the card renders the row whenever a member has at least
+//   one link, so supplying one is the whole change.
 export type TeamMember = {
   id: number;
   name: string;
@@ -30,30 +37,11 @@ export const teamMembers: TeamMember[] = [
   {
     id: 1,
     name: "Zeyad Mohamed",
-    role: "Front-end Developer",
+    // Not the string that used to repeat on three cards. This is what is true of him: he built
+    // Bingo, it began as his ITI graduation project, and it is his startup.
+    role: "Founder and developer",
     photo: "/assets/zeyad.jpg",
-    bio: " 3+ years of experience in Web Development",
-  },
-  {
-    id: 2,
-    name: "Mostafa Amin",
-    role: "Front-end Developer",
-    photo: "/assets/zeyad.jpg",
-    bio: "3+ years of experience in Web Development.",
-  },
-  {
-    id: 3,
-    name: "Sohila Abdelkhalik",
-    role: "Front-end Developer",
-    photo: "/assets/zeyad.jpg",
-    bio: "3+ years of experience in Web Development.",
-  },
-  {
-    id: 4,
-    name: "Mahmoud Mohamed",
-    role: "Flutter Developer",
-    photo: "/assets/zeyad.jpg",
-    bio: "3+ years of experience in Mobile Development.",
+    bio: "Bingo was his ITI graduation project and is now his startup. Full-stack developer, Angular and Node.",
   },
 ];
 
