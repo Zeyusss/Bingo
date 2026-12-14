@@ -389,11 +389,19 @@ describe("the block's cash sentence comes from the selector, not from a constant
     );
   });
 
-  it("prints nothing through the folded arm when the settled figure covers the order", () => {
-    // The floor decides silence, and silence is a sentence the buyer never gets: a negative or a
-    // zero here would be the arm telling them something about money that is not owed.
-    expect(paymentLineOf(codState({ delivery: "arrived" as const }), { totalMajor: 250, settledMinor: 30000 })).toBeNull();
-    expect(paymentLineOf(codState(), { totalMajor: 250, settledMinor: 25000 })).toBeNull();
+  it("says the full price came back, through the folded arm, when the settled figure covers the order", () => {
+    // Re-pinned 14 Dec, ruled: silence here was the failure, not the fix. The fold reads a cash
+    // order as unpaid for its whole life, so the headline printed "You pay when it arrives." while
+    // the row's settled figure covered the price and the refund line stayed silent on a cash row -
+    // the buyer told to hand over money that had already come back. These two cases used to expect
+    // null. The block now answers with the code the headline's cash instruction carries, which is
+    // what lets the page suppress that instruction rather than print both.
+    expect(paymentLineOf(codState({ delivery: "arrived" as const }), { totalMajor: 250, settledMinor: 30000 })).toBe(
+      "Nothing left to pay: the full 250.00 EGP came back to you in cash.",
+    );
+    expect(paymentLineOf(codState(), { totalMajor: 250, settledMinor: 25000 })).toBe(
+      "Nothing left to pay: the full 250.00 EGP came back to you in cash.",
+    );
   });
 
   it("says nothing on a cash order the payload cannot price", () => {
@@ -418,11 +426,19 @@ describe("what the courier collects is the net of a settled refund", () => {
     );
   });
 
-  it("prints nothing when a settled refund covers the total, rather than a negative", () => {
-    expect(cashOwedLineFor({ totalMajor: 250, refundSettledMinor: 25000, delivery: "not_arrived" })).toBeNull();
-    // And when it exceeds it, which a hand payout on a stale figure can leave behind: the floor
-    // is what stops a sentence asking the buyer for money the shop owes them.
-    expect(cashOwedLineFor({ totalMajor: 250, refundSettledMinor: 30000, delivery: "arrived" })).toBeNull();
+  it("names what came back when a settled refund covers the total, rather than a negative", () => {
+    // Re-pinned 14 Dec: this case used to expect null, and null was the bug. The floor still
+    // decides that nothing is owed - what changed is that nothing owed now gets a sentence saying
+    // so instead of leaving the headline's "you pay when it arrives" as the only line on screen.
+    expect(cashOwedLineFor({ totalMajor: 250, refundSettledMinor: 25000, delivery: "not_arrived" })).toBe(
+      "Nothing left to pay: the full 250.00 EGP came back to you in cash.",
+    );
+    // Exceeding it, which a hand payout on a stale figure can leave behind, names the price rather
+    // than the excess: the sentence is about the order, and the floor is what stops it asking the
+    // buyer for money the shop owes them.
+    expect(cashOwedLineFor({ totalMajor: 250, refundSettledMinor: 30000, delivery: "arrived" })).toBe(
+      "Nothing left to pay: the full 250.00 EGP came back to you in cash.",
+    );
   });
 
   it("does not subtract a reservation, only money that moved", () => {

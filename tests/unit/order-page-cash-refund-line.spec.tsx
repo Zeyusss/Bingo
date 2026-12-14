@@ -104,6 +104,44 @@ it("prints the shared manual-refund sentence on a card order's page", async () =
   await waitFor(() => expect(screen.getByText(/The automatic refund did not go through\. It is still owed, and our team pays these back by hand\./)).toBeTruthy());
 });
 
+// The settled-to-total shape, found by rendering at master 45558495: the money block stood down
+// because nothing was left to collect, the refund line is silent on a cash row, and the fold reads
+// a cash order as unpaid for its whole life - so the only sentence left told the buyer to pay on
+// arrival for cash that had already come back. Both lines are pinned here: the sentence that must
+// print, and the instruction that must not.
+it("says the full cash came back instead of telling the buyer to pay on arrival", async () => {
+  route(
+    {
+      ...cashOrder,
+      status: "Pending",
+      total: 80,
+      refundSettledMinor: 8000,
+      state: {
+        status: "Pending",
+        deliveryStatus: "Processing",
+        moneyState: "unpaid",
+        headline: "placed",
+        paymentTerms: "cod",
+        problemOpen: false,
+        problemResolved: false,
+        caseOpen: false,
+        refundedMinor: 0,
+        unknownKinds: [],
+      },
+    },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
+  // The block answers with the figure that came back, and the fold's instruction is gone.
+  expect(
+    screen.getByText(/Nothing left to pay: the full 80 EGP came back to you in cash\./),
+  ).toBeTruthy();
+  expect(screen.queryByText(/You pay when it arrives/)).toBeNull();
+});
+
 it("prints no refund line for a cash order with no case", async () => {
   route(cashOrder, "missing");
 

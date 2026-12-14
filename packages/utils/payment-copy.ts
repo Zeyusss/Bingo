@@ -495,8 +495,21 @@ export const cashOwedLineFor = ({
   // Floored at zero: a settled figure above the total leaves nothing to collect, and a negative
   // sentence would ask the buyer for money the shop owes them.
   const owedMinor = Math.max(0, totalMinor - settledMinor);
-  // Nothing left to collect is no sentence, not a sentence naming zero.
-  if (owedMinor <= 0) return null;
+  // Nothing left to collect. This used to be no sentence at all, and silence here is not
+  // neutral: the fold reads a cash order as unpaid for its whole life, so the headline prints
+  // "You pay when it arrives.", and on a cash row the refund line is silent - which left the
+  // instruction to hand over money that had already come back as the only sentence on screen.
+  // A sentence naming what came back is not a sentence naming zero, so it says the full price
+  // came back and that nothing is left to pay. It is not gated on the parcel, because it is
+  // true before and after arrival, and it carries the same code as the headline's cash
+  // instruction so the page suppresses that instruction from the comparison it already makes.
+  if (owedMinor <= 0) {
+    // A zero total owes nothing and has no figure to name; a payload that cannot price the
+    // order never reaches here. The floor below keeps a zero-priced order from printing a
+    // sentence about 0.00 EGP.
+    if (totalMinor <= 0) return null;
+    return `Nothing left to pay: the full ${formatEgp(totalMinor / 100)} came back to you in cash.`;
+  }
   const figure = formatEgp(owedMinor / 100);
   if (delivery === "arrived") {
     // The net, not the gross: the refund line under this block already names what came back, and
