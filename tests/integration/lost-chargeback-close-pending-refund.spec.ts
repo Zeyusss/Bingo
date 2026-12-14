@@ -194,8 +194,9 @@ it("records the loss, abandons the queued refund, and takes the earning out of t
 
   const wallet = walletBalanceOf(await readShopLedger(shopId), {
     now: new Date("2026-12-08T12:00:00Z"),
-    heldMinor: 0,
-    pendingRequestMinor: 0,
+    heldMinor: 0 /* stated zero: no hold in this fixture */,
+    pendingRequestMinor: 0 /* stated zero: no pending request in this fixture */,
+    refundReservedMinor: 0 /* stated zero: no reserved refund in this fixture */,
   });
   expect(wallet.availableMinor).toBe(0);
   expect(wallet.chargedBackMinor).toBe(45000);

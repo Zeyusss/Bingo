@@ -703,6 +703,20 @@ const asDate = (value: Date | string | null | undefined): Date | null => toDate(
  * has decided has not moved money either. Neither is a ledger row, and neither
  * may be folded into a stored total.
  */
+/**
+ * A balance was asked for without the figures that are subtracted from it.
+ *
+ * Thrown rather than defaulted: a hold or a reserved refund read as zero overstates what the
+ * seller may withdraw, and the figure is used to refuse a payout and to price one. A caller that
+ * cannot read the holds has not read the balance.
+ */
+export class WalletFiguresUnreadable extends Error {
+  constructor(readonly figure: string) {
+    super(`walletBalanceOf: ${figure} was not read, so the balance cannot be priced`);
+    this.name = "WalletFiguresUnreadable";
+  }
+}
+
 export const walletBalanceOf = (
   rows: readonly LedgerRow[],
   options: {
@@ -775,9 +789,22 @@ export const walletBalanceOf = (
     }
   }
 
-  const heldMinor = Math.max(0, Math.round(options.heldMinor ?? 0));
-  const pendingRequestMinor = Math.max(0, Math.round(options.pendingRequestMinor ?? 0));
-  const refundReservedMinor = Math.max(0, Math.round(options.refundReservedMinor ?? 0));
+  // These three are subtracted from what the seller may withdraw, so a missing one read as zero
+  // does not round a figure down: it overstates the balance, and the balance is what the request
+  // route refuses on and what the pay guard prices. Every caller reads them from the database
+  // beside the ledger rows (withdrawal-decide.ts, shop-wallet-figures.ts, wallet.ts,
+  // withdrawals.ts), so absence is a broken read rather than "no holds" - a shop with no holds
+  // gets a real 0 from the query. Refusing here means a caller cannot price a withdrawal from a
+  // field it never read; a caller that wants zero has to say zero.
+  const figureRead = (name: string, value: number | undefined): number => {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new WalletFiguresUnreadable(name);
+    }
+    return Math.max(0, Math.round(value));
+  };
+  const heldMinor = figureRead("heldMinor", options.heldMinor);
+  const pendingRequestMinor = figureRead("pendingRequestMinor", options.pendingRequestMinor);
+  const refundReservedMinor = figureRead("refundReservedMinor", options.refundReservedMinor);
 
   // A refund can land on a credit that has not been released yet: the seller was
   // refunded before the release date, so the money was never theirs to withdraw.

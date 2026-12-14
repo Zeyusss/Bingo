@@ -280,7 +280,7 @@ describe("the balance", () => {
         { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") },
         { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 30000, availableAt: new Date("2026-12-20T00:00:00Z") },
       ],
-      { now },
+      { now, heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
     expect(balance.availableMinor).toBe(45000);
     expect(balance.pendingReleaseMinor).toBe(30000);
@@ -295,7 +295,7 @@ describe("the balance", () => {
         { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-12T00:00:00Z"), orderId: "order-1" },
         { entryType: SELLER_ENTRY.reversal, direction: "debit", amountMinor: 20000, availableAt: null, orderId: "order-1" },
       ],
-      { now: new Date("2026-12-08T00:00:00Z") },
+      { now: new Date("2026-12-08T00:00:00Z"), heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
     expect(beforeRelease.pendingReleaseMinor).toBe(25000);
     expect(beforeRelease.availableMinor).toBe(0);
@@ -311,7 +311,7 @@ describe("the balance", () => {
         { entryType: SELLER_ENTRY.chargeback, direction: "debit", amountMinor: 5000, availableAt: null },
         { entryType: SELLER_ENTRY.withdrawal, direction: "debit", amountMinor: 10000, availableAt: null },
       ],
-      { now },
+      { now, heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
     expect(balance.availableMinor).toBe(12000);
     expect(balance.reversedMinor).toBe(18000);
@@ -323,7 +323,7 @@ describe("the balance", () => {
   it("counts a credit with no date as money that is not a promise yet", () => {
     const balance = walletBalanceOf(
       [{ entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 50000, availableAt: null }],
-      { now },
+      { now, heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
     expect(balance.awaitingRemittanceMinor).toBe(50000);
     expect(balance.availableMinor).toBe(0);
@@ -333,7 +333,7 @@ describe("the balance", () => {
   it("takes a case's hold and a pending request off what can be withdrawn", () => {
     const balance = walletBalanceOf(
       [{ entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") }],
-      { now, heldMinor: 45000, pendingRequestMinor: 0 },
+      { now, heldMinor: 45000, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
     expect(balance.availableMinor).toBe(0);
     expect(balance.heldMinor).toBe(45000);
@@ -343,9 +343,9 @@ describe("the balance", () => {
     const rows = [
       { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") },
     ];
-    const first = walletBalanceOf(rows, { now, pendingRequestMinor: 45000 });
+    const first = walletBalanceOf(rows, { now, pendingRequestMinor: 45000, heldMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */});
     expect(first.availableMinor).toBe(0);
-    const second = walletBalanceOf(rows, { now, pendingRequestMinor: 45000 });
+    const second = walletBalanceOf(rows, { now, pendingRequestMinor: 45000, heldMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */});
     expect(second.availableMinor).toBe(0);
   });
 
@@ -356,7 +356,7 @@ describe("the balance", () => {
         { entryType: SELLER_ENTRY.withdrawal, direction: "debit", amountMinor: 45000, availableAt: null },
         { entryType: SELLER_ENTRY.reversal, direction: "debit", amountMinor: 45000, availableAt: null },
       ],
-      { now },
+      { now, heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
     expect(balance.availableMinor).toBe(-45000);
   });
@@ -388,7 +388,7 @@ describe("a ledger row written before the direction column existed", () => {
     // a debt answers yes when nothing is owed.
     const balance = walletBalanceOf(
       [{ entryType: SELLER_ENTRY.earning, amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") } as any],
-      { now },
+      { now, heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
     expect(balance.availableMinor).toBe(45000);
     expect(balance.withdrawnMinor).toBe(0);

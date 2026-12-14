@@ -33,7 +33,7 @@ describe("the reserved-refund hold", () => {
     // committed will take back. The buyer does not have that money yet, so it is not a
     // debit - but the seller cannot ask for it either, or the reversal lands on a wallet
     // that has already sent it out.
-    const balance = walletBalanceOf([earning(45000)], { now, refundReservedMinor: 18000 });
+    const balance = walletBalanceOf([earning(45000)], { now, refundReservedMinor: 18000, heldMinor: 0, pendingRequestMinor: 0});
 
     expect(balance.availableMinor).toBe(27000);
     // Echoed, so a screen can name where the missing money is rather than leaving the
@@ -51,7 +51,7 @@ describe("the reserved-refund hold", () => {
     // deliberately not in `owedMinor`: a reserved refund is money that has not gone back
     // to the buyer yet, and a case that is released means nothing was owed at all. A
     // shortfall figure here would put a debt on the seller's page that no one can pay.
-    const balance = walletBalanceOf([earning(10000)], { now, refundReservedMinor: 30000 });
+    const balance = walletBalanceOf([earning(10000)], { now, refundReservedMinor: 30000, heldMinor: 0, pendingRequestMinor: 0});
 
     expect(balance.availableMinor).toBe(-20000);
     expect(balance.owedMinor).toBe(0);
@@ -66,7 +66,7 @@ describe("the floor under the shortfall", () => {
     // seller by the platform rather than as a shop that owes nothing.
     const balance = walletBalanceOf(
       [earning(45000), { entryType: SELLER_ENTRY.withdrawal, direction: "debit", amountMinor: 10000, availableAt: null }],
-      { now },
+      { now, heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
 
     expect(balance.availableMinor).toBe(35000);
@@ -79,7 +79,7 @@ describe("the floor under the shortfall", () => {
     // swallow it.
     const balance = walletBalanceOf(
       [earning(45000), { entryType: SELLER_ENTRY.withdrawal, direction: "debit", amountMinor: 50000, availableAt: null }],
-      { now },
+      { now, heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
     );
 
     expect(balance.availableMinor).toBe(-5000);

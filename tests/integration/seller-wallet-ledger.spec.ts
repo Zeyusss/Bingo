@@ -240,8 +240,7 @@ const walletFor = async (shop: string) =>
   walletBalanceOf(await readShopLedger(shop), {
     now: new Date("2026-12-08T12:00:00Z"),
     heldMinor: await heldMinorForShop(shop),
-    pendingRequestMinor: 0,
-  });
+    pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
 
 const setOrder = async (orderId: string, data: Record<string, unknown>) => {
   await prisma.orders.update({ where: { id: orderId }, data });
@@ -464,8 +463,7 @@ describe("the balance the seller reads", () => {
     const balance = walletBalanceOf(rows, {
       now: new Date("2026-12-08T12:00:00Z"),
       heldMinor: await heldMinorForShop(fresh.shopId),
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
 
     // The 2026-11-25 delivery released on 2026-12-02, so it is available; the
     // 2026-12-20 one releases on the 27th and is not.
@@ -485,8 +483,7 @@ describe("the balance the seller reads", () => {
     const rows = await readShopLedger(fresh.shopId);
     const balance = walletBalanceOf(rows, {
       now: new Date("2026-12-08T12:00:00Z"),
-      heldMinor: await heldMinorForShop(fresh.shopId),
-    });
+      heldMinor: await heldMinorForShop(fresh.shopId), pendingRequestMinor: 0 /* stated zero: this fixture has no pending request */, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.availableMinor).toBe(0);
   });
 
@@ -608,8 +605,7 @@ describe("re-deriving the ledger from the orders", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-08T12:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.availableMinor).toBe(87000);
     expect(balance.pendingReleaseMinor).toBe(27000);
     expect(balance.grossEarnedMinor).toBe(114000);
@@ -839,8 +835,7 @@ describe("two withdrawal requests at once", () => {
     const after = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-08T12:00:00Z"),
       heldMinor: await heldMinorForShop(fresh.shopId),
-      pendingRequestMinor: 10000,
-    });
+      pendingRequestMinor: 10000, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(after.availableMinor).toBe(0);
   });
 });
@@ -1557,8 +1552,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.grossEarnedMinor).toBe(0);
     expect(balance.reversedMinor).toBe(45000);
   });
@@ -1610,6 +1604,8 @@ describe("a partial refund on an order that is not marked refunded", () => {
     expect(walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       refundReservedMinor,
+      heldMinor: 0 /* stated zero: this fixture has no hold */,
+      pendingRequestMinor: 0 /* stated zero: this fixture has no pending request */,
     }).availableMinor).toBe(0);
   });
 
@@ -1714,8 +1710,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.grossEarnedMinor).toBe(0);
     expect(balance.reversedMinor).toBe(45000);
   });
@@ -1762,8 +1757,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.grossEarnedMinor).toBe(0);
   });
 
@@ -1814,8 +1808,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.grossEarnedMinor).toBe(0);
   });
 
@@ -1835,8 +1828,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.grossEarnedMinor).toBe(45000);
   });
 
@@ -1890,8 +1882,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.grossEarnedMinor).toBe(36000);
     expect(balance.reversedMinor).toBe(9000);
   });
@@ -1960,8 +1951,7 @@ describe("a cash refund settled through a case", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.grossEarnedMinor).toBe(0);
 
     // A repeat of the same call is refused and writes nothing more.
@@ -2219,8 +2209,7 @@ describe("a manual refund through the dispute route", () => {
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
-      pendingRequestMinor: 0,
-    });
+      pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
     expect(balance.grossEarnedMinor).toBe(45000);
   });
 });

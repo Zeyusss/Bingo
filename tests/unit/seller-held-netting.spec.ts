@@ -124,7 +124,7 @@ describe("heldMinorForShop nets a reversal on the same order", () => {
       [earning("o1", 9000), reversal("o1", 9000), reversal("o1", 4000)],
     );
     const held = await heldMinorForShop("shop1", client);
-    const balance = walletBalanceOf(rows, { now: new Date(), heldMinor: held });
+    const balance = walletBalanceOf(rows, { now: new Date(), heldMinor: held, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */});
     expect(held).toBe(0);
     expect(balance.availableMinor).toBe(-4000);
   });
@@ -185,7 +185,7 @@ describe("heldMinorForShop nets a reversal on the same order", () => {
       now: new Date(),
       heldMinor: held,
       pendingRequestMinor: 0,
-      refundReservedMinor: 0,
+      refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */,
     });
     // owedMinor is defined once in walletBalanceOf and does not follow availableMinor: a
     // pending request lowers what can be asked for without being a debt, so reading the
