@@ -42,7 +42,11 @@ export const UPSTREAM_UNREACHABLE_CODE = "upstream_unreachable";
 export const UPSTREAM_TIMEOUT_CODE = "upstream_timeout";
 
 export const isUpstreamFailure = (
-  error?: { response?: { status?: number; data?: { code?: unknown } } } | null,
+  // `data` may carry either key: this predicate is asked about every failure a caller holds, and
+  // those are typed by the sentence they read (`message`) as often as by the code they read. A
+  // signature naming only `code` is narrower than the values it is actually asked about, and
+  // TypeScript says so at the call site rather than here.
+  error?: { response?: { status?: number; data?: { code?: unknown; message?: unknown } } } | null,
 ): boolean => {
   const status = error?.response?.status;
   if (status == null || status < 500) return false;
