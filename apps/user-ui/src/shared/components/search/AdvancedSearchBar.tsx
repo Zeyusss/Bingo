@@ -92,7 +92,16 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
     try {
       const saved = localStorage.getItem("recentSearches");
       if (saved) {
-        setRecentSearches(JSON.parse(saved));
+        // Filtering at the read, not only at the write: the write below stops new blank entries,
+        // and this closes the ones already in somebody's browser. A stored "" renders as a blank
+        // row under "Recent Searches", and that row is a button that calls the search handler with
+        // no text - with the modal's filters still in state it re-applies the last filter. Blank
+        // and whitespace-only entries, and anything that is not a string, are dropped here.
+        setRecentSearches(
+          (JSON.parse(saved) as unknown[]).filter(
+            (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+          ),
+        );
       }
     } catch (error) {
       console.error('Failed to load recent searches from localStorage:', error);
@@ -195,12 +204,18 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
     // when there is no `q` but a filter is set - so the only thing missing was this condition.
     if (!finalQuery.trim() && !hasChosenFilter(finalFilters)) return;
 
-    const updatedRecent = [
-      finalQuery,
-      ...recentSearches.filter((s) => s !== finalQuery),
-    ].slice(0, 10);
-    setRecentSearches(updatedRecent);
-    localStorage.setItem("recentSearches", JSON.stringify(updatedRecent));
+    // Only text is a recent search. The guard above lets a filter-only apply through, and the
+    // write used to sit under it unconditionally: the empty string went into the list, the list
+    // renders whenever it has entries, and the row it produced is a button calling this same
+    // handler with no text - so a blank label searched again with the filters still in state.
+    if (finalQuery.trim()) {
+      const updatedRecent = [
+        finalQuery,
+        ...recentSearches.filter((s) => s !== finalQuery),
+      ].slice(0, 10);
+      setRecentSearches(updatedRecent);
+      localStorage.setItem("recentSearches", JSON.stringify(updatedRecent));
+    }
 
     setShowSuggestions(false);
 
