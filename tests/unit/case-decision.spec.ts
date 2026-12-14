@@ -3975,3 +3975,37 @@ describe("the effects after the decision is committed", () => {
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
   });
 });
+
+// What refuses a second decision after the claim expires is the provider's idempotency key, not the
+// lease: the lease is the performance guard, and the key is the protection. The key is deterministic
+// per decision GENERATION - case-refund-<caseId> for a first decision, and the reopen timestamp
+// appended after a reopen - so two overlapping decisions on one generation send the same key and the
+// provider replays the first rather than paying twice.
+describe("two decisions on the same generation send the provider the same key", () => {
+  it("carries one idempotency key across both provider calls", async () => {
+    const keys: string[] = [];
+    provider((args: any) => {
+      keys.push(String(args.idempotencyKey));
+      return { ok: true, refunded: true, status: "succeeded", refundId: "re_1" };
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_two_decisions",
+    });
+
+    const first = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    // The second decision reads the same row - the same generation - because the key is what makes
+    // the pair safe, not the row's status: a claim that expired and a reader that has not caught up
+    // both arrive here.
+    const second = await decideCase({ caseId: "case-1", actorId: "admin-2", outcome: "full_refund" });
+
+    expect(first).toMatchObject({ ok: true });
+    expect(keys.length).toBeGreaterThanOrEqual(2);
+    // Every call in this generation carries one key: that is the whole of the protection.
+    expect(new Set(keys).size).toBe(1);
+    expect(keys[0]).toBe("case-refund-case-1");
+    expect(second).toBeTruthy();
+  });
+});
