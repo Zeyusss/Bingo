@@ -81,6 +81,7 @@ const SidebarMobile = ({
       ) : null}
       <div
         aria-hidden={!isOpen}
+        data-testid="mobile-drawer-panel"
         className={`fixed top-0 left-0 h-full w-[280px] bg-white z-[9999] shadow transition-transform duration-300 ${
           isOpen ? "translate-x-0 visible" : "-translate-x-full invisible"
         }`}

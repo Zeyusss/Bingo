@@ -25,8 +25,9 @@ import { useEffect, useRef } from "react";
  */
 export const useEscapeToClose = (isOpen: boolean, onClose: () => void) => {
   const closeRef = useRef(onClose);
-  // Assigned during render on purpose: the effect below reads the latest callback without
-  // depending on its identity, and an inline `onClose` changes identity on every render.
+  // Assigned during render on purpose, not in an effect: every `onClose` these panels are handed
+  // is `() => set<Panel>Open(false)`, so a stale ref would call an equivalent function, and the
+  // effect must not re-attach every time an inline arrow changes identity.
   closeRef.current = onClose;
 
   useEffect(() => {

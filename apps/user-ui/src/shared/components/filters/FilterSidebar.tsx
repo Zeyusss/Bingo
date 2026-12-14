@@ -121,9 +121,14 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
         onClick={onClose}
       />
 
+      {/* 500px is wider than a phone: at 390 the panel covered the whole viewport, which put its
+          own Close button past the right edge and left no strip of the inset-0 backdrop to tap -
+          a dead end with no exit on screen. The width stays 500px wherever there is room for it,
+          and never takes more than 85% of the viewport, so both exits stay reachable. */}
       <div
         ref={sidebarRef}
-        className={`fixed top-0 left-0 h-full w-[500px] bg-white shadow-2xl z-50 transform transition-transform duration-300 ease-in-out ${
+        data-testid="catalogue-filter-panel"
+        className={`fixed top-0 left-0 h-full w-[500px] max-w-[85vw] bg-white shadow-2xl z-50 transform transition-transform duration-300 ease-in-out ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         } overflow-y-auto`}
       >

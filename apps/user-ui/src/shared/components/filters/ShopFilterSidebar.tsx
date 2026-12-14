@@ -82,9 +82,14 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
         <div className="fixed inset-0 bg-black bg-opacity-50 z-40 transition-opacity duration-300" />
       )}
 
+      {/* 320px fits a 390 phone with a strip of backdrop to spare, which is why this panel never
+          had the catalogue panel's dead end. The cap is here for the narrow end: at a 320px
+          viewport a fixed 320px panel is flush with both edges, and the mousedown handler that
+          closes it needs a strip outside to receive the tap. */}
       <div
         ref={sidebarRef}
-        className={`fixed top-0 left-0 h-full w-80 bg-white shadow-2xl z-50 transform transition-transform duration-300 ease-in-out ${
+        data-testid="shop-filter-panel"
+        className={`fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-white shadow-2xl z-50 transform transition-transform duration-300 ease-in-out ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -100,6 +105,7 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
             </div>
             <button
               onClick={onClose}
+              aria-label="Close shop filters"
               className="p-2 hover:bg-gray-100 rounded-full transition-colors"
             >
               <X className="w-5 h-5 text-gray-500" />
