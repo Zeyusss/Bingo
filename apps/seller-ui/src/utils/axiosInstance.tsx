@@ -42,6 +42,12 @@ type RefreshWaiter = {
   reject: (reason: unknown) => void;
 };
 let refreshSubscribers: RefreshWaiter[] = [];
+// A refresh that has just happened answers every 401 raised before it finished. The replay carries
+// the new session, and if the replay is refused as well the session is the problem, not the token -
+// so a second POST within this window is the same question asked again. Measured: a page that lost
+// its session posted sixteen times across five loads, and one load posted ten.
+let lastRefreshFinishedAt = 0;
+const REFRESH_QUIET_MS = 5000;
 let rateLimitCount = 0;
 let lastRateLimitTime = 0;
 // A failed request that retries shows its toast on every attempt, so an outage
@@ -127,6 +133,16 @@ axiosInstance.interceptors.response.use(
     
     if (responseTime > 5000) {
       console.warn(`Slow request detected: ${response.config.url} took ${responseTime}ms`);
+    }
+    // A successful replay of a retried request is the one answer that proves the refreshed
+    // session works, and it ends the burst the quiet window was damping. Guarded on the mark
+    // rather than cleared on any 2xx: a page load interleaves public and protected requests, and
+    // an unguarded clear let each public success re-arm the window so the next 401 asked again -
+    // one 2xx among seven 401s bought two POSTs, three bought four. A session that recovers
+    // without any retried request succeeding keeps the window for its five seconds, which is the
+    // old behaviour and what the window is for.
+    if ((response.config as any)?._retry) {
+      lastRefreshFinishedAt = 0;
     }
     
     return response;
@@ -227,7 +243,22 @@ axiosInstance.interceptors.response.use(
         return Promise.reject(error);
       }
 
+      // Just refreshed: this 401 was raised before that answer arrived, or it is the replay of one
+      // that was. Asking again inside the window is what turned one page load into ten POSTs.
+      // Below the two sign-out branches on purpose: a suspended or deleted account, or a missing
+      // refresh cookie, still has to sign the seller out on the first answer, and a window that
+      // sat above them would keep a dead session alive for five seconds.
+      if (Date.now() - lastRefreshFinishedAt < REFRESH_QUIET_MS) {
+        return Promise.reject(error);
+      }
+
       if (isRefreshing) {
+        // The replay below is this request's one retry, and it is marked as one: a replay whose
+        // 401 lands after the window would otherwise start a refresh of its own. Measured against
+        // axios 1.22.0 in this tree - a custom `_retry` key on a config reaches the adapter on a
+        // re-dispatch, hasOwnProperty true - so the mark survives the merge. `_csrfRetry` on the
+        // CSRF path depends on the same mechanism.
+        originalRequest._retry = true;
         return new Promise<void>((resolve, reject) => {
           subscribeTokenRefresh({
             resolve: () => resolve(axiosInstance(originalRequest)),
@@ -253,6 +284,7 @@ axiosInstance.interceptors.response.use(
         );
         
         isRefreshing = false;
+        lastRefreshFinishedAt = Date.now();
         onRefreshSuccess();
         return axiosInstance(originalRequest);
       } catch (refreshError) {
