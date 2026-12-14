@@ -74,8 +74,8 @@ router.delete("/delete", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute(
 router.put("/restore", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.restore", "shop"), restoreShop);
 router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, uploadImage);
 router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.image_update", "shop"), updateProfilePictures);
-router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), editSellerProfile);
-router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), updateShopSlug);
+router.put("/edit-profile", rateLimit(sellerShopReadOptions()), isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), editSellerProfile);
+router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), rateLimit(sellerShopReadOptions()), updateShopSlug);
 // The four public shop reads are the only routes on this mount that no session
 // guard protects, and they are where the two CodeQL alerts sit
 // (js/missing-rate-limiting on GET /get-seller/:id and GET /get-reviews/:id) plus
