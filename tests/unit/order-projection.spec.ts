@@ -50,6 +50,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { refundedCardSentence } from "../../packages/utils/refund-copy";
 import {
   deriveOrderState,
   deriveOrderStateFromProjection,
@@ -1526,7 +1527,7 @@ describe("one order headline for the buyer detail and seller list", () => {
   it.each([
     { refundStatus: null, refundSettledMinor: null, label: "Shipped", part: "left the shop" },
     { refundStatus: "pending", refundSettledMinor: null, label: "Refund pending", part: "not been able to confirm" },
-    { refundStatus: "refunded", refundSettledMinor: 25000, label: "Refund issued", part: "has been issued" },
+    { refundStatus: "refunded", refundSettledMinor: 25000, label: "Refund issued", part: "is being processed" },
     { refundStatus: "refunded", refundSettledMinor: 10000, label: "Partially refunded", part: "has been refunded" },
     { refundStatus: "manual_settled", refundSettledMinor: null, label: "Shipped", part: "left the shop" },
   ])("uses existing words for $label; reads the same fact from the fold or the order row", async ({ label, part, ...facts }) => {
@@ -1580,7 +1581,7 @@ describe("one order headline for the buyer detail and seller list", () => {
     const [seller] = await runList();
     expect(seller.orderHeadline).toEqual(buyer.orderHeadline);
     expect(seller.orderHeadline).toMatchObject({ label: "Cancelled", sentence: "The shop is no longer available, so this order was cancelled.", buyerUpdate: false });
-    expect(seller.orderHeadline.refundDetail.sentence).toContain("The refund has been issued");
+    expect(seller.orderHeadline.refundDetail.sentence).toContain(refundedCardSentence());
     expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
   });
 

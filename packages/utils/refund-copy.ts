@@ -83,12 +83,58 @@ export const refundStatesAreComplete: RefundStatesAreComplete extends never ? tr
  * money already in hand. `method` defaults to "card", which is every path where a
  * provider took the money.
  */
+/**
+ * What a buyer is told once a card refund is on its way, as one string.
+ *
+ * The sentence it replaces said the refund "has been issued to your payment method", which is a
+ * completed claim, and this page cannot see a completion: on a clean refund the money is in flight
+ * at the provider, and on a refund that settles short the provider reports less than the order
+ * committed and every case on it is held while a person checks the difference. The buyer was told
+ * the money was on its way at the moment the system did not believe it.
+ *
+ * So the sentence says the shape rather than the end state: the refund is being processed, and the
+ * amount shows once the provider completes it. That is true on a clean refund, true on one the
+ * drift arm has flagged, and true on one that settles short - and it never asks the buyer to
+ * understand a discrepancy, which is the reason there is no drift-specific wording here. Drift is
+ * an admin fact; telling a buyer the system is unsure about their money is the one thing a page
+ * still working the problem should never say.
+ *
+ * It is exported because a second buyer-facing module (the order service's own copy module) has to
+ * say this same thing and used to write its own version of it. The sentence lives here, once, and
+ * both read it.
+ */
+export const refundedCardSentence = (scope?: "agreed" | null): string =>
+  scope === "agreed"
+    ? `The amount you agreed is being refunded, and it will show in your bank or wallet once your provider completes it, which can take ${REFUND_WAITING_TIME}.`
+    : `The refund is being processed, and the amount will show in your bank or wallet once your provider completes it, which can take ${REFUND_WAITING_TIME}.`;
+
+/**
+ * The headline over that sentence.
+ *
+ * It said "Your refund was issued", which is the same completed claim one line higher, and a
+ * screen that reads "Your refund was issued" over "The refund is being processed" says two
+ * things a reader has to reconcile. The title is the line a buyer reads first, so it carries the
+ * strongest claim the page can support, which is that the refund is being processed.
+ *
+ * The scope distinction the sentence keeps is not in the title: a title that named an agreed
+ * amount would repeat the sentence under it, and the sentence is where the buyer needs it.
+ */
+export const refundedCardTitle = (): string => "Your refund is being processed";
+
+/**
+ * The headline over the cash refund, which is not processing anything: the money was handed
+ * over. The card title said "Your refund was issued" for both methods, so a cash buyer read a
+ * provider claim over a sentence saying there was nothing to wait for. It is a separate string
+ * rather than a branch inside the card title, so the two claims stay visibly different.
+ */
+export const refundedCashTitle = (): string => "Your refund was handed back";
+
 export const refundLineFor = (state: RefundState, method?: "card" | "cash" | null): string => {
   if (state === "refunded") {
     if (method === "cash") {
       return "It was handed back to you in cash, so there is nothing to wait for on a statement.";
     }
-    return `The refund has been issued to your payment method. It can take ${REFUND_WAITING_TIME} to appear in your bank or wallet, depending on your provider.`;
+    return refundedCardSentence();
   }
   if (state === "pending") {
     // No time bound, and no channel. The escalation clock measures the order row's

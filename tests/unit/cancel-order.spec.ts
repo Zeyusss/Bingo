@@ -1,4 +1,5 @@
 // Cancelling an order: paid and pending cash on delivery orders, stock given back, refund failures.
+import { refundedCardSentence } from "../../packages/utils/refund-copy";
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 
@@ -792,7 +793,9 @@ describe("cancelOrder", () => {
     // quietly disappearing.
     const oidText = `Order ORD-1042 was cancelled.`;
     const expected = {
-      refunded: `${oidText} The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      // Read from the module that owns the words rather than retyped: the sentence is one
+      // string in the product, and a spec that writes it out again is a second copy of it.
+      refunded: `${oidText} ${refundedCardSentence()}`,
       pending: `${oidText} We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
       manual: `${oidText} You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
       none: `${oidText} Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
@@ -867,7 +870,7 @@ describe("cancelOrder", () => {
       paymentIntentId: "pi_1",
     });
     expect(res.json.mock.calls[0][0].message).toBe(
-      `Order ORD-1042 was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      `Order ORD-1042 was cancelled. ${refundedCardSentence()}`,
     );
   });
 
