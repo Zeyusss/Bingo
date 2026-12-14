@@ -117,6 +117,61 @@ const tooMany = (message: string) => ({
   retryAfter: 60,
 });
 
+/**
+ * The bucket for the authorized seller writes: every POST/PUT/PATCH/DELETE on this router
+ * behind a role check. CodeQL reports each of them in turn as an authorization handler with
+ * no rate limit in its own chain, and it moves to the next one as soon as the file changes,
+ * so they are limited together rather than one per cut.
+ *
+ * The key is the account isAuthenticated loaded, not the address: every seller sits behind
+ * the same proxy, and an address bucket would refuse one seller for a neighbour's traffic.
+ * The address is only the fallback for a request that arrives with no account, which the
+ * role guards refuse before this runs.
+ *
+ * Sixty a minute is the repo's write ceiling - admin writes and the auth account buckets
+ * carry the same number - and it is far past a person: a seller edits a shop, an event or a
+ * profile a handful of times a session.
+ */
+export const SELLER_WRITE_STORE = "seller-writes";
+export const SELLER_WRITE_MAX = readCeiling(process.env.RATE_LIMIT_SELLER_WRITES_MAX, 60);
+export const sellerWriteOptions = (max: number = SELLER_WRITE_MAX) => ({
+  windowMs: 60 * 1000,
+  max,
+  store: new RedisRateLimitStore(SELLER_WRITE_STORE),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.seller?.id
+      ? `seller:${req.seller.id}`
+      : req.user?.id
+        ? `user:${req.user.id}`
+        : ipKeyGenerator(String(req.ip ?? ""), 56),
+  message: tooMany("Too many changes. Please wait a minute and try again."),
+});
+
+/**
+ * The bucket for the authorized reads: the seller dashboard figures, a seller's own review
+ * of one order, and the two buyer reads that live on this router. Same reasoning as the
+ * writes for the key, and the reads' ceiling rather than the writes' because these are the
+ * calls a dashboard makes several of on one screen.
+ */
+export const SELLER_ACCOUNT_READ_STORE = "seller-account-reads";
+export const SELLER_ACCOUNT_READ_MAX = readCeiling(process.env.RATE_LIMIT_SELLER_ACCOUNT_READS_MAX, 120);
+export const sellerAccountReadOptions = (max: number = SELLER_ACCOUNT_READ_MAX) => ({
+  windowMs: 60 * 1000,
+  max,
+  store: new RedisRateLimitStore(SELLER_ACCOUNT_READ_STORE),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.seller?.id
+      ? `seller:${req.seller.id}`
+      : req.user?.id
+        ? `user:${req.user.id}`
+        : ipKeyGenerator(String(req.ip ?? ""), 56),
+  message: tooMany("Too many requests. Please wait a minute and try again."),
+});
+
 /** The bucket for the one authenticated write CodeQL flagged: POST /report-review. */
 export const SELLER_REPORT_REVIEW_STORE = "seller-report-review";
 

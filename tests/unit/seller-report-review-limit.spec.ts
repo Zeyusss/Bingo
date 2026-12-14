@@ -22,9 +22,13 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: {} }));
 import express from "express";
 import { rateLimit } from "express-rate-limit";
 import {
+  SELLER_ACCOUNT_READ_MAX,
   SELLER_PUBLIC_READ_MAX,
   SELLER_REPORT_REVIEW_MAX,
+  SELLER_WRITE_MAX,
+  sellerAccountReadOptions,
   sellerReportReviewOptions,
+  sellerWriteOptions,
 } from "../../apps/seller-service/src/middleware/publicReadLimiter";
 
 // The store is a Map keyed by the Redis key, which is what makes the per-key arithmetic
@@ -58,7 +62,7 @@ beforeEach(() => counts.clear());
 // The route's chain, as express sees it: the account the role check established, then the
 // limiter, then the controller. The seller comes from a header here so a case can be two
 // sellers on one address without signing anything in.
-const boot = async (max: number) => {
+const boot = async (options: any, max: number) => {
   const app = express();
   app.set("trust proxy", "loopback");
   app.post(
@@ -67,7 +71,7 @@ const boot = async (max: number) => {
       req.seller = { id: String(req.headers["x-seller"] ?? "") };
       next();
     },
-    rateLimit(sellerReportReviewOptions(max)),
+    rateLimit(options(max)),
     (_req: any, res: any) => res.status(200).json({ success: true }),
   );
   const server = app.listen(0);
@@ -85,7 +89,7 @@ const boot = async (max: number) => {
 };
 
 it("counts a seller's reports and refuses past the ceiling with the route's own body", async () => {
-  const app = await boot(3);
+  const app = await boot(sellerReportReviewOptions, 3);
   try {
     // Three through, then a refusal: the limiter counts, applies max, and calls next().
     for (let i = 0; i < 3; i++) {
@@ -108,7 +112,7 @@ it("counts a seller's reports and refuses past the ceiling with the route's own 
 });
 
 it("gives two sellers on one address separate budgets, and one seller one budget on two addresses", async () => {
-  const app = await boot(1);
+  const app = await boot(sellerReportReviewOptions, 1);
   try {
     // Same address, two sellers: the second must not inherit the first one's spent budget.
     expect((await app.post("seller-a", "203.0.113.7")).status).toBe(200);
@@ -132,4 +136,52 @@ it("takes the repo's write ceiling, not the read ceiling beside it", () => {
   expect(SELLER_REPORT_REVIEW_MAX).toBe(60);
   expect(options.max).toBe(60);
   expect(SELLER_REPORT_REVIEW_MAX).toBeLessThan(SELLER_PUBLIC_READ_MAX);
+});
+
+// The other two buckets, for the rest of the authorized routes on that router. Same
+// measurements: the limiter counts and refuses, and the key is the account rather than the
+// address, because an address bucket behind the proxy would refuse one seller for a
+// neighbour's traffic.
+it("counts the seller writes and refuses past the write ceiling", async () => {
+  const app = await boot(sellerWriteOptions, 2);
+  try {
+    expect((await app.post("seller-a")).status).toBe(200);
+    expect((await app.post("seller-a")).status).toBe(200);
+    const refused = await app.post("seller-a");
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({
+      success: false,
+      message: "Too many changes. Please wait a minute and try again.",
+    });
+    // Another seller on the same address is untouched.
+    expect((await app.post("seller-b")).status).toBe(200);
+  } finally {
+    await app.close();
+  }
+});
+
+it("counts the authorized reads per account and refuses past the read ceiling", async () => {
+  const app = await boot(sellerAccountReadOptions, 2);
+  try {
+    expect((await app.post("seller-a")).status).toBe(200);
+    expect((await app.post("seller-a")).status).toBe(200);
+    const refused = await app.post("seller-a");
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({
+      success: false,
+      message: "Too many requests. Please wait a minute and try again.",
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+it("takes the write ceiling for writes and the read ceiling for reads", () => {
+  expect(sellerWriteOptions().max).toBe(60);
+  expect(sellerWriteOptions().max).toBe(SELLER_WRITE_MAX);
+  expect(sellerAccountReadOptions().max).toBe(120);
+  expect(sellerAccountReadOptions().max).toBe(SELLER_ACCOUNT_READ_MAX);
+  // The reads sit above the writes, which is why a write route does not borrow the read
+  // ceiling just because it sits on the same router.
+  expect(SELLER_ACCOUNT_READ_MAX).toBeGreaterThan(SELLER_WRITE_MAX);
 });
