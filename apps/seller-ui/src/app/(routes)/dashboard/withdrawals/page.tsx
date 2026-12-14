@@ -757,6 +757,30 @@ const retryDeadlineOf = (header: unknown, at: number): number | null => {
   return Math.min(parsed, at + MAX_RETRY_WAIT_SECONDS * 1000);
 };
 
+// Codes whose failure a retry cannot clear, because the data behind them is what is broken.
+const DEAD_END_CODES = new Set(["WALLET_FIGURES_UNREADABLE", "RECORD_UNREADABLE"]);
+
+/**
+ * What the seller should tell support, per dead-end code.
+ *
+ * The sentence used to be one fixed line naming the balance, and the refusal can come from any of
+ * the three reads on this page - the wallet, the destinations, the requests. A corrupt destinations
+ * row therefore told the seller their balance could not be priced, which was false and sent them to
+ * support with the wrong fault. The reason travels with the code now.
+ */
+const deadEndReasonOf = (code: string | null): string => {
+  switch (code) {
+    case "WALLET_FIGURES_UNREADABLE":
+      return "your balance could not be priced";
+    case "RECORD_UNREADABLE":
+      // The middleware's own wording, and true of all three reads: something on our side could not
+      // be read. It deliberately does not name the balance, because the balance may be fine.
+      return "something on our side could not be read";
+    default:
+      return "something on our side could not be read";
+  }
+};
+
 const readRefusalOf = (
   error: unknown,
   // When the failure happened, from the query that holds it. The deadline is a property of the
@@ -782,12 +806,14 @@ const readRefusalOf = (
     message,
     retryDeadline: retryDeadlineOf(header, failedAt),
     code,
-    // A refusal a retry cannot clear. `WALLET_FIGURES_UNREADABLE` says the rows behind the figures
-    // could not be read, so the same read fails the same way until the data is repaired: telling
-    // the seller to try again in a moment asks for the one action that cannot work, and the panel
-    // is shared with genuinely transient failures, so this is decided per code rather than for the
-    // screen.
-    deadEnd: code === "WALLET_FIGURES_UNREADABLE",
+    // A refusal a retry cannot clear. Both codes below mean a stored row could not be read, so the
+    // same request fails the same way until the data is repaired: telling the seller to try again in
+    // a moment asks for the one action that cannot work. The panel is shared with genuinely
+    // transient failures, so this is decided per code rather than for the screen.
+    //
+    // `WALLET_FIGURES_UNREADABLE` comes from the balance's own guard; `RECORD_UNREADABLE` comes from
+    // the shared error middleware's Prisma P2023 branch, which is what a corrupt ledger row raises.
+    deadEnd: code !== null && DEAD_END_CODES.has(code),
   };
 };
 
@@ -1187,8 +1213,8 @@ const WithdrawalsPage = () => {
             // would be honest and useless - so the panel names the dead end and offers the only
             // route out of it.
             <p className="mt-1 text-sm leading-relaxed text-rose-800">
-              Waiting will not clear this. Contact support and tell them your balance could not be
-              priced.
+              Waiting will not clear this. Contact support and tell them{" "}
+              {deadEndReasonOf(refusal.code)}.
             </p>
           ) : waitSeconds !== null && waitSeconds > 0 ? (
             <p className="mt-1 text-sm leading-relaxed text-rose-800">

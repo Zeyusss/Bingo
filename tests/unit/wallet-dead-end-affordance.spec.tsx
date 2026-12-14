@@ -67,7 +67,8 @@ it("offers support rather than a retry when the balance could not be priced", as
   // that no anchor is rendered at all, rather than that some href string matches - a href check
   // passes just as well when the destination does not exist, which is the mistake this case made
   // in its first form.
-  expect(screen.getByText(/Waiting will not clear this\. Contact support and tell them/)).toBeTruthy();
+  // The reason travels with the code: this one is the balance's, and it says so.
+  expect(screen.getByText(/Waiting will not clear this\. Contact support and tell them your balance could not be priced\./)).toBeTruthy();
   // The whole render, not a subtree: the early return draws only this panel, so any anchor here
   // is one the panel put on the screen.
   expect(container.querySelectorAll("a[href]").length).toBe(0);
@@ -96,4 +97,34 @@ it("does not treat a code it has never seen as a dead end", async () => {
 
   await waitFor(() => expect(screen.getByText(/^Try again$/)).toBeTruthy());
   expect(screen.queryByText(/Waiting will not clear this/)).toBeNull();
+});
+
+it("treats a corrupt row the same way, because retrying it cannot work either", async () => {
+  // The shared middleware's Prisma P2023 branch: a stored value the client cannot convert. The same
+  // reasoning as the balance guard - the data is broken, so the retry is the one action that cannot
+  // succeed - and the sentence the seller reads is the middleware's, not this panel's.
+  // The middleware answers this branch 500, because a corrupt row is our fault rather than the
+  // caller's. The panel's decision is on the code, not the status, which is the point of the case.
+  refuse(500, {
+    status: "error",
+    message:
+      "Something on our side could not be read, so this could not be completed. Nothing has changed on your account.",
+    code: "RECORD_UNREADABLE",
+  });
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getByText(/Something on our side could not be read/)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/Try again in a moment\./)).toBeNull();
+  expect(screen.queryByText(/^Try again$/)).toBeNull();
+  // The reason must not name the balance here: a corrupt row can come from any of the three reads
+  // on this page, and the balance may have been read perfectly well.
+  expect(
+    screen.getByText(
+      /Waiting will not clear this\. Contact support and tell them something on our side could not be read\./,
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/your balance could not be priced/)).toBeNull();
 });
