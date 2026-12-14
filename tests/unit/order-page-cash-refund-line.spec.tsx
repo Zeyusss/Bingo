@@ -159,7 +159,7 @@ it("still prints the card sentence for a card order's own refund status", async 
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
-  expect(screen.getByText(/issued to your payment method/)).toBeTruthy();
+  expect(screen.getByText(/is being processed/)).toBeTruthy();
 });
 
 // An open, undecided case carries no refund state, and a cash order can be cancelled

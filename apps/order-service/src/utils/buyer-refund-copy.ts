@@ -1,4 +1,4 @@
-import { REFUND_WAITING_TIME } from "@packages/utils/refund-copy";
+import { REFUND_WAITING_TIME, refundedCardSentence, refundedCardTitle, refundedCashTitle } from "@packages/utils/refund-copy";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "@packages/utils/currency";
 import { isCashOnDelivery } from "./payment-method";
@@ -160,7 +160,12 @@ export const buyerRefundCopy: Record<
           message: `${openingClause(options)}. Your refund has not been recorded on the order yet, so our team has to check it and record it.`,
         }
       : {
-          title: "Your refund was issued",
+          // The title comes from the module that owns the words, like the sentence under it. A
+          // literal here would be the second copy this cut exists to remove. A hand payout is
+          // not processing anything - the money was handed over - so the cash arm takes the
+          // title that says so rather than a provider claim over a sentence about a statement
+          // the buyer will never see it on.
+          title: options.method === "cash" ? refundedCashTitle() : refundedCardTitle(),
           // Issued, not "on its way": the provider has a refund, which is not the
           // same claim as the money arriving.
           //
@@ -171,9 +176,12 @@ export const buyerRefundCopy: Record<
           message:
             options.method === "cash"
               ? `${openingClause(options)}. ${cashRefundSentence(options)}`
-              : options.scope === "agreed"
-              ? `${openingClause(options)}. The refund has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
-              : `${openingClause(options)}. The payment was refunded: the money has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
+              : // One sentence, from the module that owns the words, with the scope folded in
+                // there: an agreed amount is not the whole payment, and a buyer told "the
+                // payment was refunded" over a partial agreed refund was told the rest came back
+                // too. The clause that carries the distinction now makes no completion claim
+                // either, which the old one did twice over.
+                `${openingClause(options)}. ${refundedCardSentence(options.scope === "agreed" ? "agreed" : null)}`,
         },
 
   pending: (options) => {

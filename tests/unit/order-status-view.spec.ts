@@ -1,3 +1,4 @@
+import { refundedCardSentence } from "../../packages/utils/refund-copy";
 // The words a buyer reads for an order's state, pinned whole.
 //
 // The fold spec proves a sequence of events produces a headline. This one proves
@@ -219,9 +220,10 @@ describe("the sentence under the status line", () => {
       { refundMethod: "card" }
     );
     expect(view.label).toBe("Refunded");
-    expect(view.sentence).toBe(
-      "The refund has been issued to your payment method. It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider."
-    );
+    // The sentence itself is owned by packages/utils/refund-copy.ts and read here rather than
+    // retyped, so this case pins that the status line IS the card sentence, not a copy of its
+    // words from a particular day.
+    expect(view.sentence).toBe(refundedCardSentence());
     // Delivered, so there is no demoted delivery line - but the arrival is a fact the status
     // block must not drop when the order ends. The parcel came, and this is the only place
     // that says so once the money owns the headline.

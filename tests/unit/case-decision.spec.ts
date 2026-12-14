@@ -1,4 +1,5 @@
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
+import { refundedCashTitle } from "../../packages/utils/refund-copy";
 import { REFUND_OUTCOME_TITLES, refundOutcomeBody } from "../../apps/order-service/src/utils/refund-notifications";
 import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 // The decision path, tested for the things that would cost money if they broke:
@@ -1224,10 +1225,10 @@ describe("what the buyer is told about a refund", () => {
     expect(notice.message).not.toMatch(/still confirming|will tell you|We refunded/i);
   });
 
-  it("says the refund was issued when it was, for the amount the case agreed", async () => {
+  it("says the refund was handed back, for the amount the case agreed", async () => {
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     const notice = prisma.notifications.create.mock.calls[0][0].data;
-    expect(notice.title).toBe("Your refund was issued");
+    expect(notice.title).toBe(refundedCashTitle());
     // This order is cash on delivery, so there is no payment method to issue a
     // refund to and no statement it would appear on: the sentence the provider
     // path uses was a false one here, and the hand-payout path is where this money
@@ -1628,7 +1629,7 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(prisma.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        title: "Your refund was issued",
+        title: refundedCashTitle(),
         message: expect.stringContaining("A refund of 80.00 EGP was agreed for this order"),
         receiverId: "buyer-1",
         redirect_link: "/order/order-1",

@@ -1,3 +1,4 @@
+import { refundedCardSentence } from "../../packages/utils/refund-copy";
 import {
   caseRefusedLabel,
   caseRefusedLine,
@@ -80,9 +81,15 @@ describe("the buyer-facing words", () => {
 
   it("gives the refunded wait in business days, not a vague few days", () => {
     const line = refundLine("refunded").toLowerCase();
-    expect(line).toContain("issued");
+    // The wait, not the end state. This used to assert the word "issued", which was the
+    // sentence claiming a completion the page cannot see; the row this cut answers is that
+    // the refund is being processed and the amount appears once the provider completes it.
+    expect(line).toContain("being processed");
     expect(line).toContain("5 to 10 business days");
     expect(line).not.toContain("a few days");
+    // And not the completed claim, in any of the shapes it has been written in.
+    expect(line).not.toContain("has been issued");
+    expect(line).not.toContain("was refunded");
   });
 
   it("says the manual refund is still owed and names no payment channel", () => {
@@ -120,8 +127,9 @@ describe("the buyer-facing words", () => {
   });
 
   it("keeps the card sentence byte for byte for a card refund", () => {
-    const card =
-      "The refund has been issued to your payment method. It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.";
+    // Read from the module rather than retyped: a spec that writes the sentence out again is a
+    // second copy of it, and the next change to the words leaves this asserting yesterday's.
+    const card = refundedCardSentence();
     // Absent and "card" both mean the card wording: every row written before the
     // method existed carries no method at all.
     expect(refundLine("refunded", "card")).toBe(card);

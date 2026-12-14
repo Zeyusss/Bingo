@@ -70,6 +70,7 @@ import {
   refundAtProvider,
 } from "../../apps/order-service/src/utils/processRefund";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { refundedCardTitle } from "../../packages/utils/refund-copy";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_refund_state";
 
@@ -365,7 +366,7 @@ describe("settlePendingRefund only closes the order on money that is back", () =
         },
       },
     ]);
-    expect(titles(deps)).toEqual(["Your refund was issued"]);
+    expect(titles(deps)).toEqual([refundedCardTitle()]);
   });
 
   it("does not close the order when the provider cannot say whether it paid", async () => {

@@ -1,4 +1,5 @@
 // A cancelled order whose refund is still "pending" used to be confirmed once
+import { refundedCardSentence, refundedCardTitle } from "../../packages/utils/refund-copy";
 // and then left: the buyer was told it "will be settled shortly" while nothing
 // retried. These tests pin the settle step: retry only when the provider
 // definitely has no refund, never when the state is unknown, and tell the buyer
@@ -182,7 +183,7 @@ describe("settlePendingRefund", () => {
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("issued"), refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }) });
     const result = await settlePendingRefund(makeOrder(), deps);
     expect(result.state).toBe("refunded");
-    expect(titles(deps)).toEqual(["Your refund was issued"]);
+    expect(titles(deps)).toEqual([refundedCardTitle()]);
   });
 
   it("clears the reservation and the note on the reconciled branch too", async () => {
@@ -341,7 +342,7 @@ describe("settlePendingRefund", () => {
         },
       },
     ]);
-    expect(titles(deps)).toEqual(["Your refund was issued"]);
+    expect(titles(deps)).toEqual([refundedCardTitle()]);
   });
 
   it("counts the attempt before calling the provider, so a crash does not retry every run", async () => {
@@ -567,20 +568,22 @@ describe("settlePendingRefund", () => {
     expect(buyerCopy(nothingToRefund)).toBeUndefined();
   });
 
-  it("says a refund was issued, not that money is on its way", async () => {
-    // The order page says "it has been issued to your payment method", and the
-    // notification has to say the same thing: the provider accepted a refund,
-    // which is not the same claim as the money arriving.
+  it("says the refund is being processed, not that it was issued", async () => {
+    // The order page and the notification say the same sentence, from the same module. It used
+    // to claim the refund "has been issued to your payment method", which is a completed claim
+    // neither surface can see: on a clean refund the money is in flight, and on a refund that
+    // settles short the provider reports less than the order committed.
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("issued"), refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }) });
     await settlePendingRefund(makeOrder(), deps);
 
     const buyer = deps.prisma.notifications.create.mock.calls
       .map((call: any[]) => call[0].data)
       .find((data: any) => data.receiverId === "user-1");
-    expect(buyer.title).toBe("Your refund was issued");
-    expect(buyer.message).toBe(
-      "Order ORD-1042 was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
-    );
+    expect(buyer.title).toBe(refundedCardTitle());
+    expect(buyer.message).toBe(`Order ORD-1042 was cancelled. ${refundedCardSentence()}`);
+    // The completed claim is gone from both lines, in every shape it has been written in.
+    expect(buyer.title).not.toMatch(/was issued|has been issued/i);
+    expect(buyer.message).not.toMatch(/was issued|has been issued|was refunded:/i);
     expect(buyer.message).not.toMatch(/on its way/i);
   });
 
