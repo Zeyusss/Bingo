@@ -209,6 +209,14 @@ export default function CaseRefundPanel({
   const [baseMinor, setBaseMinor] = useState<number | null | undefined>(undefined);
   const [settledAt, setSettledAt] = useState<string | null | undefined>(undefined);
   const [orderRefundStatus, setOrderRefundStatus] = useState<string | null>(null);
+  // The figure the order records as still owed. It comes from the case route rather than from
+  // the row, because the row is the case and this figure lives on the order. The clear control
+  // is drawn from it, and its own two states are kept apart from the payout's: a clear that
+  // failed must not look like a payout that failed.
+  const [orderRefundOwedMinor, setOrderRefundOwedMinor] = useState<number | null | undefined>(undefined);
+  const [clearingOwed, setClearingOwed] = useState(false);
+  const [clearOwedFailure, setClearOwedFailure] = useState<string | null>(null);
+  const [clearedOwedNote, setClearedOwedNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reference, setReference] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -300,6 +308,7 @@ export default function CaseRefundPanel({
           setBaseMinor(readMinor(res?.data?.refundSettledBaseMinor));
           setSettledAt(res?.data?.refundSettledAt ?? null);
           setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
+          setOrderRefundOwedMinor(readMinor(res?.data?.orderRefundOwedMinor));
         }
       } catch (err: any) {
         if (!live) return;
@@ -483,6 +492,45 @@ export default function CaseRefundPanel({
   const referenceRequired = payoutMinor !== null && payoutMinor > 0;
   const referenceMissing = referenceRequired && !reference.trim();
 
+  // Withdraw the figure this order records as still owed.
+  //
+  // The route decides whether it may, and this screen does not repeat the rule: a live refund
+  // prices from the cap, so clearing it there would leave the order claiming its whole remaining
+  // total, and the route refuses with a sentence that names both figures. A second, weaker copy of
+  // that predicate on the screen is how a button comes to disagree with the server behind it, so
+  // the control is drawn whenever a figure is recorded and the route's own refusal is what a
+  // person reads when it says no.
+  const clearRecordedOwed = async () => {
+    setPosting(true);
+    setClearOwedFailure(null);
+    setClearedOwedNote(null);
+    try {
+      const res = await axiosInstance.post(
+        `/order/api/cases/${orderId}/clear-refund-owed`,
+        {},
+        { requestOptions: { quiet: true } },
+      );
+      setClearingOwed(false);
+      setOrderRefundOwedMinor(null);
+      const cleared = Number(res?.data?.clearedMinor ?? 0);
+      setClearedOwedNote(
+        cleared > 0
+          ? `The ${formatEgp(cleared / 100)} this order recorded as still owed was cleared. The order records no amount owed now, which is not the same statement as owing nothing.`
+          : "The recorded amount was cleared. The order records no amount owed now.",
+      );
+    } catch (err: any) {
+      // The route's sentence is kept: it names the recorded figure and the figure the order
+      // would claim without it, and a generic failure would throw away the only thing on the
+      // screen that tells an operator what to do next.
+      setClearOwedFailure(
+        err?.response?.data?.message ||
+          "The amount was not cleared. Nothing was changed; reload and try again.",
+      );
+    } finally {
+      setPosting(false);
+    }
+  };
+
   const settle = async () => {
     setPosting(true);
     setFailure(null);
@@ -526,6 +574,7 @@ export default function CaseRefundPanel({
         setBaseMinor(readMinor(fresh?.data?.refundSettledBaseMinor));
         setSettledAt(fresh?.data?.refundSettledAt ?? null);
         setOrderRefundStatus(fresh?.data?.orderRefundStatus ?? null);
+        setOrderRefundOwedMinor(readMinor(fresh?.data?.orderRefundOwedMinor));
       } catch {
         // The payout is recorded either way; this only refreshes what the screen reads next.
         setRefreshFailed(true);
@@ -1404,6 +1453,65 @@ export default function CaseRefundPanel({
             click, from the server's own rule: a button that fails after it is pressed
             is the thing this control must not be. Not drawn when the server sent no answer:
             a heading with no sentence under it says nothing. */}
+        {/* The figure the order records as still owed, with the one control that withdraws it.
+            Its own confirm step and its own failure line: this removes a money figure from the
+            record, and the sentence says what the click does and does not do rather than asking
+            whether the person is sure. */}
+        {orderRefundOwedMinor !== null && orderRefundOwedMinor !== undefined && (
+          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+            <h3 className="text-sm font-semibold text-gray-200 mb-2">The amount this order still owes</h3>
+            <p className="text-sm text-gray-300 mb-3">
+              The order records{' '}
+              <span className="font-semibold text-gray-100">{formatEgp(orderRefundOwedMinor / 100)}</span> as still
+              owed. It was recorded by the clear that ended an unattributed refund, and while this order&apos;s refund is
+              live it is the figure the refund queue prices from.
+            </p>
+            {clearOwedFailure && (
+              <p className="text-sm text-red-400 mb-3" role="alert">{clearOwedFailure}</p>
+            )}
+            {clearingOwed ? (
+              <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
+                <p className="text-sm text-amber-200 mb-3">
+                  This withdraws the figure. It does not set it to zero: the order will record no amount owed, which is a
+                  different statement from owing nothing, and the case log keeps the figure that was there and who withdrew
+                  it. It moves no money and cannot be undone from this screen.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={clearRecordedOwed}
+                    disabled={posting}
+                    className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-500 disabled:opacity-60 flex items-center gap-2"
+                  >
+                    {posting && <Loader2 className="animate-spin w-4 h-4" />}
+                    Yes, clear the figure
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClearingOwed(false)}
+                    disabled={posting}
+                    className="px-4 py-2 rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setClearingOwed(true)}
+                disabled={posting}
+                className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700 disabled:opacity-60"
+              >
+                Clear the recorded amount
+              </button>
+            )}
+          </div>
+        )}
+        {clearedOwedNote && (
+          <p className="text-sm text-green-400 mb-4" role="status">{clearedOwedNote}</p>
+        )}
+
         {refreshFailed ? (
           <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
             <p className="text-sm text-amber-300" role="status">

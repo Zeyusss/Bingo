@@ -60,6 +60,7 @@ import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefu
 import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
+import { refundStillOwedMinor } from "@packages/utils/order-status";
 import {
   heldMinorForShop,
   reservedRefundHoldMinorForShop,
@@ -1324,6 +1325,11 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // price is closable without a figure only when the order reads "refunded", which is the
     // branch the settle route closes before it prices anything.
     let orderRefundStatus: string | null = null;
+    // The figure the order records as still owed, for the admin's clear control. It is the
+    // only number on this screen that a person can withdraw, and the screen cannot offer the
+    // control without knowing one is there: the route refuses a row that records none, and a
+    // button whose only outcome is a refusal is worse than no button.
+    let orderRefundOwedMinor: number | null = null;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
@@ -1338,6 +1344,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
           refundSettledBaseMinor: true,
           refundSettledAt: true,
           refundStatus: true,
+          refundOwedMinor: true,
         },
       });
       const block = handPayoutBlockedByDispute(order ?? {});
@@ -1358,6 +1365,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
       refundSettledAt = order?.refundSettledAt ?? null;
       orderRefundStatus = order?.refundStatus ?? null;
+      orderRefundOwedMinor = order?.refundOwedMinor ?? null;
     }
     // Row 1302: whether the admin's reopen control may be offered, and if not, why - from
     // the reopen route's own refusal function, so the sentence on the screen is the
@@ -1402,6 +1410,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       refundSettledBaseMinor,
       refundSettledAt,
       orderRefundStatus,
+      orderRefundOwedMinor,
       orderStamp,
       reopen,
       role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",
@@ -2227,6 +2236,15 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             actorId: adminId,
             kind: "refund_attributed",
             amountMinor,
+            // The figure, as data and not only as prose. A reader asking "who changed what this
+            // order owes" gets the sets and the clears from one query only if the figure is a
+            // field: the note below is for a person, and a figure that lives only in a sentence
+            // is a figure nothing can audit but a human reading a timeline. `from` is null here
+            // because this route sets a figure where the row recorded none - the mark it clears
+            // is not a figure - and the clear route writes the other direction.
+            ...(owedMinor !== null
+              ? { metadata: { refundOwedMinor: { from: null, to: owedMinor } } }
+              : {}),
             // A clear that attributes nothing says so in words instead of printing a zero as if it
             // were a figure: "0.00 EGP of it is added" reads on a case timeline as a fact about the
             // money, and on the row this route is reached from it is the whole of the effect. The
@@ -2413,6 +2431,129 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     // not commit, so nothing was written and saying so is safe.
     console.error("clear-unattributed failed", error);
     return sendApiError(res, 500, "Could not clear the refund mark. Nothing was saved, so try again.");
+  }
+};
+
+/**
+ * A person clears the figure an order still owes.
+ *
+ * The figure is written by the unattributed clear above, in the same write that takes the mark
+ * off the order, and until this route existed nothing could take it back off: the only writer
+ * needs the mark, and the mark is gone the moment a figure is recorded. A figure put on the
+ * wrong order therefore stayed on it, and the only correction the console offered was a refund
+ * decision carrying an amount - a statement that money moves, not that a number is wrong.
+ *
+ * Why the clear is conditional rather than always available, which is the whole of this route's
+ * design: the cap is what the queue and the seller's card price from, and an absent cap is not
+ * silence. `refundStillOwedMinor` reads a row that has no cap and a refund status as the order's
+ * own arithmetic - the total less what has settled - so clearing the figure on a live row
+ * replaces a wrong recorded figure with a claim for the whole remaining total, which is a bigger
+ * falsehood than the one being removed. So this route asks that function what the row would say
+ * with the cap absent, and refuses while the answer is a positive figure: there the figure is
+ * load-bearing, and what has to be dealt with is the decision behind it, not the number.
+ *
+ * What it writes, and the one thing it does not: the cap and the base go together, because a base
+ * that outlives its cap prices the next cap against an obligation no longer on the row (row 1300).
+ * `refundStatus` and `refundedMinor` are left exactly as they are - the status is what happened
+ * and the money is what moved, and neither becomes less true because a figure was withdrawn.
+ * Clearing the status would be the tempting shortcut and the worst one: `hasRefundOnRecord` reads
+ * it, so an order whose money went back would read as one nothing came back on, and every path
+ * that refuses a second refund would stop refusing.
+ */
+export const clearRefundOwed = async (req: Request, res: Response) => {
+  try {
+    const adminId = String((req as any).user?.id);
+    const orderCase = await prisma.order_cases.findUnique({ where: { id: String(req.params.id) } });
+    if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
+
+    const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
+    if (!order) return sendApiError(res, 404, "The order this case is about no longer exists.");
+
+    const recordedMinor =
+      order.refundOwedMinor === null || order.refundOwedMinor === undefined
+        ? null
+        : Math.round(Number(order.refundOwedMinor));
+    if (recordedMinor === null) {
+      return sendApiError(res, 409, "This order records no amount owed, so there is nothing to clear.");
+    }
+
+    // What the row would claim with the cap absent, which is the state this route leaves behind.
+    // The row's own function, not a second opinion about the same two numbers.
+    const wouldClaimMinor = refundStillOwedMinor({
+      total: order.total,
+      refundStatus: order.refundStatus,
+      refundOwedMinor: null,
+      refundSettledMinor: order.refundSettledMinor,
+      refundSettledBaseMinor: order.refundSettledBaseMinor,
+    });
+    if (wouldClaimMinor > 0) {
+      return sendApiError(
+        res,
+        409,
+        `This order's refund is still live, so the ${formatEgp(recordedMinor / 100)} recorded here is what the queue prices from. With no figure the order would claim the ${formatEgp(wouldClaimMinor / 100)} it has left to refund, which is a larger figure and not a correction. Deal with the refund decision on this case - reopening it is the control when the decision itself is wrong - and the figure goes with it. Nothing was changed.`,
+      );
+    }
+
+    const now = new Date();
+    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const updated = await tx.orders.updateMany({
+        // A compare-and-set on the figure this route read. The where is the read, so a row that
+        // moved between them - a settlement, a decision, a second clear - matches nothing rather
+        // than having a figure cleared that nobody looked at.
+        where: { id: order.id, ...sameNumberAsRead("refundOwedMinor", recordedMinor) },
+        // The note goes with the figure it explains. The refunds queue prints refundNote
+        // wherever it is set (RefundsTable.tsx:117-118), so a row left carrying "the refund is
+        // queued" with no figure beside it prints a sentence about a refund that is no longer on
+        // the row. Every note writer today sets a status or a figure in the same statement, so the
+        // shape is unreachable through the writers I can see - and "unreachable through the
+        // writers I can see" is not a property anyone pins, which is exactly why this nulls it.
+        data: { refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, updatedAt: now },
+      });
+      if (updated?.count !== 1) {
+        throw Object.assign(
+          new Error(`order ${order.id} moved before its owed figure could be cleared`),
+          { code: "CASE_ORDER_GONE" },
+        );
+      }
+      await tx.case_events.create({
+        data: {
+          caseId: orderCase.id,
+          at: now,
+          actorType: "admin",
+          actorId: adminId,
+          // The same action name the sets carry, so a reader asking who changed this figure gets
+          // one series rather than two it has to know about. The direction is in the payload: a
+          // set writes from null to a figure, a clear writes from the figure to null, and nothing
+          // writes a figure to zero - which is the state this route exists to keep out of the log
+          // as well as out of the column.
+          kind: "refund_attributed",
+          // Absent, not zero. The row this route serves exists because a zero on a money column is
+          // a recorded fact and "no figure" is not, so a clear that wrote 0 into the amount field
+          // would put the same falsehood in the log that it takes out of the column: a reader who
+          // reads the amount and not the metadata would see a clear as a figure of nothing. The
+          // field says no figure; the metadata says which figure was withdrawn.
+          amountMinor: null,
+          metadata: { refundOwedMinor: { from: recordedMinor, to: null } },
+          // The note is for a person and the metadata is what a query reads. Both say the same
+          // thing, and the sentence says the one thing the column cannot: absent is not zero.
+          note: `The ${formatEgp(recordedMinor / 100)} this order recorded as still owed was cleared. Nothing was set to zero: the order no longer records an amount owed, which is not the same statement as owing nothing.`,
+        },
+      });
+    });
+
+    return res.status(200).json({ cleared: true, clearedMinor: recordedMinor });
+  } catch (error: any) {
+    if (error?.code === "CASE_ORDER_GONE") {
+      return sendApiError(
+        res,
+        409,
+        "This order changed while the figure was being cleared. Nothing was changed; reload and read it again.",
+      );
+    }
+    // The message reaches an admin's screen, and a Prisma error carries a file path and a code
+    // excerpt, so none of it is shown. The transaction did not commit, so nothing was written.
+    console.error("clear-refund-owed failed", error);
+    return sendApiError(res, 500, "Could not clear the figure. Nothing was saved, so try again.");
   }
 };
 
