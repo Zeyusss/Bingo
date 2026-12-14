@@ -354,7 +354,13 @@ describe("a chargeback debit keyed per order", () => {
     expect(debitsOf(rows)).toHaveLength(1);
   }, 60000);
 
-  it("writes nothing while its dispute is still open, and keeps the row counted", async () => {
+  it("writes no credit for a legacy debit whose dispute is still open, and does not count it", async () => {
+    // This case used to pin the opposite: the arm returned before asking the writer and counted
+    // the row, on the premise that a credit written from a legacy key would cancel a live
+    // chargeback. It cannot - the writer's credit loop skips every dispute that is not won and
+    // writes the legacy won key only when it is absent - so the sync is asked now, and the row is
+    // not counted, because an open dispute means the bank kept part of the money and the debit
+    // legitimately stands. No person is needed for it.
     const { shop } = await makeShop();
     const orderId = await makeOrder(shop, { refundStatus: "disputed" });
     await insertEarning(shop, orderId);
@@ -364,7 +370,7 @@ describe("a chargeback debit keyed per order", () => {
     const logs = captureLogs();
     await repairSellerLedger();
     logs.restore();
-    expect(logs.text()).toContain(
+    expect(logs.text()).not.toContain(
       `order ${orderId} carries a chargeback debit keyed per order and its dispute is open`,
     );
     const rows = await chargebackRows(orderId);
@@ -419,9 +425,11 @@ describe("a chargeback debit keyed per order", () => {
     expect(creditsOf(rows)).toHaveLength(0);
   }, 60000);
 
-  it("writes nothing when the order carries two disputes, one won and one open", async () => {
-    // Two disputes are two chargebacks, and a key with no dispute in it cannot say which one
-    // the debit belongs to. Returning money for the won one could cancel the open one.
+  it("writes no legacy credit when the order carries two disputes, one won and one open", async () => {
+    // Two disputes are two chargebacks, and a key with no dispute in it cannot say which one the
+    // debit belongs to - so the writer, asked now rather than skipped, plans no legacy credit. The
+    // arm no longer decides that itself: the premise it decided on was false, because the writer's
+    // own credit loop is what keeps a live chargeback safe.
     const { shop } = await makeShop();
     const orderId = await makeOrder(shop);
     await insertEarning(shop, orderId);
@@ -435,7 +443,9 @@ describe("a chargeback debit keyed per order", () => {
 
     // The credit is asserted absent on this order's rows below; the counters are totals over
     // the whole pass and cannot say whose order they moved for.
-    expect(logs.text()).toContain(
+    // No warning and no queued record: the row is not a repair that failed, it is a debit that
+    // legitimately stands while a dispute is open.
+    expect(logs.text()).not.toContain(
       `order ${orderId} carries a chargeback debit keyed per order and its 2 disputes are won, open`,
     );
     const rows = await chargebackRows(orderId);
