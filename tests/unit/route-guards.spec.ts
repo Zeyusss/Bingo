@@ -24,6 +24,7 @@ import {
   carriesLimiter,
   gatewayLimiterMounts,
   limiterBucketProblems,
+  baselineBoundProblems,
   wrapperBody,
   LIMITER_GROUPS,
   LIMITER_BASELINE,
@@ -322,7 +323,7 @@ describe("every route carries its guard", () => {
     // fixture that mount proxies to a service the route does not live in, so
     // longest-prefix would fail a route that is in fact covered (row 334).
     const baseline = [
-      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker" },
+      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker; the order mount's 200 a minute per address bounds the rate" },
     ];
     const { violations } = checkRouteGuards(fixture("limiter-first-match"), [], baseline);
     expect(explain(violations)).toBe("");
@@ -333,7 +334,7 @@ describe("every route carries its guard", () => {
     // product-service, where this route does not exist: the entry's claim that
     // the edge bounds this handler is false even though a limiter is present.
     const baseline = [
-      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker" },
+      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker; the order mount's 200 a minute per address bounds the rate" },
     ];
     const rules = checkRouteGuards(fixture("limiter-wrong-target"), [], baseline).violations.map(
       (v) => v.rule,
@@ -346,7 +347,7 @@ describe("every route carries its guard", () => {
     // going quiet there would credit the entry with no comparison at all. The
     // rule fails instead, and says what to write (row 334).
     const baseline = [
-      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker" },
+      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker; the order mount's 200 a minute per address bounds the rate" },
     ];
     const { violations } = checkRouteGuards(fixture("limiter-unknown-target"), [], baseline);
     expect(violations.map((v) => v.rule)).toContain("limiter-mount-target");
@@ -725,7 +726,16 @@ describe("every state-changing route carries a limiter", () => {
   // name it: the rule fails closed when the target cannot be read (row 334).
   const edge = [{ prefix: "/order/api", limiter: "apiLimiter", service: "order" }];
   const exemption = (path: string, extra: Record<string, unknown> = {}) => [
-    { method: "POST", path, basis: "edge-limiter", reason: "a probe entry for the checker", ...extra },
+    {
+      method: "POST",
+      path,
+      basis: "edge-limiter",
+      // The reason names a rate because every entry now has to: an entry that only
+      // describes the route is refused by limiter-exemption-bound. The mount here is
+      // hand-built, so its max cannot be read and any rate is accepted.
+      reason: "a probe entry for the checker; the order mount's 200 a minute per address bounds the rate",
+      ...extra,
+    },
   ];
   const rulesWith = (name: string, baseline: object[], mounts = edge) =>
     checkRouteGuards(fixture(name), [], baseline as any, mounts).violations.map((v) => v.rule);
@@ -1047,6 +1057,50 @@ describe("every state-changing route carries a limiter", () => {
     // And every one of them is still a route with no limiter, which the main
     // "gives every handler the guard" test proves by passing.
   });
+
+  it("refuses a reason that describes the route and names no bound", () => {
+    // The defect this rule was written for: 71 of the 72 entries said what the
+    // route does and nothing about what keeps it from being called as fast as a
+    // client can call it. A reason has to name a rate the path actually has, or a
+    // tighter bound and whose it is.
+    const entry = {
+      method: "PUT",
+      path: "/product/api/update-product/:productId",
+      basis: "edge-limiter",
+      reason: "a seller edits their own listing",
+    };
+    const rules = baselineBoundProblems(entry as any, gatewayLimiterMounts(), ROOT).map((p: any) => p.rule);
+    expect(rules).toEqual(["limiter-exemption-bound"]);
+  });
+
+  it("refuses a rate the mount does not have and accepts the one it does", () => {
+    const where = "/product/api/update-product/:productId";
+    const entry = (reason: string) => ({ method: "PUT", path: where, basis: "edge-limiter", reason });
+    expect(
+      baselineBoundProblems(
+        entry("edits one listing; 900 a minute per address bounds the rate") as any,
+        gatewayLimiterMounts(),
+        ROOT,
+      ).map((p: any) => p.rule),
+    ).toEqual(["limiter-exemption-bound"]);
+    expect(
+      baselineBoundProblems(
+        entry("edits one listing; the api-product mount's 200 a minute per address bounds the rate") as any,
+        gatewayLimiterMounts(),
+        ROOT,
+      ),
+    ).toEqual([]);
+  });
+
+  it("accepts a bound tighter than the mount when the reason says whose it is", () => {
+    const entry = {
+      method: "POST",
+      path: "/product/api/track-event",
+      basis: "edge-limiter",
+      reason: "records one event; the handler's own 120 a minute per user id does the work",
+    };
+    expect(baselineBoundProblems(entry as any, gatewayLimiterMounts(), ROOT)).toEqual([]);
+  });
 });
 
 describe("every state-changing seller route leaves an audit row", () => {
@@ -1058,7 +1112,7 @@ describe("every state-changing seller route leaves an audit row", () => {
       method: "POST",
       path,
       basis: "no-write-in-handler-or-one-hop",
-      reason: "a probe entry for the checker",
+      reason: "a probe entry for the checker; the order mount's 200 a minute per address bounds the rate",
       proof: { file: "apps/seller-service/src/controllers/probe.ts", handler: "createThing" },
       ...extra,
     },
@@ -1116,7 +1170,7 @@ describe("every state-changing seller route leaves an audit row", () => {
       method: "DELETE",
       path: "/seller/api/notifications/:notificationId",
       basis: "own-notification",
-      reason: "a probe entry for the checker",
+      reason: "a probe entry for the checker; the order mount's 200 a minute per address bounds the rate",
     });
     expect(problems.join(" ")).toMatch(/only covers PATCH/);
   });
@@ -1138,7 +1192,7 @@ describe("every state-changing seller route leaves an audit row", () => {
     // dead check is gated on the root and would say nothing about a fixture.
     const entries = [
       ...UNAUDITED_SELLER_WRITES,
-      { method: "POST", path: "/seller/api/gone", basis: "own-notification", reason: "a probe entry for the checker" },
+      { method: "POST", path: "/seller/api/gone", basis: "own-notification", reason: "a probe entry for the checker; the order mount's 200 a minute per address bounds the rate" },
     ];
     const rules = checkRouteGuards(ROOT, ALLOWED, LIMITER_BASELINE, undefined, entries as any).violations.map(
       (v: { rule: string }) => v.rule,
