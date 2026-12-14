@@ -514,7 +514,11 @@ export const cashOwedLineFor = ({
   if (delivery === "arrived") {
     // The net, not the gross: the refund line under this block already names what came back, and
     // naming the gross here would leave the buyer to do the subtraction the block exists to do.
-    return `The ${figure} cash payment has not been recorded as collected.`;
+    // And the sentence says whose side of the transaction the figure is on. On a partly settled
+    // cash order the refund line beside it names the SAME figure coming back to the buyer - the
+    // total less what has settled, twice - so a bare "the 4,000.00 EGP cash payment has not been
+    // recorded as collected" read as one fact stated twice, in opposite directions.
+    return `You still owe the courier ${figure} in cash: the payment has not been recorded as collected.`;
   }
   if (delivery === "unknown") {
     // Names the figure and the term, and says nothing about the parcel: this is the arm a caller
