@@ -721,12 +721,16 @@ const asDate = (value: Date | string | null | undefined): Date | null => toDate(
 export class WalletFiguresUnreadable extends Error {
   readonly code = "WALLET_FIGURES_UNREADABLE";
 
-  /** Where the figure was read, for the log line. Defaults to the balance's own reader. */
+  /**
+   * Which reader could not read it, for the log line. Required rather than defaulted: a default
+   * would print "walletBalanceOf: ..." for any thrower that forgot to pass it, naming a reader that
+   * never ran - and the parameter exists precisely for the second thrower that would forget.
+   */
   readonly where: string;
 
   constructor(
     readonly figure: string,
-    where = "walletBalanceOf",
+    where: string,
   ) {
     // The message is what a seller reads, because `errorMiddleware` echoes it. It used to name the
     // function, the field and an internal verb - "walletBalanceOf: heldMinor was not read, so the
@@ -748,6 +752,34 @@ export class WalletFiguresUnreadable extends Error {
     return `${this.where}: ${this.figure} was not read, so the balance cannot be priced`;
   }
 }
+
+/**
+ * A ledger row's own amount, or a refusal.
+ *
+ * The direction it shares with `figureRead` is the one that matters: absence refuses instead of
+ * becoming zero. A row whose amount cannot be read is a broken row, not a movement of nothing, and
+ * reading it as zero is the direction that costs money - every figure here is subtracted from what a
+ * seller may withdraw, so a row contributing nothing overstates the balance.
+ *
+ * Two differences from `figureRead`, stated because they are deliberate rather than accidental. It
+ * accepts a numeric string, where `figureRead` refuses anything that is not a number: ledger rows come
+ * back from Mongo and a legacy row can carry its amount as a string, and refusing it would take a
+ * whole balance down over a row whose amount is perfectly readable. It does not clamp at zero, where
+ * `figureRead` does: those three figures are magnitudes subtracted from a total, while a row's sign is
+ * carried by its own `direction`, so a negative amount here is corruption that a clamp would hide.
+ */
+export const ledgerRowAmount = (value: unknown, where: string): number => {
+  const amount =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  if (!Number.isFinite(amount)) {
+    throw new WalletFiguresUnreadable("a ledger row's amountMinor", where);
+  }
+  return Math.round(amount);
+};
 
 export const walletBalanceOf = (
   rows: readonly LedgerRow[],
@@ -775,7 +807,9 @@ export const walletBalanceOf = (
   const takenBackByOrder = new Map<string, number>();
 
   for (const row of rows) {
-    const amount = Math.round(Number(row.amountMinor) || 0);
+    // The same reader the hold sums use: a row whose amount cannot be read refuses here too, rather
+    // than counting as nothing in the figure a payout is priced against.
+    const amount = ledgerRowAmount(row.amountMinor, "walletBalanceOf");
     const orderId = row.orderId ? String(row.orderId) : null;
     // A direction that is there and is neither of the two is not a row this reader can
     // classify, so it counts in neither total: not a credit, because a row the platform
@@ -830,7 +864,7 @@ export const walletBalanceOf = (
   // field it never read; a caller that wants zero has to say zero.
   const figureRead = (name: string, value: number | undefined): number => {
     if (typeof value !== "number" || !Number.isFinite(value)) {
-      throw new WalletFiguresUnreadable(name);
+      throw new WalletFiguresUnreadable(name, "walletBalanceOf");
     }
     return Math.max(0, Math.round(value));
   };
