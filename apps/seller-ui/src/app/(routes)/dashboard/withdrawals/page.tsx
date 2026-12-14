@@ -898,6 +898,27 @@ const WithdrawalsPage = () => {
   const cannotBePaidDestinations = liveDestinations.filter((row) => cannotBePaidNow(row)).length;
   const listIsMixed =
     cannotBePaidDestinations > 0 && cannotBePaidDestinations < liveDestinations.length;
+  // Which rows the picker can offer today, in the list's own order. The option text is the
+  // identity only - a suffix was tried here and ellipsised mid-word at every width the card has
+  // had - so on a mixed list the state goes where a native select can carry it without clipping:
+  // an optgroup heading. That answers "which of these" before the seller selects each row in turn
+  // and reads the amber lines under the field, which describe only the row that is selected.
+  const payableDestinations = liveDestinations.filter((row) => !cannotBePaidNow(row));
+  const blockedDestinations = liveDestinations.filter((row) => cannotBePaidNow(row));
+  // Two rows of one rail whose masks match print the same words, and a stored row keeps only the
+  // mask: a rail that masks whole, or a row saved before the last four were recorded, reads
+  // "••••••••••••" for every one of them. The account name is the only thing on the row that can
+  // tell them apart, and it is already printed under the field for the selected row, so naming it
+  // in the option adds no fact the screen was withholding.
+  const optionLabelOf = (row: Destination): string => {
+    const identity = `${destinationNameOf(row.type)} · ${row.masked ?? row.identifierMasked ?? ""}`;
+    const twins = liveDestinations.filter(
+      (other) =>
+        `${destinationNameOf(other.type)} · ${other.masked ?? other.identifierMasked ?? ""}` === identity,
+    );
+    const holder = String(row.holderName ?? "").trim();
+    return twins.length > 1 && holder ? `${identity} · ${holder}` : identity;
+  };
   // The wait, in the same words the request route answers with: one sentence, from the module
   // that owns the rule, so the screen and the response cannot say two different things.
   const destinationWait = destinationVerificationWait(
@@ -1328,12 +1349,34 @@ const WithdrawalsPage = () => {
               ) : null}
               {/* The identity only: the two states are the amber lines under the field, and
                   the half-width column ellipsised them mid-word ("... cannot be paid yet · not
-                  check") at both 1024 and 1440. Any suffix returns at some width. */}
-              {liveDestinations.map((row) => (
-                <option key={row.id} value={row.id}>
-                  {destinationNameOf(row.type)} · {row.masked ?? row.identifierMasked ?? ""}
-                </option>
-              ))}
+                  check") at both 1024 and 1440. Any suffix returns at some width - so the state
+                  rides on optgroup headings, which a select draws as rows of their own and cannot
+                  clip, and only on a mixed list: when every row can be paid, or none can, there is
+                  nothing to separate. */}
+              {listIsMixed ? (
+                <>
+                  <optgroup label="Can be paid now">
+                    {payableDestinations.map((row) => (
+                      <option key={row.id} value={row.id}>
+                        {optionLabelOf(row)}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Cannot be paid yet">
+                    {blockedDestinations.map((row) => (
+                      <option key={row.id} value={row.id}>
+                        {optionLabelOf(row)}
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              ) : (
+                liveDestinations.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {optionLabelOf(row)}
+                  </option>
+                ))
+              )}
             </select>
           </label>
           {/* The account name the money would go to, and the wait when nobody has checked it
