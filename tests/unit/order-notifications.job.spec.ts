@@ -154,6 +154,37 @@ describe("order notifications sweep", () => {
     });
   });
 
+  it("dates the confirmation in the marketplace's format, not the runtime's", async () => {
+    // An email is formatted once and frozen for every recipient, so the locale it is
+    // formatted in is the locale they all read. `toLocaleDateString()` with no argument
+    // answers the runtime's locale and its numeric form - "12/14/2026" on this stack - which
+    // half the world reads as 12 April. A month word cannot be read the other way round.
+    //
+    // The instant is what makes this a check on the day and not only on the shape: 22:30 UTC
+    // on 14 December is still 14 December in UTC and already 15 December in Cairo, so a
+    // formatter reading the UTC day prints "14 Dec 2026". The exact string below pins the
+    // format and the day at once, and a hardcoded literal cannot pass it.
+    const orderDateAt = async (instant: string) => {
+      const { deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+      jest.useFakeTimers({ now: new Date(instant) });
+      try {
+        await runOrderNotifications(deps);
+      } finally {
+        jest.useRealTimers();
+      }
+      const [, , , data] = (deps.sendEmail as jest.Mock).mock.calls[0];
+      return data.orderDate as string;
+    };
+
+    // 22:30 UTC on 14 December is still 14 December in UTC and already 15 December in Cairo.
+    const first = await orderDateAt("2026-12-14T22:30:00Z");
+    expect(first).toBe("15 Dec 2026");
+    expect(first).not.toMatch(/\d+\/\d+\/\d+/);
+    // A day later the same relation holds one day on: 16 December in Cairo, 15 December in
+    // UTC. Two instants with two different expected days, so no constant satisfies both.
+    expect(await orderDateAt("2026-12-15T22:30:00Z")).toBe("16 Dec 2026");
+  });
+
   it("claims the group before sending, so a second sweep cannot send it again", async () => {
     const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
 

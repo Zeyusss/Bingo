@@ -1,3 +1,4 @@
+import { formatDay } from "@packages/utils/date";
 import { scheduleJob } from '@packages/libs/lifecycle';
 import prisma from '@packages/libs/prisma';
 import { sendEmail } from '@packages/mail';
@@ -148,7 +149,10 @@ const buildEmail = async (
     data: {
       name: buyer.name,
       orderId: first.id,
-      orderDate: new Date().toLocaleDateString(),
+      // The marketplace's day in one format, not the runtime's: an email is formatted once
+      // and frozen for every recipient, and toLocaleDateString() with no argument answers
+      // "12/14/2026" on this stack, which half the world reads as 12 April.
+      orderDate: formatDay(new Date()),
       paymentMethod: first.paymentMethod ?? '',
       shippingAddress,
       couponCode: first.couponCode || null,
