@@ -14,7 +14,7 @@
 // scheduler is not imported at all.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findProjectionDrift, summariseReplayFindings } from "../../apps/order-service/src/utils/order-events-replay";
+import { findProjectionDrift, summariseReplayFindings, type ProjectionDrift } from "../../apps/order-service/src/utils/order-events-replay";
 
 type Row = Record<string, any>;
 
@@ -34,6 +34,9 @@ const event = (orderId: string, seq: number, kind: string, data: Row | null = nu
 });
 
 const ORDER = "64b7f0f0f0f0f0f0f0f0f0f0";
+// Two rows the replay reads and cannot fold: nothing in their log, so nothing to compare.
+const ROW_WITHOUT_LOG = "64b7f0f0f0f0f0f0f0f0f0f1";
+const OTHER_ROW_WITHOUT_LOG = "64b7f0f0f0f0f0f0f0f0f0f2";
 
 // Three facts that agree with the columns: placed, paid, shipped.
 const PAID_AND_SHIPPED = [
@@ -404,23 +407,78 @@ describe("the settled refund figure", () => {
 // driven: the job file starts a scheduler on import and the drift spec does not import it.
 describe("the nightly summary", () => {
   it("counts a settled-refund finding as a contradiction, not as structural", async () => {
-    const { findings } = await findProjectionDrift(
+    const replay = await findProjectionDrift(
       db([row({ refundSettledMinor: 25000, stateVersion: 4 })], settledLog(20000)),
     );
-    const { contradicting, silent, structural, summary } = summariseReplayFindings(findings);
+    const { contradicting, silent, structural, summary } = summariseReplayFindings(replay);
     expect(contradicting).toBe(1);
     expect(silent).toBe(0);
     expect(structural).toBe(0);
-    expect(summary).toMatch(/1 contradicting it/);
+    expect(summary).toMatch(/1 where the log contradicts the row/);
     expect(summary).not.toMatch(/1 structural/);
   });
 
   it("still counts a log with no event behind it as structural", async () => {
     // The bucket has to keep meaning what it means: a hole in the log, not a drifted column.
     const findings = [{ orderId: ORDER, kind: "seq-gap" as const, column: null, derived: null, detail: "hole", lastEvent: null }];
-    const { contradicting, structural, summary } = summariseReplayFindings(findings);
+    const { contradicting, structural, summary } = summariseReplayFindings({ orders: 1, compared: 1, findings });
     expect(contradicting).toBe(0);
     expect(structural).toBe(1);
     expect(summary).toMatch(/1 structural/);
+  });
+
+  // The line has to say how much of the table it looked at. A finding count on its own is not
+  // that: on the landing database the nightly named 97 findings over 60 compared orders and
+  // said nothing about the other 136, so a line reading "97 order(s) do not match their log"
+  // could be read as the state of all 196 rows. Three rows here, one compared and two with no
+  // log at all, is the same shape in miniature.
+  it("says how much of the table it compared, and how much it could not", async () => {
+    const result = await findProjectionDrift(
+      db(
+        [
+          row({ status: "Cancelled", stateVersion: 3 }),
+          row({ id: ROW_WITHOUT_LOG, status: "Paid", deliveryStatus: null, stateVersion: 0 }),
+          row({ id: OTHER_ROW_WITHOUT_LOG, status: "Paid", deliveryStatus: null, stateVersion: 0 }),
+        ],
+        PAID_AND_SHIPPED,
+      ),
+    );
+    expect(result.orders).toBe(3);
+    expect(result.compared).toBe(1);
+    const { summary } = summariseReplayFindings(result);
+    expect(summary).toMatch(/1 finding\(s\) across 1 order\(s\)/);
+    expect(summary).toMatch(/1 of 3 order\(s\) compared/);
+    expect(summary).toMatch(/2 carry no events/);
+  });
+
+  // The two numbers in front of the sentence are different numbers, and the case above cannot
+  // tell them apart: one finding on one row is "1 across 1" either way. One row carrying two
+  // findings is where counting the findings and counting the rows diverge, so this is the case
+  // that pins the second count - replace the set with `findings.length` and it reads
+  // "2 finding(s) across 2 order(s)" about a single order.
+  it("counts the rows a finding touches, not the findings", async () => {
+    const result = await findProjectionDrift(
+      db(
+        [row({ status: "Paid", deliveryStatus: "Packed" })],
+        [event(ORDER, 1, "packed"), event(ORDER, 2, "shipped"), event(ORDER, 3, "delivered")],
+      ),
+    );
+    expect(result.findings).toHaveLength(2);
+    expect(result.findings.map((finding) => finding.kind)).toEqual(["log-silent", "deliveryStatus"]);
+    const { summary } = summariseReplayFindings(result);
+    expect(summary).toMatch(/2 finding\(s\) across 1 order\(s\)/);
+  });
+
+  // The counts are not something a caller has to remember: the argument is the replay, so a
+  // findings array on its own does not type-check. The suite cannot see that - jest transpiles
+  // each spec with diagnostics off - so the pin is the directive below, which
+  // `scripts/typecheck-specs.js` compiles: while the signature takes the replay the error is
+  // real and suppressed, and the day it is widened back to the findings the directive is unused
+  // and TS2578 reds the type-check instead of the omission coming back quietly.
+  it("cannot be called with the findings alone", () => {
+    const findings: ProjectionDrift[] = [];
+    // @ts-expect-error a findings array is not a replay: the counts cannot be left out
+    const call = () => summariseReplayFindings(findings, 10);
+    expect(call).toThrow(TypeError);
   });
 });

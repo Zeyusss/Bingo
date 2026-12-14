@@ -53,8 +53,10 @@ export const orderEventsReplayJob = scheduleJob(
       // order's log has ever named - a row written before the chain existed, or a write that
       // recorded nothing - and calling it a disagreement asserts one the log cannot have.
       // The rule and its words live in the util so a case can drive them without starting a
-      // scheduler; `refundedMinor` is one of the contradiction kinds there.
-      const { summary } = summariseReplayFindings(findings, NAMED_IN_LOG);
+      // scheduler; `refundedMinor` is one of the contradiction kinds there. It is handed the
+      // whole replay, not the findings, because the line has to say how many orders were
+      // compared and how many carry no events: a finding count alone reads as the whole table.
+      const { summary } = summariseReplayFindings({ orders, compared, findings }, NAMED_IN_LOG);
       // Logged with the ids first, then recorded as a failed run: the log line is
       // for whoever is awake, the record is for whoever looks tomorrow.
       logger.error(`[order-events-replay] ${summary}`);
