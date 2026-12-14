@@ -1,0 +1,5 @@
+import { top } from "../../apps/order-service/src/utils/top";
+
+it("reads the module two hops past the change", () => {
+  expect(top()).toBe("deep");
+});

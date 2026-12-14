@@ -106,6 +106,17 @@ of every error the baseline does not record. Exit 2 means the check did not run 
 never a pass. It takes `--base` for a base other than origin/master, and `--files a.spec.ts,b.spec.ts`
 to name files itself.
 
+The specs a change can reach, which is a selection rather than a gate and is run deliberately:
+
+    node scripts/select-affected-specs.js [--base origin/master] [--files a.ts,b.tsx]
+
+It walks importers from each changed non-spec file through `apps/` and `packages/` to a fixed point,
+selects every spec that imports anything in that closure, unions that with a filename-area filter, and
+prints the selector that chose each file - `closure(2)`, `filename(refund)`, `changed`. It is not a
+ci.yml step: it produces a list no automated consumer reads, and a reviewer who wants a closure builds
+one. The register entry in `scripts/guard-manifest.json` records that decision rather than leaving it
+as an omission.
+
 The apps and packages this branch changed, which is the other command to run before a push:
 
     node --max-old-space-size=2048 scripts/typecheck-changed-apps.js
