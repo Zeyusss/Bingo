@@ -27,6 +27,29 @@ import { routeSentenceOf } from "@packages/error-handler/generic-messages";
 
 const RETRYABLE_STATUSES = [408];
 
+/**
+ * The codes the api gateway writes when the service behind it did not answer at all
+ * (`apps/api-gateway/src/proxy-errors.ts`, which imports these so the two cannot drift).
+ *
+ * They exist because a gateway failure looks exactly like a route's decision: a 502 or a 504
+ * with a body, a code and a sentence written for the reader. It is the opposite - nothing
+ * behind the gateway answered, and a 504 is the timeout a retry exists for. A rule that read
+ * only "the body carries a sentence" would call an outage a decision and stop retrying exactly
+ * when retrying is the right thing, so the class is named here and every predicate asks it
+ * before it asks anything about prose.
+ */
+export const UPSTREAM_UNREACHABLE_CODE = "upstream_unreachable";
+export const UPSTREAM_TIMEOUT_CODE = "upstream_timeout";
+
+export const isUpstreamFailure = (
+  error?: { response?: { status?: number; data?: { code?: unknown } } } | null,
+): boolean => {
+  const status = error?.response?.status;
+  if (status == null || status < 500) return false;
+  const code = error?.response?.data?.code;
+  return code === UPSTREAM_UNREACHABLE_CODE || code === UPSTREAM_TIMEOUT_CODE;
+};
+
 /** Only reads may be retried. Anything else can have changed state. */
 export const canRetryMethod = (
   config?: { method?: string } | null,
@@ -62,6 +85,9 @@ export const isRetryableRequest = (
   // ("Internal Server Error", "Internal server error", "Database error", "Service
   // unavailable") are not a route's answer: they say nothing a reader can act on, so they
   // stay retryable and are the transient class this rule leaves alone.
+  // The gateway saying the service is down outranks the prose: its body carries a sentence and
+  // a code, and a retry is exactly what that failure wants.
+  if (isUpstreamFailure(error)) return true;
   if (routeSentenceOf(error) !== null) return false;
   return status >= 500 || RETRYABLE_STATUSES.includes(status);
 };
@@ -85,6 +111,7 @@ export const mayRetryQuery = (
   // the query layer must not spend its budget asking again. Without this the manager's rule
   // would be undone by React Query's own retry, which is how the page's reads were attempted
   // eight times over a failure the first answer had already settled.
+  if (isUpstreamFailure(error)) return failureCount < budget;
   if (routeSentenceOf(error) !== null) return false;
   return failureCount < budget;
 };

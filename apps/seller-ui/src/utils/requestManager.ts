@@ -1,4 +1,5 @@
-import { isRetryableRequest } from "@packages/utils/http/retry-policy";
+import { isRetryableRequest, isUpstreamFailure } from "@packages/utils/http/retry-policy";
+import { routeSentenceOf } from "@packages/error-handler/generic-messages";
 
 export interface RequestOptions {
   priority?: 'high' | 'medium' | 'low';
@@ -131,7 +132,18 @@ export const resolveRetries = (
  * would not change a route's decision. Transport failures, timeouts and a lost response still
  * count, because those are the only failures where waiting might help.
  */
-export const breakerCountsFailure = (error: any): boolean => !error?.response;
+export const breakerCountsFailure = (error: any): boolean => {
+  const status = error?.response?.status;
+  // Nothing came back: the service is unreachable or the answer was lost.
+  if (status == null) return true;
+  // A 4xx is a decision about this request, not a sign the service is down.
+  if (status < 500) return false;
+  // A gateway failure is the outage this breaker is for, whatever prose its body carries.
+  if (isUpstreamFailure(error)) return true;
+  // Anything else with a 5xx counts only when the route said nothing of its own: a sentence it
+  // wrote is its decision about this row, and a pause cannot change a decision.
+  return routeSentenceOf(error) === null;
+};
 
 /**
  * What a request rejects with when it is refused before it is sent.
@@ -281,7 +293,12 @@ class RequestManager {
       // breaker on the withdrawals page - five answered failures in sixty seconds, from three
       // reads that retry - and the breaker then refused requests the server would have
       // answered. A failure with no `response` still counts, because nothing came back.
-      this.lastFailureTime = now;
+      //
+      // `lastFailureTime` is deliberately left alone. It marks the last failure this breaker
+      // counted, and the window is measured from it; touching it here restarted the window over
+      // failures that were already counted, so four transport failures followed by an answered
+      // 500 fifty seconds later left the count standing past its own window and the next
+      // transport failure opened the breaker on evidence older than sixty seconds.
     } else {
       this.failureCount++;
       this.lastFailureTime = now;
