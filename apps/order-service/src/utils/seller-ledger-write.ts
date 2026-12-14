@@ -23,6 +23,7 @@ import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { bumpWalletLock } from "./wallet-lock";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { netRevenueOf } from "@packages/utils/order-status";
+import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
 import {
   DEFAULT_RELEASE_DELAY_DAYS,
   RESERVATION_REFUND_STATES,
@@ -1387,6 +1388,9 @@ export const discountMinorForShop = async (shopId: string): Promise<number> => {
       refundStatus: true,
       refundSettledMinor: true,
       refundUnattributedAt: true,
+      // The payment, so the kept fraction asks the payment for a drift instead of trusting the
+      // order row's copy of it.
+      paymentIntentId: true,
     },
   })) as Array<{
     discountAmount: number | null;
@@ -1395,6 +1399,7 @@ export const discountMinorForShop = async (shopId: string): Promise<number> => {
     refundStatus: string | null;
     refundSettledMinor: number | null;
     refundUnattributedAt: Date | null;
+    paymentIntentId?: string | null;
   }>;
 
   // Prorated by what the seller kept, and the kept fraction is `netRevenueOf`'s answer -
@@ -1406,7 +1411,7 @@ export const discountMinorForShop = async (shopId: string): Promise<number> => {
   // counted at full value on the revenue line beside it. A settled partial now cuts the
   // line in proportion, a reservation leaves it at full, and a fully refunded order
   // contributes nothing because nothing stayed with them.
-  return orders.reduce((sum, order) => {
+  return withPaymentDrift(orders, await readPaymentDrifts(prisma)).reduce((sum, order) => {
     const discount = Math.round(Number(order.discountAmount ?? 0) * 100);
     if (discount <= 0) return sum;
     const totalMinor = Math.round(Number(order.total ?? 0) * 100);
@@ -1447,7 +1452,7 @@ export const unattributedMinorForShop = async (
   const orderIds: string[] = [];
   let minor = 0;
   let count = 0;
-  for (const order of orders) {
+  for (const order of withPaymentDrift(orders, await readPaymentDrifts(prisma))) {
     if (isCashOnDelivery(order.paymentMethod)) continue;
     if (order.fundsHeldBy === "platform" || order.fundsHeldBy === "seller") continue;
     const earning = sellerEarningMinorOf(order);

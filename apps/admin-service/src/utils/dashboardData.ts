@@ -3,6 +3,7 @@ import os from "os";
 import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
+import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
 import { businessDayWhere, businessMonthsIn } from "@packages/utils/day-window";
 import { visibleShopIds } from "@packages/libs/mongo/shop-visibility";
 import { notDeletedRequired } from "@packages/libs/mongo/unset";
@@ -41,9 +42,15 @@ export async function fetchRevenueData() {
           refundSettledMinor: true,
           refundStatus: true,
           refundUnattributedAt: true,
+          // The payment the drift is about: a refund nobody could place is one fact about one
+          // payment, and the order column is only a copy of it while the writer still fans out.
+          paymentIntentId: true,
         },
       });
-      const total = orders.reduce((sum, o) => sum + netRevenueOf(o), 0);
+      // Ask the payment as well as the order row, so a drift that exists only on the payment still
+      // takes this order's revenue to zero instead of being counted as a sale.
+      const drifts = await readPaymentDrifts(prisma);
+      const total = withPaymentDrift(orders, drifts).reduce((sum, o) => sum + netRevenueOf(o), 0);
       return { x: m.label, y: total };
     })
   );

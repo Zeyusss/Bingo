@@ -31,6 +31,7 @@ import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/s
 // So the wheres are pure exported functions and this file asserts their clause
 // shape without a database. A mocked prisma can never prove what a filter means.
 import { notDeletedOptional, unset } from "../../packages/libs/mongo/unset";
+import { unclearedDriftWhere } from "../../packages/utils/payment-drift";
 import {
   notReopenedFor,
   reopenRefundObligationForClearedLoss,
@@ -956,5 +957,17 @@ describe("the re-open claim's already-reopened filter", () => {
   it("names the dispute it is asked about, not a fixed one", () => {
     expect(JSON.stringify(notReopenedFor("dp_2"))).toContain("dp_2");
     expect(JSON.stringify(notReopenedFor("dp_2"))).not.toContain("dp_1");
+  });
+});
+
+// The drift row's own clearance: `clearedAt` is optional and the writer produces both shapes - the
+// stamp creates the row with no field at all, and the clear writes an explicit null on a row that
+// is re-stamped. Only the two-arm form matches both, which is why this clause goes through unset()
+// rather than a null literal.
+describe("the filter a drift reader puts on clearedAt", () => {
+  it("asks for the absent column as well as the null one, and for nothing else", () => {
+    const where = unclearedDriftWhere();
+    expect(where).toEqual(unset("clearedAt"));
+    expect(bareNullArms({ OR: [where] })).toEqual([]);
   });
 });

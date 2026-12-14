@@ -20,6 +20,9 @@ jest.mock("@packages/libs/prisma", () => ({
     order_cases: { aggregateRaw: jest.fn(async () => []), findUnique: jest.fn(), findFirst: jest.fn() },
     case_events: { findMany: jest.fn(), create: jest.fn() },
     orders: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
+    // Declared, not defaulted: the ledger's reads ask which payments carry an uncleared drift,
+    // and a double without the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findMany: jest.fn(async () => []) },
     $transaction: jest.fn(),
   },
 }));

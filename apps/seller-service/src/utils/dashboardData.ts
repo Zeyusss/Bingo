@@ -10,6 +10,7 @@ import {
   netSaleOrderWhere,
   saleOrderWhere,
 } from "@packages/utils/order-status";
+import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { splitPercentages } from "@packages/utils/percent-split";
@@ -158,13 +159,16 @@ export async function fetchShopRevenueData(
       refundSettledMinor: true,
       refundStatus: true,
       refundUnattributedAt: true,
+      // The payment a drift is about, read so the chart can ask the payment rather than the copy
+      // of the fact that the fan-out leaves on this row.
+      paymentIntentId: true,
       chargebackLostMinor: true,
       createdAt: true,
     },
   });
 
   const revenueByLabel = new Map(dataPoints.map((d) => [d.label, 0]));
-  for (const order of orders) {
+  for (const order of withPaymentDrift(orders, await readPaymentDrifts(prisma))) {
     const point = dataPoints.find(
       (d) => order.createdAt >= d.start && order.createdAt <= d.end,
     );

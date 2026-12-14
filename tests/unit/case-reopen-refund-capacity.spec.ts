@@ -139,6 +139,9 @@ jest.mock("@packages/libs/prisma", () => {
   });
 
   const prisma: any = {
+    // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
+    // the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
     orders: collection("orders"),
     order_cases: collection("order_cases"),
     order_items: collection("order_items"),

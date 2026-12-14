@@ -10,6 +10,10 @@
 jest.mock("@packages/libs/prisma", () => {
   const prisma: any = {
     orders: { findMany: jest.fn() },
+    // Declared rather than defaulted: the product-line filter asks which payments carry an
+    // uncleared drift, and a double without the member is a TypeError, which is the failure that
+    // says the fake lost a shape the schema has. An empty answer here means no payment is drifted.
+    payment_drifts: { findMany: jest.fn(async () => []) },
     order_items: { findMany: jest.fn() },
     order_cases: { findMany: jest.fn() },
     case_events: { findMany: jest.fn() },
@@ -300,5 +304,26 @@ describe("a record that cannot be read", () => {
         decisions: [{ amountMinor: 500_00, lines: "not a list" }],
       }),
     ).rejects.toThrow(/not a list/);
+  });
+});
+
+// The filter asks the payment, not the order row. This pins the arm's presence in the query, which
+// is the thing that can silently vanish: an empty drift set and a correct empty result are the same
+// answer to the database, so what a reader can rely on is that the arm was asked at all.
+describe("the refunded-line filter asks the payment for a drift", () => {
+  it("puts the uncleared drift set into the query whether or not it is empty", async () => {
+    db.payment_drifts.findMany.mockResolvedValue([{ paymentIntentId: "pi_drift_1" }]);
+    await read({ order: { total: 1_000, refundedMinor: 500_00 }, lines: twoLines });
+    const withDrift = db.orders.findMany.mock.calls.at(-1)[0];
+    expect(withDrift.where.OR).toEqual(
+      expect.arrayContaining([{ paymentIntentId: { in: ["pi_drift_1"] } }]),
+    );
+
+    db.payment_drifts.findMany.mockResolvedValue([]);
+    await read({ order: { total: 1_000, refundedMinor: 500_00 }, lines: twoLines });
+    const withoutDrift = db.orders.findMany.mock.calls.at(-1)[0];
+    expect(withoutDrift.where.OR).toEqual(
+      expect.arrayContaining([{ paymentIntentId: { in: [] } }]),
+    );
   });
 });

@@ -143,6 +143,11 @@ jest.mock("@packages/libs/prisma", () => {
   });
 
   const prisma: any = {
+    // Declared, not defaulted: the money readers now ask the payment for an uncleared drift, and a
+    // double without the member is a TypeError rather than a silent empty answer.
+    // No payment in this sequence carries a drift: the hold's read answers null, and the writer's
+    // upsert is never reached here. Declared so the route reaches the code it is about.
+    payment_drifts: { findUnique: async () => null, findMany: async () => [], upsert: async () => ({}) },
     orders: collection("orders"),
     order_cases: collection("order_cases"),
     order_items: collection("order_items"),

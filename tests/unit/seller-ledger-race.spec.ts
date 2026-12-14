@@ -22,6 +22,9 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: async (args: any) =>
         args?.where?.id ? (state.earningOrders ?? []) : (state.paidOrders ?? []),
     },
+    // Declared, not defaulted: see the note in seller-ledger-malformed-row.spec.ts. No payment in
+    // this file carries a drift, so the answer is the empty set.
+    payment_drifts: { findMany: async () => [] },
     shops: { findUnique: async () => ({ sellers: { releaseDelayDays: null } }) },
     // The ledger writer plans a chargeback per dispute and reads this record before it
     // picks an arm (rows 1434, 1437). No order in this file carries a dispute - these are
