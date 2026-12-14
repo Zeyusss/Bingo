@@ -158,15 +158,32 @@ if (commits.length === 0) {
   process.exit(0);
 }
 
+// Whitespace is the failure this message exists for. `git am` collapses the two spaces in
+// "Zeyad  Ali" to one, `git log` still reads as two at a glance, and a lane concludes the
+// gate is wrong instead of the commit - two lanes spent a morning on exactly that, and one
+// of them reported a head that could never have been pushed. So both sides are printed with
+// their spaces escaped, and a name that differs only in whitespace says so in words.
+const escaped = (text) =>
+  String(text).replace(/[\t\n\r]/g, (c) => ({ "\t": "\\t", "\n": "\\n", "\r": "\\r" })[c]).replace(/ /g, "\\x20");
+const spaceCount = (text) => (String(text).match(/ /g) || []).length;
+const identityProblem = (field, name, email) => {
+  if (name === NAME && email === EMAIL) return null;
+  const seen = `"${escaped(name)} <${escaped(email)}>"`;
+  const wanted = `"${escaped(NAME)} <${escaped(EMAIL)}>"`;
+  const onlyWhitespace = email === EMAIL && name.replace(/\s/g, "") === NAME.replace(/\s/g, "");
+  const tail = onlyWhitespace
+    ? ` - the names differ only in whitespace: ${spaceCount(name)} space(s) in the observed name, ${spaceCount(NAME)} in the expected one, so this is a collapsed or doubled space rather than another person`
+    : "";
+  return `${field} is ${seen}, must be ${wanted}${tail}`;
+};
+
 const failures = [];
 for (const commit of commits) {
   const problems = [];
-  if (commit.an !== NAME || commit.ae !== EMAIL) {
-    problems.push(`author is "${commit.an} <${commit.ae}>", must be "${NAME} <${EMAIL}>"`);
-  }
-  if (commit.cn !== NAME || commit.ce !== EMAIL) {
-    problems.push(`committer is "${commit.cn} <${commit.ce}>", must be "${NAME} <${EMAIL}>"`);
-  }
+  const author = identityProblem("author", commit.an, commit.ae);
+  if (author) problems.push(author);
+  const committer = identityProblem("committer", commit.cn, commit.ce);
+  if (committer) problems.push(committer);
   if (!PR_NUMBER.test(commit.subject)) {
     problems.push(`subject does not end in (#<pr number>): "${commit.subject}"`);
   }
