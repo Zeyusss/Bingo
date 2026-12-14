@@ -1,0 +1,26 @@
+{
+  // The shared Node libraries every service imports.
+  //
+  // Each service's tsconfig.app.json includes "../../packages/**/*.ts", so the files here
+  // are compiled - fifteen times over, once through every service that imports them. What
+  // they had no project of their own for is a changed path under packages/libs having
+  // nothing to map to: scripts/typecheck-changed-apps.js refuses such a path with
+  // CANNOT RUN rather than calling it clean, so a cut that touched a file here went red on
+  // a gap in that script. This project gives the directory one thing to map to, and checks
+  // it once instead of fifteen times.
+  //
+  // types is set to the two the services carry, so this is the same environment they
+  // compile in rather than a project that happens to see every ambient @types installed.
+  // Nothing references this project, and it emits nothing: no service build changes.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node", "express"],
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "composite": false,
+    "emitDeclarationOnly": false
+  },
+  "include": ["./**/*.ts"],
+  "exclude": ["./**/*.spec.ts"]
+}

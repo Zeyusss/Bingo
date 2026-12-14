@@ -1,0 +1,11 @@
+// The write one call away from the handler: the shape the proof has to follow, because
+// "this handler writes no row" is false when a helper it calls writes one.
+import prisma from "@packages/libs/prisma";
+
+export const recordUpload = async () => {
+  return prisma.orders.create({ data: {} });
+};
+
+// The same helper written as a concise arrow. The reader could not parse a body without braces
+// and treated the failure as "no write", which is the shape that failed open.
+export const conciseSave = async () => prisma.notifications.create({ data: {} });

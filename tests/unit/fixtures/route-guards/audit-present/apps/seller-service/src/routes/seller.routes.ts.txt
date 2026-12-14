@@ -1,0 +1,14 @@
+// The positive control for the audit rule: the same write as the tree beside it,
+// carrying auditRoute. If this tree is refused for the missing audit line, the rule
+// is reading the registration wrongly.
+import express, {Router} from "express";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+import { isSeller } from "@packages/middleware/authorizeRoles";
+import { auditRoute } from "@packages/libs/audit/audit-log";
+import { createThing } from "../controllers/probe";
+
+const router: Router = express.Router();
+
+router.post("/audit-probe", isAuthenticated, isSeller, auditRoute("probe.write", "shop"), createThing);
+
+export default router;

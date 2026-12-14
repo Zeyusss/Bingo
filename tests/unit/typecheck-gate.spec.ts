@@ -12,7 +12,7 @@ const {
   problemsForBrowserPackage,
   planFor,
   serviceConfigFor,
-  BROWSER_PACKAGE_PROJECTS,
+  PACKAGE_PROJECTS,
   ASSERTIONS,
   UNCHECKED,
   SCHEMA_CANARY,
@@ -95,7 +95,7 @@ describe("the type-check gate's checks", () => {
   });
 
   it("holds the browser packages to the file CI asserts on", () => {
-    const ui = BROWSER_PACKAGE_PROJECTS.find((p: any) => p.name === "packages/ui");
+    const ui = PACKAGE_PROJECTS.find((p: any) => p.name === "packages/ui");
     expect(problemsForBrowserPackage({ ...ui, status: 0, output: "/work/packages/ui/logo.tsx" })).toEqual([]);
     expect(
       problemsForBrowserPackage({ ...ui, status: 0, output: "/work/packages/ui/index.ts" })[0],
@@ -149,7 +149,7 @@ describe("the local gate and CI run the same steps", () => {
     expect(templated).toEqual(["$cfg", "$cfg"]);
     expect(ci).toContain('cfg="$dir/tsconfig.app.json"');
     expect(ci).toContain('cfg="$dir/tsconfig.json"');
-    expect(explicit).toEqual(BROWSER_PACKAGE_PROJECTS.map((project: any) => project.config));
+    expect(explicit).toEqual(PACKAGE_PROJECTS.map((project: any) => project.config));
   });
 
   it("compares the flags, not only the targets", () => {
@@ -193,7 +193,7 @@ describe("the local gate and CI run the same steps", () => {
       ASSERTIONS.sourceFiles,
       ASSERTIONS.prismaClient,
       ASSERTIONS.schemaCanary,
-      ...BROWSER_PACKAGE_PROJECTS.map((project: any) => project.source),
+      ...PACKAGE_PROJECTS.map((project: any) => project.source),
     ];
     expect([...ours].sort()).toEqual([...fromCi].sort());
     // Both loops assert it. Dropping the grep from the UI step would take that
