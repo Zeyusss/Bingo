@@ -258,6 +258,11 @@ const BUYER_KEYS = [
 // separate list rather than a member of BUYER_KEYS because STAFF_KEYS is derived from
 // BUYER_KEYS and the admin's detail deliberately does not carry it.
 const BUYER_REFUND_KEYS = ["refundSettledMinor"];
+// The buyer's own receipt confirmation. Their page reads it as a boolean gate - whether the
+// cash on a delivered cash-on-delivery order is still owed - and never renders the timestamp,
+// so it is the buyer's field and not a staff one. It is sent rather than derived because on a
+// row with no log it is the only record of the collection.
+const BUYER_RECEIPT_KEYS = ["deliveryConfirmedAt"];
 const HEADLINE_KEY = ["orderHeadline"];
 const BUYER_SUPPORT_KEY = ["orderSupport"];
 
@@ -395,7 +400,9 @@ describe("the order a buyer gets", () => {
   it("is exactly the fields the buyer's page renders", async () => {
     const order = await runDetail("user");
 
-    expect(Object.keys(order).sort()).toEqual([...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...HEADLINE_KEY, ...BUYER_SUPPORT_KEY].sort());
+    expect(Object.keys(order).sort()).toEqual(
+      [...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...BUYER_RECEIPT_KEYS, ...HEADLINE_KEY, ...BUYER_SUPPORT_KEY].sort(),
+    );
   });
 
   it("selects the columns the refund-sweep stop is computed from, on the detail and the list", () => {
@@ -1052,6 +1059,9 @@ describe("the projection itself", () => {
     expect(Object.keys(buyer)).not.toContain("cashRemittedAt");
     expect(Object.keys(seller)).toEqual(expect.arrayContaining(["deliveryDisputedAt", "cashRemittedAt"]));
     expect(Object.keys(buyer).filter((key) => !(key in seller)).sort()).toEqual([
+      // The receipt confirmation is the buyer's: their page gates the cash line on it and
+      // renders no part of it, while staff read `cashRemittedAt` for the close door.
+      "deliveryConfirmedAt",
       // Row 1184 added no column here: the stamp is read for every audience and
       // the buyer's response derives `underReview` from it, so the queries differ
       // only where they already did. `deliveryDisputedAt` left this list with the close

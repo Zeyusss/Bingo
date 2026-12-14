@@ -435,6 +435,73 @@ it("says the cash was not recorded as collected when the parcel has already arri
   );
 });
 
+it("says the cash was not collected on a delivered cash order that has a log", async () => {
+  // The arm with a state, pinned for the same shape as the no-state arm above: a cash order is
+  // `unpaid` until the receipt is confirmed, so a delivered one reaches the cod branch and gets
+  // the not-collected sentence. This is why the log arm needs no change for the cut that follows:
+  // it never had the Pending gate, and hoisting its cod branch above the unpaid arm would print
+  // "not recorded as collected" on a cash order whose receipt WAS confirmed.
+  route(cashOrderWithState("Delivered"));
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  // The arm with a state prints it as the payment line, so the paragraph carries the label.
+  expect(paragraphs("money-block")).toContain(
+    "Payment The 437.25 EGP cash payment has not been recorded as collected.",
+  );
+});
+
+it("says the cash is owed on a delivered cash order whose status word is not Pending", async () => {
+  // The shape found on a live stack: the status column carries a delivery word, so a gate on
+  // `status === "Pending"` dropped the line entirely and the buyer saw a delivered parcel, a
+  // cash payment method and a total with nothing saying the cash was still owed. The gate reads
+  // the record now, so the status word cannot silence it.
+  route({ ...cashOrderWithoutState("Delivered"), status: "Delivered" });
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  expect(paragraphs("money-block")).toContain(
+    "The 437.25 EGP cash payment has not been recorded as collected.",
+  );
+});
+
+it("says nothing about cash owed on a cash order that is already Paid with no timestamp", async () => {
+  // The row the money reviewer refused on: cash, no log, `status: Paid`, and no
+  // `deliveryConfirmedAt`. The column and its writers arrived together in #209 and there is no
+  // backfill, so a cash order paid before that date is Paid with the timestamp null - and a
+  // pre-chain row has no log, so it lands on this arm. Without the Paid guard it printed "not
+  // recorded as collected" directly under "Total Paid": one screen, two voices, the false one
+  // new.
+  route({ ...cashOrderWithoutState("Delivered"), status: "Paid" });
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  const said = paragraphs("money-block").join(" ");
+  expect(said).not.toMatch(/cash payment has not been recorded as collected/);
+  expect(said).not.toMatch(/You'll pay/);
+});
+
+it("says nothing about cash owed once the receipt is confirmed", async () => {
+  // `deliveryConfirmedAt` is the column all three writers of `status: Paid` on a cash order set,
+  // so it is the record that the cash was accounted for. A sentence saying it was not collected
+  // over that row would be false.
+  route({
+    ...cashOrderWithoutState("Delivered"),
+    status: "Paid",
+    deliveryConfirmedAt: "2026-12-12T10:00:00.000Z",
+  });
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  const said = paragraphs("money-block").join(" ");
+  expect(said).not.toMatch(/cash payment has not been recorded as collected/);
+  expect(said).not.toMatch(/You'll pay/);
+});
+
 it("claims nothing about arrival on the arm with a state, when no event says where the parcel is", async () => {
   // The arm with a folded state maps a null deliveryStatus to `unknown`, and unknown takes the
   // sentence that claims nothing about the parcel. Flipping that mapping to "not_arrived" would

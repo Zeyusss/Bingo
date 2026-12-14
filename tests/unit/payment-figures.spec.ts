@@ -435,3 +435,22 @@ describe("what the courier collects is the net of a settled refund", () => {
     );
   });
 });
+
+// The decision not to hoist the cash branch, pinned as a case rather than a conversation.
+//
+// `paymentLineEntryOf` answers the cash sentence from inside `moneyState === "unpaid"`, and a
+// cash order is unpaid until the receipt is confirmed - so a delivered, unconfirmed one already
+// gets "has not been recorded as collected" from that arm, and no hoist is needed. Hoisting it
+// above the unpaid check leaves the whole suite green today, and would make a cash order whose
+// receipt WAS confirmed print that sentence: a claim about the record that the record
+// contradicts. This case is what stops the next person taking the shortcut.
+describe("a cash order whose money state is paid", () => {
+  it("gets no cash sentence, because the receipt is already accounted for", () => {
+    expect(
+      paymentLineOf(
+        { moneyState: "paid", headline: "delivered", paymentTerms: "cod", delivery: "arrived" },
+        { totalMajor: 500, settledMinor: 0 },
+      ),
+    ).toBeNull();
+  });
+});

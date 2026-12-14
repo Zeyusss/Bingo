@@ -148,3 +148,35 @@ describe("the other audiences are unchanged", () => {
     expect(res.json.mock.calls[0][0].order.chargebackLostAt).toEqual(new Date("2026-12-04T09:00:00Z"));
   });
 });
+
+// The buyer's own receipt confirmation, and the reason it is sent: their page has to tell a
+// delivered cash order whose cash is still owed from one whose cash is already accounted for,
+// and on a row with no log this column is the only record of it. All three writers of
+// `status: Paid` on a cash-on-delivery order set it in the same statement - the buyer's own
+// confirm, the lifecycle auto-confirm (itself gated on `cashRemittedAt`), and the seller's
+// dispute resolution - so the page reads the record rather than a status word.
+describe("the buyer detail carries the receipt confirmation", () => {
+  const confirmedCashRow = () => ({
+    ...lostChargebackRow,
+    paymentMethod: "Cash on Delivery",
+    refundStatus: null,
+    chargebackLostAt: null,
+    chargebackLostMinor: null,
+    deliveryConfirmedAt: new Date("2026-12-12T10:00:00Z"),
+  });
+
+  it("asks for it and answers with it", async () => {
+    db.orders.findUnique.mockImplementation((args: any) =>
+      Promise.resolve(selectFrom(confirmedCashRow(), args?.select)),
+    );
+    const { res, next } = await run("user");
+    expect(next).not.toHaveBeenCalled();
+    expect(selectOf().deliveryConfirmedAt).toBe(true);
+    expect(res.json.mock.calls[0][0].order.deliveryConfirmedAt).toEqual(new Date("2026-12-12T10:00:00Z"));
+  });
+
+  it("does not hand it to an admin, whose page draws no cash line", async () => {
+    await run("admin");
+    expect(selectOf().deliveryConfirmedAt).toBeUndefined();
+  });
+});

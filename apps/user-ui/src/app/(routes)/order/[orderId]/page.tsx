@@ -198,7 +198,37 @@ const page = () => {
   // folded state to speak for the money. Both arms take the sentence from the same selector and
   // both read a null deliveryStatus as `unknown`: the column means "no event says where the
   // parcel is", and neither arm may turn that into a claim about arrival.
-  const cashOwedLine = order && cashOrder && order.status === "Pending"
+  // Gated on the cash being accounted for, not on the status word. This line used to require
+  // `status === "Pending"`, and a delivered cash order whose status column carries a delivery
+  // word - or anything else outside the lifecycle vocabulary - got no line at all: the buyer
+  // saw a delivered parcel, a cash payment method and a total, and nothing saying the cash was
+  // still owed. The column that says the cash was accounted for is `deliveryConfirmedAt`, which
+  // the two receipt writers set in the same statement as `status: Paid` - the buyer's own
+  // confirm, and the lifecycle auto-confirm, itself gated on the courier's cash having reached
+  // the platform. It is not proof on its own: the seller's dispute resolution writes the same
+  // column when an admin resolves a dispute as delivered, which says nothing about the cash.
+  // That path appends an event, so a row it touches always has a log and never reaches this
+  // arm - which is why the arm with a log does not use this gate.
+  // `cashOwedLineFor` still answers null when nothing is owed or the total cannot be priced,
+  // so this gate adds the one fact the page could not see and nothing else.
+  //
+  // Two status words stay, and neither is a proxy for the cash fact - that is the test this
+  // gate failed the first time. "Cancelled": the cash sentence is a demand, and "you'll pay on
+  // delivery" under a cancelled order tells the buyer to pay for something that is not coming.
+  // "Paid": on a cash row Paid means the money was accounted for under BOTH models this column
+  // has had - the current one sets it with `deliveryConfirmedAt` in the same statement, and the
+  // one before it released Paid on delivery with the payout released - so it holds as a fact
+  // rather than standing in for one. Without it, a cash order paid before `deliveryConfirmedAt`
+  // existed (no backfill; the column arrived with its writers in #209) printed "not recorded as
+  // collected" directly under "Total Paid", which is the false voice on the row. The arm with a
+  // log says the cancelled fact from the fold's headline; a row with no log has only this column
+  // to say either with.
+  const cashOwedLine =
+    order &&
+    cashOrder &&
+    !order.deliveryConfirmedAt &&
+    order.status !== "Cancelled" &&
+    order.status !== "Paid"
     ? cashOwedLineFor({
         totalMajor: order.total,
         // The column that means money actually moved. `refundedMinor` is a reservation the buyer

@@ -4289,6 +4289,19 @@ const ORDER_BUYER_REFUND_GUARD_VIEW = {
 export const orderDetailLineView = <A extends OrderAudience>(audience: A): DetailLineFor<A> => ({
   ...orderLineView(audience),
   ...(audience === "buyer" ? ORDER_BUYER_REFUND_VIEW : {}),
+  // The buyer's own receipt confirmation, and the reason it is sent: their page has to tell a
+  // delivered cash order whose cash is still owed from one whose cash is already accounted for,
+  // and the only record of that on a row with no log is this column. The two receipt writers
+  // set it in the same statement as `status: Paid` - the buyer's own confirm, and the lifecycle
+  // auto-confirm, which is itself gated on `cashRemittedAt` - so on a row with no log it says
+  // "the cash was accounted for" without reading a status word for it.
+  //
+  // It is not proof on its own, and the page's comment says so: the seller's dispute resolution
+  // writes this column too, when an admin resolves a dispute as delivered, and that says nothing
+  // about whether the buyer paid. That path appends an event, so a row it touches has a log and
+  // the page's no-log gate never sees it. `cashRemittedAt` stays staff-only: it is the column
+  // behind the close door, and the buyer's page offers no door.
+  ...(audience === "buyer" ? { deliveryConfirmedAt: true } : {}),
   ...(audience === "seller" ? ORDER_SELLER_REFUND_VIEW : {}),
   ...(audience === "admin"
     ? { ...ORDER_ADMIN_CHARGEBACK_LOSS_VIEW, ...ORDER_ADMIN_REFUND_VIEW, ...ORDER_ADMIN_RECEIPT_VIEW }
