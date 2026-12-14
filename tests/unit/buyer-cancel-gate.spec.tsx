@@ -348,3 +348,28 @@ it("accounts for every money-outcome kind, so a kind added later fails here", ()
     expect({ kind, accounted }).toEqual({ kind, accounted: true });
   }
 });
+
+// The delivery step is the third column the button decided from, and until now it decided with
+// its own literal: `!deliveryStatus || deliveryStatus === "Ordered"`. The route asks
+// `isCancellableDeliveryStatus`, which refuses Packed and every step past it and accepts
+// everything else, so the two disagreed on every value outside that pair - a legacy string no
+// order should hold, and `Cancelled`, where the route would still take the cancel and the page
+// offered nothing. This case is written against the declared set rather than against today's
+// list, so a step added later fails here instead of becoming a button that never appears or a
+// button that always comes back 400.
+import { DELIVERY_STATUSES, isCancellableDeliveryStatus } from "../../packages/utils/delivery-status";
+
+it.each([...DELIVERY_STATUSES, "Processing", "Order Confirmed"])(
+  "asks the route's delivery rule on a row whose delivery status is %s",
+  async (deliveryStatus) => {
+    // The shared rule first, so this case is about one predicate rather than one screen's
+    // opinion of it: packed and past it is refused, everything else is not.
+    const routeWouldTakeIt = isCancellableDeliveryStatus(deliveryStatus);
+    expect(routeWouldTakeIt).toBe(!["Packed", "Shipped", "Out for Delivery", "Delivered"].includes(deliveryStatus));
+
+    route(row({ deliveryStatus, state: state({ deliveryStatus }) }));
+    render(<OrderPage />);
+    await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+    expect(!!button()).toBe(routeWouldTakeIt);
+  }
+);

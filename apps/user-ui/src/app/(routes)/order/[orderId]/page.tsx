@@ -24,6 +24,7 @@ import {
   partialRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { cancelledInLogRefusesCancel } from "@packages/utils/cancel-refusal";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-note";
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
@@ -450,7 +451,12 @@ const page = () => {
     // the status column still says. The route refuses on the same fact, so the button and the
     // door cannot disagree about it.
     !cancelledInLogRefusesCancel(order?.state) &&
-    (!order?.deliveryStatus || order?.deliveryStatus === "Ordered") &&
+    // The route's own delivery rule, not a copy of it: `!deliveryStatus || deliveryStatus ===
+    // "Ordered"` was a literal that hid the button on every step the route has never heard of,
+    // and on `Cancelled` where the route would still take the cancel - a row the page refused to
+    // offer and the door would have accepted. `isCancellableDeliveryStatus` is the list the route
+    // refuses on (packed and past it), so the button and the door answer one question in one place.
+    isCancellableDeliveryStatus(order?.deliveryStatus) &&
     // The bank has taken the payment back, so there is nothing here to cancel. This is not
     // only about the button: the cancel route refuses a row whose refund status says
     // disputed, and a lost chargeback keeps whatever status it had - reconciliation writes
