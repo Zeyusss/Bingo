@@ -243,7 +243,7 @@ const adminCsrf = requireCsrf(["admin"]);
 // The limiter sits after isAuthenticated because it keys on the account, not the
 // address: two buyers behind one carrier NAT must not share a bucket, and a
 // signed-in account must not get a fresh one by changing network.
-router.post("/help-request", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, userCsrf, createHelpRequest);
+router.post("/help-request", isAuthenticated, hasUserAccount, userCsrf, caseBuyerRateLimiter, createHelpRequest);
 router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, getHelpRequest);
 // The photo goes up before the case exists, because a case cannot be created with a
 // photo it does not have yet. Same guards as the open it belongs to.
@@ -251,11 +251,11 @@ router.post(
   "/cases/photos",
   isAuthenticated,
   hasUserAccount,
-  caseBuyerRateLimiter,
   userCsrf,
+  caseBuyerRateLimiter,
   uploadCasePhotoHandler,
 );
-router.post("/cases", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, userCsrf, openCase);
+router.post("/cases", isAuthenticated, hasUserAccount, userCsrf, caseBuyerRateLimiter, openCase);
 // The admin's read of one case, and the buyer's, on one route.
 //
 // The order page asks for this on every view, so an admin triaging the queue spends one
@@ -324,29 +324,29 @@ router.post(
 // Every case action is an admin write, and an admin write takes a fresh session:
 // a token issued before a password change must not keep deciding cases or
 // settling payouts. These carried isAuthenticated alone.
-router.post("/cases/:id/admin-request", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, requestSellerAnswer);
+router.post("/cases/:id/admin-request", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requestSellerAnswer);
 // A decision and a settlement both reach a payment provider, so they carry the
 // strictest bucket of the set.
-router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, decide);
-router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, reopenCase);
+router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, decide);
+router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, reopenCase);
 // Handing a case to another admin. Ownership is accountability: it changes who
 // follows the case and nothing about its money.
-router.post("/cases/:id/reassign", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, reassignCase);
+router.post("/cases/:id/reassign", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, reassignCase);
 // A cash payout is confirmed by a person, and that is what writes its ledger row.
-router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, settleRefund);
+router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, settleRefund);
 // An unattributed refund blocks every case on the payment until a person says
 // where the money went, so the action that unblocks them is the admin's too.
-router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, clearUnattributedRefund);
+router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, clearUnattributedRefund);
 
-router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, userCsrf, createPaymentIntent);
-router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, userCsrf, createPaymentSession);
+router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, userCsrf, paymentRoutesRateLimiter, createPaymentIntent);
+router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, userCsrf, paymentRoutesRateLimiter, createPaymentSession);
 // A POST because it writes: the handler slides the checkout window and deletes
 // the session when the window is over. As a GET it was outside the gateway's
 // origin backstop, which passes every GET whatever the Origin; as a POST it is
 // behind it like every other write. The checkout page sends the same request with
 // the verb changed.
-router.post("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, userCsrf, verifyingPaymentSession);
-router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, userCsrf, confirmCashOnDelivery);
+router.post("/verify-payment-session", isAuthenticated, hasUserAccount, userCsrf, paymentRoutesRateLimiter, verifyingPaymentSession);
+router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, userCsrf, paymentRoutesRateLimiter, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);
 // The payments page's own read: the same rows as the list above, with the totals
@@ -627,8 +627,8 @@ router.post(
   "/admin/seller-withdrawals/:id/decide",
   isAuthenticatedFresh,
   isAdmin,
-  adminWithdrawalDecideLimiter,
   adminCsrf,
+  adminWithdrawalDecideLimiter,
   adminDecideWithdrawal
 );
 // Recording that the account a payout is going to was checked against the seller's reviewed
@@ -769,11 +769,11 @@ router.put(
   "/admin-update-status/:orderId",
   isAuthenticatedFresh,
   isAdmin,
-  adminOrderStatusRateLimiter,
   adminCsrf,
+  adminOrderStatusRateLimiter,
   updateDeliveryStatus
 );
-router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, couponRateLimiter, userCsrf, verifyCouponCode);
+router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, userCsrf, couponRateLimiter, verifyCouponCode);
 // A buyer cancelling an order they own. A person has a handful in flight, and a
 // cancel releases stock and can start a refund, so the ceiling is how many
 // cancellations a person could legitimately mean in a minute - a few - with room
@@ -797,8 +797,8 @@ router.put(
   "/cancel-order/:orderId",
   isAuthenticatedFresh,
   hasUserAccount,
-  cancelOrderRateLimiter,
   userCsrf,
+  cancelOrderRateLimiter,
   cancelOrder
 );
 // Money-adjacent: confirming delivery is what moves an order into the state the
@@ -824,8 +824,8 @@ router.post(
   "/confirm-delivery/:orderId",
   isAuthenticatedFresh,
   hasUserAccount,
-  confirmDeliveryRateLimiter,
   userCsrf,
+  confirmDeliveryRateLimiter,
   confirmDeliveryReceived
 );
 // The entry to the chargeback path: opening a dispute creates a case, tells the
@@ -851,8 +851,8 @@ router.post(
   "/dispute-delivery/:orderId",
   isAuthenticatedFresh,
   hasUserAccount,
-  disputeDeliveryRateLimiter,
   userCsrf,
+  disputeDeliveryRateLimiter,
   disputeDelivery
 );
 // An admin deciding disputes. This is the money path: a provider refund, a
@@ -878,8 +878,8 @@ router.post(
   "/resolve-delivery-dispute/:orderId",
   isAuthenticatedFresh,
   isAdmin,
-  resolveDisputeRateLimiter,
   adminCsrf,
+  resolveDisputeRateLimiter,
   resolveDeliveryDispute
 );
 // The control the give-up notification tells an admin to use. It sends mail, so
@@ -895,7 +895,7 @@ router.post(
 router.post(
   "/admin-resend-confirmation/:orderId",
   isAuthenticatedFresh,
-  isAdmin,
+  isAdmin, adminCsrf,
   rateLimit({
     windowMs: ADMIN_CASE_LIMIT.windowMs,
     max: ADMIN_CASE_LIMIT.max,
@@ -908,7 +908,7 @@ router.post(
       message: "Too many resend requests. Please wait a minute before trying again.",
       retryAfter: 60,
     },
-  }), adminCsrf, resendOrderConfirmation
+  }), resendOrderConfirmation
 );
 // The operator's cancellation: the buyer's own route, run for an admin, so the
 // claim, the restock, the coupon release and the refund are one path and cannot
@@ -979,6 +979,7 @@ router.post(
   }),
   isAuthenticatedFresh,
   isAdmin,
+  adminCsrf,
   rateLimit({
     windowMs: ADMIN_CASE_LIMIT.windowMs,
     max: ADMIN_CASE_LIMIT.max,
@@ -992,13 +993,12 @@ router.post(
       retryAfter: 60,
     },
   }),
-  adminCsrf,
   closeUncollectedCodOrder
 );
 router.post(
   "/admin-cancel-order/:orderId",
   isAuthenticatedFresh,
-  isAdmin,
+  isAdmin, adminCsrf,
   rateLimit({
     windowMs: ADMIN_CASE_LIMIT.windowMs,
     max: ADMIN_CASE_LIMIT.max,
@@ -1011,7 +1011,7 @@ router.post(
       message: "Too many cancellation requests. Please wait a minute before trying again.",
       retryAfter: 60,
     },
-  }), adminCsrf, adminCancelOrder
+  }), adminCancelOrder
 );
 // A closed buyer still reaches the orders they paid for, and only those: the
 // marker below is what lets a soft-deleted row be an identity, and it is mounted
@@ -1183,8 +1183,8 @@ router.post(
   }),
   isAuthenticatedFresh,
   isAdmin,
-  reconciliationWorkItemTakeRateLimiter,
   adminCsrf,
+  reconciliationWorkItemTakeRateLimiter,
   takeReconciliationWorkItem
 );
 router.post(
@@ -1200,16 +1200,16 @@ router.post(
   }),
   isAuthenticatedFresh,
   isAdmin,
-  reconciliationWorkItemDecideRateLimiter,
   adminCsrf,
+  reconciliationWorkItemDecideRateLimiter,
   decideReconciliationWorkItem
 );
 // A person paid the buyer; this records it so the row leaves the queue.
 router.post(
   "/admin-settle-refund/:orderId",
   isAuthenticatedFresh,
-  isAdmin,
-  refundQueueAdminRateLimiter, adminCsrf, settleManualOrderRefund
+  isAdmin, adminCsrf,
+  refundQueueAdminRateLimiter, settleManualOrderRefund
 );
 // The one action that clears a reconciliation stamp (row 206/215). It re-checks
 // the units at the moment of clearing, because clearing puts the order back in
@@ -1235,8 +1235,8 @@ const reconciliationAdminRateLimiter = rateLimit({
 router.post(
   "/admin-clear-reconciliation/:orderId",
   isAuthenticatedFresh,
-  isAdmin,
-  reconciliationAdminRateLimiter, adminCsrf, clearReconciliation
+  isAdmin, adminCsrf,
+  reconciliationAdminRateLimiter, clearReconciliation
 );
 // Cash that reached the platform for a cash on delivery order. The one money
 // movement a person records by hand, because the courier holds the buyer's cash in
@@ -1247,8 +1247,8 @@ router.post(
 router.post(
   "/admin-cash-remitted/:orderId",
   isAuthenticatedFresh,
-  isAdmin,
-  reconciliationAdminRateLimiter, adminCsrf, recordCashRemittance
+  isAdmin, adminCsrf,
+  reconciliationAdminRateLimiter, recordCashRemittance
 );
 // The third outcome for a stamped order: the chargeback was lost, so the money is
 // the bank's and there is nothing to complete and nothing to refund. It records
@@ -1271,8 +1271,8 @@ const lostChargebackAdminRateLimiter = rateLimit({
 router.post(
   "/admin-close-lost-chargeback/:orderId",
   isAuthenticatedFresh,
-  isAdmin,
-  lostChargebackAdminRateLimiter, adminCsrf, closeLostChargeback
+  isAdmin, adminCsrf,
+  lostChargebackAdminRateLimiter, closeLostChargeback
 );
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);
 router.get("/analytics/admin-abandonment", isAuthenticated, isAdmin, getAdminAbandonmentAnalytics);
