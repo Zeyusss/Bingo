@@ -44,7 +44,24 @@ if (anyErr?.type === "entity.too.large") {
     return res.status(413).json({ status: 'error', message: 'Request body is too large.' });
 }
 if (anyErr?.code === "P2023") {
-    return res.status(400).json({ status: 'error', message: 'Invalid id.' });
+    // Prisma's P2023 is "inconsistent column data": a stored value the client cannot convert, so a
+    // row on our side is unreadable. The four words here used to be "Invalid id.", which blamed the
+    // request for a server-side data fault - the id was fine, the row was not - and the seller's
+    // withdrawals panel printed it verbatim in the slot where the explanation belongs.
+    //
+    // It is also the branch a poisoned chat row arrives through (a `content` that is not text makes
+    // `message.findMany` throw P2023), so the sentence has to be true of any row rather than of a
+    // withdrawal: something on our side could not be read, and nothing on the account changed.
+    // 500, not 400: the request was well formed and its id was valid - the row was broken before
+    // the request arrived - so a 4xx would be the sentence and the status disagreeing about who is
+    // at fault. Not 503 either: that says the service is temporarily unavailable and invites a
+    // retry, and a row that cannot be converted will fail the same way until the data is repaired.
+    return res.status(500).json({
+      status: 'error',
+      message:
+        'Something on our side could not be read, so this could not be completed. Nothing has changed on your account.',
+      code: 'RECORD_UNREADABLE',
+    });
 }
 if (anyErr?.code === "P2025") {
     return res.status(404).json({ status: 'error', message: 'Not found.' });

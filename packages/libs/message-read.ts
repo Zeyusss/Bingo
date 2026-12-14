@@ -12,10 +12,10 @@ import { UNSHOWABLE } from "@packages/utils/message-content";
 // client code sees it, so a single row with `content: { a: 1 }` makes
 // `message.findMany` throw P2023 "Inconsistent column data: Failed to convert
 // ... to 'String'". Every conversation in the page is lost with it: the four
-// reads in apps/chatting-service answer 400 "Invalid id." through the shared
-// error middleware and both inboxes render their empty state over threads that
-// exist, and apps/admin-service's chat list and thread view fail on the same row
-// in the same collection.
+// reads in apps/chatting-service answer 400 "Something on our side could not be read, so this could
+// not be completed." (code RECORD_UNREADABLE) through the shared error middleware and both inboxes
+// render their empty state over threads that exist, and apps/admin-service's chat list and thread
+// view fail on the same row in the same collection.
 //
 // Measured on this tree against a real mongod, one poisoned row among three:
 //
