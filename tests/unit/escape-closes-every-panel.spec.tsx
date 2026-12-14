@@ -74,16 +74,31 @@ const shopProps = {
   setPage: noop,
 };
 
-// What each panel is, and how to find its own root. The key is pressed on that root, not on the
-// document and not on the backdrop, so a case cannot pass by pressing the key somewhere the panel
-// merely shares a parent with.
-const panels: Array<[string, (onClose: () => void) => React.ReactElement, string]> = [
-  ["the catalogue filter sidebar", (onClose) => <FilterSidebar {...(catalogueProps as any)} onClose={onClose} />, "catalogue-filter-panel"],
-  ["the shop filter sidebar", (onClose) => <ShopFilterSidebar {...(shopProps as any)} onClose={onClose} />, "shop-filter-panel"],
-  ["the mobile drawer", (onClose) => <SidebarMobile isOpen onClose={onClose} />, "mobile-drawer-panel"],
+// What each panel is, its root, and the name its own close control answers to.
+//
+// Pressing the key on the panel root is what a keyboard user does - the focused element is inside
+// the panel - but it is NOT what makes these cases mean "the panel". The listener is on `document`,
+// so a keydown dispatched on any node bubbles up to it, including on the backdrop: move a testid
+// onto the backdrop and every Escape case below still passes. That is why the first case is a
+// containment check. A backdrop contains no close control, so it is the one that fails when the id
+// stops naming the panel.
+const panels: Array<[string, (onClose: () => void) => React.ReactElement, string, string]> = [
+  ["the catalogue filter sidebar", (onClose) => <FilterSidebar {...(catalogueProps as any)} onClose={onClose} />, "catalogue-filter-panel", "Close filters"],
+  ["the shop filter sidebar", (onClose) => <ShopFilterSidebar {...(shopProps as any)} onClose={onClose} />, "shop-filter-panel", "Close shop filters"],
+  ["the mobile drawer", (onClose) => <SidebarMobile isOpen onClose={onClose} />, "mobile-drawer-panel", "Close menu"],
 ];
 
-describe.each(panels)("%s", (_name, build, testId) => {
+describe.each(panels)("%s", (_name, build, testId, closeName) => {
+  it("is the node the testid names, so the keys below are pressed on the panel and not on the backdrop", () => {
+    const { getByTestId, getByLabelText } = render(build(noop));
+    const panel = getByTestId(testId);
+    const close = getByLabelText(closeName);
+
+    // Inside the panel, not a sibling of it: a close control rendered beside an off-canvas panel is
+    // off canvas with it, and a panel root is the only thing that contains one.
+    expect(panel.contains(close)).toBe(true);
+  });
+
   it("closes on Escape pressed inside it, exactly once", () => {
     const onClose = jest.fn();
     const { container } = render(build(onClose));
