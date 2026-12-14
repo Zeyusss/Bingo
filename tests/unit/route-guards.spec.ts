@@ -1243,6 +1243,47 @@ describe("a write the CSRF register does not read", () => {
   });
 });
 
+describe("the handler reader finds a declaration at any indentation", () => {
+  // The declaration pattern used to require the name at column 0, so one space of
+  // indentation made a declared handler read as undeclared: the route was refused as
+  // unreadable and the message said the handler was not declared in the file it is
+  // declared in. These cases are the two directions of that fix - a declaration behind
+  // any leading whitespace is read, and a name that is not declared at the top level
+  // still fails closed - plus the shadowing property the column-0 anchor was there for.
+  const mine = (name: string) =>
+    checkRouteGuards(fixture(name), [], []).violations.filter((v) => (v.route?.path ?? "").startsWith("/order/api/mine"));
+
+  it("reads a handler declared one space in, and one declared with a tab", () => {
+    // Both routes read the database and carry no limiter, so which rule fires is what
+    // says whether the body was read: missing-read-limiter means it was, and
+    // unreadable-read-handler means the declaration was not found.
+    const violations = mine("indented-handler-declaration");
+    expect(violations.map((v) => `${v.route.path} ${v.rule}`)).toEqual([
+      "/order/api/mine missing-read-limiter",
+      "/order/api/mine-tab missing-read-limiter",
+    ]);
+    for (const violation of violations) expect(violation.message).toContain("reaches the database");
+  });
+
+  it("fails closed, and says what it looked for, when the handler is not declared at the top level", () => {
+    const violations = mine("handler-not-declared");
+    expect(violations.map((v) => v.rule)).toEqual(["unreadable-read-handler"]);
+    expect(violations[0].message).toContain(
+      "listOrdersMissing is not declared at the top level of apps/order-service/src/routes/order.routes.ts (no line starts a declaration of it, at any indentation, outside a block)",
+    );
+  });
+
+  it("does not credit a declaration nested inside a block", () => {
+    // The column-0 anchor existed because an unanchored pattern credited a shadowed name
+    // above the real handler, and an unguarded read passed quietly. Accepting indentation
+    // must not bring that back: this name exists only inside a function, so the route is
+    // still refused.
+    const violations = mine("nested-handler-shadow");
+    expect(violations.map((v) => v.rule)).toEqual(["unreadable-read-handler"]);
+    expect(violations[0].message).toContain("listOrders is not declared at the top level");
+  });
+});
+
 describe("the fixture trees stay out of the scanner's reach", () => {
   it("carries no file the scanner would read as code", () => {
     // The trees under fixtures/route-guards are the inputs to this rule, and every
