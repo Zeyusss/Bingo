@@ -159,21 +159,29 @@ it("installs no Escape listener while the drawer is closed", () => {
   }
 });
 
-it("removes the listener it installed, so re-renders do not pile them up", () => {
+it("installs one listener for the open panel and takes it away again, so re-renders do not pile them up", () => {
+  // The assertion changed with the mechanism it was counting, and the property it names did not.
+  // The drawer's listener now comes from `useEscapeToClose`, which reads `onClose` through a ref
+  // rather than listing it as a dependency, so a re-render does not detach and re-attach it. The
+  // old shape - `removed === added` after three re-renders - counted that churn as the proof of no
+  // pile-up, and under the hook it reads zero removals because there is nothing to remove. What
+  // the case is about is one listener for one open panel and none left behind, which is what it
+  // now measures: exactly one install across three re-renders, and a removal when the panel goes.
   const addSpy = jest.spyOn(document, "addEventListener");
   const removeSpy = jest.spyOn(document, "removeEventListener");
   try {
-    const { container, rerender } = render(React.createElement(Header));
+    const { container, rerender, unmount } = render(React.createElement(Header));
     fireEvent.click(container.querySelector("svg.lucide-menu")!);
     rerender(React.createElement(Header));
     rerender(React.createElement(Header));
     rerender(React.createElement(Header));
 
     const added = addSpy.mock.calls.filter(([type]) => type === "keydown").length;
+    expect(added).toBe(1);
+
+    unmount();
     const removed = removeSpy.mock.calls.filter(([type]) => type === "keydown").length;
-    // Every install has a matching cleanup: a cleanup that removes nothing leaves the count
-    // growing with each render, and a leaked listener fires onClose after unmount.
-    expect(added).toBeGreaterThan(0);
+    // Every install has a matching cleanup: a leaked listener fires onClose after unmount.
     expect(removed).toBe(added);
   } finally {
     addSpy.mockRestore();
