@@ -1,9 +1,10 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { X, Search, ChevronRight } from "lucide-react";
 import { CATEGORY_OPTIONS } from "@packages/libs/validation/categories";
+import { useEscapeToClose } from "../../hooks/useEscapeToClose";
 
 // Named by canonical slug, never by a typed label. The label comes from the same list the seller
 // form and the product filter use (packages/libs/validation/categories.ts), so it cannot drift
@@ -61,24 +62,10 @@ const SidebarMobile = ({
     onClose();
   };
 
-  // Escape closes the drawer, the same shape as FilterSidebar and ShopFilterSidebar - the two other
-  // panels in this app. A panel that can only be dismissed by hitting a target the width of a thumb
-  // is a panel a keyboard user cannot leave.
-  useEffect(() => {
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-
-    if (isOpen) {
-      document.addEventListener("keydown", handleEscape);
-    }
-
-    return () => {
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [isOpen, onClose]);
+  // Escape closes the drawer, from the one hook the two filter panels also use. A panel that can
+  // only be dismissed by hitting a target the width of a thumb is a panel a keyboard user cannot
+  // leave.
+  useEscapeToClose(isOpen, onClose);
 
   return (
     <>

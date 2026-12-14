@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { X, Search, MapPin, Star } from 'lucide-react';
+import { useEscapeToClose } from '../../../hooks/useEscapeToClose';
 import { Range } from "react-range";
 
 interface ShopFilterSidebarProps {
@@ -61,21 +62,8 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
   }, [isOpen, onClose]);
 
 
-  useEffect(() => {
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    if (isOpen) {
-      document.addEventListener('keydown', handleEscape);
-    }
-
-    return () => {
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [isOpen, onClose]);
+  // Escape closes the panel, from one hook shared with the catalogue filter and the mobile drawer.
+  useEscapeToClose(isOpen, onClose);
 
   const clearAllFilters = () => {
     setShopSearch('');
