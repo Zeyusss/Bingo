@@ -3,7 +3,10 @@ jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 
 const tx = {
-  order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+  order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { findUnique: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
   products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   coupon_redemptions: {

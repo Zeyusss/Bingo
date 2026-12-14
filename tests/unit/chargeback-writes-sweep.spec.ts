@@ -35,6 +35,9 @@ jest.mock("@packages/libs/prisma", () => ({
     // The decision is a fact on the order's own log now, so the double needs the model the
     // writer reaches for.
     order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },

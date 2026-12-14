@@ -421,7 +421,9 @@ describe("the nightly summary", () => {
   it("still counts a log with no event behind it as structural", async () => {
     // The bucket has to keep meaning what it means: a hole in the log, not a drifted column.
     const findings = [{ orderId: ORDER, kind: "seq-gap" as const, column: null, derived: null, detail: "hole", lastEvent: null }];
-    const { contradicting, structural, summary } = summariseReplayFindings({ orders: 1, compared: 1, findings });
+    // `heals: 0` because this case is about the buckets, not about repairs: a replay object that
+    // omits the field is not a replay object at all, and the type-check job says so.
+    const { contradicting, structural, summary } = summariseReplayFindings({ orders: 1, compared: 1, findings, heals: 0 });
     expect(contradicting).toBe(0);
     expect(structural).toBe(1);
     expect(summary).toMatch(/1 structural/);

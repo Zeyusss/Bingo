@@ -196,6 +196,28 @@ const alreadyRecorded = async (db: any, key: string) => {
   return seen ?? null;
 };
 
+/**
+ * The highest `seq` the order's log already carries, or 0 when it has none.
+ *
+ * Read so the writer can take a number the log does not already hold. On every order whose log
+ * and `stateVersion` were kept in step this is the version before the write, and the append
+ * takes the next one; on a row whose log runs past its version it is higher, and the writer
+ * heals the pair rather than reusing a number (see `recordOrderEvent`).
+ */
+const highestSeqInLog = async (db: any, orderId: string): Promise<number> => {
+  const newest = await modelOf(db, "order_events").findMany({
+    where: { orderId },
+    orderBy: { seq: "desc" },
+    take: 1,
+    select: { seq: true },
+  });
+  const first = Array.isArray(newest) ? newest[0] : null;
+  return Number(first?.seq ?? 0);
+};
+
+/** The kind the writer records when it moves a row's version up to its log's own next number. */
+export const SEQ_HEALED_KIND = "log_seq_healed";
+
 const append = async (db: any, event: OrderEventInput, key: string, at: Date, seq: number) => {
   await modelOf(db, "order_events").create({
     data: {
@@ -216,8 +238,11 @@ const append = async (db: any, event: OrderEventInput, key: string, at: Date, se
  *
  * Returns the shape the write it replaces returned: `count` 1 when this call
  * moved the order, 0 when the claim missed or the event was already recorded.
- * `seq` is the sequence number the event was written under, which is the order's
- * `stateVersion` after the write.
+ * `seq` is the sequence number the event was written under, and it is the order's
+ * `stateVersion` after the write - unless the row arrived with a log that already
+ * ran past its version, in which case the write takes the log's next number and
+ * moves `stateVersion` to it (see the heal below). Both are the same number by
+ * construction, which is the invariant the nightly read checks.
  */
 export const recordOrderEvent = async (
   db: any,
@@ -241,7 +266,7 @@ export const recordOrderEvent = async (
   // snapshot - it is never printed as if it had folded the log it sits on.
   const before = await modelOf(db, "orders").findUnique({
     where: { id: event.orderId },
-    select: { stateVersion: true, stateProjection: true },
+    select: { stateVersion: true, stateProjection: true, lastEventAt: true },
   });
   const readable = readOrderStateProjection(before?.stateProjection ?? null);
   // A row at version 0 has no events behind it, so the identity is its whole log and there
@@ -253,27 +278,75 @@ export const recordOrderEvent = async (
   // The stamp is the version this write will land on. If a second writer commits between
   // this read and this write, the row ends one version past the stamp and a reader refuses
   // the snapshot - it is never printed as if it had folded the log it sits on.
+  // The number this write lands on, and the log's own next number. They are the same on every
+  // order whose log and version were kept in step, which is every order this writer has
+  // appended to - but a row seeded, back-filled, or written before this module existed can
+  // carry a log that runs past its version, and the next append would then take a number the
+  // log already holds. Nothing refuses that: the index on (orderId, seq) is not unique, so the
+  // duplicate is written and the nightly read reports the chain it broke. So the writer takes
+  // the higher of the two, and when that is the log's number it moves `stateVersion` up to it
+  // in the same update - one number in the version, the stamp and the appended row.
+  // What the row actually holds, kept apart from the number the stamp is computed from. A row
+  // written before the column existed holds no version at all - `stateVersion` is not nullable
+  // in the schema, so what it holds is nothing rather than zero, and a heal that pinned the
+  // literal 0 on such a row matched nothing: the guarded update dropped the caller's write while
+  // the caller recorded that it had happened. That is the failure this shape exists to refuse,
+  // so a version claim is sent only where there is a version to claim. `null` is not a filter
+  // this schema can express - `stateVersion` is a required `Int`, and Prisma refuses to build
+  // the where rather than sending it, which is how a chargeback win's order write came to
+  // vanish while its dispute row committed. A pin of the derived 0 matches nothing on such a
+  // row. So the set is unguarded there: the same exposure this writer had on every row before
+  // the heal existed, on rows that predate the column, and a write that can race beats a write
+  // that silently does not happen.
+  const versionAsRead = before?.stateVersion ?? null;
+  const versionBefore = Number(versionAsRead ?? 0);
+  const landed = versionBefore + 1;
+  const logHighest = await highestSeqInLog(db, event.orderId);
+  const heals = logHighest + 1 > landed;
+  // The heal records its own row first, so the log stays continuous: the marker takes the
+  // log's next number and this event takes the one after it.
+  const seq = heals ? logHighest + 2 : landed;
   const stateProjection = {
     ...applyOrderEvent(previous, event),
-    version: Number(before?.stateVersion ?? 0) + 1,
+    version: seq,
   };
 
   const claimed = await modelOf(db, "orders").updateMany({
-    where: projection.where,
+    // On a heal the claim is pinned to the write's own timestamp rather than to the version.
+    // `stateVersion` cannot carry this pin: it is a required `Int`, a row that stores BSON null
+    // decodes to the schema default `0`, and `stateVersion: 0` matches no document holding null -
+    // the update returns 0, the writer reads that as "another writer got there", and the caller's
+    // write is dropped with no error anywhere. `lastEventAt` is nullable, so `null` is a filter
+    // the client will build, and every write this module makes sets it. Two limits, stated where
+    // the guard is: it is millisecond resolution, so two writes in the same millisecond do not
+    // separate, and a writer that moves the row without touching the log is not caught by it -
+    // the caller's own claim still guards the columns it names.
+    where: heals ? { ...projection.where, lastEventAt: before?.lastEventAt ?? null } : projection.where,
     data: {
       ...projection.data,
       stateProjection,
-      stateVersion: { increment: 1 },
+      stateVersion: heals ? { set: seq } : { increment: 1 },
       lastEventAt: at,
     },
   });
   if (claimed.count !== 1) return { count: 0, seq: null };
 
-  const row = await modelOf(db, "orders").findUnique({
-    where: { id: event.orderId },
-    select: { stateVersion: true },
-  });
-  const seq = Number(row?.stateVersion ?? 1);
+  if (heals) {
+    const discriminator = `heal:${logHighest}`;
+    await append(
+      db,
+      {
+        orderId: event.orderId,
+        kind: SEQ_HEALED_KIND,
+        actorType: "system",
+        discriminator,
+        data: { from: versionAsRead, logHighest },
+      } as OrderEventInput,
+      orderEventKey({ kind: SEQ_HEALED_KIND, orderId: event.orderId, discriminator }),
+      at,
+      logHighest + 1,
+    );
+  }
   await append(db, event, key, at, seq);
   return { count: 1, seq };
 };
@@ -300,23 +373,55 @@ export const recordOrderEventOnly = async (
     where: { id: event.orderId },
     select: { stateVersion: true, stateProjection: true },
   });
-  const stateProjection = projectOrderState(
-    before?.stateProjection ?? null,
-    event,
-    Number(before?.stateVersion ?? 0) + 1,
-  );
+  // The same two numbers `recordOrderEvent` takes, for the same reason: the log's next number
+  // wins when a row arrives carrying a log its version never caught up with.
+  // What the row actually holds, kept apart from the number the stamp is computed from. A row
+  // written before the column existed holds no version at all - `stateVersion` is not nullable
+  // in the schema, so what it holds is nothing rather than zero, and a heal that pinned the
+  // literal 0 on such a row matched nothing: the guarded update dropped the caller's write while
+  // the caller recorded that it had happened. That is the failure this shape exists to refuse,
+  // so a version claim is sent only where there is a version to claim. `null` is not a filter
+  // this schema can express - `stateVersion` is a required `Int`, and Prisma refuses to build
+  // the where rather than sending it, which is how a chargeback win's order write came to
+  // vanish while its dispute row committed. A pin of the derived 0 matches nothing on such a
+  // row. So the set is unguarded there: the same exposure this writer had on every row before
+  // the heal existed, on rows that predate the column, and a write that can race beats a write
+  // that silently does not happen.
+  const versionAsRead = before?.stateVersion ?? null;
+  const versionBefore = Number(versionAsRead ?? 0);
+  const landed = versionBefore + 1;
+  const logHighest = await highestSeqInLog(db, event.orderId);
+  const heals = logHighest + 1 > landed;
+  const seq = heals ? logHighest + 2 : landed;
+  const stateProjection = projectOrderState(before?.stateProjection ?? null, event, seq);
 
   const moved = await modelOf(db, "orders").updateMany({
-    where: { id: event.orderId },
-    data: { stateProjection, stateVersion: { increment: 1 }, lastEventAt: at },
+    // The same pin as `recordOrderEvent`, for the same reason.
+    where: heals ? { id: event.orderId, lastEventAt: before?.lastEventAt ?? null } : { id: event.orderId },
+    data: {
+      stateProjection,
+      stateVersion: heals ? { set: seq } : { increment: 1 },
+      lastEventAt: at,
+    },
   });
   if (moved.count !== 1) return { count: 0, seq: null };
 
-  const row = await modelOf(db, "orders").findUnique({
-    where: { id: event.orderId },
-    select: { stateVersion: true },
-  });
-  const seq = Number(row?.stateVersion ?? 1);
+  if (heals) {
+    const discriminator = `heal:${logHighest}`;
+    await append(
+      db,
+      {
+        orderId: event.orderId,
+        kind: SEQ_HEALED_KIND,
+        actorType: "system",
+        discriminator,
+        data: { from: versionAsRead, logHighest },
+      } as OrderEventInput,
+      orderEventKey({ kind: SEQ_HEALED_KIND, orderId: event.orderId, discriminator }),
+      at,
+      logHighest + 1,
+    );
+  }
   await append(db, event, key, at, seq);
   return { count: 1, seq };
 };

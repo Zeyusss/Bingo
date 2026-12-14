@@ -13,7 +13,10 @@ const tx = {
   // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
   order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []) },
   ledger_entries: { findFirst: jest.fn(async () => null) },
-  order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+  order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { findUnique: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   coupon_redemptions: {
