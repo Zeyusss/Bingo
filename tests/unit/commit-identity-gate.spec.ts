@@ -339,3 +339,85 @@ describe("--ci reads the range the event owns", () => {
     expect(run.stderr).toContain("cannot resolve the range");
   });
 });
+
+describe("the range a count rests on", () => {
+  // A remote-tracking ref is a cache. The defect these cases pin: a lane rebased onto current
+  // master on a box whose origin/master was sixteen commits old counted those sixteen as its
+  // own and was told "17 commit(s) ok" with nothing in the output to check it against, and an
+  // independent reviewer was briefed to read an eighteen-commit sequence that did not exist.
+  //
+  // The tree: a bare origin, a lane with one commit of its own rebased onto current master, and
+  // the lane's origin/master rolled back to where it stood before the rebase's fetch.
+  function staleLane(): { dir: string; stale: string; head: string } {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "commit-identity-stale-"));
+    const origin = path.join(root, "origin.git");
+    fs.mkdirSync(origin);
+    git(origin, "init", "--quiet", "--bare");
+
+    const seed = path.join(root, "seed");
+    execFileSync("git", ["clone", "--quiet", origin, seed], { encoding: "utf8", env: env() });
+    git(seed, "config", "user.name", NAME);
+    git(seed, "config", "user.email", EMAIL);
+    git(seed, "checkout", "--quiet", "-b", "master");
+    commit(seed, "The base (#1)");
+    git(seed, "push", "--quiet", "origin", "master");
+
+    const lane = path.join(root, "lane");
+    execFileSync("git", ["clone", "--quiet", origin, lane], { encoding: "utf8", env: env() });
+    git(lane, "config", "user.name", NAME);
+    git(lane, "config", "user.email", EMAIL);
+    const stale = git(lane, "rev-parse", "origin/master");
+    commit(lane, "One commit on the lane (#2)");
+
+    for (let index = 1; index <= 16; index += 1) commit(seed, `Landed elsewhere ${index} (#${10 + index})`);
+    git(seed, "push", "--quiet", "origin", "master");
+
+    git(lane, "fetch", "--quiet", "origin");
+    git(lane, "rebase", "--quiet", "origin/master");
+    // The rebase's fetch moved the ref; put it back where it stood before, which is the state
+    // a box is in when it has not fetched since the branch was cut.
+    git(lane, "update-ref", "refs/remotes/origin/master", stale);
+    return { dir: lane, stale, head: git(lane, "rev-parse", "HEAD") };
+  }
+
+  it("fetches the base before counting, and says the ref had moved", () => {
+    const { dir, stale } = staleLane();
+    const run = check(dir, []);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("moved");
+    expect(run.stdout).toContain(stale.slice(0, 8));
+    // The branch's own commit, not the sixteen that landed on master.
+    expect(run.stdout).toContain("1 commit(s) in origin/master..HEAD ok");
+  });
+
+  it("counts against the ref as it stands when told not to fetch, and prints which commit it is", () => {
+    const { dir, stale } = staleLane();
+    const run = check(dir, ["--no-fetch"]);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("as it stands");
+    expect(run.stdout).toContain(stale.slice(0, 8));
+    // The wrong number is still printed, and now it carries the evidence of why it is wrong.
+    expect(run.stdout).toContain("17 commit(s)");
+  });
+
+  it("says the base may be stale when the fetch cannot run, rather than refusing", () => {
+    const { dir, stale } = staleLane();
+    git(dir, "remote", "rename", "origin", "gone");
+    git(dir, "update-ref", "refs/remotes/origin/master", stale);
+    const run = check(dir, []);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("could not fetch");
+    expect(run.stdout).toContain("may be stale");
+    expect(run.stdout).toContain(stale.slice(0, 8));
+  });
+
+  it("refuses when the base ref cannot be resolved at all", () => {
+    // No ref and no fetch is a range that measures nothing, and that is exit 2 rather than a
+    // count against nothing.
+    const dir = repo();
+    commit(dir, "A commit (#1)");
+    const run = check(dir, []);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("cannot be resolved");
+  });
+});

@@ -11,8 +11,9 @@
  * landed, and on the machine, before a push.
  *
  * Usage:
- *   node scripts/check-commit-identity.js              # origin/master..HEAD
+ *   node scripts/check-commit-identity.js              # origin/master..HEAD, base refreshed first
  *   node scripts/check-commit-identity.js <range>      # any git revision range
+ *   node scripts/check-commit-identity.js --no-fetch   # count against the ref as it stands, and say so
  *   node scripts/check-commit-identity.js --ci         # the range this CI event owns
  *
  * Exit 0 when every commit in the range is clean, 1 otherwise, 2 when the range cannot
@@ -39,6 +40,16 @@
  *
  * Neither range is left to a shell expression in the workflow, so the range and the rules
  * stay in one file, and tests/unit/commit-identity-gate.spec.ts measures both.
+ *
+ * The default range is only as good as the ref behind it, and a remote-tracking ref is a
+ * cache. A lane that rebased onto master after a fetch, on a box whose origin/master was last
+ * updated days ago, counts everything that landed in between as if it were its own: a
+ * one-commit branch read as seventeen, and the reader given a number with nothing to check it
+ * against - which is how an independent reviewer came to be briefed to read an eighteen-commit
+ * sequence that did not exist. So the base is fetched before it is counted, a ref that moved is
+ * reported as moved, and the base's sha and date are printed either way. --no-fetch counts
+ * against the ref as it stands and says so, for a box with no network; a fetch that fails does
+ * the same rather than refusing, because the count is still worth having with its evidence.
  *
  * It refuses; it does not repair. A gate that rewrote the commits would hand the lane a different
  * sha than the one it just certified, inside the step whose whole job is to certify the sha being
@@ -101,8 +112,49 @@ function ciRange() {
   process.exit(2);
 }
 
+// A remote-tracking ref is a cache, so the base a count rests on is refreshed before the
+// count and described after it. Both halves matter: a fetch that silently fails would leave
+// the same wrong number with no evidence, which is the state this replaced.
+const FETCH_TIMEOUT_MS = 20000;
+
+function baseRefOf(range) {
+  const left = range.includes("..") ? range.split("..")[0].trim() : "";
+  return /^origin\/[^\s.]+$/.test(left) ? left : null;
+}
+
+function shaOf(ref) {
+  try {
+    return git(["rev-parse", "--verify", `${ref}^{commit}`]);
+  } catch {
+    return null;
+  }
+}
+
+function describeRef(ref, sha) {
+  try {
+    return git(["log", "-1", "--format=%cs %s", sha]);
+  } catch {
+    return "(cannot read that commit)";
+  }
+}
+
+function refresh(ref) {
+  const [remote, ...rest] = ref.split("/");
+  try {
+    execFileSync("git", ["fetch", "--quiet", "--no-tags", remote, rest.join("/")], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: FETCH_TIMEOUT_MS,
+    });
+    return null;
+  } catch (error) {
+    return String((error && error.message) || error).split("\n")[0].trim();
+  }
+}
+
 const args = process.argv.slice(2);
 const ci = args.includes("--ci");
+const noFetch = args.includes("--no-fetch");
 let range;
 if (ci) {
   try {
@@ -118,6 +170,33 @@ if (ci) {
   }
 } else {
   range = args.find((arg) => !arg.startsWith("--")) || "origin/master..HEAD";
+}
+
+const baseRef = ci ? null : baseRefOf(range);
+if (baseRef) {
+  const before = shaOf(baseRef);
+  const failure = noFetch ? null : refresh(baseRef);
+  const after = shaOf(baseRef);
+  if (!after) {
+    console.error(
+      `check-commit-identity: ${baseRef} cannot be resolved${failure ? ` and could not be fetched (${failure})` : ""}, so the range ${range} would measure nothing. Fetch the base, pass an explicit range, or pass --no-fetch if the ref exists but the network does not.`,
+    );
+    process.exit(2);
+  }
+  const where = `${after.slice(0, 8)} (${describeRef(baseRef, after)})`;
+  if (failure) {
+    console.log(
+      `check-commit-identity: could not fetch ${baseRef} (${failure}); counting against ${baseRef} at ${where}, which may be stale - the count is only as good as that commit`,
+    );
+  } else if (noFetch) {
+    console.log(`check-commit-identity: counting against ${baseRef} at ${where}, as it stands - not fetched (--no-fetch)`);
+  } else if (before && before !== after) {
+    console.log(
+      `check-commit-identity: ${baseRef} moved ${before.slice(0, 8)} -> ${after.slice(0, 8)} on fetch; counting against ${where}`,
+    );
+  } else {
+    console.log(`check-commit-identity: counting against ${baseRef} at ${where}`);
+  }
 }
 
 let out;
