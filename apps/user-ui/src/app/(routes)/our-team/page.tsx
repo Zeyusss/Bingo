@@ -2,6 +2,8 @@
 import React from 'react'
 import { FaFacebookF, FaLinkedinIn, FaInstagram, FaTwitter } from 'react-icons/fa';
 
+import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
+
 
 import { hasSocialLinks, teamMembers } from "apps/user-ui/src/shared/team-members";
 
@@ -14,7 +16,11 @@ export default function page() {
 <div>
 
 
-        <section className='mt-16 mx-auto'>
+        {/* The heading had no side padding: at 390 it ran from x=0 to the right edge, which reads as
+            a page that lost its layout even though nothing overflowed. The padding is on the section
+            so the heading and the card share it, and the bottom padding is what stops the card
+            floating in a band of white above the footer. */}
+        <section className='mt-16 mx-auto px-4 pb-16'>
   {/* One person, so the page is about him rather than about a team. It had no heading at all
       until recently - it began at the first card, so a screen reader announced a list of people
       with nothing saying what the list was - and the heading it got then said "Our team", which
@@ -28,7 +34,7 @@ export default function page() {
               >
                 <img
                   src={member.photo}
-                  alt=""
+                  alt={member.name}
                   className="w-[200px] h-[300px] border-4 border-gray-400 mb-4 object-cover rounded"
                 />
                 <h3 className="text-lg font-semibold text-gray-900 text-center">{member.name}</h3>
@@ -94,6 +100,7 @@ export default function page() {
 
         </section>
 
+        <Footer />
 
 </div>
   );

@@ -29,11 +29,14 @@ const TopBar = () => {
           <Link href="/policies" className="hover:text-orange-500 transition-colors font-medium">
           Policies
           </Link>
+          {/* The pages stopped talking about a team; the nav did not. There is one person behind
+              this marketplace, so the second entry names him and the first names the product, which
+              is what the two pages are now called. */}
           <Link href="/about-us" className="hover:text-orange-500 transition-colors font-medium">
-          About Us
+          About
           </Link>
           <Link href="/our-team" className="hover:text-orange-500 transition-colors font-medium">
-          Our Team
+          Founder
           </Link>
         </div>
 

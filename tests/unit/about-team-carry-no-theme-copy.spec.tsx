@@ -10,6 +10,7 @@
 import { render, screen } from "@testing-library/react";
 import AboutUs from "../../apps/user-ui/src/app/(routes)/about-us/page";
 import OurTeam from "../../apps/user-ui/src/app/(routes)/our-team/page";
+import { teamMembers } from "../../apps/user-ui/src/shared/team-members";
 
 const THEME_WORDS = [
   "handcrafted journey",
@@ -50,14 +51,17 @@ describe("the about page", () => {
 });
 
 describe("the team cards", () => {
-  it("names no photograph, because the name is the heading under it", () => {
-    // All four cards render the same photograph. alt={member.name} announced a named person over a
-    // picture that is not them - three of four cards on each page, eight cards across the two.
+  it("names the photograph, because it is his", () => {
+    // This case used to assert alt="" on every card, and it was right to: all four cards rendered
+    // the same photograph, so alt={member.name} announced a named person over a picture that was
+    // not them - three of four cards on each page. There is one card now and the photograph is his,
+    // so an empty alt tells a screen reader his own portrait is decoration. The assertion flips
+    // with the fact, and the reason it flipped is the reason it existed.
     for (const page of [<AboutUs key="a" />, <OurTeam key="t" />]) {
       const { container, unmount } = render(page);
       const alts = Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("alt"));
       expect(alts.length).toBeGreaterThan(0);
-      expect(alts.every((alt) => alt === "")).toBe(true);
+      expect(alts.every((alt) => alt === teamMembers[0].name)).toBe(true);
       unmount();
     }
   });

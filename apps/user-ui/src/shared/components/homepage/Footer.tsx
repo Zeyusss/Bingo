@@ -86,7 +86,7 @@ const Footer = () => {
             <li>
               <Link href="/about-us" className="text-gray-300 hover:text-orange-400 transition-colors duration-200 flex items-center group">
                 <span className="w-1 h-1 bg-orange-400 rounded-full mr-3 group-hover:w-2 transition-all duration-200"></span>
-                About Us
+                About
               </Link>
             </li>
             <li>
@@ -98,7 +98,7 @@ const Footer = () => {
             <li>
               <Link href="/our-team" className="text-gray-300 hover:text-orange-400 transition-colors duration-200 flex items-center group">
                 <span className="w-1 h-1 bg-orange-400 rounded-full mr-3 group-hover:w-2 transition-all duration-200"></span>
-                Our Team
+                Founder
               </Link>
             </li>
             <li>
@@ -155,7 +155,7 @@ const Footer = () => {
               © {new Date().getFullYear()} <span className="font-semibold text-orange-400">BINGO</span> - Handcrafted with ❤️
             </p>
             <p className="text-xs text-gray-500 mt-1">
-              Premium E-commerce Solutions by BINGO TEAM
+              Built by Bingo
             </p>
           </div>
           <div className="flex items-center gap-4">
