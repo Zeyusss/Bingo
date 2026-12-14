@@ -71,28 +71,13 @@ jest.mock("@packages/middleware/closed-account-order-reads", () => ({
   allowClosedAccountOrderReads: (_req: any, _res: any, next: any) => next(),
 }));
 jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
-  const passthrough = (_req: any, _res: any, next: any) => next();
-  return {
-    ADMIN_CASE_ADDRESS_LIMIT: { windowMs: 60000, max: 120 },
-    ADMIN_CASE_ADDRESS_KEY: () => "ip-test",
-    ADMIN_CASE_ADDRESS_MESSAGE: "Too many requests from this network.",
-    ADMIN_CASE_LIMIT: {},
-    // The case limiters are constructed in the routes file now, so what this
-    // module has to hand them is the constants, not the instances.
-    CASE_BUYER_LIMIT: { prefix: "order-case-buyer", windowMs: 3_600_000, max: 30, message: "Too many case requests." },
-    CASE_SELLER_LIMIT: { prefix: "order-case-seller", windowMs: 3_600_000, max: 60, message: "Too many help request actions." },
-    // The admin's read bucket, added when the case read got one of its own. This factory
-    // lists every constant the routes file reads at import time, so a new export that is
-    // missing here does not fail an assertion - it fails the import, and the whole suite
-    // does not run.
-    CASE_ADMIN_READ_LIMIT: { prefix: "order-case-admin-read", windowMs: 3_600_000, max: 600, message: "Too many case reads from this account." },
-    // The buyer's read bucket, split from the write one so a reload of a failing case screen
-    // does not spend the allowance that stops a loop of case creations.
-    CASE_BUYER_READ_LIMIT: { prefix: "order-case-buyer-read", windowMs: 3_600_000, max: 120, message: "Too many case page loads." },
-    createRateLimiter: () => passthrough,
-    couponRateLimiter: passthrough,
-    caseAdminRateLimiter: passthrough,
-  };
+  // Every constant this module exports is the module's own value, so adding one is not a second
+  // declaration site: see tests/helpers/rate-limiter-module-double.ts. The limiters become
+  // passthroughs, because a real one talks to Redis and this spec is not about limiting.
+  const { rateLimiterModuleDouble } = require("../../tests/helpers/rate-limiter-module-double");
+  return rateLimiterModuleDouble(
+    jest.requireActual("apps/order-service/src/middleware/rateLimiter"),
+  );
 });
 
 import express from "express";
