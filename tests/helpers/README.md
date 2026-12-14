@@ -98,6 +98,12 @@ const db = prismaDouble(
 - `updateMany` returns the count of rows its `where` actually matched, and changes them.
 - `journal` is ordered: `begin`, `orders.updateMany@tx`, `end`, or `orders.findMany@root`
   when the handle has no `$transaction`. Assert it to prove which branch the code took.
+- On an error path, three different things prove three different things, and they are easy to
+  swap: **the rejection proves the throw**, **the journal proves which branch ran**, and **the
+  row state proves what landed**. The rejection is the only one that proves the code threw - a
+  row that did not change does not, because a path that never ran leaves it untouched too. And
+  the journal cannot prove the absence of a write, because `prisma-double.ts` journals a queued
+  failure before it throws.
 - Rows keep their types: a seeded `Date` comes back a `Date`, not a string. A JSON round
   trip through the double made `row.deliveredAt.getTime()` throw for a reason production
   never has, and the case then fails on the instrument instead of on the behaviour.

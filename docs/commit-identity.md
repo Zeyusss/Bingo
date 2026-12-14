@@ -150,6 +150,31 @@ appears twice on `master`.
    the push, and an empty answer is the one that means no re-sign - as a test of the common case, not
    a proof: a rename or a move of a file the cut edits, or a change to how the diff renders, can move
    the id without appearing under the old path. The id you compute after the replay is the verdict.
+
+   **An id names one diff against one base.** The same cut hashed over two different bases gives
+   two different numbers - #1740 is `269104f7` as the increment over its parent `fdc4a4e5` and
+   `42a86c36` over the merge base `9815a175` - so a bare id does not say which diff was reviewed.
+   (#1640 is `ef21d9de` over its pull request's base `f9c7fdf5`; the second number once quoted for
+   it no longer exists, because the cut has since landed and its merge base with master is now the
+   head itself. An id is only meaningful while the base it names still exists, which is the same
+   rule seen from the other side.) Every line, body and message that quotes an id names the base it was computed
+   against; a stacked cut quotes the id over the base that will be master when it lands, and
+   gives the other number only to say what must not be quoted. A line whose base is not the one
+   the gate would recompute over is void before its head is read, which is how five lines had to
+   be reissued in one session while every head in them was correct.
+
+   A head that exists only in a lane's working tree is not a head. Lanes hand over a bundle and a
+   local sha; only the pusher's ref is real, and a stacked cut's shas change again when the
+   commits are rebuilt with their amended subjects. Quote the head the pusher gives back after
+   the push, together with the ids recomputed at that ref - never the lane's local head, and never
+   a head plus an id that were never seen at the same ref.
+
+   A machine-checked claim is only as good as the line shape the checker anchors on. The verdict
+   line must **end** at the hash: `Reviewed-by: <name>, head <sha>` with the patch-id field before
+   it, and the provenance - `Tree read at <head> (tree <tree>), merge-base <base>` - on its own
+   line underneath. A line that names the id and then carries provenance after it fails as "no
+   verdict line in the pull request body", because the pattern anchors the hash to the end of the
+   line.
    When the ids differ and the change does not, the subsection at the end of this file says which of
    the two happened and how to tell them apart.
 2. Wait for the checks on the PR head to be green, all started after the commit.
