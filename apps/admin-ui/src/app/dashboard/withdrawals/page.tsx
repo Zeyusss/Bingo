@@ -274,6 +274,10 @@ const WithdrawalsQueuePage = () => {
         // Counted over the whole waiting queue by the route, so this number can say "there
         // are three" when none of the three is in the page the screen was given.
         retiredRailCount: Math.max(0, Math.round(Number(res.data?.retiredRail?.count ?? 0))),
+        // Only `false` closes the door. A response without the field - an older service, or a
+        // failed read - leaves this true, so the console never claims intake is shut on the
+        // strength of a field it did not receive.
+        withdrawalsOpen: res.data?.withdrawalsOpen !== false,
       };
     },
   });
@@ -466,6 +470,18 @@ const WithdrawalsQueuePage = () => {
               ? "What has already been paid, newest first, up to a hundred at a time. Each row says what was sent, when, and under which reference."
               : "The oldest requests waiting on a decision, up to a hundred at a time. Approve one, decline it with a reason, or record what the rail paid."}
           </p>
+          {/* The question this queue is worked to answer is "why is nothing coming through", and
+              a closed intake and a quiet one looked identical: both an empty list. The sellers'
+              own screen says in four places that withdrawals are not open yet; this one said
+              nothing, so an operator watching "Waiting" sit at the same number had no way to
+              learn why. Only when the response says so, and only about intake - the requests
+              already in the queue can still be decided and paid, which is what makes working a
+              closed queue worth doing. */}
+          {queue.data?.withdrawalsOpen === false ? (
+            <p className="mt-2 max-w-2xl rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              Intake is closed, so no new request can arrive: this queue only shrinks until withdrawals are opened. Requests already here can still be decided and paid.
+            </p>
+          ) : null}
         </div>
         <div className="flex gap-3">
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
