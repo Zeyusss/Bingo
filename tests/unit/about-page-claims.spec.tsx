@@ -70,10 +70,12 @@ it("renders no figure that counts up, and keeps the page's own copy", () => {
     // marketplace is not a store. The claim this case exists for is that the page renders and that
     // its own copy is on it, so it asserts the team it still shows.
     expect(screen.getByRole("heading", { name: "About Us" })).toBeTruthy();
-    // The heading's accessible name computes as "O ur Team", because the red initial is a
-    // <strong>O</strong> followed by a separate text node and the name algorithm joins the two with
-    // a space. That is its own defect, reported rather than fixed here (the fix is a colour
-    // decision about the red initial), so this asserts the words the page still shows.
+    // The regex, not the whole name, because the two environments compute it differently: the red
+    // initial is a <strong>O</strong> element followed by the text node "ur Team", and jsdom joins
+    // adjacent nodes with a space while Chrome does not. Read off Chrome's accessibility tree at
+    // this head, the heading's name is "Our Team" with no space, so there is no defect in the page
+    // and nothing for a screen reader to mispronounce. The case protects the heading's words; a
+    // stricter assertion belongs in its own row, not here.
     expect(screen.getByRole("heading", { name: /ur Team/ })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "About our online store" })).toBeNull();
   } finally {
