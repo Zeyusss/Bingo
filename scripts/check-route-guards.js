@@ -2058,6 +2058,16 @@ function escapeForRegExp(text) {
 // convention - is what keeps the two apart. The method form also requires the closing paren to be
 // followed by `{`, which a call's line does not have.
 //
+// The depth test is defensive and it is NOT pinned by a case, which is worth knowing rather than
+// assuming: every depth-zero shape that could match is already excluded by the terminator test
+// below (a labelled block `name: { ... }` has no `=>` before its closing brace) or by the `{`
+// test on the method form (a call line ends in `;`). Measured: removing `depthIn(...) !== 0` from
+// the property branch leaves the checker's 130 cases green, and the only constructible depth-zero
+// `name: value` line - a labelled block at the top level - still does not change any answer. It
+// stays because the invariant it states ("only inside a block") is the one the rest of this
+// function reasons from, and a case for it would have to be a contrived shape that proves nothing
+// about real code.
+//
 // Why it is here: a helper written this way was an unresolvable name, and an unresolvable name is
 // treated as outside this reader's claim - so a basis saying "no write is reachable from the
 // handler" printed ok on a handler whose helper writes a row. Found by a reviewer on #1727 and

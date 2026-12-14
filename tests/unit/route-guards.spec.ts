@@ -1227,6 +1227,11 @@ describe("every state-changing seller route leaves an audit row", () => {
   it("accepts an object-literal property that writes nothing (positive control)", () => {
     // Without this the rule could pass by refusing every handler that mentions an object literal,
     // which would be a different rule and a worse one.
+    //
+    // The fixture puts the read-only property FIRST and the writing one after it on purpose. The
+    // failure this guards is a read that runs past the end of a value and swallows the property
+    // beneath it: with the writing property first, an over-long read of the read-only one would
+    // still stop short of nothing and this control would stay green. Order is the case.
     const entry = register("/seller/api/audit-probe", {
       proof: { file: "apps/seller-service/src/controllers/probe.ts", handler: "createViaReadOnlyObjectLiteral" },
     });

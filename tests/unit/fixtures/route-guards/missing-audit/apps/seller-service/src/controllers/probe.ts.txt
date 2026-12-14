@@ -25,8 +25,8 @@ export const createViaConciseHelper = async () => {
 // call it. The one that writes proves the reader follows this shape; the one that does not is the
 // positive control, so the rule is not just "refuse anything with an object literal in it".
 const helpers = {
-  saveShopName: async () => prisma.shops.update({ where: { id: "s1" }, data: { name: "x" } }),
   readOnlyNote: async () => "note",
+  saveShopName: async () => prisma.shops.update({ where: { id: "s1" }, data: { name: "x" } }),
 };
 
 export const createViaObjectLiteral = async () => {
