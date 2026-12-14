@@ -282,7 +282,12 @@ const RefundsNeedingAttentionPage = () => {
         />
       </div>
 
-      <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
+      {/* One row from sm, two from the smallest width. At 390 the count and the pager shared a
+          flex row with no room, so "2 refunds need a person" wrapped to four lines in a column
+          beside "Page 1 of 1" and the two buttons. Below sm the count takes the full width on
+          its own line and the controls sit under it, which is what a narrow screen has room for;
+          from sm the row is unchanged. */}
+      <div className="mt-4 flex flex-col gap-2 text-sm text-gray-600 sm:flex-row sm:items-center sm:justify-between">
         <span>
           {/* An unread queue is not an empty one: the count is unknown, and
               saying "0 refunds need a person" would clear it falsely. */}
@@ -315,7 +320,10 @@ const RefundsNeedingAttentionPage = () => {
                 return `${total} ${total === 1 ? "refund needs" : "refunds need"} a person`;
               })()}
         </span>
-        <div className="flex items-center gap-2">
+        {/* gap-1 below sm: at 390 the three controls measure 105 + 79 + 79 plus two gaps and
+            overflow a 278px row by a pixel at gap-2, which dropped "Next" onto a line of its
+            own. From sm the original gap returns. */}
+        <div className="flex flex-wrap items-center gap-1 sm:gap-2">
           <button
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             disabled={page <= 1 || loading}
