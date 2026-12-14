@@ -1512,3 +1512,66 @@ describe("row 466: a seller's send carries the id of the bubble it drew", () => 
     expect(document.querySelectorAll("[data-message-id]").length).toBe(before);
   });
 });
+
+// The other half of the socket row: when the socket cannot be built at all - the URL is unset or
+// not a socket URL - the page said "Chat is reconnecting" forever, which promises a reconnect that
+// cannot happen. A dead chat then renders as an empty conversation, which reads as nobody having
+// anything to say. The provider exposes `socketUnavailable` for exactly that state, and the surface
+// says what is true: chat is unavailable and messages cannot be sent.
+describe("the unavailable state, when the socket could not be built", () => {
+  const UNAVAILABLE_BANNER =
+    "Chat is unavailable right now. Messages cannot be sent, and this thread may be out of date.";
+  const RECONNECTING_BANNER =
+    "Chat is reconnecting. Messages may be out of date until it reconnects.";
+
+  for (const [side, Inbox] of [
+    ["buyer", BuyerInbox],
+    ["seller", SellerInbox],
+  ] as const) {
+    it(`${side} says chat is unavailable rather than that it is reconnecting`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      context.wsReady = false;
+      context.socketUnavailable = true;
+      render(<Inbox />);
+      await settle();
+
+      expect(screen.getByText(UNAVAILABLE_BANNER)).toBeTruthy();
+      // The promise of a reconnect is the false part, so it has to be gone rather than added to.
+      expect(screen.queryByText(RECONNECTING_BANNER)).toBeNull();
+    });
+
+    it(`${side} goes back to the reconnecting copy once a socket exists again`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      context.wsReady = false;
+      context.socketUnavailable = true;
+      const { rerender } = render(<Inbox />);
+      await settle();
+      expect(screen.getByText(UNAVAILABLE_BANNER)).toBeTruthy();
+
+      // A drop on a configured socket is a different state from a socket that was never built.
+      context.socketUnavailable = false;
+      rerender(<Inbox />);
+      await settle();
+
+      expect(screen.getByText(RECONNECTING_BANNER)).toBeTruthy();
+      expect(screen.queryByText(UNAVAILABLE_BANNER)).toBeNull();
+    });
+  }
+
+  it("does not tell the reader to try again when connected, because nothing will connect", async () => {
+    socket.readyState = WebSocket.CLOSED;
+    context.wsReady = false;
+    context.socketUnavailable = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    fireEvent.change(screen.getByLabelText("draft"), { target: { value: "hello there" } });
+    fireEvent.click(screen.getByText("send"));
+    await settle();
+
+    expect(screen.getByText("Chat is unavailable right now. Your message was not sent.")).toBeTruthy();
+    expect(
+      screen.queryByText("Chat is reconnecting. Your message was not sent. Try again when connected."),
+    ).toBeNull();
+  });
+});

@@ -112,7 +112,11 @@ const Page = () => {
   const [needsReload, setNeedsReload] = useState(false);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
   const webSocketContext = useWebSocket();
-  const { ws, wsReady } = webSocketContext || { ws: null, wsReady: false };
+  const { ws, wsReady, socketUnavailable } = webSocketContext || {
+    ws: null,
+    wsReady: false,
+    socketUnavailable: false,
+  };
 
   // The badge is cleared per message, so a MARK_AS_SEEN has to name the ones on
   // screen. Nothing rendered means nothing was seen: no frame goes, and the
@@ -379,7 +383,11 @@ const Page = () => {
     (msg: any) => {
       if (!selectedChat || !user || !msg?.id) return;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
-        setSendError("Chat is reconnecting. Your message was not sent. Try again when connected.");
+        setSendError(
+          socketUnavailable
+            ? "Chat is unavailable right now. Your message was not sent."
+            : "Chat is reconnecting. Your message was not sent. Try again when connected.",
+        );
         return;
       }
       const target = selectedChat.conversationId;
@@ -795,7 +803,11 @@ const Page = () => {
     e.preventDefault();
     if (!message.trim() || !selectedChat) return;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setSendError("Chat is reconnecting. Your message was not sent. Try again when connected.");
+      setSendError(
+        socketUnavailable
+          ? "Chat is unavailable right now. Your message was not sent."
+          : "Chat is reconnecting. Your message was not sent. Try again when connected.",
+      );
       return;
     }
     setSendError(null);
@@ -859,7 +871,11 @@ const Page = () => {
   const handleSendImage = (imageUrl: string) => {
     if (!selectedChat || !user) return;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setSendError("Chat is reconnecting. Your image was not sent. Try again when connected.");
+      setSendError(
+        socketUnavailable
+          ? "Chat is unavailable right now. Your image was not sent."
+          : "Chat is reconnecting. Your image was not sent. Try again when connected.",
+      );
       return;
     }
 
@@ -1082,7 +1098,9 @@ const Page = () => {
                     role="status"
                     className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
                   >
-                    Chat is reconnecting. Messages may be out of date until it reconnects.
+                    {socketUnavailable
+                      ? "Chat is unavailable right now. Messages cannot be sent, and this thread may be out of date."
+                      : "Chat is reconnecting. Messages may be out of date until it reconnects."}
                   </div>
                 )}
                 {/* Reconnected, but this thread was not refetched because the
