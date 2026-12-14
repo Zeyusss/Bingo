@@ -30,6 +30,14 @@ export interface QueuedRequest {
   reject: (error: any) => void;
   timestamp: number;
   retryCount: number;
+  /**
+   * The last failure this request actually got from the server, kept across a re-queue so a
+   * retry that is refused before it is sent can still fail with the answer the server gave.
+   * Without it the breaker's own sentence replaced a route's 500 that named a code, and the
+   * withdrawals panel could not see `RECORD_UNREADABLE` because the error it received had no
+   * `response` at all (measured: six reads on that page, six breaker errors, no body).
+   */
+  lastError?: any;
 }
 
 export interface RequestManagerStatus {
@@ -106,6 +114,37 @@ export const resolveRetries = (
   const method = String(config?.method || 'GET').toUpperCase();
   return IDEMPOTENT_METHODS.includes(method) ? defaultRetries : 0;
 };
+
+/**
+ * Whether this failure is the kind a circuit breaker exists for.
+ *
+ * A breaker protects callers from a service that is not answering, so the question is whether
+ * anything came back at all. An HTTP answer - any status - proves the service is up, and a
+ * route's 500 is that route deciding something about this request: counting it here is how one
+ * corrupt ledger row opened the breaker on the withdrawals page, five answered failures in
+ * sixty seconds from three reads that retry, after which the breaker refused requests the
+ * server would have answered.
+ *
+ * The trade this makes, stated: a service that fails by answering 500s no longer trips the
+ * breaker. Nothing reaches it that a reader could act on sooner - the answer is already in
+ * hand, and the page says what the route said - and the breaker's own remedy, a short pause,
+ * would not change a route's decision. Transport failures, timeouts and a lost response still
+ * count, because those are the only failures where waiting might help.
+ */
+export const breakerCountsFailure = (error: any): boolean => !error?.response;
+
+/**
+ * What a request rejects with when it is refused before it is sent.
+ *
+ * Its own last real answer wins over anything synthesized here. A retry that never reached the
+ * server has learnt nothing new, and the caller's page can only act on what the server said: the
+ * withdrawals panel reads `response.data.code` to decide whether a retry could ever clear the
+ * failure, and a synthesized error carries no `response`, so a dead end rendered as a transient
+ * failure with a Try again that could not work. `null` when the request has no answer of its
+ * own, which is the arm that hands the page the breaker's sentence - and that sentence must not
+ * read as a route's answer, so it names the breaker rather than any fault in the data.
+ */
+export const rejectionFor = (lastError: any, synthesized: any): any => lastError ?? synthesized;
 
 class RequestManager {
   private queue: QueuedRequest[] = [];
@@ -221,7 +260,7 @@ class RequestManager {
   }
   
 
-  private recordRequestResult(success: boolean): void {
+  private recordRequestResult(success: boolean, answered = false): void {
     const now = Date.now();
     
     if (success) {
@@ -236,6 +275,13 @@ class RequestManager {
 
         this.failureCount = Math.max(0, this.failureCount - 1);
       }
+    } else if (answered) {
+      // The server answered, so it is up: a 500 with a body is a route's decision, not the
+      // outage a circuit breaker is for. Counting it here is how one corrupt row opened the
+      // breaker on the withdrawals page - five answered failures in sixty seconds, from three
+      // reads that retry - and the breaker then refused requests the server would have
+      // answered. A failure with no `response` still counts, because nothing came back.
+      this.lastFailureTime = now;
     } else {
       this.failureCount++;
       this.lastFailureTime = now;
@@ -288,10 +334,15 @@ class RequestManager {
     const deduplicationKey = options.deduplicationKey || `${config.method || 'GET'}:${url}`;
 
     if (!this.isRequestAllowed()) {
+      // The request's own last answer wins over the breaker's sentence. A retry that is refused
+      // before it is sent has learnt nothing new about the row, and the caller's page can only
+      // act on what the server said: the withdrawals panel reads `response.data.code` to decide
+      // whether a retry could ever clear the failure, and the breaker's `Error` carries no
+      // `response`, so every code read as absent and a dead end rendered as a transient failure.
       const error = new Error('Circuit breaker is OPEN - service temporarily unavailable');
       (error as any).code = 'CIRCUIT_BREAKER_OPEN';
       (error as any).retryAfter = Math.ceil(this.circuitConfig.recoveryTimeout / 1000);
-      reject(error);
+      reject(rejectionFor(request.lastError, error));
       return;
     }
     
@@ -334,7 +385,10 @@ class RequestManager {
       this.requestStats.total++;
       this.requestStats.failed++;
       
-      this.recordRequestResult(false);
+      // What the server said, kept on the request so a later attempt that never reaches the
+      // server can still hand the caller the answer it already has.
+      request.lastError = error;
+      this.recordRequestResult(false, !breakerCountsFailure(error));
       
       if (error.response?.status === 429) {
         // A refusal is not a failure worth repeating: the bucket is a fixed window, so a
