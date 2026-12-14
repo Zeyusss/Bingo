@@ -49,29 +49,47 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Fetch the pull request head and base as this check will see them
+      - name: Fetch the pull request head and the base it was based on
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin \
             "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head" \
             "+refs/heads/${BASE_REF}:refs/remotes/origin/pr-base"
+          # The base this pull request was based on, fetched by sha. The branch tip is not that
+          # base: a rebase merge moves the tip onto the head, and the tip then answers "what
+          # changed?" about a commit and itself. #1765 was refused at 13:43 for exactly this -
+          # a correct body, both lines parsed, and nothing to recompute.
+          if [ -n "${BASE_SHA}" ] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "${BASE_SHA}"
+          fi
       - name: Write the body, the head and the commit list the gate reads
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           printf '%s' "$PR_BODY" > /tmp/pr-body.txt
           git rev-parse refs/remotes/origin/pr-head > /tmp/pr-head.txt
           git rev-parse "refs/remotes/origin/pr-head^{tree}" > /tmp/pr-head-tree.txt
-          git rev-parse refs/remotes/origin/pr-base > /tmp/pr-base.txt
-          git rev-list refs/remotes/origin/pr-base..refs/remotes/origin/pr-head > /tmp/pr-commits.txt
+          # The base recorded on the pull request, not the branch tip. On a merged pull request a
+          # rebase merge has already moved the tip onto the head, so the tip measures nothing and
+          # the gate would refuse a correct verdict for having nothing to recompute. The tip is
+          # the fallback, and it says which one it used either way.
+          if [ -n "${BASE_SHA}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git rev-parse "${BASE_SHA}^{commit}" > /tmp/pr-base.txt
+            echo "base: $(cat /tmp/pr-base.txt) (recorded on the pull request)"
+          else
+            git rev-parse refs/remotes/origin/pr-base > /tmp/pr-base.txt
+            echo "base: $(cat /tmp/pr-base.txt) (the branch tip - the event recorded no base sha this checkout can read)"
+          fi
+          git rev-list "$(cat /tmp/pr-base.txt)"..refs/remotes/origin/pr-head > /tmp/pr-commits.txt
           head="$(cat /tmp/pr-head.txt)"
           base="$(cat /tmp/pr-base.txt)"
           echo "head being merged: ${head} (tree $(cat /tmp/pr-head-tree.txt))"
-          echo "base: ${base}"
           echo "merge base: $(git merge-base "${base}" "${head}")"
           echo "patch-id of the diff from that merge base: $(git diff --no-color "$(git merge-base "${base}" "${head}")" "${head}" | git patch-id --stable | cut -d' ' -f1)"
           echo "commits in this pull request: $(wc -l < /tmp/pr-commits.txt)"
