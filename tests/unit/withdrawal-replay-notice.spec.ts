@@ -143,6 +143,32 @@ describe("the admin notice and a request that arrives twice", () => {
     expect(data.message).toContain("Nothing has been sent");
   });
 
+  // The notice on these responses is the account's state, and it is the request route's own
+  // sentence - the page prints a different one, because only this route has just written the
+  // request the last clause talks about. Nothing pinned that sentence before: the page's copy
+  // could drift and both suites stayed green.
+  it("returns the account's state beside the request it just wrote, in the route's own words", async () => {
+    (prisma.seller_payout_methods.findFirst as jest.Mock).mockResolvedValue({
+      ...destination(),
+      verifiedStatus: "pending",
+    });
+    (commitWithdrawalRequest as jest.Mock).mockResolvedValue({
+      ok: true,
+      replay: false,
+      row: row(),
+      attempts: 1,
+    });
+
+    const res = await ask();
+
+    expect(res.statusCode).toBe(201);
+    expect(res.body.notice).toBe(
+      "This account has not been checked yet. The platform checks the name on the account " +
+        "before it sends money, so a payout to it waits until that check is recorded. Nothing " +
+        "is lost: your request is in the queue.",
+    );
+  });
+
   it("says nothing when the same key comes back naming the same request", async () => {
     // The read before the decision finds the row: this is a retry, and the admin was told
     // about the row when it was written.
