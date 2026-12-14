@@ -1,5 +1,5 @@
 // Cancelling an order: paid and pending cash on delivery orders, stock given back, refund failures.
-import { refundedCardSentence, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
+import { refundedSettledSentence } from "../../packages/utils/refund-copy";
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 

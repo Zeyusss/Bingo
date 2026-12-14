@@ -25,7 +25,7 @@ import {
   partialRefundNote,
   refundedAmountSentence,
   refundLabelFor,
-  refundProcessingLabel,
+  refundedAmountUnrecordedSentence,
   refundLineFor,
   settledReachesTotal,
   type RefundState,
@@ -697,14 +697,20 @@ export const refundViewOf = (
     return {
       kind: "status",
       status,
-      // The label follows the same fact the sentence does: a row whose record holds a
-      // completion says "Refund issued", and one whose record does not says "Refund
-      // processing". A label that kept the state's own word over the processing sentence is
-      // the pair this cut exists to remove, one layer out from where it started.
-      label: status === "refunded" && !inFull ? refundProcessingLabel : refundLabelFor(status),
-      line: refundLine(status, refundMethodOf(order), {
-        moneyBack: status === "refunded" && inFull,
-      }),
+      // The label is the record's status word and stays that whatever the figure says: "Refund
+      // issued" is what the column means, and a label that softened it would contradict the
+      // record beside it. The line answers a different question - what is true about the money -
+      // so on the arm where the column says issued and no figure sizes it, the line says so
+      // rather than borrowing either the completion sentence or the processing one.
+      label: refundLabelFor(status),
+      line:
+        status === "refunded"
+          ? inFull
+            ? refundLineFor("refunded", refundMethodOf(order), { moneyBack: true })
+            : refundMethodOf(order) === "cash"
+              ? refundLineFor("refunded", "cash")
+              : refundedAmountUnrecordedSentence()
+          : refundLine(status, refundMethodOf(order)),
       caveat: failureCaveat(order, status),
     };
   }

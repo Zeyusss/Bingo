@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { deriveOrderState } from "@packages/utils/order-state";
 import { orderHeadlineForScreen } from "@packages/utils/order-headline";
-import { refundLineFor } from "@packages/utils/refund-copy";
+import { refundedAmountUnrecordedSentence, refundedSettledSentence, refundLineFor } from "@packages/utils/refund-copy";
 
 const mockId = "64b7f0f0f0f0f0f0f0f0f0f0";
 const mockGet = jest.fn();
@@ -38,7 +38,9 @@ afterEach(cleanup);
 
 it.each([
   { label: "Shipped", sentence: "It has left the shop.", refundStatus: null, buyerUpdate: false },
-  { label: "Refund issued", sentence: refundLineFor("refunded"), refundStatus: "refunded", buyerUpdate: true },
+  // A column-only refund: the label is the record's word, and the sentence says only what the
+  // record can size - it holds no figure, so it cannot claim a completion.
+  { label: "Refund issued", sentence: refundedAmountUnrecordedSentence(), refundStatus: "refunded", buyerUpdate: true },
   { label: "Refund pending", sentence: refundLineFor("pending"), refundStatus: "pending", buyerUpdate: true },
 ])("shows '$label' in both headlines, not the raw payment or delivery state", async ({ label, sentence, refundStatus, buyerUpdate }) => {
   // The stale raw step disagrees even in the ordinary case. When a column-only refund
@@ -95,13 +97,13 @@ it.each([
   const buyer = await screen.findByTestId("status-block");
   expect(within(buyer).getByText("Cancelled")).toBeTruthy();
   expect(within(buyer).getByTestId("order-headline-sentence").textContent).toBe(sentence);
-  expect(screen.getAllByText(refundLineFor("refunded"))).toHaveLength(1);
+  expect(screen.getAllByText(refundedSettledSentence())).toHaveLength(1);
   render(<OrdersTable />);
   const seller = within(screen.getByRole("table")).getByTestId("order-headline");
   const sellerSentence = within(seller).getByTestId("order-headline-sentence");
   expect(sellerSentence.textContent).toBe(sentence);
   expect(sellerSentence.parentElement?.textContent).toBe(buyerUpdate ? `Buyer update: ${sentence}` : sentence);
-  expect(within(seller).getByText(refundLineFor("refunded"))).toBeTruthy();
+  expect(within(seller).getByText(refundedSettledSentence())).toBeTruthy();
 });
 
 it.each([
