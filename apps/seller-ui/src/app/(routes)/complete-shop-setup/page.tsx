@@ -23,7 +23,7 @@ const CompleteShopSetupPage = () => {
       <div
         className="min-h-screen bg-[#F4F2EF] flex items-center justify-center"
         style={{
-          backgroundImage: "url('/assets/wd-furniture-background.webp')",
+          backgroundImage: "url('/assets/bingo-page-surface.webp')",
           backgroundRepeat: "repeat",
           backgroundSize: "auto",
         }}
@@ -41,7 +41,7 @@ const CompleteShopSetupPage = () => {
     <div
       className="min-h-screen bg-[#F4F2EF] p-4 md:p-8"
       style={{
-        backgroundImage: "url('/assets/wd-furniture-background.webp')",
+        backgroundImage: "url('/assets/bingo-page-surface.webp')",
         backgroundRepeat: "repeat",
         backgroundSize: "auto",
       }}

@@ -74,42 +74,26 @@ const About: React.FC = () => {
 
         <section className="mb-20 text-gray-700 text-lg w-[100%] ">
 
-<div className="bg-[url('/assets/w-our-team-top-opt.jpg')] bg-cover bg-center w-[100%] h-96 rounded-lg shadow-lg mb-8 relative">
-  <div className="absolute inset-0 bg-black bg-opacity-40"></div>
-  <div className="absolute inset-0 flex flex-col items-center justify-center text-white text-center px-4">
-    <div className="text-center text-white px-4">
-      <h1 className="text-5xl font-bold mb-4">About Us</h1>
-      <p className="text-lg mb-6">Learn more about our handcrafted journey</p>
-      <nav className="text-sm">
-        <span className="hover:underline opacity-80">Home</span>
-        <span className="mx-2 opacity-60">/</span>
-        <span className="font-medium">About Us</span>
-      </nav>
-    </div>
+{/* The banner is a surface, not a photograph. The stock image that used to fill it was the
+    theme's, and it was the largest thing on the page: a picture of somebody else's shop behind
+    the words "About Us". The heading and the breadcrumb stay, because they are this page's. */}
+<div className="bg-gray-900 w-[100%] rounded-lg shadow-lg mb-8 py-16">
+  <div className="flex flex-col items-center justify-center text-white text-center px-4">
+    <h1 className="text-5xl font-bold mb-4">About Us</h1>
+    <nav className="text-sm">
+      <span className="hover:underline opacity-80">Home</span>
+      <span className="mx-2 opacity-60">/</span>
+      <span className="font-medium">About Us</span>
+    </nav>
   </div>
 </div>
 
         </section>
-        <section className="w-full mx-auto flex flex-col md:flex-row justify-evenly gap-6 md:gap-2 px-4">
-          <div className='flex flex-row gap-5'>
-           <img
-  src="/assets/il_500x500.3503205565_cn8f.webp"
-  alt="About Us"
-  className="w-[45%] object-cover rounded-lg"
-/>
-             <img
-  src="/assets/OIP (1).webp"
-  alt="About Us"
-  className="w-[45%] object-cover rounded-lg"
-/>
-          </div>
-          <div className="flex flex-col mr-3 w-[50%] ">
-            <h1 className="text-4xl font-bold text-gray-900 mb-4">About our online store</h1>
-            <hr className="border-gray-300 w-[90%]" />
-            <div className="flex flex-row justify-between mt-4 w-[90%]">
-              <p className="italic">Developed by <strong className="text-red-400">B</strong>ingo @ 2025.</p>
-            </div>
-          </div>
+        {/* The two flatlays and the "About our online store" heading went with the theme: a
+            marketplace is not a store, and the pictures were stock. The line this page owns stays
+            on its own, without a picture beside it to make it look like a shopfront. */}
+        <section className="w-[90%] mx-auto">
+          <p className="italic text-gray-700">Developed by <strong className="text-red-400">B</strong>ingo @ 2025.</p>
         </section>
 
         <section className="  mt-20 w-[90%] mx-auto">
@@ -186,23 +170,9 @@ const About: React.FC = () => {
 
         </section>
 
-<section className="flex flex-col md:flex-row items-center justify-center gap-10 px-8 py-10  w-[100%] mx-auto ">
-
-
-
-<div className="md:w-1/2">
-    <h1 className="text-4xl font-semibold text-black mb-4 pb-2  ml-14">
-      Why choose handmade
-    </h1>
-    <ul className=" pl-6 space-y-2 text-gray-900">
-      <li className="ml-8">- Unique, limited pieces that stand out from mass production.</li>
-      <li className="ml-8">- Superior materials and careful construction for long-lasting use.</li>
-      <li className="ml-8">- Ethical and often local production that supports small makers.</li>
-      <li className="ml-8">- Designs that blend form and function — crafted for comfort and beauty.</li>
-    </ul>
-  </div>
-
-</section>
+        {/* "Why choose handmade" and its four bullets went with the rest of the theme: they
+            describe a handmade store's products, and this is a marketplace. No block replaces
+            them. What the page says now is the heading, who built it, and who they are. */}
 
 
 
