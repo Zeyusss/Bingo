@@ -32,6 +32,10 @@ const stateWith = (moneyState: MoneyFactState): DerivedOrderState => ({
   // cancelled, so its ending is not the log's.
   wasCancelled: false,
   moneyState,
+  // The lifecycle state the fold decides for these two columns and no cancellation: a paid,
+  // delivered order is confirmed. It is on the derived state because every reader takes it from
+  // there now, and a literal without it is a state no fold in this tree produces.
+  axis: "confirmed",
   headline: "delivered",
   paymentTerms: "prepaid",
   problemOpen: false,

@@ -34,7 +34,6 @@ import {
   applyOrderEvent,
   deriveOrderState,
   deriveOrderStateWithDetermined,
-  orderAxisOf,
   orderStageOf,
   type OrderStateFields,
 } from "@packages/utils/order-state";
@@ -441,11 +440,17 @@ describe("orderStageOf", () => {
 
 // The two shapes one cancellation can arrive in, which is the point of `wasCancelled`.
 //
-// Today every cancellation writes "Cancelled" into the delivery column, so the axis could
-// read the status column and be right. The shape this slice exists to allow is the other
-// one: the column keeps the parcel's last real step - "Shipped" - and the log carries the
-// ending. Both have to answer "cancelled", and the second has to answer it without the
-// column's help, or dropping the column write leaves a cancelled order reading "shipped".
+// Today every cancellation writes "Cancelled" into the status column, so a reader of that
+// column is right about every row written so far. The shape the axis exists for is the other
+// one: the column holds something else - a later event's word - while the log says the order
+// ended. Both have to answer "cancelled", and the second has to answer it without the
+// column's help.
+//
+// Both cases go through `deriveOrderState`, and that is what they are for. The axis is decided
+// inside the fold now, so a case that assembles a state literal proves `orderAxisOf` in
+// isolation and says nothing about what a page reads. This file held the second case as a
+// literal while the fold could not reach the shape; a literal is exactly the fixture that
+// stays green while the reachable path answers something else.
 describe("a cancelled order, in both shapes", () => {
   it("answers cancelled when the status column carries it, which is every row written today", () => {
     const state = deriveOrderState([
@@ -453,30 +458,34 @@ describe("a cancelled order, in both shapes", () => {
       { seq: 2, kind: "cancelled", actorType: "buyer", at: new Date("2026-12-01T11:00:00Z"), data: null },
     ])!;
     expect(state.status).toBe("Cancelled");
-    expect(orderAxisOf(state)).toBe("cancelled");
+    expect(state.axis).toBe("cancelled");
   });
 
-  it("answers cancelled from the log alone when the column still holds the parcel's step", () => {
-    // The state the writers will produce: the ending is in the log, the column was never
-    // overwritten. Written as a state literal rather than folded, because the fold cannot
-    // produce it until the `cancelled` arm stops writing the column - which is the next
-    // commit of this slice, and this case is what has to be green before that one lands.
-    // The status column must NOT say Cancelled here, or the arm this case exists to prove is
-    // never reached: `orderAxisOf` answers from `status === CANCELLED` first, and a fixture
-    // that carries it proves that arm instead. The first version of this case did exactly
-    // that, and deleting the `wasCancelled` arm left every case in the file green.
-    const state = {
-      status: "Paid",
-      deliveryStatus: "Shipped",
-      wasCancelled: true,
-    };
-    expect(orderAxisOf(state)).toBe("cancelled");
-    // And the column is still readable for what it is: where the parcel got to.
-    expect(state.deliveryStatus).toBe("Shipped");
+  it("answers cancelled from the log when a later event overwrites the status column", () => {
+    // A provider webhook settling the money after the buyer cancelled: `payment_settled` writes
+    // status "Paid" and touches nothing else, so the column stops saying Cancelled while the
+    // log still ends in a cancellation. The fold reaches this shape today, which is why the
+    // case can be a fold rather than a literal - and why dropping the axis from `derivedOf`
+    // reddens it: the headline would come from the column and read "placed".
+    const state = deriveOrderState([
+      { seq: 1, kind: "order_placed", actorType: "system", at: new Date("2026-12-01T10:00:00Z"), data: null },
+      { seq: 2, kind: "cancelled", actorType: "buyer", at: new Date("2026-12-01T11:00:00Z"), data: null },
+      { seq: 3, kind: "payment_settled", actorType: "provider", at: new Date("2026-12-01T12:00:00Z"), data: null },
+    ])!;
+    expect(state.status).toBe("Paid");
+    expect(state.wasCancelled).toBe(true);
+    expect(state.axis).toBe("cancelled");
+    expect(state.headline).toBe("cancelled");
   });
 
   it("does not answer cancelled for an order nothing ended", () => {
-    expect(orderAxisOf({ status: "Paid", deliveryStatus: "Shipped" })).toBe("confirmed");
+    const state = deriveOrderState([
+      { seq: 1, kind: "order_placed", actorType: "system", at: new Date("2026-12-01T10:00:00Z"), data: null },
+      { seq: 2, kind: "payment_settled", actorType: "provider", at: new Date("2026-12-01T11:00:00Z"), data: null },
+      { seq: 3, kind: "shipped", actorType: "seller", at: new Date("2026-12-01T12:00:00Z"), data: null },
+    ])!;
+    expect(state.axis).toBe("confirmed");
+    expect(state.headline).toBe("shipped");
   });
 });
 

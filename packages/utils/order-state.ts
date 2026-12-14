@@ -353,6 +353,19 @@ export type DerivedOrderState = {
   moneyState: OrderMoneyState;
   headline: OrderHeadline;
   /**
+   * Which lifecycle state the fold ended on, decided here rather than by each reader.
+   *
+   * The axis used to be a function of the two columns that any reader could call, and every
+   * reader that wanted it called `orderAxisOf` itself. That is the same answer as long as the
+   * columns are the only input - and the wrong answer on the one shape this field exists for:
+   * a log whose ending is a cancellation while the status column still holds the parcel's last
+   * step, or a later event (a provider webhook settling money after the cancellation) that
+   * overwrites the status column without un-ending the order. `wasCancelled` is a fact only the
+   * fold carries, so a reader re-deriving from the columns answers "confirmed" on a cancelled
+   * order. Computing it once here is what makes the axis and the headline agree by construction.
+   */
+  axis: OrderAxis | null;
+  /**
    * How the order is paid for, as the log says it: `cod_placed` is the event that
    * makes an order a cash order, so the fact is in the log and the page does not
    * have to recover it from `paymentMethod`. Null when the log carries neither
@@ -696,20 +709,33 @@ export const applyOrderEvent = (
  * the ordered reduce over `applyOrderEvent`, so the answer and the incremental write are
  * the same function rather than two that have to agree.
  */
-const derivedOf = (fields: OrderStateFields): DerivedOrderState => ({
-  status: fields.status,
-  deliveryStatus: fields.deliveryStatus,
-  moneyState: fields.moneyState,
-  headline: headlineOf(fields),
-  paymentTerms: fields.paymentTerms,
-  problemOpen: fields.problemOpen,
-  problemResolved: fields.problemResolved,
-  caseOpen: fields.caseOpen,
-  wasDelivered: fields.wasDelivered,
-  wasCancelled: fields.wasCancelled,
-  refundedMinor: fields.refundedMinor,
-  unknownKinds: fields.unknownKinds,
-});
+const derivedOf = (fields: OrderStateFields): DerivedOrderState => {
+  // Decided once, from the folded fields, because `wasCancelled` is a fact only the fold has.
+  // A reader that re-derives the axis from the columns answers from the column on exactly the
+  // shape the field exists for, and then the headline and the axis can disagree about whether
+  // an order is over.
+  const axis = orderAxisOf(fields);
+  return {
+    status: fields.status,
+    deliveryStatus: fields.deliveryStatus,
+    moneyState: fields.moneyState,
+    axis,
+    headline: headlineOf({
+      axis,
+      deliveryStatus: fields.deliveryStatus,
+      moneyState: fields.moneyState,
+      problemOpen: fields.problemOpen,
+    }),
+    paymentTerms: fields.paymentTerms,
+    problemOpen: fields.problemOpen,
+    problemResolved: fields.problemResolved,
+    caseOpen: fields.caseOpen,
+    wasDelivered: fields.wasDelivered,
+    wasCancelled: fields.wasCancelled,
+    refundedMinor: fields.refundedMinor,
+    unknownKinds: fields.unknownKinds,
+  };
+};
 
 export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState | null => {
   if (!events || events.length === 0) return null;
@@ -939,14 +965,16 @@ export const orderAxisOf = (fields: {
 };
 
 const headlineOf = (state: {
-  status: string | null;
+  axis: OrderAxis | null;
   deliveryStatus: string | null;
   moneyState: OrderMoneyState;
   problemOpen: boolean;
 }): OrderHeadline => {
-  // The lifecycle facts come from the axis, in the same order they have always been checked
-  // here: this is a refactor of where the reading happens, not of what it answers.
-  const axis = orderAxisOf(state);
+  // The lifecycle facts come from the axis the fold computed, in the same order they have
+  // always been checked here: this is a refactor of where the reading happens, not of what it
+  // answers. It takes the axis rather than the two columns because the columns cannot say the
+  // one thing the axis knows - whether the log ended this order.
+  const axis = state.axis;
   if (axis === "cancelled") return "cancelled";
   if (axis === "closed_unpaid") return "closed_unpaid";
   if (axis === "awaiting_payment") return "awaiting_payment";
@@ -1488,7 +1516,16 @@ export const orderStatusView = (
   // coming and would be false here; and only under an ended order, because when the headline is
   // delivered the sentence is already the status line and would repeat. It cannot collide with
   // REFUNDED_BEFORE_DELIVERY_LINE, which fires only when the parcel has not arrived.
-  const axis = orderAxisOf(state);
+  // The fold's own axis. The fallback is for a state that arrived over the wire from a service
+  // deployed before the field existed: `order.state` is JSON and nothing validates it, and a
+  // page reading `undefined === "cancelled"` would stop saying "Cancelled" on a cancelled
+  // order. Re-deriving is the older answer, and it is only reached on that payload.
+  //
+  // `in`, not `??`: the fold can legitimately decide the axis is null, and `??` would treat
+  // that decision as a missing field and recompute over it. A recompute that overrides a
+  // decision is the shape this whole change removes, and the property check is what says
+  // "the payload did not carry the field" rather than "the field was empty".
+  const axis = "axis" in state ? state.axis : orderAxisOf(state);
   // Whether a delivery happened, from the fold's own field rather than from the column:
   // a cancellation replaces the column, and the parcel is still a fact about the order.
   if (state.wasDelivered && (axis === "cancelled" || state.headline === "refunded")) {

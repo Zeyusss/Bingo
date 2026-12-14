@@ -248,6 +248,68 @@ describe("the sentence under the status line", () => {
     expect(view.lines).toEqual([]);
   });
 
+  it("V11e a cancelled order whose status column a later settlement overwrote still reads cancelled", () => {
+    // `payment_settled` writes status "Paid" and touches nothing else, so a provider webhook
+    // that settles after the buyer cancelled overwrites the word the column carried while the
+    // log still ends in a cancellation. The words come from the fold's headline, which is
+    // decided from the fold's axis: a reader that re-derived the axis from the columns would
+    // call this order placed and tell the buyer it is on its way.
+    const view = orderStatusView(
+      fold([...PAID, ev(3, "shipped"), ev(4, "cancelled"), ev(5, "payment_settled")])
+    );
+    expect(view.label).toBe("Cancelled");
+    expect(view.sentence).toBe("This order was cancelled.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V11g an older payload on the shape the slice exists for still says cancelled and arrived", () => {
+    // V11f proves the fallback on the easy shape: its status column already reads "Cancelled",
+    // so re-deriving from the columns alone is enough there. This is the shape the field exists
+    // for - the status column overwritten to "Paid" by a later settlement, the ending still in
+    // the log, and the parcel delivered before it - sent by a service that predates `axis`.
+    // Narrowing the fallback to the two columns answers "confirmed" here and silently drops the
+    // arrival line, which is why the fallback has to hand the whole state to `orderAxisOf`:
+    // `wasCancelled` is the only field that answers.
+    const { axis, ...withoutAxis } = fold([
+      ...PAID,
+      ev(3, "delivered"),
+      ev(4, "cancelled"),
+      ev(5, "payment_settled"),
+    ]);
+    expect(axis).toBe("cancelled");
+    expect(withoutAxis.status).toBe("Paid");
+    expect(withoutAxis.wasCancelled).toBe(true);
+    const view = orderStatusView(withoutAxis as unknown as DerivedOrderState);
+    expect(view.label).toBe("Cancelled");
+    expect(view.lines).toEqual([ARRIVED_BEFORE_ORDER_ENDED_LINE]);
+  });
+
+  it("V11f a state from a service older than the field still says the parcel arrived", () => {
+    // `order.state` arrives as JSON and nothing validates it, so during a rolling deploy the
+    // page can be handed a state folded by a service that did not carry `axis`. The reader
+    // falls back to the columns for that payload, which is the answer it gave before the field
+    // existed. Written as a literal, and cast through `unknown`, because that is exactly what
+    // the payload is: a state no build in this tree would fold, and one the type cannot express
+    // without the field the reader is guarding against.
+    const older = {
+      status: "Cancelled",
+      deliveryStatus: "Cancelled",
+      moneyState: "paid",
+      headline: "cancelled",
+      paymentTerms: "prepaid",
+      problemOpen: false,
+      problemResolved: false,
+      caseOpen: false,
+      refundedMinor: 0,
+      unknownKinds: [],
+      wasDelivered: true,
+      wasCancelled: true,
+    } as unknown as DerivedOrderState;
+    const view = orderStatusView(older);
+    expect(view.label).toBe("Cancelled");
+    expect(view.lines).toEqual([ARRIVED_BEFORE_ORDER_ENDED_LINE]);
+  });
+
   it("V11b a refund before delivery keeps the fact that it was never delivered", () => {
     const view = orderStatusView(
       fold([
