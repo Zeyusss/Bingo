@@ -160,10 +160,26 @@ const unpricedRefundSentence = (status: string | null | undefined): string => {
   // `failed` keeps the one fact it does prove - the attempt did not go through.
   const check =
     "Check the order before sending anything: the refund may already have gone back.";
+  // Where the figure would come from, said without naming one. "This card does not name one"
+  // was true and, on its own, misleading: it is the same sentence the seller reads on a row
+  // where nothing is priced anywhere, and this row is not that row. The automated sweep and
+  // the admin settle route both price a capless queued refund (`refundStillOwedMinor` in
+  // `@packages/utils/order-status`, which the payouts page and the queue use too), so a
+  // refund sent from here does get a figure - the card just cannot put a recorded amount on
+  // a row whose own record has none.
+  //
+  // Two sources, because the arm covers two shapes: `manual` and `pending` are priced from
+  // the order (its total, less what settled), and `manual_pending` is priced from the case
+  // that owns it (that case's decision amount). Naming only the order would be false on
+  // every case-owned row here, which is why the sentence says "or the case behind it" and
+  // stops short of describing the subtraction: the two shapes subtract different markers,
+  // and one clause cannot be right for both.
+  const priced =
+    "A refund sent from it is priced from the order or the case behind it.";
   if (status === "failed") {
-    return `This refund could not be sent automatically, and this row records no amount for it, so this card does not name one. ${check}`;
+    return `This refund could not be sent automatically, and this row records no amount for it, so this card does not name one. ${priced} ${check}`;
   }
-  return `This row records no amount for this order's refund, so this card does not name one. ${check}`;
+  return `This row records no amount for this order's refund, so this card does not name one. ${priced} ${check}`;
 };
 
 /** EGP to the piastre, so a subtraction cannot leave 349.99999999 on the page. */
