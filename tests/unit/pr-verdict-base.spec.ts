@@ -38,6 +38,12 @@ describe("the verdict gate's base", () => {
     // Nothing else checks the workflow's shell. A malformed run block passes every case above and
     // fails on a runner, which makes it a check someone did once rather than a gate - and this is
     // the file whose whole job is to fail the pull request rather than the person.
+    //
+    // bash -n parses, it does not run. A missing bracket, an unclosed if or a bad heredoc fails
+    // here; a runtime error - an unset variable under set -u, a command that does not exist, a
+    // test expression missing its ] - passes. That is the right scope for a gate on a workflow,
+    // because the runner is where a workflow runs, but it is a narrow one and it should not be
+    // read as "the shell works": green here means the shell parses.
     const lines = WORKFLOW.split("\n");
     const blocks: string[] = [];
     for (let index = 0; index < lines.length; index += 1) {
