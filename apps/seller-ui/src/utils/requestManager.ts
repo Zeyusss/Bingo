@@ -1,4 +1,4 @@
-import { hasRouteCode, isRetryableRequest, isUpstreamFailure } from "@packages/utils/http/retry-policy";
+import { hasRouteCode, isRetryableRequest, isUpstreamFailure, type HttpErrorLike } from "@packages/utils/http/retry-policy";
 
 export interface RequestOptions {
   priority?: 'high' | 'medium' | 'low';
@@ -131,7 +131,7 @@ export const resolveRetries = (
  * would not change a route's decision. Transport failures, timeouts and a lost response still
  * count, because those are the only failures where waiting might help.
  */
-export const breakerCountsFailure = (error: any): boolean => {
+export const breakerCountsFailure = (error: HttpErrorLike): boolean => {
   const status = error?.response?.status;
   // Nothing came back: the service is unreachable or the answer was lost.
   if (status == null) return true;
