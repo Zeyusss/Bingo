@@ -604,27 +604,6 @@ const LIMITER_BASELINE = [
   { method: "POST", path: "/product/api/wishlist/add", basis: "edge-limiter", reason: "adds an item to the caller's wishlist" },
   { method: "DELETE", path: "/product/api/wishlist/clear", basis: "edge-limiter", reason: "empties the caller's wishlist" },
   { method: "DELETE", path: "/product/api/wishlist/remove/:productId", basis: "edge-limiter", reason: "removes one item from the caller's wishlist" },
-  { method: "POST", path: "/seller/api/create-event/:id", basis: "edge-limiter", reason: "a seller posts a shop event" },
-  { method: "POST", path: "/seller/api/create-review", basis: "edge-limiter", reason: "a buyer reviews a shop" },
-  { method: "DELETE", path: "/seller/api/delete", basis: "edge-limiter", reason: "a seller deletes their own shop" },
-  { method: "DELETE", path: "/seller/api/delete-review", basis: "edge-limiter", reason: "a buyer deletes their own shop review" },
-  { method: "PUT", path: "/seller/api/edit-profile", basis: "edge-limiter", reason: "a seller edits their own shop profile" },
-  { method: "POST", path: "/seller/api/follow-shop", basis: "edge-limiter", reason: "records a buyer following a shop" },
-  { method: "DELETE", path: "/seller/api/notifications/:notificationId", basis: "edge-limiter", reason: "a seller deletes their own notification" },
-  { method: "PATCH", path: "/seller/api/notifications/:notificationId/read", basis: "edge-limiter", reason: "a seller marks their own notification read" },
-  { method: "DELETE", path: "/seller/api/notifications/bulk-delete-read", basis: "edge-limiter", reason: "a seller clears their own read notifications" },
-  { method: "PATCH", path: "/seller/api/notifications/mark-all-read", basis: "edge-limiter", reason: "a seller marks their own notifications read" },
-  { method: "DELETE", path: "/seller/api/remove-event/:id", basis: "edge-limiter", reason: "a seller deletes their own event" },
-  { method: "PUT", path: "/seller/api/restore", basis: "edge-limiter", reason: "a seller restores their own shop" },
-  { method: "POST", path: "/seller/api/track-visitor", basis: "edge-limiter", reason: "records the caller's own shop-visit ping" },
-  { method: "POST", path: "/seller/api/unfollow-shop", basis: "edge-limiter", reason: "removes a buyer's follow of a shop" },
-  { method: "PUT", path: "/seller/api/update-event/:id", basis: "edge-limiter", reason: "a seller edits their own event" },
-  { method: "PUT", path: "/seller/api/update-image", basis: "edge-limiter", reason: "a seller replaces their shop images" },
-  { method: "PUT", path: "/seller/api/update-shop-slug", basis: "edge-limiter", reason: "a seller changes their shop slug" },
-  { method: "POST", path: "/seller/api/upload-image", basis: "edge-limiter", reason: "a seller stores one shop image" },
-  { method: "POST", path: "/seller/api/verification/accept-terms", basis: "edge-limiter", reason: "a seller accepts the verification terms" },
-  { method: "POST", path: "/seller/api/verification/submit", basis: "edge-limiter", reason: "a seller submits verification for review" },
-  { method: "POST", path: "/seller/api/verification/upload-document", basis: "edge-limiter", reason: "a seller stores one verification document" },
 
   // The read side. Rule 7 above asks an authenticated read that reaches the
   // database to carry its own limiter; these are the ones that do not, with what
@@ -676,12 +655,6 @@ const LIMITER_BASELINE = [
   { method: "GET", path: "/product/api/get-user-review/:id", basis: "edge-limiter", reason: "reads one review the caller wrote" },
   { method: "GET", path: "/product/api/wishlist/", basis: "edge-limiter", reason: "reads the caller's own wishlist" },
   { method: "GET", path: "/product/api/wishlist/check/:productId", basis: "edge-limiter", reason: "returns whether one product is in the caller's wishlist" },
-  { method: "GET", path: "/seller/api/seller-notifications", basis: "edge-limiter", reason: "reads the seller's own notification list, paged" },
-  { method: "GET", path: "/seller/api/get-seller-notifications", basis: "edge-limiter", reason: "reads the seller's own notifications" },
-  { method: "GET", path: "/seller/api/is-following/:id", basis: "edge-limiter", reason: "returns whether the caller follows one shop" },
-  { method: "GET", path: "/seller/api/get-user-review/:id", basis: "edge-limiter", reason: "reads one review the caller wrote" },
-  { method: "GET", path: "/seller/api/analytics", basis: "edge-limiter", reason: "reads the seller's own shop analytics" },
-  { method: "GET", path: "/seller/api/verification/status", basis: "edge-limiter", reason: "reads the seller's own verification status" },
 ];
 
 const LIMITER_BASES = new Set(["edge-limiter"]);

@@ -48,7 +48,7 @@ import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 import { auditRoute } from "@packages/libs/audit/audit-log";
 import { requireCsrf } from "@packages/middleware/csrf";
 import { rateLimit } from "express-rate-limit";
-import { sellerPublicReadOptions, sellerReportReviewOptions, sellerShopBackstopOptions, sellerShopReadOptions } from "../middleware/publicReadLimiter";
+import { sellerAccountReadOptions, sellerPublicReadOptions, sellerReportReviewOptions, sellerShopBackstopOptions, sellerShopReadOptions, sellerWriteOptions } from "../middleware/publicReadLimiter";
 
 const router: Router = express.Router();
 
@@ -70,12 +70,12 @@ const sellerCsrf = requireCsrf(["seller"]);
 
 // debug endpoint removed in cleanup
 
-router.delete("/delete", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.delete", "shop"), deleteShop);
-router.put("/restore", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.restore", "shop"), restoreShop);
-router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, uploadImage);
-router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.image_update", "shop"), updateProfilePictures);
-router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), editSellerProfile);
-router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), updateShopSlug);
+router.delete("/delete", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.delete", "shop"), rateLimit(sellerWriteOptions()), deleteShop);
+router.put("/restore", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.restore", "shop"), rateLimit(sellerWriteOptions()), restoreShop);
+router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerWriteOptions()), uploadImage);
+router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.image_update", "shop"), rateLimit(sellerWriteOptions()), updateProfilePictures);
+router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), rateLimit(sellerWriteOptions()), editSellerProfile);
+router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), rateLimit(sellerWriteOptions()), updateShopSlug);
 // The four public shop reads are the only routes on this mount that no session
 // guard protects, and they are where the two CodeQL alerts sit
 // (js/missing-rate-limiting on GET /get-seller/:id and GET /get-reviews/:id) plus
@@ -95,12 +95,14 @@ router.get(
   "/seller-notifications",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   sellerNotifications,
 );
 router.get(
   "/get-seller-notifications",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   getSellerNotifications,
 );
 router.patch(
@@ -108,6 +110,7 @@ router.patch(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions()),
   markAllSellerNotificationsAsRead,
 );
 router.delete(
@@ -115,6 +118,7 @@ router.delete(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions()),
   bulkDeleteReadNotifications,
 );
 router.patch(
@@ -122,6 +126,7 @@ router.patch(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions()),
   markSellerNotificationAsRead,
 );
 router.delete(
@@ -129,17 +134,18 @@ router.delete(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions()),
   deleteSellerNotification,
 );
-router.post("/create-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.create", "event", { bodyKey: "product" }), createEvent);
-router.put("/update-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.update", "event", { idParam: "id" }), updateEvent);
-router.delete("/remove-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.delete", "event", { idParam: "id" }), removeEvent);
-router.post("/follow-shop", isAuthenticated, hasUserAccount, userCsrf, followShop);
-router.post("/unfollow-shop", isAuthenticated, hasUserAccount, userCsrf, unfollowShop);
-router.get("/is-following/:id", isAuthenticated, hasUserAccount, isFollowing);
-router.post("/create-review", isAuthenticated, hasUserAccount, userCsrf, createShopReview);
+router.post("/create-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.create", "event", { bodyKey: "product" }), rateLimit(sellerWriteOptions()), createEvent);
+router.put("/update-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.update", "event", { idParam: "id" }), rateLimit(sellerWriteOptions()), updateEvent);
+router.delete("/remove-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.delete", "event", { idParam: "id" }), rateLimit(sellerWriteOptions()), removeEvent);
+router.post("/follow-shop", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions()), followShop);
+router.post("/unfollow-shop", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions()), unfollowShop);
+router.get("/is-following/:id", isAuthenticated, hasUserAccount, rateLimit(sellerAccountReadOptions()), isFollowing);
+router.post("/create-review", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions()), createShopReview);
 router.get("/get-reviews/:id", rateLimit(sellerPublicReadOptions()), getShopReviews);
-router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, deleteShopReview);
+router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions()), deleteShopReview);
 // A seller reports a review; an admin decides. Reporting never hides it.
 // CodeQL reports this route as an authorization handler with no rate limit in its own
 // chain. The limiter goes after sellerCsrf, because a forged request that fails CSRF must not
@@ -147,39 +153,44 @@ router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, delet
 // controller so a refused report never reaches the database. The key comes from
 // isAuthenticated's account row, not from the CSRF guard, so the bucket is the same either way.
 router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerReportReviewOptions()), reportReview);
-router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, getUserReview);
-router.get("/analytics", isAuthenticated, isSeller, getShopAnalytics);
+router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, rateLimit(sellerAccountReadOptions()), getUserReview);
+router.get("/analytics", isAuthenticated, isSeller, rateLimit(sellerAccountReadOptions()), getShopAnalytics);
 
-router.get("/dashboard/revenue", isAuthenticated, isSeller, getShopRevenue);
-router.get("/dashboard/shop-stats", isAuthenticated, isSeller, getShopStats);
+router.get("/dashboard/revenue", isAuthenticated, isSeller, rateLimit(sellerAccountReadOptions()), getShopRevenue);
+router.get("/dashboard/shop-stats", isAuthenticated, isSeller, rateLimit(sellerAccountReadOptions()), getShopStats);
 router.get(
   "/dashboard/recent-orders",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   getShopRecentOrders,
 );
 router.get(
   "/dashboard/device-usage",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   getShopDeviceUsage,
 );
 router.get(
   "/dashboard/world-activity",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   getShopWorldActivity,
 );
 router.get(
   "/dashboard/visitor-analytics",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   getShopVisitorAnalytics,
 );
 router.get(
   "/dashboard/top-selling-products",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   getShopTopSellingProducts,
 );
 
@@ -192,6 +203,7 @@ router.post(
   isAuthenticated,
   hasUserAccount,
   userCsrf,
+  rateLimit(sellerWriteOptions()),
   trackShopVisitor,
 );
 
@@ -200,6 +212,7 @@ router.get(
   "/verification/status",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   getVerificationStatus,
 );
 router.post(
@@ -207,6 +220,7 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions()),
   uploadVerificationDocument,
 );
 router.post(
@@ -214,6 +228,7 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions()),
   acceptTerms,
 );
 router.post(
@@ -221,12 +236,14 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  rateLimit(sellerWriteOptions()),
   submitVerification,
 );
 router.get(
   "/verification/download-contract",
   isAuthenticated,
   isSeller,
+  rateLimit(sellerAccountReadOptions()),
   downloadContract,
 );
 
