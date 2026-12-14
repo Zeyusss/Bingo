@@ -8,6 +8,7 @@ import { formatEgp } from '@packages/utils/currency';
 import { refundStillOwedMinor } from '@packages/utils/order-status';
 import { recordOrderEventIn } from './order-events';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
+import { recordReconciliation } from './reconciliation-queue';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
 import type { RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
 
@@ -363,6 +364,74 @@ export const settlePendingRefund = async (
       message,
       tag: 'order-lifecycle',
     });
+
+  // The refusal this row needs before anything is attempted: a refund with no recorded
+  // amount.
+  //
+  // `refundStillOwedMinor` answers this row with total minus settled, and on a row that never
+  // had a cap written that is a figure with no basis on the record - the fallback its own
+  // comment calls out, which is why no seller surface prints it. This path took it anyway: on
+  // a 500.00 order with nothing settled, the seller's screens said the amount was not
+  // recorded while the path that sends money held the whole order value as the figure, so the
+  // two disagreed about one row and the side with no record behind it was the side that pays.
+  //
+  // So it refuses, and it refuses loudly rather than quietly. A payout is money leaving an
+  // account: the inference may be right, but nothing on the row says so, and the person who
+  // would have to defend it later is the seller. The display is already honest and stays as
+  // it is. What makes the refusal acceptable rather than a stall is the record - one
+  // reconciliation row, keyed on the order so a redelivery does not duplicate it, naming the
+  // missing amount - so a person is sent to the row instead of it sitting in a queue nobody
+  // reads.
+  //
+  // The test is the cap being ABSENT, not the reading's `unpriced`. A cap of 0 is a recorded
+  // fact - the cancel path writes 0 when the whole order was already committed - and on that
+  // row total minus settled is the record's own answer rather than an inference: the cap says
+  // what was promised and the settled figure says what has not gone back yet. What has no
+  // record behind it is a row where no cap was ever written, and that is null, not zero.
+  const capRecorded = order.refundOwedMinor !== null && order.refundOwedMinor !== undefined;
+  if (!capRecorded) {
+    const markedManual = await db.orders.updateMany({
+      where: { id: order.id, refundStatus: { in: ["pending", "unverified"] } },
+      data: {
+        refundStatus: "manual",
+        refundNote:
+          "No refund amount was ever recorded for this order, so nothing was sent: a person has to record what is owed and settle it.",
+      },
+    });
+    // The same guard the other manual branches use: another writer may have moved the order
+    // in the window since it was read, and then this branch has not decided anything and must
+    // not notify about a decision it did not make.
+    if (markedManual.count !== 1) return { state: "skipped" };
+    try {
+      await recordReconciliation({
+        eventId: `settle-pending-refund:no-cap:${order.id}`,
+        kind: "refund-without-cap",
+        reason: "no refund amount was recorded on the order, so the figure to send is on no row",
+        // Deliberately no amount. The point is that the row does not carry one, and writing
+        // total minus settled here would put the inferred figure straight back into the record
+        // a person reads.
+        amountMinor: null,
+        orderIds: [order.id],
+      });
+    } catch (recordError: any) {
+      // Losing the record must not lose the refusal: the log line below is then the only
+      // trace, and it says so rather than swallowing the failure.
+      deps.logger.error(
+        `[order-lifecycle] Order ${order.id}: could not queue the capless refund for a person (${recordError?.message}); the log line below is the only record of it.`,
+      );
+    }
+    deps.logger.error(
+      `[order-lifecycle] Order ${order.id} is waiting to refund with no recorded amount; refused and queued for a person rather than sending total minus settled.`,
+    );
+    await notifyAdminRefundNeedsManual(
+      `Order ${order.id} has a refund to send and no recorded amount on it, so nothing was sent. Record what is owed on the order and settle it by hand: the row carries a total and a refund status but no cap, and total minus settled is not a figure this system will send.`,
+      "Cancelled order: refund with no recorded amount - refused, needs a person",
+    );
+    // The promise is true here: the money was collected and a refund is owed, and a person
+    // has been told. Only the figure is missing.
+    await notifyBuyer("manual");
+    return { state: "manual" };
+  }
 
   // Count the attempt before the provider is called: a crash mid-call then
   // moves the next attempt back instead of retrying on every run. The claim is
