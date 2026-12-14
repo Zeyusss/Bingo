@@ -16,7 +16,7 @@ import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import prisma from "@packages/libs/prisma";
-import { findProjectionDrift } from "../utils/order-events-replay";
+import { findProjectionDrift, summariseReplayFindings } from "../utils/order-events-replay";
 
 const logger = createLogger("order-service");
 
@@ -48,18 +48,13 @@ export const orderEventsReplayJob = scheduleJob(
         });
         return;
       }
-      const named = findings.slice(0, NAMED_IN_LOG).map((finding) => `${finding.orderId}:${finding.kind}`);
       // Two counts, because they are two facts. A contradiction is the log and the column
       // disagreeing about what happened. A `log-silent` row is a column no event in that
       // order's log has ever named - a row written before the chain existed, or a write that
       // recorded nothing - and calling it a disagreement asserts one the log cannot have.
-      const contradicting = findings.filter(
-        (finding) => finding.kind === "status" || finding.kind === "deliveryStatus",
-      ).length;
-      const silent = findings.filter((finding) => finding.kind === "log-silent").length;
-      const summary = `${findings.length} order(s) do not match their log: ${contradicting} contradicting it, ${silent} whose log never named the column, ${findings.length - contradicting - silent} structural - ${named.join(", ")}${
-        findings.length > NAMED_IN_LOG ? `, and ${findings.length - NAMED_IN_LOG} more` : ""
-      }`;
+      // The rule and its words live in the util so a case can drive them without starting a
+      // scheduler; `refundedMinor` is one of the contradiction kinds there.
+      const { summary } = summariseReplayFindings(findings, NAMED_IN_LOG);
       // Logged with the ids first, then recorded as a failed run: the log line is
       // for whoever is awake, the record is for whoever looks tomorrow.
       logger.error(`[order-events-replay] ${summary}`);

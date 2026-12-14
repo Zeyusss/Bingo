@@ -14,7 +14,7 @@
 // scheduler is not imported at all.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findProjectionDrift } from "../../apps/order-service/src/utils/order-events-replay";
+import { findProjectionDrift, summariseReplayFindings } from "../../apps/order-service/src/utils/order-events-replay";
 
 type Row = Record<string, any>;
 
@@ -293,5 +293,107 @@ describe("the replay check", () => {
     };
     walk("apps/order-service/src");
     expect(offenders).toEqual([]);
+  });
+});
+
+// The committed refund figure, which this check never read.
+//
+// `refundedMinor` appeared in this file only as a field of the cached snapshot compared
+// against the fold, so the COLUMN was unread: a writer that moved it without an event, or an
+// event whose fold disagreed with the column, went unreported by the nightly that exists to
+// catch exactly that. Every screen that prices a refund reads the column, and the refund paths
+// refuse or pay on it, so it belongs in the same comparison as the two state columns.
+// A log that names the committed figure: placed, paid, shipped, and a refund settled for
+// `amountMinor`. Module scope because the summary cases drive the same log.
+const settledLog = (amountMinor: number) => [
+  event(ORDER, 1, "order_placed"),
+  event(ORDER, 2, "payment_settled"),
+  event(ORDER, 3, "shipped"),
+  event(ORDER, 4, "refund_settled", { amountMinor }),
+];
+
+describe("the committed refund figure", () => {
+
+  it("reports a column that disagrees with the log", async () => {
+    const result = await findProjectionDrift(
+      db([row({ refundedMinor: 25000, stateVersion: 4 })], settledLog(20000)),
+    );
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({
+      orderId: ORDER,
+      kind: "refundedMinor",
+      column: "25000",
+      derived: "20000",
+    });
+  });
+
+  it("is quiet when the column is the fold's own figure", async () => {
+    const result = await findProjectionDrift(
+      db([row({ refundedMinor: 20000, stateVersion: 4 })], settledLog(20000)),
+    );
+    expect(result.findings).toEqual([]);
+  });
+
+  it("reports a row whose column was never written and whose log named the money", async () => {
+    // The shape this check exists for: the log says money went back and the column says
+    // nothing. Nothing pinned it, so a guard on the null column would have left every case
+    // green while the one arm that catches the drift this cut was written for went dark.
+    const result = await findProjectionDrift(db([row({ stateVersion: 4 })], settledLog(25000)));
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ orderId: ORDER, kind: "refundedMinor", column: null, derived: "25000" });
+    // The row holds null, not 0. A detail saying "refundedMinor is 0" sends an operator to
+    // look for a zero that is not there, on the line whose job is to be believed.
+    expect(result.findings[0].detail).toMatch(/is not written on this order/);
+    expect(result.findings[0].detail).not.toMatch(/refundedMinor is 0/);
+  });
+
+  it("reports a figure the log decided and the projection never wrote", async () => {
+    // The mirror of log-silent: the log names the figure (here 0) and the column was never
+    // written, so the two sides agree numerically and only the missing write is left to see.
+    const result = await findProjectionDrift(db([row({ stateVersion: 4 })], settledLog(0)));
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ orderId: ORDER, kind: "refundedMinor", column: null, derived: "0" });
+    expect(result.findings[0].detail).toMatch(/never wrote the field the log decided/);
+  });
+
+  it("calls a figure on a row whose log never named it silent rather than contradictory", async () => {
+    // The same rule the state columns use: a column the log has never spoken about is a
+    // write that recorded no event, which is its own finding and not a contradiction of a
+    // log that said nothing.
+    const result = await findProjectionDrift(
+      db([row({ refundedMinor: 25000, stateVersion: 3 })], PAID_AND_SHIPPED),
+    );
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ orderId: ORDER, kind: "log-silent", column: "25000", derived: null });
+    expect(result.findings[0].detail).toMatch(/refundedMinor/);
+  });
+});
+
+// The nightly's one line, driven without starting a scheduler.
+//
+// A `refundedMinor` finding used to fall through both named kinds into "structural", which in
+// this file means a hole in `seq` or a `seq` past `stateVersion` - so one drifted refund figure
+// told an operator to repair a log that was fine. The rule moved into the util so this can be
+// driven: the job file starts a scheduler on import and the drift spec does not import it.
+describe("the nightly summary", () => {
+  it("counts a refundedMinor finding as a contradiction, not as structural", async () => {
+    const { findings } = await findProjectionDrift(
+      db([row({ refundedMinor: 25000, stateVersion: 4 })], settledLog(20000)),
+    );
+    const { contradicting, silent, structural, summary } = summariseReplayFindings(findings);
+    expect(contradicting).toBe(1);
+    expect(silent).toBe(0);
+    expect(structural).toBe(0);
+    expect(summary).toMatch(/1 contradicting it/);
+    expect(summary).not.toMatch(/1 structural/);
+  });
+
+  it("still counts a log with no event behind it as structural", async () => {
+    // The bucket has to keep meaning what it means: a hole in the log, not a drifted column.
+    const findings = [{ orderId: ORDER, kind: "seq-gap" as const, column: null, derived: null, detail: "hole", lastEvent: null }];
+    const { contradicting, structural, summary } = summariseReplayFindings(findings);
+    expect(contradicting).toBe(0);
+    expect(structural).toBe(1);
+    expect(summary).toMatch(/1 structural/);
   });
 });
