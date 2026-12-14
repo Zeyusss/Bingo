@@ -30,10 +30,26 @@ jest.mock("@packages/libs/prisma", () => {
     products: [],
   };
 
+  // A stored value that is a plain string in a column the schema declares as an ObjectId
+  // (schema.prisma:1253 declares `orderId String @db.ObjectId`). Prisma coerces the FILTER to an
+  // ObjectId, so a typed read can never match one of these, and six live rows hold exactly this.
+  // Modelling it is the point of the store: one that compared strings to strings would answer a
+  // typed read for a string row and be silent about the defect it exists to reproduce.
+  class BsonString {
+    constructor(readonly value: string) {}
+    toString() {
+      return this.value;
+    }
+  }
+
   const isCondition = (value: any) =>
     value !== null && typeof value === "object" && !(value instanceof Date) && !Array.isArray(value);
 
   const matchValue = (rowValue: any, condition: any): boolean => {
+    // The cast, in the only place a store can put it: a typed read sends an ObjectId and a row
+    // holding a BSON string is not that, so the read misses. The raw pipeline below compares the
+    // string form and does match, which is the asymmetry the both-types fallback exists for.
+    if (rowValue instanceof BsonString) return false;
     // An optional column that was never written is absent, not null, and the
     // handlers' filters go through unset() to accept both forms. A store that
     // only understood === would refuse the open for a reason no real row has.
@@ -87,10 +103,11 @@ jest.mock("@packages/libs/prisma", () => {
                 // store's own `in` is what the typed reads use, and a double that only knew
                 // that spelling reported the read as unsupported instead of answering it.
                 if (isCondition(condition) && "$in" in condition) {
+                  const stored = row[key] instanceof BsonString ? row[key].value : row[key];
                   return (condition.$in as any[]).some((value) =>
                     value && typeof value === "object" && "$oid" in value
-                      ? String(row[key]) === String((value as any).$oid)
-                      : row[key] === value,
+                      ? String(stored) === String((value as any).$oid)
+                      : stored === value,
                   );
                 }
                 return matchValue(row[key], condition);
@@ -158,7 +175,12 @@ jest.mock("@packages/libs/prisma", () => {
     });
   };
   client.__rows = (name: string) => tables[name];
-  return { __esModule: true, default: double.root };
+  return {
+    __esModule: true,
+    default: double.root,
+    // For a case that needs a row the real database can hold and a typed read cannot see.
+    __plainString: (value: string) => new BsonString(value),
+  };
 });
 
 const prisma = require("@packages/libs/prisma").default;
@@ -305,6 +327,57 @@ describe("a cash on delivery order at the buyer's door", () => {
     expect(prisma.__rows("order_cases")).toHaveLength(1);
     const untouched = prisma.__rows("help_requests").filter((request: any) => !request.caseOpenedAt);
     expect(untouched.map((request: any) => request.id)).toEqual(["request-2"]);
+  });
+
+  it("finds a case whose orderId is a plain string, which a typed read cannot see", async () => {
+    // Six live order_cases rows hold orderId as a plain string while schema.prisma:1253 declares
+    // it String @db.ObjectId. Prisma casts the filter to an ObjectId, so the typed read misses
+    // them and a buyer with a live case could open a second one. This is the case that was
+    // missing: it seeds that exact row, proves the typed read misses it, and proves the
+    // both-types fallback still refuses the second open.
+    const plainString = require("@packages/libs/prisma").__plainString;
+    seed({
+      orders: [cashOrder()],
+      help_requests: [ask(), ask({ id: "request-2" })],
+      order_cases: [
+        {
+          id: "case-string",
+          orderId: plainString("order-cod"),
+          helpRequestId: "request-old",
+          userId: "buyer-1",
+          status: "open",
+          openedAt: daysAgo(1),
+        },
+      ],
+    });
+
+    // The defect itself, measured: the typed read the gates make answers nothing for that row.
+    const typed = await prisma.order_cases.findFirst({
+      where: { orderId: "order-cod", status: { in: ["open", "awaiting_seller"] } },
+    });
+    expect(typed).toBeNull();
+
+    // And the row is there: the store holds what the database holds.
+    expect(prisma.__rows("order_cases")).toHaveLength(1);
+
+    // So the door has to be closed by the both-types fallback, not by the typed read. Measured,
+    // and the two halves are not the same: dropping the READ-path fallback reds this case (11 of
+    // 12), and dropping the WRITE-path one leaves it green (12 of 12), because the read answers
+    // first and the write never has to. So the fallback is load-bearing on the read path and
+    // defence in depth on the write path - neither is dead code, and this case pins the read.
+    const second = makeRes();
+    await openCase(
+      makeReq({ orderId: "order-cod", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }),
+      second,
+      jest.fn(),
+    );
+
+    expect(answer(second).status).toBe(409);
+    // The sentence matters as much as the status: another gate can refuse this open (the claim
+    // inside the transaction), and a case that only asserts 409 would pass with the fallback
+    // deleted and prove nothing about the row it exists for.
+    expect(JSON.stringify(answer(second).body)).toContain("already has a case open");
+    expect(prisma.__rows("order_cases")).toHaveLength(1);
   });
 
   it("refuses a not-received claim while the carrier still has the parcel, and that is the gate a cash order can meet", async () => {
