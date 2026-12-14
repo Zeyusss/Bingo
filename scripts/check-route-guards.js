@@ -2006,16 +2006,23 @@ function checkRouteGuards(
     });
   }
 
-  // A seller write route's CSRF check must come before the limiter that counts the
-  // seller, not after it.
+  // A write route's CSRF check must come before the limiter that counts the account,
+  // not after it.
   //
-  // The limiter's key is the seller account, and a cross-site forged request never
-  // carries a valid CSRF token - it does not have to. While the limiter ran first,
-  // every forged attempt spent a slot of that seller's own allowance before the
-  // refusal, so a page the seller merely visited could lock them out of their own
-  // payouts with requests that were always going to be refused. Six routes were
-  // reordered by hand on 2026-12-12 and a seventh, landed that same day, was
-  // missed: a hand-kept list of routes is a snapshot and this is the census.
+  // The limiter's key is an account, and a cross-site forged request never carries a
+  // valid CSRF token - it does not have to. While the limiter ran first, every forged
+  // attempt spent a slot of that account's own allowance before the refusal, so a page
+  // the account holder merely visited could lock them out with requests that were
+  // always going to be refused. Six seller routes were reordered by hand on 2026-12-12
+  // and a seventh, landed that same day, was missed: a hand-kept list of routes is a
+  // snapshot and this is the census.
+  //
+  // The rule read the seller mount only until 2026-12-14, which is why the same shape
+  // survived on the admin console and the buyer flow for two more days: twenty-nine
+  // routes in order.routes.ts. The admin one is the worst of them - the bucket is keyed
+  // on the admin account, an admin is one person, and an admin is the only person who
+  // can settle a case, so burning the bucket locks the money console for the person who
+  // works it. The buyer bucket costs a sale instead.
   //
   // What counts as the limiter here: a limiter-shaped name AFTER the route's
   // identity guard. A limiter in front of the guard is left alone - the close-cash
@@ -2025,7 +2032,7 @@ function checkRouteGuards(
   const isIdentityGuard = (name) => Boolean(GUARDS[name]);
   for (const route of routes) {
     if (route.base) continue;
-    if (!/(?:^|\/)seller\//.test(String(route.path ?? ""))) continue;
+    if (!/(?:^|\/)(?:seller|order)\//.test(String(route.path ?? ""))) continue;
     if (!CSRF_WRITE_METHODS.includes(route.method)) continue;
     const middleware = route.middleware ?? [];
     const csrfAt = middleware.findIndex(isCsrfGuard);
@@ -2041,7 +2048,7 @@ function checkRouteGuards(
       route,
       message: `${route.method} ${route.path} runs ${limiterBeforeCsrf
         .map(({ name }) => name)
-        .join(", ")} before its CSRF check; the limiter's key is the account, so a forged request that fails the CSRF check still spends the seller's own allowance - put the CSRF guard first`,
+        .join(", ")} before its CSRF check; the limiter's key is the account, so a forged request that fails the CSRF check still spends the account's own allowance - put the CSRF guard first`,
     });
   }
 
