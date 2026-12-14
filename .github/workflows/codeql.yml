@@ -36,6 +36,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The extractor resolves imports through node_modules, and this job used to analyse a
+      # checkout with none: build-mode is none, nothing installs, so every `import ... from
+      # "express-rate-limit"` in the tree resolved to nothing and js/missing-rate-limiting could
+      # not see a single limiter. Its own build-stdout said so once per package - "package.json:
+      # Main file not found" for the root and for every app - while it extracted the sources
+      # around them. Installing first is what makes the imports resolvable.
+      #
+      # --ignore-scripts: the analysis reads the tree, so no postinstall hook needs to run, and a
+      # security workflow should not execute repository install hooks to read source.
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci --ignore-scripts --legacy-peer-deps
+
       - uses: github/codeql-action/init@v4
         with:
           languages: javascript-typescript
