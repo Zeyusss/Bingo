@@ -65,9 +65,17 @@ it("renders no figure that counts up, and keeps the page's own copy", () => {
     expect(src.length).toBeGreaterThan(2000); // the file was found, not an empty read
     expect(src).not.toMatch(/setTimeout|setInterval/);
 
-    // The page still says what it is: its own heading and its team.
+    // The page still says what it is: its own heading and its team. The second heading this case
+    // used to require - "About our online store" - was the theme's, and #1755 removed it because a
+    // marketplace is not a store. The claim this case exists for is that the page renders and that
+    // its own copy is on it, so it asserts the team it still shows.
     expect(screen.getByRole("heading", { name: "About Us" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "About our online store" })).toBeTruthy();
+    // The heading's accessible name computes as "O ur Team", because the red initial is a
+    // <strong>O</strong> followed by a separate text node and the name algorithm joins the two with
+    // a space. That is its own defect, reported rather than fixed here (the fix is a colour
+    // decision about the red initial), so this asserts the words the page still shows.
+    expect(screen.getByRole("heading", { name: /ur Team/ })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "About our online store" })).toBeNull();
   } finally {
     jest.useRealTimers();
   }

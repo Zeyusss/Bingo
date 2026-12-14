@@ -44,6 +44,36 @@ describe("the about page", () => {
   });
 });
 
+describe("the team cards", () => {
+  it("names no photograph, because the name is the heading under it", () => {
+    // All four cards render the same photograph. alt={member.name} announced a named person over a
+    // picture that is not them - three of four cards on each page, eight cards across the two.
+    for (const page of [<AboutUs key="a" />, <OurTeam key="t" />]) {
+      const { container, unmount } = render(page);
+      const alts = Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("alt"));
+      expect(alts.length).toBeGreaterThan(0);
+      expect(alts.every((alt) => alt === "")).toBe(true);
+      unmount();
+    }
+  });
+
+  it("carries no social links until a member supplies one", () => {
+    // Every card carried the same four links, all pointing at one person, so a visitor clicking
+    // what looked like somebody else's LinkedIn landed on Zeyad's. The row comes back per person.
+    for (const page of [<AboutUs key="a" />, <OurTeam key="t" />]) {
+      const { container, unmount } = render(page);
+      // The placeholder links all pointed at one person's accounts, so that is what this pins: no
+      // card may link to a named person's profile until that person supplies their own. The site
+      // footer's own social links are a different thing and are not in scope here.
+      const placeholders = Array.from(container.querySelectorAll("a")).filter((a) =>
+        /zeyad/i.test(a.getAttribute("href") ?? ""),
+      );
+      expect(placeholders).toHaveLength(0);
+      unmount();
+    }
+  });
+});
+
 describe("the team page", () => {
   it("has a heading, which it did not have at all before", () => {
     render(<OurTeam />);
