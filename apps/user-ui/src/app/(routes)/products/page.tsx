@@ -441,7 +441,7 @@ const PageContent = () => {
                 ? selectedCategories[0]
                 : "All Products"}
             </h1>
-            <p className="text-lg mb-6">Discover our handcrafted collection</p>
+            <p className="text-lg mb-6">From makers across Bingo</p>
             <nav className="text-sm">
               <Link href="/" className="hover:underline opacity-80">
                 Home
