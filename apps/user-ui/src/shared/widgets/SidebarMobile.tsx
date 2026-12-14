@@ -93,7 +93,14 @@ const SidebarMobile = ({
           placeholder="Search for products"
           className="w-full outline-none text-sm"
         />
-        <X size={18} className="ml-2 cursor-pointer" onClick={onClose} />
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close menu"
+          className="ml-2 p-2 -my-2 -mr-1 hover:bg-gray-100 rounded-full"
+        >
+          <X size={18} />
+        </button>
       </div>
 
       <div className="flex border-b text-sm font-semibold">

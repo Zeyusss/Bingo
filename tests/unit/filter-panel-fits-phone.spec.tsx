@@ -71,25 +71,25 @@ const shopProps = {
   setPage: noop,
 };
 
-// The desktop width each panel keeps, and the name its close control answers to.
-const panels: Array<[string, (onClose: () => void) => React.ReactElement, string, string, string]> = [
+// The desktop width each panel keeps. Whether the testid names the panel root, and whether the
+// panel's close control has a name, are asserted in escape-closes-every-panel.spec.tsx - one home
+// for that claim, and it covers all three panels rather than these two.
+const panels: Array<[string, (onClose: () => void) => React.ReactElement, string, string]> = [
   [
     "the catalogue filter sidebar",
     (onClose) => <FilterSidebar {...(catalogueProps as any)} onClose={onClose} />,
     "catalogue-filter-panel",
     "w-[500px]",
-    "Close filters",
   ],
   [
     "the shop filter sidebar",
     (onClose) => <ShopFilterSidebar {...(shopProps as any)} onClose={onClose} />,
     "shop-filter-panel",
     "w-80",
-    "Close shop filters",
   ],
 ];
 
-describe.each(panels)("%s", (_name, build, testId, desktopWidth, closeName) => {
+describe.each(panels)("%s", (_name, build, testId, desktopWidth) => {
   it("caps its width against the viewport, so the panel cannot cover the whole phone", () => {
     const { getByTestId } = render(build(noop));
     const panel = getByTestId(testId);
@@ -98,16 +98,6 @@ describe.each(panels)("%s", (_name, build, testId, desktopWidth, closeName) => {
     expect(panel.className).toContain(desktopWidth);
     // The cap that keeps a strip of backdrop, and the close control, on screen at 390.
     expect(panel.className).toContain("max-w-[85vw]");
-  });
-
-  it("keeps a named close control inside the panel", () => {
-    const { getByTestId, getByLabelText } = render(build(noop));
-    const panel = getByTestId(testId);
-    const close = getByLabelText(closeName);
-
-    // Inside the panel, not a sibling: a control rendered beside an off-canvas panel is off canvas
-    // with it.
-    expect(panel.contains(close)).toBe(true);
   });
 });
 
