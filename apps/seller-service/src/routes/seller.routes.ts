@@ -48,7 +48,7 @@ import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 import { auditRoute } from "@packages/libs/audit/audit-log";
 import { requireCsrf } from "@packages/middleware/csrf";
 import { rateLimit } from "express-rate-limit";
-import { sellerPublicReadOptions, sellerShopBackstopOptions, sellerShopReadOptions } from "../middleware/publicReadLimiter";
+import { sellerPublicReadOptions, sellerReportReviewOptions, sellerShopBackstopOptions, sellerShopReadOptions } from "../middleware/publicReadLimiter";
 
 const router: Router = express.Router();
 
@@ -141,7 +141,12 @@ router.post("/create-review", isAuthenticated, hasUserAccount, userCsrf, createS
 router.get("/get-reviews/:id", rateLimit(sellerPublicReadOptions()), getShopReviews);
 router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, deleteShopReview);
 // A seller reports a review; an admin decides. Reporting never hides it.
-router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, reportReview);
+// CodeQL reports this route as an authorization handler with no rate limit in its own
+// chain. The limiter goes after sellerCsrf, because a forged request that fails CSRF must not
+// spend the seller's own allowance (the rule that reorder was written for), and before the
+// controller so a refused report never reaches the database. The key comes from
+// isAuthenticated's account row, not from the CSRF guard, so the bucket is the same either way.
+router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerReportReviewOptions()), reportReview);
 router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, getUserReview);
 router.get("/analytics", isAuthenticated, isSeller, getShopAnalytics);
 
