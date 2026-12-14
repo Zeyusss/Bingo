@@ -560,50 +560,56 @@ const ALLOWED = [
 // is the same for every entry and it is proved rather than asserted: the mount
 // this path lives under carries a limiter in apps/api-gateway/src/main.ts, so the
 // request is counted per client before any service sees it. What that coverage
-// actually is, measured rather than implied: one service-wide address bucket -
-// apiLimiter, 200 requests a minute per client address with IPv6 folded to /56 -
-// shared by every route on that service prefix. It is not a ceiling chosen for
-// any handler here, it is not per account, and it gives nothing at all to a caller
-// already inside the network.
+// actually is, measured rather than implied: one address bucket per mount -
+// api-<service>, 200 requests a minute per client address with IPv6 folded to /56 -
+// plus a group backstop of 600 a minute per address across the api mounts. It is
+// not a ceiling chosen for any handler here, it is not per account, and it gives
+// nothing at all to a caller already inside the network.
 // A route here wants its own limiter the next time someone touches it; the list
 // is meant to shrink, and adding to it is a decision someone writes down.
 //
 // A route can be in ALLOWED and here at once. ALLOWED answers who may call it;
 // this answers what bounds it.
 //
+// Every reason names the bound it rests on and says which of the two is doing the
+// work - the scope, the role, or the bucket - with the number next to it.
+// limiter-exemption-bound fails an entry that only describes its route, and the
+// numbers are read from the limiter source rather than restated here, so a mount
+// whose max moves fails the entries that quoted the old one.
+//
 // Generated from the tree in the commit that added the rule, so it describes
 // what exists rather than what should.
 const LIMITER_BASELINE = [
-  { method: "DELETE", path: "/chatting/api/message/:messageId", basis: "edge-limiter", reason: "deletes the caller's own message" },
-  { method: "POST", path: "/product/api/abandoned-cart/admin/force-trigger/:userId", basis: "edge-limiter", reason: "an operator forces one reminder email for one buyer" },
-  { method: "PUT", path: "/product/api/abandoned-cart/opt-out", basis: "edge-limiter", reason: "the buyer turns reminder emails off" },
-  { method: "POST", path: "/product/api/abandoned-cart/unsubscribe-by-link", basis: "edge-limiter", reason: "the unsubscribe confirm form (row 1691): the link's signed token is the credential and the write sets one flag, so the edge's address bucket is the whole bound; a per-account or per-IP bucket here would only punish everyone behind a shared address, and the GET beside it writes nothing" },
-  { method: "POST", path: "/product/api/abandoned-cart/process", basis: "edge-limiter", reason: "an operator runs the reminder batch" },
-  { method: "DELETE", path: "/product/api/abandoned-cart/remove", basis: "edge-limiter", reason: "the buyer clears their own abandoned-cart row" },
-  { method: "POST", path: "/product/api/abandoned-cart/test-email", basis: "edge-limiter", reason: "an operator sends one test reminder to themselves" },
-  { method: "POST", path: "/product/api/abandoned-cart/test-processing", basis: "edge-limiter", reason: "an operator dry-runs the reminder batch" },
-  { method: "POST", path: "/product/api/abandoned-cart/track", basis: "edge-limiter", reason: "records the buyer's own cart activity" },
-  { method: "POST", path: "/product/api/abandoned-cart/trigger/:userId", basis: "edge-limiter", reason: "an operator triggers one buyer's reminder" },
-  { method: "DELETE", path: "/product/api/admin-delete-product/:productId", basis: "edge-limiter", reason: "an operator removes a listing" },
-  { method: "PUT", path: "/product/api/admin-restore-product/:productId", basis: "edge-limiter", reason: "an operator restores a listing" },
-  { method: "PUT", path: "/product/api/admin-update-product/:productId", basis: "edge-limiter", reason: "an operator edits a listing" },
-  { method: "POST", path: "/product/api/cart/add", basis: "edge-limiter", reason: "adds an item to the caller's cart" },
-  { method: "DELETE", path: "/product/api/cart/clear", basis: "edge-limiter", reason: "empties the caller's cart" },
-  { method: "DELETE", path: "/product/api/cart/remove/:productId", basis: "edge-limiter", reason: "removes one item from the caller's cart" },
-  { method: "PUT", path: "/product/api/cart/update", basis: "edge-limiter", reason: "changes a quantity in the caller's cart" },
-  { method: "POST", path: "/product/api/create-discount-code", basis: "edge-limiter", reason: "a seller mints a discount code for their own shop" },
-  { method: "POST", path: "/product/api/create-product", basis: "edge-limiter", reason: "a seller creates a listing" },
-  { method: "DELETE", path: "/product/api/delete-discount-code/:id", basis: "edge-limiter", reason: "a seller deletes their own discount code" },
-  { method: "DELETE", path: "/product/api/delete-product-image", basis: "edge-limiter", reason: "a seller deletes one of their listing images" },
-  { method: "DELETE", path: "/product/api/delete-product/:productId", basis: "edge-limiter", reason: "a seller removes their own listing" },
-  { method: "PUT", path: "/product/api/restore-product/:productId", basis: "edge-limiter", reason: "a seller restores their own listing" },
-  { method: "POST", path: "/product/api/track-event", basis: "edge-limiter", reason: "records the caller's own product-view event" },
-  { method: "PUT", path: "/product/api/update-product-images/:productId", basis: "edge-limiter", reason: "a seller replaces their listing images" },
-  { method: "PUT", path: "/product/api/update-product/:productId", basis: "edge-limiter", reason: "a seller edits their own listing" },
-  { method: "POST", path: "/product/api/upload-product-image", basis: "edge-limiter", reason: "a seller stores one listing image" },
-  { method: "POST", path: "/product/api/wishlist/add", basis: "edge-limiter", reason: "adds an item to the caller's wishlist" },
-  { method: "DELETE", path: "/product/api/wishlist/clear", basis: "edge-limiter", reason: "empties the caller's wishlist" },
-  { method: "DELETE", path: "/product/api/wishlist/remove/:productId", basis: "edge-limiter", reason: "removes one item from the caller's wishlist" },
+  { method: "DELETE", path: "/chatting/api/message/:messageId", basis: "edge-limiter", reason: "deletes one message; the handler resolves the caller from the session by role and matches it against the message, so scope does the work and the api-chatting mount's 200 a minute per address bounds the rate" },
+  { method: "POST", path: "/product/api/abandoned-cart/admin/force-trigger/:userId", basis: "edge-limiter", reason: "mails one buyer a real reminder to the userId in the path, and reads the whole abandoned-cart table to find that cart. The api-product mount's 200 a minute per address is the only rate bound and it counts requests, not emails - sufficiency is queue row 487" },
+  { method: "PUT", path: "/product/api/abandoned-cart/opt-out", basis: "edge-limiter", reason: "sets one flag on the caller's own row (optOutOfCartEmails(req.user.id)); scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "POST", path: "/product/api/abandoned-cart/unsubscribe-by-link", basis: "edge-limiter", reason: "the unsubscribe confirm form (row 1691): the link's signed token is the credential and the write sets one flag, so the token does the work and the api-product mount's 200 a minute per address is the whole rate bound; a per-account bucket would only punish everyone behind a shared address, and the GET beside it writes nothing" },
+  { method: "POST", path: "/product/api/abandoned-cart/process", basis: "edge-limiter", reason: "runs the whole reminder batch, mailing every abandoned cart, and the scheduler already implies one run per window. The api-product mount's 200 a minute per address counts requests, not runs or emails - sufficiency is queue row 488" },
+  { method: "DELETE", path: "/product/api/abandoned-cart/remove", basis: "edge-limiter", reason: "clears the caller's own abandoned-cart row (removeAbandonedCartRecord(req.user.id)); scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "POST", path: "/product/api/abandoned-cart/test-email", basis: "edge-limiter", reason: "mails one buyer a real reminder: the userId comes from the request body and the handler reads the whole abandoned-cart table to find that cart. The api-product mount's 200 a minute per address counts requests, not emails - sufficiency is queue row 489" },
+  { method: "POST", path: "/product/api/abandoned-cart/test-processing", basis: "edge-limiter", reason: "runs the real reminder batch and sends real emails, whatever the path calls it. The api-product mount's 200 a minute per address counts requests, not runs - sufficiency is queue row 490" },
+  { method: "POST", path: "/product/api/abandoned-cart/track", basis: "edge-limiter", reason: "records the caller's own cart activity (trackAbandonedCart with the session user id); scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "POST", path: "/product/api/abandoned-cart/trigger/:userId", basis: "edge-limiter", reason: "mails one buyer a real reminder to the userId in the path. The api-product mount's 200 a minute per address is the only rate bound and it counts requests, not emails - sufficiency is queue row 491" },
+  { method: "DELETE", path: "/product/api/admin-delete-product/:productId", basis: "edge-limiter", reason: "an operator soft-deletes one listing; the isAdmin role does the work and the api-product mount's 200 a minute per address bounds how fast one operator repeats it" },
+  { method: "PUT", path: "/product/api/admin-restore-product/:productId", basis: "edge-limiter", reason: "an operator restores one listing; the isAdmin role does the work and the api-product mount's 200 a minute per address bounds how fast one operator repeats it" },
+  { method: "PUT", path: "/product/api/admin-update-product/:productId", basis: "edge-limiter", reason: "an operator edits one listing; the isAdmin role does the work and the api-product mount's 200 a minute per address bounds how fast one operator repeats it" },
+  { method: "POST", path: "/product/api/cart/add", basis: "edge-limiter", reason: "adds one line to the caller's own cart, with the user id taken from the session; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "DELETE", path: "/product/api/cart/clear", basis: "edge-limiter", reason: "empties the caller's own cart (deleteMany on the session user id); scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "DELETE", path: "/product/api/cart/remove/:productId", basis: "edge-limiter", reason: "removes one line from the caller's own cart, filtered on the session user id and the product id; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "PUT", path: "/product/api/cart/update", basis: "edge-limiter", reason: "changes one quantity in the caller's own cart; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "POST", path: "/product/api/create-discount-code", basis: "edge-limiter", reason: "mints one discount code for the caller's own shop, with the claim taken on req.seller.id; scope does the work and the api-product mount's 200 a minute per address bounds the rate - 200 codes a minute, one row each" },
+  { method: "POST", path: "/product/api/create-product", basis: "edge-limiter", reason: "creates one listing under the caller's own shop, which the handler requires on req.seller.shop.id; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "DELETE", path: "/product/api/delete-discount-code/:id", basis: "edge-limiter", reason: "deletes one of the caller's own discount codes, filtered on req.seller.id; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "DELETE", path: "/product/api/delete-product-image", basis: "edge-limiter", reason: "deletes one image the caller's own shop uploaded, checked against req.seller.shop.id; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "DELETE", path: "/product/api/delete-product/:productId", basis: "edge-limiter", reason: "soft-deletes one of the caller's own listings, with the where clause on req.seller.shop.id; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "PUT", path: "/product/api/restore-product/:productId", basis: "edge-limiter", reason: "restores one of the caller's own listings, with the where clause on req.seller.shop.id; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "POST", path: "/product/api/track-event", basis: "edge-limiter", reason: "records one storefront event for the caller; the handler's own 120 a minute per user id does the work and sits under the api-product mount's 200 a minute per address. It is per replica and in-process, and it is the tighter of the two" },
+  { method: "PUT", path: "/product/api/update-product-images/:productId", basis: "edge-limiter", reason: "replaces the image list on one of the caller's own listings; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "PUT", path: "/product/api/update-product/:productId", basis: "edge-limiter", reason: "edits one of the caller's own listings, with Shop.sellerId in the where clause; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "POST", path: "/product/api/upload-product-image", basis: "edge-limiter", reason: "stores one image for the caller's shop in ImageKit and records it; scope does the work and the api-product mount's 200 a minute per address is the rate bound. What that bound does not count is bytes: 200 uploads a minute of any size is allowed, and nothing caps the total" },
+  { method: "POST", path: "/product/api/wishlist/add", basis: "edge-limiter", reason: "adds one item to the caller's own wishlist; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "DELETE", path: "/product/api/wishlist/clear", basis: "edge-limiter", reason: "empties the caller's own wishlist (deleteMany on the session user id); scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "DELETE", path: "/product/api/wishlist/remove/:productId", basis: "edge-limiter", reason: "removes one item from the caller's own wishlist, filtered on the session user id and the product id; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
 
   // The read side. Rule 7 above asks an authenticated read that reaches the
   // database to carry its own limiter; these are the ones that do not, with what
@@ -613,48 +619,48 @@ const LIMITER_BASELINE = [
   // service sees it - one service-wide bucket, not a ceiling chosen for the route
   // and nothing at all to a caller already inside the network. The point of the
   // rule is that a new read cannot join this list without a line here.
-  { method: "GET", path: "/admin/api/get-all-products", basis: "edge-limiter", reason: "reads the admin product list, one paged read per call" },
-  { method: "GET", path: "/admin/api/reviews/reported", basis: "edge-limiter", reason: "reads the queue of reported reviews" },
-  { method: "GET", path: "/admin/api/chats", basis: "edge-limiter", reason: "reads the admin chat list" },
-  { method: "GET", path: "/admin/api/audit-logs", basis: "edge-limiter", reason: "reads the audit log page" },
-  { method: "GET", path: "/admin/api/reviews/hidden", basis: "edge-limiter", reason: "reads the queue of hidden reviews" },
-  { method: "GET", path: "/admin/api/get-all-events", basis: "edge-limiter", reason: "reads the admin event list" },
-  { method: "GET", path: "/admin/api/get-all-admins", basis: "edge-limiter", reason: "reads the admin account list" },
-  { method: "GET", path: "/admin/api/get-all-users", basis: "edge-limiter", reason: "reads the user list page" },
-  { method: "GET", path: "/admin/api/get-all-sellers", basis: "edge-limiter", reason: "reads the seller list page" },
-  { method: "GET", path: "/admin/api/get-all-notifications", basis: "edge-limiter", reason: "reads the platform notification list" },
-  { method: "GET", path: "/admin/api/get-user-notifications", basis: "edge-limiter", reason: "reads one user's notifications, read by an operator" },
-  { method: "GET", path: "/admin/api/users/:userId/details", basis: "edge-limiter", reason: "reads one user's detail page" },
-  { method: "GET", path: "/admin/api/sellers/:sellerId/details", basis: "edge-limiter", reason: "reads one seller's detail page" },
-  { method: "GET", path: "/admin/api/config", basis: "edge-limiter", reason: "reads the platform configuration read" },
-  { method: "GET", path: "/admin/api/verifications/pending", basis: "edge-limiter", reason: "reads the pending verification queue" },
-  { method: "GET", path: "/admin/api/verifications/stats", basis: "edge-limiter", reason: "reads the verification counts" },
-  { method: "GET", path: "/admin/api/verifications/history", basis: "edge-limiter", reason: "reads the verification history page" },
-  { method: "GET", path: "/admin/api/verifications/:sellerId", basis: "edge-limiter", reason: "reads one seller's verification record" },
-  { method: "GET", path: "/admin/api/sliders", basis: "edge-limiter", reason: "reads the storefront slider list" },
-  { method: "GET", path: "/api/logged-in-user", basis: "edge-limiter", reason: "reads the caller's own account row" },
-  { method: "GET", path: "/api/stripe-connect-status", basis: "edge-limiter", reason: "reads the caller's own Stripe connect status" },
-  { method: "GET", path: "/api/logged-in-seller", basis: "edge-limiter", reason: "reads the caller's own seller row" },
-  { method: "GET", path: "/api/shipping-addresses", basis: "edge-limiter", reason: "reads the caller's own address list" },
-  { method: "GET", path: "/api/profile-picture-eligibility", basis: "edge-limiter", reason: "reads the caller's own avatar eligibility check" },
-  { method: "GET", path: "/api/user-followed-shops", basis: "edge-limiter", reason: "reads the shops the caller follows" },
-  { method: "GET", path: "/chatting/api/get-user-conversations", basis: "edge-limiter", reason: "reads the caller's own conversation list" },
-  { method: "GET", path: "/chatting/api/get-seller-conversations", basis: "edge-limiter", reason: "reads the seller's own conversation list" },
-  { method: "GET", path: "/chatting/api/get-messages/:conversationId", basis: "edge-limiter", reason: "reads the messages of one conversation the caller is in" },
-  { method: "GET", path: "/chatting/api/get-seller-messages/:conversationId", basis: "edge-limiter", reason: "reads the seller's messages in one conversation" },
-  { method: "GET", path: "/order/api/get-seller-orders", basis: "edge-limiter", reason: "reads the seller's own order list, paged" },
-  { method: "GET", path: "/order/api/whatsapp-link/:orderId", basis: "edge-limiter", reason: "reads the WhatsApp link for one of the caller's orders" },
-  { method: "GET", path: "/order/api/get-recent-orders", basis: "edge-limiter", reason: "reads the caller's recent orders" },
-  { method: "GET", path: "/order/api/get-admin-orders", basis: "edge-limiter", reason: "reads the admin order list, paged" },
-  { method: "GET", path: "/order/api/analytics/seller-abandonment", basis: "edge-limiter", reason: "reads one seller's abandonment figures" },
-  { method: "GET", path: "/order/api/analytics/admin-abandonment", basis: "edge-limiter", reason: "reads the platform abandonment figures" },
-  { method: "GET", path: "/product/api/cart/", basis: "edge-limiter", reason: "reads the caller's own cart" },
-  { method: "GET", path: "/product/api/get-seller-categories", basis: "edge-limiter", reason: "reads the seller's category list" },
-  { method: "GET", path: "/product/api/get-discount-codes", basis: "edge-limiter", reason: "reads the seller's own discount codes" },
-  { method: "GET", path: "/product/api/get-shop-products", basis: "edge-limiter", reason: "reads one shop's product list" },
-  { method: "GET", path: "/product/api/get-user-review/:id", basis: "edge-limiter", reason: "reads one review the caller wrote" },
-  { method: "GET", path: "/product/api/wishlist/", basis: "edge-limiter", reason: "reads the caller's own wishlist" },
-  { method: "GET", path: "/product/api/wishlist/check/:productId", basis: "edge-limiter", reason: "returns whether one product is in the caller's wishlist" },
+  { method: "GET", path: "/admin/api/get-all-products", basis: "edge-limiter", reason: "reads the admin product list one page at a time, capped at 100 rows; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/reviews/reported", basis: "edge-limiter", reason: "reads the reported-review queue one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/chats", basis: "edge-limiter", reason: "reads the admin chat list one page at a time, capped at 50, with the search text trimmed to 100 characters; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/audit-logs", basis: "edge-limiter", reason: "reads the audit log one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/reviews/hidden", basis: "edge-limiter", reason: "reads the hidden-review queue one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/get-all-events", basis: "edge-limiter", reason: "reads the admin event list one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/get-all-admins", basis: "edge-limiter", reason: "reads the whole admin account list, with no pagination and a table that is only the platform's admins; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/get-all-users", basis: "edge-limiter", reason: "reads the user list one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/get-all-sellers", basis: "edge-limiter", reason: "reads the seller list one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/get-all-notifications", basis: "edge-limiter", reason: "reads the platform notification list one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/get-user-notifications", basis: "edge-limiter", reason: "reads the caller's own notifications, filtered on receiverId = req.user.id, one page at a time capped at 100; scope does the work and the api-admin mount's 200 a minute per address bounds the rate. It sits under /admin/api, and its guard is hasUserAccount rather than isAdmin" },
+  { method: "GET", path: "/admin/api/users/:userId/details", basis: "edge-limiter", reason: "reads one user's detail record and its includes; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/sellers/:sellerId/details", basis: "edge-limiter", reason: "reads one seller's detail record and its includes; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/config", basis: "edge-limiter", reason: "reads the single site_config row; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/verifications/pending", basis: "edge-limiter", reason: "reads the pending verification queue one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/verifications/stats", basis: "edge-limiter", reason: "reads eight counts over the sellers table in one call; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/verifications/history", basis: "edge-limiter", reason: "reads the verification history one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/verifications/:sellerId", basis: "edge-limiter", reason: "reads one seller's verification record; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/admin/api/sliders", basis: "edge-limiter", reason: "reads the admin's whole sliders table with an unbounded findMany, so there is no page cap here; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate, not the rows" },
+  { method: "GET", path: "/api/logged-in-user", basis: "edge-limiter", reason: "reads the caller's own user row; scope does the work and the api-authApi bucket's 200 a minute per address, under the api group's 600 a minute backstop bounds the rate" },
+  { method: "GET", path: "/api/stripe-connect-status", basis: "edge-limiter", reason: "reads the caller's own Stripe connect status; scope does the work and the api-authApi bucket's 200 a minute per address, under the api group's 600 a minute backstop bounds the rate" },
+  { method: "GET", path: "/api/logged-in-seller", basis: "edge-limiter", reason: "reads the caller's own seller row and its follower count; scope does the work and the api-authApi bucket's 200 a minute per address, under the api group's 600 a minute backstop bounds the rate" },
+  { method: "GET", path: "/api/shipping-addresses", basis: "edge-limiter", reason: "reads the caller's own address list; scope does the work and the api-authApi bucket's 200 a minute per address, under the api group's 600 a minute backstop bounds the rate" },
+  { method: "GET", path: "/api/profile-picture-eligibility", basis: "edge-limiter", reason: "reads the caller's own avatar eligibility; scope does the work and the api-authApi bucket's 200 a minute per address, under the api group's 600 a minute backstop bounds the rate" },
+  { method: "GET", path: "/api/user-followed-shops", basis: "edge-limiter", reason: "reads the shops the caller follows, one page at a time capped at 100; scope does the work and the api-authApi bucket's 200 a minute per address, under the api group's 600 a minute backstop bounds the rate" },
+  { method: "GET", path: "/chatting/api/get-user-conversations", basis: "edge-limiter", reason: "lists the caller's own conversations, with the session user in participantIds; scope does the work and the api-chatting mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/chatting/api/get-seller-conversations", basis: "edge-limiter", reason: "lists the seller's own conversations; scope does the work and the api-chatting mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/chatting/api/get-messages/:conversationId", basis: "edge-limiter", reason: "reads the messages of one conversation, after the handler checks the caller is in it; scope does the work and the api-chatting mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/chatting/api/get-seller-messages/:conversationId", basis: "edge-limiter", reason: "reads the seller's messages in one conversation, after the handler checks the seller is in it; scope does the work and the api-chatting mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/order/api/get-seller-orders", basis: "edge-limiter", reason: "lists the seller's own orders one page at a time, capped at 100; scope does the work and the api-order mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/order/api/whatsapp-link/:orderId", basis: "edge-limiter", reason: "reads the WhatsApp link for one order, after the handler checks the caller may see it; scope does the work and the api-order mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/order/api/get-recent-orders", basis: "edge-limiter", reason: "reads the ten most recent orders for the dashboard; the isAdmin role does the work and the dashboard-orders mount's 500 a minute per address bounds the rate, under the dashboard group's 1000 a minute backstop" },
+  { method: "GET", path: "/order/api/get-admin-orders", basis: "edge-limiter", reason: "reads the admin order list one page at a time, capped at 100; the isAdmin role does the work and the api-order mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/order/api/analytics/seller-abandonment", basis: "edge-limiter", reason: "reads one seller's abandonment totals over fixed windows; scope does the work and the api-order mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/order/api/analytics/admin-abandonment", basis: "edge-limiter", reason: "reads the platform abandonment totals over fixed 30 and 7 day windows; the isAdmin role does the work and the api-order mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/product/api/cart/", basis: "edge-limiter", reason: "reads the caller's own cart, behind the router-level isAuthenticated and hasUserAccount, with the user id from the session; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/product/api/get-seller-categories", basis: "edge-limiter", reason: "reads the distinct categories across the caller's own products; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/product/api/get-discount-codes", basis: "edge-limiter", reason: "reads the caller's own discount codes, filtered on req.seller.id; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/product/api/get-shop-products", basis: "edge-limiter", reason: "reads one shop's product list one page at a time, capped at 100, for the shop's own verified seller; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/product/api/get-user-review/:id", basis: "edge-limiter", reason: "reads the caller's own review for one product; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/product/api/wishlist/", basis: "edge-limiter", reason: "reads the caller's own wishlist, behind the router-level isAuthenticated and hasUserAccount; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
+  { method: "GET", path: "/product/api/wishlist/check/:productId", basis: "edge-limiter", reason: "reads whether one product is in the caller's own wishlist; scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
 ];
 
 const LIMITER_BASES = new Set(["edge-limiter"]);
@@ -1269,7 +1275,131 @@ function limiterBucketProblems(root = ROOT) {
   return out;
 }
 
-function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService = null) {
+// ---------------------------------------------------------------------------
+// The bound a baseline reason names
+// ---------------------------------------------------------------------------
+// An entry exists because the route carries no limiter of its own, so the reason
+// is the only place that says what keeps the route from being called as fast as a
+// client can call it. Until this rule the reason only had to be long enough and,
+// for a read, to say what it reads: 71 of the 72 entries described the route and
+// named no bound at all, so every line of the register left its one question
+// unanswered. A reason now names a rate the path actually has, or a tighter bound
+// that lives in code and says whose it is.
+const RATE_IN_REASON = /\b(\d{1,5})\s*(?:a|per)\s*(?:minute|second|hour|day|window)\b/i;
+const CODE_BOUND_IN_REASON = /\b(?:the handler|the scheduler|the job|the guard)\b/i;
+
+// The default max behind each limiter this repo builds, read out of the source
+// rather than restated here: RATE_LIMIT_API_MAX with its 200 is a number that
+// will move, and a copy of it in this file would go stale the day it did.
+function limiterMaxima(root = ROOT) {
+  const maxima = new Map();
+  const read = (rel) => {
+    const file = path.join(root, rel);
+    if (!fs.existsSync(file)) return null;
+    return blankRegexLiterals(stripComments(fs.readFileSync(file, "utf8")));
+  };
+  const GATEWAY_FILES = ["apps/api-gateway/src/rate-limiters.ts", "apps/api-gateway/src/main.ts"];
+  const sources = GATEWAY_FILES.map((rel) => [rel, read(rel)]).filter(([, src]) => src !== null);
+  const defaultOf = (call) => {
+    const env = /limitFromEnv\(\s*["'][A-Z0-9_]+["']\s*,\s*(\d+)\s*\)/.exec(call);
+    return env ? Number(env[1]) : null;
+  };
+  // A variable that holds one limiter: `const webhookLimiter = createRateLimiter(...)`.
+  // A factory: `const createApiRouteLimiter = (route) => createRateLimiter(...)`, whose
+  // default is the default of every mount that uses it.
+  for (const [, src] of sources) {
+    const decl = /(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\([^)]*\)\s*=>\s*)?([A-Za-z_$][\w$]*)\(/g;
+    let m;
+    while ((m = decl.exec(src))) {
+      const open = src.indexOf("(", m.index + m[0].length - 1);
+      const close = matchParen(src, open);
+      if (close < 0) continue;
+      const n = defaultOf(src.slice(open + 1, close));
+      if (n !== null && !maxima.has(m[1])) maxima.set(m[1], n);
+    }
+  }
+  // A variable that holds a factory's result: `const apiBackstopLimiter = createApiBackstopLimiter(...)`.
+  // Its own call carries no limitFromEnv, so it inherits the factory's default.
+  for (const [, src] of sources) {
+    const alias = /(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*\(/g;
+    let m;
+    while ((m = alias.exec(src))) {
+      if (!maxima.has(m[1]) && maxima.has(m[2])) maxima.set(m[1], maxima.get(m[2]));
+    }
+  }
+  // An object of per-mount limiters: `const apiRouteLimiters = { product: createApiRouteLimiter(...) }`.
+  // The mount names the object, so the object has to resolve to the factory's default.
+  for (const [, src] of sources) {
+    const obj = /const\s+([A-Za-z_$][\w$]*)\s*=\s*\{/g;
+    let m;
+    while ((m = obj.exec(src))) {
+      const open = src.indexOf("{", m.index);
+      const close = matchBrace(src, open);
+      if (close < 0) continue;
+      const literal = src.slice(open + 1, close);
+      const factory = /(create[A-Za-z_$][\w$]*)\s*\(/.exec(literal);
+      if (factory && maxima.has(factory[1]) && !maxima.has(m[1])) maxima.set(m[1], maxima.get(factory[1]));
+    }
+  }
+  return maxima;
+}
+
+// The maxima a mount's limiter expression reaches. A wrapper like authRouteLimiter
+// is a function that calls two limiters, so its body is read one hop and both
+// numbers come back; that is the case the /api group is built from.
+function boundMaximaOf(limiter, maxima, root = ROOT) {
+  const head = String(limiter || "").split(".")[0];
+  if (maxima.has(head)) return [maxima.get(head)];
+  const file = path.join(root, "apps/api-gateway/src/main.ts");
+  if (!fs.existsSync(file)) return [];
+  const src = blankRegexLiterals(stripComments(fs.readFileSync(file, "utf8")));
+  const body = wrapperBody(src, head);
+  if (!body) return [];
+  // A wrapper with branches (`/refresh-token` gets one limiter, the strict auth
+  // paths another) would otherwise credit every branch's number to every route
+  // behind it. What a request takes is the last return - the path that is not a
+  // special case - so that is the part read.
+  const lastReturn = body.lastIndexOf("return ");
+  const fallthrough = lastReturn >= 0 ? body.slice(lastReturn) : body;
+  const out = new Set();
+  for (const token of fallthrough.match(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?/g) || []) {
+    const inner = token.split(".")[0];
+    if (inner !== head && maxima.has(inner)) out.add(maxima.get(inner));
+  }
+  return [...out];
+}
+
+function baselineBoundProblems(entry, mounts = gatewayLimiterMounts(), root = ROOT) {
+  const out = [];
+  const where = `${entry.method} ${entry.path}`;
+  const reason = entry.reason || "";
+  const maxima = limiterMaxima(root);
+  // The mount that answers is the first whose prefix matches, in file order - the
+  // same mount the exemption itself is credited to, so the numbers asked for here
+  // are the numbers that actually run.
+  const mount = mounts.find((m) => entry.path === m.prefix || entry.path.startsWith(`${m.prefix}/`));
+  const limiters = mount ? [...new Set(mounts.filter((m) => m.prefix === mount.prefix).map((m) => m.limiter))] : [];
+  const allowed = new Set();
+  for (const name of limiters) for (const n of boundMaximaOf(name, maxima, root)) allowed.add(n);
+  const rate = RATE_IN_REASON.exec(reason);
+  if (rate && (allowed.size === 0 || allowed.has(Number(rate[1])))) return out;
+  // A tighter bound than the mount's, named with its owner: "the handler's own
+  // 120 a minute per user id". The number is not the mount's, and saying whose it
+  // is is what makes it checkable.
+  if (rate && CODE_BOUND_IN_REASON.test(reason)) return out;
+  const has = allowed.size
+    ? `${[...allowed].sort((a, b) => a - b).join(" and ")} a minute`
+    : "this check cannot read a max for the limiter on that mount";
+  out.push({
+    rule: "limiter-exemption-bound",
+    message: rate
+      ? `${where} is exempt because the edge limits its mount, but its reason names ${rate[1]} a minute and the limiters on ${JSON.stringify(mount ? mount.prefix : "")} are ${has}; name the rate the path has, or the tighter bound and whose it is`
+      : `${where} is exempt because the edge limits its mount, but its reason names no rate at all - the limiters on ${JSON.stringify(mount ? mount.prefix : "")} are ${has}. A reason that describes the route is not one a reader can hold the entry to, so say which does the work, the scope or the bucket, and put the number next to it`,
+  });
+  return out;
+}
+
+function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService = null, root = ROOT) {
   const out = [];
   const where = `${entry.method} ${entry.path}`;
   const add = (rule, message) => out.push({ rule, message });
@@ -1313,6 +1443,7 @@ function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService =
     // by a mount that then proxies somewhere the route does not exist.
     add("limiter-mount-target", `${where} lives in ${owningService}-service but the mount ${JSON.stringify(mount.prefix)} it is credited to proxies to ${mount.service}; the limiter bounds a request that never reaches this route`);
   }
+  out.push(...baselineBoundProblems(entry, mounts, root));
   return out;
 }
 
@@ -2550,6 +2681,9 @@ module.exports = {
   LIMITER_STANDALONE,
   gatewayMountArguments,
   limiterProblems,
+  limiterMaxima,
+  boundMaximaOf,
+  baselineBoundProblems,
   LIMITER_BASELINE,
   ROOT,
   AUDIT_BASES,
