@@ -243,3 +243,33 @@ describe("a row whose amount was not read is not a zero", () => {
     expect(error.detail).toContain("reservedRefundHoldMinorForShop");
   });
 });
+
+describe("the balance's own row loop reads an amount the same way", () => {
+  // The hold sums were the first place this expression appeared; `walletBalanceOf`'s own loop is the
+  // other, and it is the function that prices the payout. A row read as zero there is a movement that
+  // never happened, in the figure a withdrawal is refused on.
+  const options = { now: new Date(), heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 };
+
+  it("refuses a row whose amount was not read", () => {
+    const rows = [{ orderId: "o1", entryType: "sale_earning", direction: "credit", availableAt: PAST }];
+    let thrown: any = null;
+    try {
+      walletBalanceOf(rows as any, options);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(WalletFiguresUnreadable);
+    // The reader that could not read it, named by the caller rather than defaulted.
+    expect(thrown.detail).toContain("walletBalanceOf");
+  });
+
+  it("still prices a row that states zero at zero", () => {
+    const rows = [earning("o1", 0)];
+    const balance = walletBalanceOf(rows as any, options);
+    // A stated zero is a movement that happened and moved nothing: it prices at zero, and it is not
+    // the refusal above.
+    expect(balance.availableMinor).toBe(0);
+    expect(balance.grossEarnedMinor).toBe(0);
+  });
+});

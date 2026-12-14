@@ -26,7 +26,7 @@ app.use((req: any, _res: any, next: any) => {
   next();
 });
 app.get("/wallet", () => {
-  throw new WalletFiguresUnreadable("heldMinor");
+  throw new WalletFiguresUnreadable("heldMinor", "walletBalanceOf");
 });
 app.get("/other-code", () => {
   // A real code this app throws, not a nonsense string: if the middleware ever grows a legitimate

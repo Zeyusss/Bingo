@@ -40,7 +40,7 @@ import {
   legacyChargebackWonKeyOf,
   ledgerDirectionOf,
   reversalEntryFor,
-  WalletFiguresUnreadable,
+  ledgerRowAmount,
   sellerEarningMinorOf,
   type OrderForLedger,
   type PlannedEntry,
@@ -1125,33 +1125,6 @@ export const readShopLedger = async (
  * already counts: holding a release that has not happened yet would take the same
  * money off twice.
  */
-/**
- * A ledger row's own amount, or a refusal.
- *
- * `Math.round(Number(row.amountMinor) || 0)` read an unreadable amount as zero INSIDE the hold, which
- * is the direction that costs money: the hold and the reserved refund are both subtracted from what
- * the seller may withdraw, so a row that contributed nothing overstates the balance - and the balance
- * is what the request route refuses on and what the pay guard prices. A seller can then ask for money
- * a case is holding.
- *
- * A stated zero is a different fact and still reads zero here: every writer rounds a movement that
- * happened, so a row whose amount cannot be read is a broken row rather than a movement of nothing.
- * Same rule as `figureRead` in `walletBalanceOf`, one layer down - there it is a figure passed in,
- * here it is a figure read out of a row.
- */
-const ledgerRowAmount = (value: unknown, where: string): number => {
-  const amount =
-    typeof value === "number"
-      ? value
-      : typeof value === "string" && value.trim() !== ""
-        ? Number(value)
-        : Number.NaN;
-  if (!Number.isFinite(amount)) {
-    throw new WalletFiguresUnreadable("a ledger row's amountMinor", where);
-  }
-  return Math.round(amount);
-};
-
 export const heldMinorForShop = async (
   shopId: string,
   client: any = prisma,
