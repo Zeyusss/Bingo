@@ -40,6 +40,26 @@ export const UPSTREAM_UNREACHABLE_CODE = "upstream_unreachable";
 export const UPSTREAM_TIMEOUT_CODE = "upstream_timeout";
 
 /**
+ * The shape every predicate in this file is asked about: an axios-style failure, where `data` may
+ * carry a `code`, a `message`, both, or neither.
+ *
+ * Named once because it was widened inline twice and wanted a third: a signature naming only one
+ * of the two keys is narrower than the values it is actually asked about, and TypeScript reports
+ * that at the call site rather than at the definition. One type closes the class of error; a
+ * fourth inline widening would not.
+ */
+export type HttpErrorLike =
+  | {
+      response?: { status?: number; data?: { code?: unknown; message?: unknown } };
+      code?: string;
+      /** The Error's own message. Nothing in this file reads it; it is here because the values
+       * passed in are Errors, and a type that rejects them sends callers to `as any`. */
+      message?: string;
+    }
+  | null
+  | undefined;
+
+/**
  * Whether this failure is a route's decision about the request rather than a blip.
  *
  * The marker is the body's `code`, not its prose. A route that decided something writes one -
@@ -56,23 +76,12 @@ export const UPSTREAM_TIMEOUT_CODE = "upstream_timeout";
  * therefore retried, exactly as before; if that ever needs to change, the honest fix is for that
  * route to emit a code.
  */
-export const hasRouteCode = (
-  // `data` may carry either key: this is asked about every failure a caller holds, and those are
-  // typed by the message they read as often as by the code. A signature naming only `code` is
-  // narrower than the values it is asked about, and TypeScript says so at the call site.
-  error?: { response?: { status?: number; data?: { code?: unknown; message?: unknown } } } | null,
-): boolean => {
+export const hasRouteCode = (error?: HttpErrorLike): boolean => {
   const code = error?.response?.data?.code;
   return typeof code === "string" && code.trim() !== "";
 };
 
-export const isUpstreamFailure = (
-  // `data` may carry either key: this predicate is asked about every failure a caller holds, and
-  // those are typed by the sentence they read (`message`) as often as by the code they read. A
-  // signature naming only `code` is narrower than the values it is actually asked about, and
-  // TypeScript says so at the call site rather than here.
-  error?: { response?: { status?: number; data?: { code?: unknown; message?: unknown } } } | null,
-): boolean => {
+export const isUpstreamFailure = (error?: HttpErrorLike): boolean => {
   const status = error?.response?.status;
   if (status == null || status < 500) return false;
   const code = error?.response?.data?.code;
@@ -98,7 +107,7 @@ export const canRetryMethod = (
  * waits it itself and counts the refusals.
  */
 export const isRetryableRequest = (
-  error?: { response?: { status?: number; data?: { message?: unknown } }; code?: string } | null,
+  error?: HttpErrorLike,
   config?: { method?: string } | null,
 ): boolean => {
   if (!canRetryMethod(config)) return false;
@@ -134,7 +143,7 @@ export const isRetryableRequest = (
  */
 export const mayRetryQuery = (
   failureCount: number,
-  error?: { response?: { status?: number; data?: { message?: unknown } }; code?: string } | null,
+  error?: HttpErrorLike,
   budget = 0,
 ): boolean => {
   if (error?.response?.status === 429) return false;
