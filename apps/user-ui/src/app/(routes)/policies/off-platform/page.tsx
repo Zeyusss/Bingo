@@ -13,12 +13,12 @@ export default function Page() {
       <div className="w-[90%] mx-auto space-y-6">
         <p className="text-gray-500 ">
           At Bingo, we are deeply committed to keeping our community safe. As
-          part of this, we have built <span className="font-semibold">Bingo Payments</span>, our{" "}
-          <span className="font-semibold">Purchase Protection Program</span>,
-          and our <span className="font-semibold">Case System</span> to protect
-          community members if something goes wrong with an order. These
-          protections aren’t available for transactions that take place off of
-          Bingo, even if the buyer and seller first found each other on Bingo.
+          part of this, we have built our{" "}
+          <span className="font-semibold">Case System</span> to help when
+          something goes wrong with an order. It is the only route we can offer:
+          a transaction that takes place off Bingo, even between a buyer and a
+          seller who first found each other here, has no case, no refund from us
+          and no record we can act on.
         </p>
 
         <div className="bg-gray-45 hover:bg-white p-4 border-l-4 border-orange-400 p-5 rounded-lg shadow-lg transition-all duration-300 ">

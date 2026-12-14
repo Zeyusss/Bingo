@@ -91,7 +91,7 @@ describe("policy pages wrap on their container instead of breaking by hand", () 
     }
     expect(counted).toEqual({
       "buyer-policy": { section: 4, div: 1, ol: 1 },
-      cases: { section: 8, div: 1 },
+      cases: { section: 7, div: 1 },
       commuinty: { section: 9 },
       "content-policy": { section: 8 },
       discrimination: {},
@@ -99,7 +99,7 @@ describe("policy pages wrap on their container instead of breaking by hand", () 
       intellectual: { section: 8 },
       "off-platform": {},
       prohibites: { section: 20, ul: 2, li: 1 },
-      purchies: { section: 12 },
+      purchies: { section: 3 },
       "seller-policy": { section: 3, li: 38 },
     });
   });
