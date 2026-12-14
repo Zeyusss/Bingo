@@ -14,6 +14,18 @@ return res.status(err.statusCode).json({
 })}
 // Errors that are the caller's fault should not look like server crashes.
 const anyErr = err as any;
+// A wallet figure the service could not read: the request was well formed, the number behind it
+// is missing, and the sentence that says so is the only thing that tells a seller their balance
+// could not be read rather than that the server broke. Keyed on the code rather than the class so
+// `@packages/utils/seller-ledger` stays free of this package - it is arithmetic, and every spec
+// that stubs this module would otherwise have to know about it.
+if (anyErr?.code === "WALLET_FIGURES_UNREADABLE" && typeof err?.message === "string") {
+  return res.status(409).json({
+    status: "error",
+    message: err.message,
+    code: "WALLET_FIGURES_UNREADABLE",
+  });
+}
 const bodyStatus = Number(anyErr?.status ?? anyErr?.statusCode);
 if (anyErr?.type === "entity.parse.failed") {
     return res.status(400).json({ status: 'error', message: 'Invalid request body.' });

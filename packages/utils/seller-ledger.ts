@@ -709,8 +709,18 @@ const asDate = (value: Date | string | null | undefined): Date | null => toDate(
  * Thrown rather than defaulted: a hold or a reserved refund read as zero overstates what the
  * seller may withdraw, and the figure is used to refuse a payout and to price one. A caller that
  * cannot read the holds has not read the balance.
+ *
+ * Deliberately a plain `Error`, not an `AppError`. This module is arithmetic and it stays free of
+ * the web layer: extending `AppError` here couples every consumer of the ledger to
+ * `@packages/error-handler`, and a spec that stubs that module for its own reasons then makes the
+ * ledger evaluate `class ... extends undefined` at load and dies before a case runs - which is
+ * exactly what three suites did. The translation to a response lives in `errorMiddleware`, keyed on
+ * the `code` below, so every handler that can surface this guard answers 409 with the guard's own
+ * sentence rather than one door translating and five answering a generic 500.
  */
 export class WalletFiguresUnreadable extends Error {
+  readonly code = "WALLET_FIGURES_UNREADABLE";
+
   constructor(readonly figure: string) {
     super(`walletBalanceOf: ${figure} was not read, so the balance cannot be priced`);
     this.name = "WalletFiguresUnreadable";
