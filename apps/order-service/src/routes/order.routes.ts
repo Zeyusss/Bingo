@@ -54,6 +54,7 @@ import {
   reassignCase,
   settleRefund,
   clearUnattributedRefund,
+  clearRefundOwed,
   clearReconciliation,
   closeLostChargeback,
   getReconciliationWorkItems,
@@ -107,10 +108,11 @@ export const refundQueueAdminRateLimiter = rateLimit({
   },
 });
 
-// The admin's seven case routes, including the three that move money: a decision
-// and a cash settlement each reach a payment provider, and a reassign and a
-// clear-unattributed write the case's money fields. An authenticated loop must not
-// be able to hammer any of them. Per admin account, because that is who is looping.
+// The admin's eight case routes, including the three that move money: a decision
+// and a cash settlement each reach a payment provider, a reassign and a
+// clear-unattributed write the case's money fields, and a clear-refund-owed
+// withdraws one of them. An authenticated loop must not be able to hammer any of
+// them. Per admin account, because that is who is looping.
 //
 // Built here rather than beside the buyer and seller case limiters for the reason
 // above: an instance imported from the middleware folder read as no limiter at
@@ -337,6 +339,12 @@ router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, adminCsrf
 // An unattributed refund blocks every case on the payment until a person says
 // where the money went, so the action that unblocks them is the admin's too.
 router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, clearUnattributedRefund);
+// The same figure, withdrawn. It is its own route rather than a null through the
+// route above, because "no figure recorded" and "a figure of zero" are different
+// statements about the money and the record path's amount field can only say the
+// second. It refuses while the figure is load-bearing, which is why it can be an
+// admin's route with no payout behind it.
+router.post("/cases/:id/clear-refund-owed", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, clearRefundOwed);
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, userCsrf, paymentRoutesRateLimiter, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, userCsrf, paymentRoutesRateLimiter, createPaymentSession);

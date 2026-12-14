@@ -191,6 +191,13 @@ describe("the hand payout the panel must not offer", () => {
       refundSettledAt: true,
       // The panel closes a row it cannot price only when the order reads refunded.
       refundStatus: true,
+      // The figure the order records as still owed. The panel draws its clear control from
+      // it, and the route that clears refuses a row recording none, so the control cannot be
+      // offered without the number being read here. It is the only column this select gained
+      // for the clear, and it is a money column the panel already spoke about: the case row
+      // carries the same figure, and the panel's own comment says why it prices from the
+      // order's numbers rather than the row's.
+      refundOwedMinor: true,
     });
   });
 });
