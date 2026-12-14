@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { X, Search, ChevronRight } from "lucide-react";
@@ -18,14 +18,18 @@ const categories = [
   "Knitting",
 ];
 
+// Every entry here has to be a route that exists. The drawer used to carry the theme's menu -
+// /demos, /showrooms and /gift-cards, none of which is a page, and /about, which is /about-us - so a
+// phone could reach four 404s the desktop never linked to. What is left is the desktop chrome
+// (Policies, About, Founder, Contact) plus the two ways into the catalogue.
 const menuItems = [
   { label: "Home", path: "/" },
-  { label: "Demos", path: "/demos" },
-  { label: "Blog", path: "/blogs" },
-  { label: "About Us", path: "/about" },
-  { label: "Contact Us", path: "/contact" },
-  { label: "Showrooms", path: "/showrooms" },
-  { label: "Gift Cards", path: "/gift-cards" },
+  { label: "Shop", path: "/products" },
+  { label: "Offers", path: "/offers" },
+  { label: "Policies", path: "/policies" },
+  { label: "About", path: "/about-us" },
+  { label: "Founder", path: "/our-team" },
+  { label: "Contact", path: "/contact" },
 ];
 
 const SidebarMobile = ({
@@ -43,12 +47,43 @@ const SidebarMobile = ({
     onClose();
   };
 
+  // Escape closes the drawer, the same shape as FilterSidebar and ShopFilterSidebar - the two other
+  // panels in this app. A panel that can only be dismissed by hitting a target the width of a thumb
+  // is a panel a keyboard user cannot leave.
+  useEffect(() => {
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+
+    if (isOpen) {
+      document.addEventListener("keydown", handleEscape);
+    }
+
+    return () => {
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [isOpen, onClose]);
+
   return (
-    <div
-      className={`fixed top-0 left-0 h-full w-[280px] bg-white z-[9999] shadow transition-transform duration-300 ${
-        isOpen ? "translate-x-0" : "-translate-x-full"
-      }`}
-    >
+    <>
+      {/* Off-canvas is not the same as out of the page: a drawer parked at -280px still takes focus
+          and is still read out, so it carries `invisible` and aria-hidden while it is closed. The
+          backdrop is what a reader taps to put it back. */}
+      {isOpen ? (
+        <div
+          className="fixed inset-0 bg-black/40 z-[9998] lg:hidden"
+          onClick={onClose}
+          aria-hidden="true"
+        />
+      ) : null}
+      <div
+        aria-hidden={!isOpen}
+        className={`fixed top-0 left-0 h-full w-[280px] bg-white z-[9999] shadow transition-transform duration-300 ${
+          isOpen ? "translate-x-0 visible" : "-translate-x-full invisible"
+        }`}
+      >
       <div className="flex items-center p-4 border-b">
         <Search size={18} className="text-gray-400 mr-2" />
         <input
@@ -111,7 +146,8 @@ const SidebarMobile = ({
           </ul>
         )}
       </div>
-    </div>
+      </div>
+    </>
   );
 };
 
