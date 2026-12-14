@@ -8,6 +8,12 @@
 // So the counter resets only when a connection stayed open long enough to be
 // useful. Anything shorter is the same failure as never connecting, and the
 // delay keeps doubling to the cap.
+// The close code the chat service uses when it refuses the handshake or finds the session gone:
+// `ws.close(4001, "Unauthorized")` at apps/chatting-service/src/websocket.ts:269 and
+// `ws.close(4001, "Session no longer valid")` at :295. It is the only close a token refresh can
+// fix; every other code means something a fresh token would not change.
+export const SOCKET_CLOSE_UNAUTHORIZED = 4001;
+
 export const RETRY_BASE_MS = 1_000;
 export const RETRY_MAX_MS = 30_000;
 
