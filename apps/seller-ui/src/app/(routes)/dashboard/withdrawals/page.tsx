@@ -1100,8 +1100,11 @@ const WithdrawalsPage = () => {
             it until there is room for both, and from lg the pair is side by side as before, which
             keeps the 1280 layout identical. */}
         <div className="mt-5 grid gap-4 lg:grid-cols-2">
-          <label className="block">
-            <span className="text-sm font-medium text-gray-700">Where to send it</span>
+          {/* One cell for the picker and every line about it: a state span that is a grid item
+              takes a cell of its own and pushes the links and the amount one place along. */}
+          <div className="block lg:col-span-2">
+            <label className="block">
+              <span className="text-sm font-medium text-gray-700">Where to send it</span>
             <select
               className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 shadow-sm focus:border-gray-900 focus:outline-none"
               value={selected}
@@ -1185,37 +1188,7 @@ const WithdrawalsPage = () => {
                 Source: {selectedSettlementSource}
               </span>
             ) : null}
-            {!addingDestination ? (
-              <button
-                type="button"
-                onClick={() => setAddingDestination(true)}
-                className="mt-2 block w-fit text-left text-sm font-medium text-gray-900 underline"
-              >
-                {savedDestinations.length === 0 ? "Add a payout destination" : "Add another destination"}
-              </button>
-            ) : null}
-          {/* Archiving lives beside the picker, because that is where the seller sees the row
-              they are choosing. It is a two-step control: the confirmation names the rail and
-              says what archiving does not do, so the 409 about an unfinished withdrawal is not
-              the first time the seller hears about one.
-              Keyed by the row, because the confirmation and any refusal it is showing belong to
-              the destination it names: changing the picker closes the panel rather than
-              carrying an open confirmation - and a refusal about another row's unfinished
-              withdrawal - onto a destination that has neither. */}
-          {selectedDestination && !addingDestination ? (
-            <PayoutDestinationArchive
-              key={selectedDestination.id}
-              destinationId={selectedDestination.id}
-              label={`${destinationNameOf(selectedDestination.type)} · ${selectedDestination.masked ?? selectedDestination.identifierMasked ?? ""}`}
-              onArchived={() => {
-                // Same rule as the create form: re-read rather than render the 200 body.
-                queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
-                queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
-                setDestinationId("");
-                toast.success("Destination archived. Money already requested keeps going to it.");
-              }}
-            />
-          ) : null}
+          </div>
           {addingDestination ? (
             <div className="sm:col-span-2 rounded-xl border border-gray-200 bg-gray-50 p-4">
               <PayoutDestinationForm
@@ -1266,6 +1239,47 @@ const WithdrawalsPage = () => {
                       `${ceiling.sentence} ${minimumSentence}`}
             </span>
           </label>
+          {/* The two destination controls share one cell, under the picker and beside the
+              amount: a link in a grid cell of its own put the pair on separate rows and
+              pushed the amount into the right column, which is the same fault one level
+              down from the state lines. */}
+          {/* From lg the card is two columns and the right one is 315 wide at 1024: the two
+              controls measure 350 together with their gap, so they wrapped and stacked. They
+              take the whole row under the amount until xl, where the right cell is wide enough
+              for them to sit side by side again. */}
+          <div className="flex flex-wrap items-center gap-4 lg:col-span-2 xl:col-span-1">
+            {!addingDestination ? (
+                <button
+                  type="button"
+                  onClick={() => setAddingDestination(true)}
+                  className="mt-2 block w-fit text-left text-sm font-medium text-gray-900 underline"
+                >
+                  {savedDestinations.length === 0 ? "Add a payout destination" : "Add another destination"}
+                </button>
+              ) : null}
+            {/* Archiving lives beside the picker, because that is where the seller sees the row
+                they are choosing. It is a two-step control: the confirmation names the rail and
+                says what archiving does not do, so the 409 about an unfinished withdrawal is not
+                the first time the seller hears about one.
+                Keyed by the row, because the confirmation and any refusal it is showing belong to
+                the destination it names: changing the picker closes the panel rather than
+                carrying an open confirmation - and a refusal about another row's unfinished
+                withdrawal - onto a destination that has neither. */}
+            {selectedDestination && !addingDestination ? (
+              <PayoutDestinationArchive
+                key={selectedDestination.id}
+                destinationId={selectedDestination.id}
+                label={`${destinationNameOf(selectedDestination.type)} · ${selectedDestination.masked ?? selectedDestination.identifierMasked ?? ""}`}
+                onArchived={() => {
+                  // Same rule as the create form: re-read rather than render the 200 body.
+                  queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
+                  queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+                  setDestinationId("");
+                  toast.success("Destination archived. Money already requested keeps going to it.");
+                }}
+              />
+            ) : null}
+          </div>
         </div>
 
         <div className="mt-5 flex items-center justify-end">
