@@ -37,7 +37,7 @@ describe("the founder page at a narrow width", () => {
     expect(section).not.toBeNull();
     expect(section!.className).toMatch(/\bpx-\d/);
     // And the card does not sit in a band of white: the section ends with bottom padding.
-    expect(section!.className).toMatch(/\bpb-\d/);
+    expect(String(section!.className)).toMatch(/\bpb-16\b/);
   });
 
   it("ends with the site footer, like every other page", () => {
@@ -79,5 +79,27 @@ describe("the chrome around it", () => {
   it("credits nobody with a team", () => {
     expect(footer).not.toMatch(/BINGO TEAM/i);
     expect(footer).not.toMatch(/\bTEAM\b/);
+  });
+});
+
+// The team page got bottom padding when its card was fixed; the about page never did, so the footer
+// followed the card section with nothing between them and the card sat in a band of white. Measured in
+// the browser at 390: card bottom and footer top both at 929 before, 993 after (64px, the same as the
+// team page). The case reads the section both cards sit in, so it fails if either page loses it.
+describe("the founder card's distance from the footer", () => {
+  it("gives the card room above the footer on both pages", () => {
+    for (const Page of [OurTeam, About]) {
+      const { container, unmount } = render(React.createElement(Page));
+      const card = [...container.querySelectorAll("div")].find((el) =>
+        /w-\[300px\]/.test(String(el.className)),
+      );
+      expect(card).toBeTruthy();
+      const section = card!.closest("section");
+      expect(section).not.toBeNull();
+      // The token, not just any bottom padding: a gap of zero is the defect this cut fixes, and
+      // `pb-2` is 8px - close enough to look fixed and far enough to be wrong.
+      expect(String(section!.className)).toMatch(/\bpb-16\b/);
+      unmount();
+    }
   });
 });

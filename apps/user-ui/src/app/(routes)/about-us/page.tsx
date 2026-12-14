@@ -41,7 +41,7 @@ const About: React.FC = () => {
           <p className="italic text-gray-700">Developed by <strong className="text-red-400">B</strong>ingo @ 2025.</p>
         </section>
 
-        <section className="  mt-20 w-[90%] mx-auto">
+        <section className="  mt-20 pb-16 w-[90%] mx-auto">
           
           {/* One card, so the heading is about one person. It said "Our Team" over four cards,
               three of which were placeholders. The owner chose this wording for both surfaces. */}
