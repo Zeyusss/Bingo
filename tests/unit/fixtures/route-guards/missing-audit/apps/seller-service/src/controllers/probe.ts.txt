@@ -1,0 +1,22 @@
+// The handlers the audit fixtures point their proofs at: one writes no row, one writes in
+// its own body, and one writes one call away in a module it imports. All are block-bodied
+// on purpose: the checker reads a handler's body, and an expression-bodied arrow has no
+// body for it to read.
+import prisma from "@packages/libs/prisma";
+import { recordUpload, conciseSave } from "./helper";
+
+export const createThing = async () => {
+  return 1;
+};
+
+export const writesThing = async () => {
+  return prisma.orders.create({ data: {} });
+};
+
+export const createViaHelper = async () => {
+  return recordUpload();
+};
+
+export const createViaConciseHelper = async () => {
+  return conciseSave();
+};

@@ -23,17 +23,24 @@ const UNCHECKED = [];
 const PRISMA_CLIENT = "node_modules/.prisma/client/index.d.ts";
 const SCHEMA_CANARY = "shopReviws";
 
-// The two browser packages no service project compiles: tsconfig.service.json
-// leaves packages/ui (React, needs --jsx) and packages/utils/convertToWebP.ts
-// (needs the DOM lib) out of every service. CI checks them by their own projects
-// in a second step, and so does this gate - a step CI runs and the local script
-// skips is the same "local is not CI" defect in a different place.
-const BROWSER_PACKAGE_PROJECTS = [
+// The packages no service project compiles. tsconfig.service.json leaves
+// packages/ui (React, needs --jsx) and packages/utils/convertToWebP.ts (needs the
+// DOM lib) out of every service, and it never included packages/libs at all, so
+// every shared library was unmeasured until a cut put a new file there and this
+// gate refused to call an unmapped path clean. CI checks them by their own
+// projects in a second step, and so does this gate - a step CI runs and the local
+// script skips is the same "local is not CI" defect in a different place.
+const PACKAGE_PROJECTS = [
   { name: "packages/ui", config: "packages/ui/tsconfig.json", source: "/packages/ui/logo.tsx" },
   {
     name: "packages/utils",
     config: "packages/utils/tsconfig.browser.json",
     source: "/packages/utils/convertToWebP.ts",
+  },
+  {
+    name: "packages/libs",
+    config: "packages/libs/tsconfig.json",
+    source: "/packages/libs/message-read.ts",
   },
 ];
 
@@ -74,8 +81,8 @@ const planFor = (services) => {
         config: `apps/${name}/tsconfig.json`,
         source: `/apps/${name}/src/`,
       })),
-      ...BROWSER_PACKAGE_PROJECTS.map((project) => ({
-        kind: "browser-package",
+      ...PACKAGE_PROJECTS.map((project) => ({
+        kind: "package-project",
         name: project.name,
         config: project.config,
         source: project.source,
@@ -139,7 +146,7 @@ module.exports = {
   UNCHECKED,
   PRISMA_CLIENT,
   SCHEMA_CANARY,
-  BROWSER_PACKAGE_PROJECTS,
+  PACKAGE_PROJECTS,
   ASSERTIONS,
   serviceConfigFor,
   planFor,

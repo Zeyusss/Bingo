@@ -113,11 +113,20 @@ router.patch(
   rateLimit(sellerWriteOptions()),
   markAllSellerNotificationsAsRead,
 );
+// The two deletes carry an audit line and the two read markers above do not, and the difference
+// is what the row is: a notification is the only record that the seller was told something. The
+// chargeback-close notice is a notifications row and nothing else - there is no email anywhere in
+// that path - and the withdrawal and refund notices are the same shape. Marking one read leaves
+// the row, so the record survives; deleting one removes the only evidence that the seller was
+// told their order closed without a refund, and the seller is the party with the most interest in
+// removing it. The bulk delete records the action and not the count, because the count lives in
+// the response the caller sees and in no column this middleware can read.
 router.delete(
   "/notifications/bulk-delete-read",
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  auditRoute("seller.notification_delete_read", "notification"),
   rateLimit(sellerWriteOptions()),
   bulkDeleteReadNotifications,
 );
@@ -134,6 +143,7 @@ router.delete(
   isAuthenticated,
   isSeller,
   sellerCsrf,
+  auditRoute("seller.notification_delete", "notification", { idParam: "notificationId" }),
   rateLimit(sellerWriteOptions()),
   deleteSellerNotification,
 );
@@ -146,13 +156,13 @@ router.get("/is-following/:id", isAuthenticated, hasUserAccount, rateLimit(selle
 router.post("/create-review", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions()), createShopReview);
 router.get("/get-reviews/:id", rateLimit(sellerPublicReadOptions()), getShopReviews);
 router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, rateLimit(sellerWriteOptions()), deleteShopReview);
-// A seller reports a review; an admin decides. Reporting never hides it.
-// CodeQL reports this route as an authorization handler with no rate limit in its own
-// chain. The limiter goes after sellerCsrf, because a forged request that fails CSRF must not
-// spend the seller's own allowance (the rule that reorder was written for), and before the
-// controller so a refused report never reaches the database. The key comes from
-// isAuthenticated's account row, not from the CSRF guard, so the bucket is the same either way.
-router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, rateLimit(sellerReportReviewOptions()), reportReview);
+// A seller reports a review; an admin decides. Reporting never hides it. It carries an
+// audit line because the report is the seller's own words about a buyer's review and an
+// admin acts on it: "who asked for this review to be looked at, and when" is the first
+// question a dispute about the decision asks, and the reviewReports row alone does not
+// answer who on the seller side pressed it. The review is the target, named in the body -
+// the response carries the report row instead, which is not what the admin screen filters by.
+router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, auditRoute("review.report", "review", { bodyField: "reviewId" }), rateLimit(sellerReportReviewOptions()), reportReview);
 router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, rateLimit(sellerAccountReadOptions()), getUserReview);
 router.get("/analytics", isAuthenticated, isSeller, rateLimit(sellerAccountReadOptions()), getShopAnalytics);
 
@@ -208,6 +218,14 @@ router.post(
 );
 
 // Identity Verification Routes
+//
+// The three writes carry an audit line, and they are the ones on this mount where the
+// absence of one is a real gap rather than noise: a document upload replaces the file a
+// verification decision was made from, accepting the terms is the timestamp a contract
+// dispute turns on, and submitting is the moment the seller's own claim enters the admin
+// queue. The seller is the target of all three - the identity being verified is the row
+// that changes - and the upload keeps `documentType`, the one fact the field names cannot
+// carry (a row that says "a document was uploaded" does not say which one was replaced).
 router.get(
   "/verification/status",
   isAuthenticated,
@@ -220,6 +238,7 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  auditRoute("seller.verification_document", "seller", { enumFields: ["documentType"] }),
   rateLimit(sellerWriteOptions()),
   uploadVerificationDocument,
 );
@@ -228,6 +247,7 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  auditRoute("seller.verification_terms", "seller"),
   rateLimit(sellerWriteOptions()),
   acceptTerms,
 );
@@ -236,6 +256,7 @@ router.post(
   isAuthenticatedFresh,
   isSeller,
   sellerCsrf,
+  auditRoute("seller.verification_submit", "seller"),
   rateLimit(sellerWriteOptions()),
   submitVerification,
 );

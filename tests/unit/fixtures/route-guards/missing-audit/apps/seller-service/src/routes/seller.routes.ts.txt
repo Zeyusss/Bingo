@@ -1,0 +1,16 @@
+// DELIBERATELY UNAUDITED - do not fix this file.
+//
+// The negative control for the audit rule in scripts/check-route-guards.js: a
+// state-changing route on the seller mount that leaves no audit row and is not in
+// UNAUDITED_SELLER_WRITES. It carries its session and role guards, so the audit rule
+// is the only rule that can be the reason this tree is refused.
+import express, {Router} from "express";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+import { isSeller } from "@packages/middleware/authorizeRoles";
+import { createThing } from "../controllers/probe";
+
+const router: Router = express.Router();
+
+router.post("/audit-probe", isAuthenticated, isSeller, createThing);
+
+export default router;

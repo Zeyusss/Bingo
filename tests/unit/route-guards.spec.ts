@@ -27,6 +27,10 @@ import {
   wrapperBody,
   LIMITER_GROUPS,
   LIMITER_BASELINE,
+  carriesAudit,
+  UNAUDITED_SELLER_WRITES,
+  auditExemptionProblems,
+  ROOT,
   ALLOWED,
   MOUNT,
 } from "../../scripts/check-route-guards";
@@ -1042,6 +1046,148 @@ describe("every state-changing route carries a limiter", () => {
     }
     // And every one of them is still a route with no limiter, which the main
     // "gives every handler the guard" test proves by passing.
+  });
+});
+
+describe("every state-changing seller route leaves an audit row", () => {
+  // A register entry whose basis is proved by reading the handler and the helpers it calls:
+  // the fixture's probe controller has a handler that writes nothing, one that writes in its
+  // own body, and one that writes in a helper it imports.
+  const register = (path: string, extra: Record<string, unknown> = {}) => [
+    {
+      method: "POST",
+      path,
+      basis: "no-write-in-handler-or-one-hop",
+      reason: "a probe entry for the checker",
+      proof: { file: "apps/seller-service/src/controllers/probe.ts", handler: "createThing" },
+      ...extra,
+    },
+  ];
+  const rulesWith = (name: string, entries: object[]) =>
+    checkRouteGuards(fixture(name), [], [], [], entries as any).violations.map((v: { rule: string }) => v.rule);
+
+  it("fails on a seller write with no audit line", () => {
+    expect(fixtureRules("missing-audit")).toContain("missing-audit");
+  });
+
+  it("passes the same write when it carries auditRoute (positive control)", () => {
+    expect(fixtureRules("audit-present")).not.toContain("missing-audit");
+  });
+
+  it("accepts a registered write whose handler writes no row", () => {
+    const rules = rulesWith("missing-audit", register("/seller/api/audit-probe"));
+    expect(rules).not.toContain("missing-audit");
+    expect(rules).not.toContain("audit-exemption-basis");
+  });
+
+  it("refuses a registration whose proof names a handler that writes", () => {
+    // The basis claims no write is reachable from the handler, so a handler that writes is
+    // the one thing it cannot say. Read from the body rather than taken on trust.
+    const entry = register("/seller/api/audit-probe", {
+      proof: { file: "apps/seller-service/src/controllers/probe.ts", handler: "writesThing" },
+    });
+    expect(rulesWith("missing-audit", entry)).toContain("audit-exemption-basis");
+  });
+
+  it("refuses a registration whose handler writes one call away, in a helper it imports", () => {
+    // Reading only the handler body passed this: the write is in a module the handler
+    // imports. A basis that says "writes no row" has to follow the call.
+    const entry = register("/seller/api/audit-probe", {
+      proof: { file: "apps/seller-service/src/controllers/probe.ts", handler: "createViaHelper" },
+    });
+    expect(rulesWith("missing-audit", entry)).toContain("audit-exemption-basis");
+  });
+
+  it("follows a helper written as a concise arrow, which used to read as no write", () => {
+    // handlerBody only read an arrow body that opened with a brace, so this helper came back
+    // "cannot be read" and the write check treated that as no write. Unreadable is unproved now,
+    // and a concise arrow is read rather than refused.
+    const entry = register("/seller/api/audit-probe", {
+      proof: { file: "apps/seller-service/src/controllers/probe.ts", handler: "createViaConciseHelper" },
+    });
+    expect(rulesWith("missing-audit", entry)).toContain("audit-exemption-basis");
+  });
+
+  it("refuses a delete registered under the notification read-flag basis", () => {
+    // The basis is PATCH-only because a prefix waiver with no method is how two deletes hid
+    // behind it: after a delete, the row that says the seller was told is gone. Read on the
+    // entry rather than through a fixture, because the point is the method rule itself.
+    const problems = auditExemptionProblems({
+      method: "DELETE",
+      path: "/seller/api/notifications/:notificationId",
+      basis: "own-notification",
+      reason: "a probe entry for the checker",
+    });
+    expect(problems.join(" ")).toMatch(/only covers PATCH/);
+  });
+
+  it("refuses a basis the route does not prove", () => {
+    // buyer-actor is proved by hasUserAccount; this route carries isSeller, so the entry
+    // would be claiming a customer pressed a button a seller pressed.
+    const rules = rulesWith("missing-audit", register("/seller/api/audit-probe", { basis: "buyer-actor", proof: undefined }));
+    expect(rules).toContain("audit-exemption-basis");
+  });
+
+  it("refuses an own-notification entry outside the notifications paths", () => {
+    const rules = rulesWith("missing-audit", register("/seller/api/audit-probe", { basis: "own-notification", proof: undefined }));
+    expect(rules).toContain("audit-exemption-basis");
+  });
+
+  it("fails on an entry for a route that no longer exists", () => {
+    // Read on the real tree: a fixture tree carries none of the register's routes, so the
+    // dead check is gated on the root and would say nothing about a fixture.
+    const entries = [
+      ...UNAUDITED_SELLER_WRITES,
+      { method: "POST", path: "/seller/api/gone", basis: "own-notification", reason: "a probe entry for the checker" },
+    ];
+    const rules = checkRouteGuards(ROOT, ALLOWED, LIMITER_BASELINE, undefined, entries as any).violations.map(
+      (v: { rule: string }) => v.rule,
+    );
+    expect(rules).toContain("dead-audit-exemption");
+  });
+
+  it("fails on an entry for a route that carries auditRoute now", () => {
+    // Left in place the entry would cover the line being deleted again, and nothing
+    // would notice the second time.
+    expect(rulesWith("audit-present", register("/seller/api/audit-probe"))).toContain("stale-audit-exemption");
+  });
+
+  it("carries auditRoute on the six seller writes that were the gap", () => {
+    const audited = new Set(
+      checkRouteGuards().routes
+        .filter(carriesAudit)
+        .map((r: { method: string; path: string }) => `${r.method} ${r.path}`),
+    );
+    for (const route of [
+      "POST /seller/api/report-review",
+      "POST /seller/api/verification/upload-document",
+      "POST /seller/api/verification/accept-terms",
+      "POST /seller/api/verification/submit",
+      // The two deletes: after either, the row that says the seller was told is gone, and it is
+      // the only record of it.
+      "DELETE /seller/api/notifications/:notificationId",
+      "DELETE /seller/api/notifications/bulk-delete-read",
+    ]) {
+      expect(audited.has(route)).toBe(true);
+    }
+  });
+
+  it("reads every seller write as audited or registered", () => {
+    const { routes, violations } = checkRouteGuards();
+    const sellerWrites = routes.filter(
+      (r: { method: string; path: string }) =>
+        (r.path === "/seller/api" || r.path.startsWith("/seller/api/")) && r.method !== "GET" && r.method !== "HEAD",
+    );
+    // The row's own arithmetic: 22 registrations, 8 of them audited when it was written, and
+    // every write accounted for by a line or by a register entry with a proved basis.
+    expect(sellerWrites.length).toBeGreaterThanOrEqual(22);
+    const audited = sellerWrites.filter(carriesAudit).length;
+    expect(audited).toBeGreaterThanOrEqual(14);
+    expect(audited + UNAUDITED_SELLER_WRITES.length).toBe(sellerWrites.length);
+    expect(
+      violations.filter((v: { rule: string }) => v.rule === "missing-audit" || v.rule === "dead-audit-exemption"),
+    ).toEqual([]);
+    for (const entry of UNAUDITED_SELLER_WRITES) expect(entry.reason.length).toBeGreaterThan(12);
   });
 });
 

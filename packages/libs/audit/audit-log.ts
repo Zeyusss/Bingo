@@ -21,7 +21,7 @@ const NAME = /^[A-Za-z_]{1,40}$/;
 // the point is that a key cannot be a paragraph.
 const FIELD_KEY = /^[A-Za-z0-9_-]{1,40}$/;
 // string values that are fixed vocabulary, never free text
-const ENUM_KEYS = new Set(["newRole", "roleFrom", "roleTo", "reviewType", "decision", "status"]);
+const ENUM_KEYS = new Set(["newRole", "roleFrom", "roleTo", "reviewType", "decision", "status", "documentType"]);
 const NAME_LIST_KEYS = new Set(["fields", "changedFields"]);
 
 /**
@@ -115,10 +115,31 @@ export const writeAuditLog = async (
 type RouteOptions = {
   // route param that holds the target id; else the id is read from the response
   idParam?: string;
+  // A field of the REQUEST body that holds the target id, for the route whose target is
+  // named in the request and nowhere else: a seller reporting a review sends the review's id
+  // in the body and gets the report row back, so neither a path param nor the response names
+  // the review. Only a 24-hex id is taken - the shape every id column here holds - so a
+  // caller cannot put free text into a field an admin filters the trail by.
+  //
+  // That check keeps text out; it does not prove the id names the object the handler acted on.
+  // Any 24-hex value passes it, so a caller can name a review that is not the one they touched.
+  // What ties the row to a real action is the gate around this whole listener: the row is only
+  // written on a 2xx, so it records an action that happened, with the id the caller named for it.
+  bodyField?: string;
   // where in the JSON response the target lives, e.g. "product" -> body.product.id
   bodyKey?: string;
   // field of that object used as the label
   labelField?: string;
+  // Body fields whose value is kept in the row's metadata through safeAuditMetadata. It answers
+  // the question the field NAMES cannot: which document a verification upload replaced.
+  //
+  // The vocabulary is letters-only, not closed: that filter keeps a value matching its name
+  // shape (letters and underscores, forty characters) for a key in ENUM_KEYS, and keeps any
+  // 24-hex id under any key before it consults ENUM_KEYS at all. So `documentType` can arrive as
+  // any letter-word a caller sends; it cannot be anything else only because the handler refuses
+  // every value outside its four before this runs. A value that is neither a word nor an id is
+  // dropped, and the drop is listed in `droppedKeys`.
+  enumFields?: string[];
 };
 
 /**
@@ -142,8 +163,10 @@ export const auditRoute =
       // Express 5 types a route param as string | string[] (an array only for a
       // wildcard route). Keep a string, and fall through to the other sources otherwise.
       const idFromParam = options.idParam ? req.params?.[options.idParam] : undefined;
+      const idFromBody = options.bodyField ? req.body?.[options.bodyField] : undefined;
       const targetId =
         (typeof idFromParam === "string" ? idFromParam : undefined) ??
+        (typeof idFromBody === "string" && OBJECT_ID.test(idFromBody) ? idFromBody : undefined) ??
         obj?.id ??
         (targetType === "shop" ? req.seller?.shop?.id : undefined) ??
         (targetType === "seller" ? req.seller?.id : undefined) ??
@@ -157,6 +180,14 @@ export const auditRoute =
         req.body && typeof req.body === "object" && !Array.isArray(req.body)
           ? Object.keys(req.body).filter((key) => FIELD_KEY.test(key)).slice(0, 40)
           : [];
+      // The fixed words the route asked to keep (see enumFields), through the same filter
+      // every other metadata value goes through: a value that is not one of those words is
+      // dropped rather than stored, so a field cannot become a free-text channel.
+      const words = options.enumFields?.length
+        ? safeAuditMetadata(
+            Object.fromEntries(options.enumFields.map((key) => [key, req.body?.[key]])),
+          )
+        : {};
       // writeAuditLog is total - it reports its own failure and returns - so
       // there is deliberately no catch here. This runs inside a `finish`
       // listener, where nothing above it can catch, so if the write ever gains a
@@ -170,7 +201,7 @@ export const auditRoute =
           targetType,
           targetId: targetId ? String(targetId) : null,
           targetLabel: typeof label === "string" ? label.slice(0, 200) : null,
-          metadata: { fields: sent },
+          metadata: { fields: sent, ...words },
           requestId: req.requestId ?? null,
         },
         db,

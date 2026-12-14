@@ -244,19 +244,24 @@ jobs:
           done
         shell: bash
 
-      # The two browser packages no service compiles: tsconfig.service.json
-      # leaves packages/ui (React, needs --jsx) and packages/utils/convertToWebP.ts
-      # (needs the DOM lib) out of every service project. They are checked by
-      # their own projects here, so leaving them out of a service does not mean
-      # leaving them unchecked. packages/ui had six errors nobody had seen
-      # before this ran, in the package every UI imports.
-      - name: Type-check the browser packages
+      # The packages no service compiles. tsconfig.service.json has no include of its
+      # own, only excludes: each service includes "../../packages/**/*.ts", so
+      # packages/ui (React, needs --jsx) and packages/utils/convertToWebP.ts (needs the
+      # DOM lib) are the two the service projects leave out, and they are checked by
+      # their own projects here. packages/libs is included by every service, but had no
+      # project of its own for a changed path to map to, so the changed-apps step refused
+      # it; it is compiled once here instead of fifteen times through fifteen services.
+      # packages/ui had six errors nobody had seen before this ran, in the package every
+      # UI imports.
+      - name: Type-check the packages no service compiles
         run: |
           set -e
           npx tsc -p packages/ui/tsconfig.json --listFiles > "$RUNNER_TEMP/ui-files.txt"
           grep -q "/packages/ui/logo.tsx" "$RUNNER_TEMP/ui-files.txt" || { echo "::error::packages/ui type-check covered no files"; exit 1; }
           npx tsc -p packages/utils/tsconfig.browser.json --listFiles > "$RUNNER_TEMP/webp-files.txt"
           grep -q "/packages/utils/convertToWebP.ts" "$RUNNER_TEMP/webp-files.txt" || { echo "::error::convertToWebP type-check covered no files"; exit 1; }
+          npx tsc -p packages/libs/tsconfig.json --listFiles > "$RUNNER_TEMP/libs-files.txt"
+          grep -q "/packages/libs/message-read.ts" "$RUNNER_TEMP/libs-files.txt" || { echo "::error::packages/libs type-check covered no files"; exit 1; }
         shell: bash
 
   main:

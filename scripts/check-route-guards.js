@@ -659,6 +659,167 @@ const LIMITER_BASELINE = [
 
 const LIMITER_BASES = new Set(["edge-limiter"]);
 
+// ---------------------------------------------------------------------------
+// State-changing seller routes that leave no audit row
+// ---------------------------------------------------------------------------
+// Every write on the seller mount carries auditRoute(...) or is named here with a
+// basis this checker can prove. The rule is scoped to that mount because the trail
+// is: auditRoute writes the seller's own shop actions, and the screen that reads
+// them (admin-service's GET /admin/api/audit-logs) filters by actor, target and
+// action. Widening it to the other six services is a decision about what their
+// writes owe the trail, and this register does not take it.
+//
+// Why a rule here and not a guard that audits the whole mount: auditRoute records
+// the action and the target ("event.update", the event's id), which is exactly what
+// the screen queries. A blanket middleware sees only method and path, so `action`
+// becomes a URL and the trail stops being filterable by what happened. It would also
+// have to guess the actor - five of these routes are buyer writes, and auditRoute
+// writes actorType "seller" unconditionally - and it would audit the notification
+// housekeeping below, which is the noise that makes the real gaps hard to see. What
+// the blanket guard cannot do, this can: refuse the pull request that adds the next
+// unaudited write.
+//
+// Three bases, each read from the route rather than asserted by the reason:
+//   buyer-actor        the route carries hasUserAccount and not isSeller, so the actor
+//                      is a customer; audit_logs carries "admin", "seller" or
+//                      "system" (prisma/schema.prisma), so a row from this middleware
+//                      would name the wrong actor.
+//   own-notification   the seller's own READ FLAGS, PATCH only. The flag lives on the row and
+//                      nothing is destroyed, so the row stays the record of what was sent -
+//                      which is the only reason a read marker needs no line. Narrowed to PATCH
+//                      on purpose: a prefix waiver with no method is how two deletes hid behind
+//                      this basis, and a deleted notification is the only evidence a seller was
+//                      told anything (the chargeback-close notice is a row and nothing else, no
+//                      email anywhere), so the two deletes carry auditRoute instead.
+//   no-write-in-handler-or-one-hop
+//                      no write is reachable from the handler by this reader: not in its own
+//                      body, and not in a helper it calls that is declared in the same module
+//                      or reached through relative imports. The name says how far the read goes,
+//                      because a basis called "writes no row" promises what a static reader
+//                      cannot deliver. What it does not reach is listed on writesBehindHandler,
+//                      beside the reader itself, so the list and the code cannot drift apart.
+const AUDITED_MOUNT = "/seller/api";
+const carriesAudit = (route) => (route.middleware ?? []).some((name) => name === "auditRoute");
+
+const AUDIT_BASES = {
+  "buyer-actor": { guard: "user-account" },
+  // methods is not decoration here. Without it the basis waived every write under the prefix,
+  // including the two deletes that destroy the only record the seller was told anything.
+  "own-notification": { pathPrefix: "/seller/api/notifications", methods: ["PATCH"] },
+  "no-write-in-handler-or-one-hop": { proof: true },
+};
+
+const UNAUDITED_SELLER_WRITES = [
+  // The seller's own read flags. A flag is a fact about the row that carries it, and the row
+  // stays; the two deletes that used to sit here are audited now, because after one of them the
+  // row that says the seller was told is gone and nothing else says it.
+  { method: "PATCH", path: "/seller/api/notifications/mark-all-read", basis: "own-notification", reason: "the seller marks their own notifications read; the rows stay" },
+  { method: "PATCH", path: "/seller/api/notifications/:notificationId/read", basis: "own-notification", reason: "the seller marks one of their own notifications read; the row stays" },
+  // The buyer writes that live on this mount. Their gap is real and it is not this
+  // middleware's to close: see the basis note above.
+  { method: "POST", path: "/seller/api/follow-shop", basis: "buyer-actor", reason: "a buyer follows a shop; the actor is the customer" },
+  { method: "POST", path: "/seller/api/unfollow-shop", basis: "buyer-actor", reason: "a buyer unfollows a shop; the actor is the customer" },
+  { method: "POST", path: "/seller/api/create-review", basis: "buyer-actor", reason: "a buyer posts a review; the actor is the customer" },
+  { method: "DELETE", path: "/seller/api/delete-review", basis: "buyer-actor", reason: "a buyer deletes their own review; the actor is the customer" },
+  { method: "POST", path: "/seller/api/track-visitor", basis: "buyer-actor", reason: "a buyer's visit ping; the actor is the customer" },
+  // The one write on this mount whose effect is a stored file and no row: the shop's
+  // images change at PUT /update-image, which is audited.
+  { method: "POST", path: "/seller/api/upload-image", basis: "no-write-in-handler-or-one-hop",
+    proof: { file: "apps/seller-service/src/controllers/seller/images.ts", handler: "uploadImage" },
+    reason: "the handler stores the file on ImageKit and answers with its URL; it writes no row, and the image becomes part of the shop only through the audited update-image" },
+];
+
+// Names that are never a helper a route wrote, so the one-hop read below does not try to
+// resolve them. Not a whitelist of what may write - it is only a saving on lookups that
+// cannot succeed.
+const NOT_A_HELPER = new Set([
+  "if", "for", "while", "switch", "catch", "function", "return", "typeof", "await",
+  "String", "Number", "Boolean", "Object", "Array", "JSON", "Promise", "Date", "Set",
+  "Map", "Math", "parseInt", "parseFloat", "require", "RegExp", "Error",
+]);
+
+// Is a write reachable from the handler, directly or through one helper it calls?
+//
+// The first version of this read only the handler body, and a write one call away - a
+// helper the handler imports and calls - passed it. That is a real hole in a basis that
+// claimed the handler writes no row, so the read follows one hop: every name the body
+// calls, resolved the way an import is resolved, and its body tested for a write. The
+// basis is named for exactly that reach, and the comment below is what it does not cover.
+//
+// What this reaches and what it does not, stated so the next person does not have to find out.
+// It reaches a write in the handler, and a write in a helper the handler calls that is declared
+// in the same module or reached through relative imports - the import chain is followed up to
+// six files, so a re-export one or two deep is read. It does not reach:
+//
+//   - a method call on an imported object, `repo.save()`, where this reader sees only `save`;
+//   - a helper behind a bare specifier such as `@packages/...`, because only relative imports
+//     resolve;
+//   - a chain of two helpers, because the walk stops one call deep;
+//   - a call built from a string or an alias, `const f = prisma.orders.create; f(...)`;
+//   - a write shape WRITES_ON_A_READ does not list - `$executeRaw`, `updateManyAndReturn`,
+//     `createManyAndReturn`, `bulkWrite`, `insertMany`. None of them is used in this repo
+//     today, so there is no live gap; the next person to add one adds it to that regex in the
+//     same change, or this basis goes quiet on the route that uses it.
+//
+// Unreadable is unproved on both paths, which is the point. The handler path already refused a
+// body it could not parse; the helper path used to treat the same failure as "no write", so the
+// two disagreed on the one input they cannot see. A rule that fails open on what it cannot parse
+// is worse than no rule, because its green reads as a check.
+function writesBehindHandler(root, fromRel, handler) {
+  const found = handlerBody(root, fromRel, handler);
+  if (found.error) return { error: found.error };
+  if (WRITES_ON_A_READ.test(blankStrings(found.body))) return { write: `${handler} itself` };
+  const called = new Set();
+  const re = /([A-Za-z_$][\w$]*)\s*\(/g;
+  let m;
+  while ((m = re.exec(blankStrings(found.body)))) called.add(m[1]);
+  for (const name of called) {
+    if (NOT_A_HELPER.has(name)) continue;
+    const inner = handlerBody(root, found.rel, name);
+    if (inner.error) {
+      // Two different failures, and the difference decides the answer. A name this reader
+      // cannot resolve at all - a method on an object, a built-in, a helper behind a bare
+      // specifier - is outside what it claims to read and is listed as a limit. A name that IS
+      // declared and whose body it cannot parse is not outside the claim: the claim is that no
+      // write is reachable, so unreadable is unproved. Before this, the second case fell into
+      // the first, and a concise-arrow helper passed a basis that said it wrote no row.
+      if (/ is declared in .* but its body cannot be read$/.test(inner.error)) {
+        return { write: `${name}, which ${handler} calls, whose body this reader cannot read` };
+      }
+      continue;
+    }
+    if (WRITES_ON_A_READ.test(blankStrings(inner.body))) return { write: `${name}, which ${handler} calls` };
+  }
+  return {};
+}
+
+// What an entry may claim, proved the way entryProblems proves a public route's: the
+// reason is documentation, and an entry with a problem waives nothing.
+function auditExemptionProblems(entry, root = ROOT) {
+  const where = `${entry.method} ${entry.path}`;
+  const basis = AUDIT_BASES[entry.basis];
+  if (!basis) return [`${where} has basis ${JSON.stringify(entry.basis)}; it must be one of ${Object.keys(AUDIT_BASES).join(", ")}`];
+  const out = [];
+  if (typeof entry.reason !== "string" || !entry.reason.trim()) out.push(`${where} has no reason`);
+  if (basis.pathPrefix && !String(entry.path).startsWith(basis.pathPrefix)) {
+    out.push(`${where} is ${entry.basis}, which only covers ${basis.pathPrefix}; a write outside it needs a basis that proves something about that write`);
+  }
+  if (basis.methods && !basis.methods.includes(entry.method)) {
+    out.push(`${where} is ${entry.basis}, which only covers ${basis.methods.join("/")}; its reason is wider than that`);
+  }
+  if (basis.proof) {
+    if (!entry.proof || !entry.proof.file || !entry.proof.handler) {
+      return [...out, `${where} is ${entry.basis} but names no handler to read`];
+    }
+    const found = writesBehindHandler(root, entry.proof.file, entry.proof.handler);
+    if (found.error) out.push(`${where} ${found.error}`);
+    else if (found.write) {
+      out.push(`${where} says no write is reachable from its handler, but ${found.write} writes one; a route that changes a row owes the trail a line`);
+    }
+  }
+  return out;
+}
+
 // The gateway's mounts and the limiter on each. Read from the file rather than
 // copied into a list here: `app.use("/order", apiLimiter, proxy(...))` is the
 // fact an exemption rests on, and a mount that loses its limiter has to take the
@@ -1614,6 +1775,22 @@ function blankStrings(src) {
   return out;
 }
 
+// The index of the semicolon that ends the statement starting at `from`, or -1 when this
+// reader cannot find one. Strings are blanked first, so a ";" inside one does not end it.
+function statementEnd(src, from) {
+  const scan = blankStrings(src);
+  let depth = 0;
+  for (let i = from; i < scan.length; i++) {
+    const c = scan[i];
+    if (c === "(" || c === "{" || c === "[") depth++;
+    else if (c === ")" || c === "}" || c === "]") {
+      if (depth === 0) return -1;
+      depth--;
+    } else if (c === ";" && depth === 0) return i;
+  }
+  return -1;
+}
+
 // The text between the bracket at `open` and its match.
 function balanced(src, open) {
   const pair = { "(": ")", "{": "}" }[src[open]];
@@ -1697,7 +1874,17 @@ function handlerBody(root, fromRel, name, aliasHops = 0) {
         open = inner === null ? -1 : src.indexOf("{", params + inner.length + 2);
       } else {
         const arrow = src.indexOf("=>", decl.index);
-        if (arrow >= 0 && /^\s*\{/.test(src.slice(arrow + 2))) open = src.indexOf("{", arrow);
+        if (arrow >= 0) {
+          if (/^\s*\{/.test(src.slice(arrow + 2))) open = src.indexOf("{", arrow);
+          else {
+            // A concise arrow has no braces: its body is the expression between the arrow and
+            // the semicolon that ends the statement. Reading it matters - without it the body
+            // came back "cannot be read", and the write check treated that as "no write".
+            const end = statementEnd(src, arrow + 2);
+            if (end < 0) return { error: `${name} is declared in ${rel} but its body cannot be read` };
+            return { body: src.slice(arrow + 2, end), rel };
+          }
+        }
       }
       const body = open < 0 ? null : balanced(src, open);
       if (body !== null) return { body, rel };
@@ -1785,6 +1972,7 @@ function checkRouteGuards(
   allowed = ALLOWED,
   limiterBaseline = LIMITER_BASELINE,
   edgeMounts = gatewayLimiterMounts(root),
+  auditRegister = UNAUDITED_SELLER_WRITES,
 ) {
   const { routes, violations, bases } = collectRoutes(root);
   const usedAllow = new Set();
@@ -2152,6 +2340,63 @@ function checkRouteGuards(
     }
   });
 
+  // 7. Every state-changing route on the seller mount leaves an audit row, or sits
+  //    in UNAUDITED_SELLER_WRITES saying why it does not need one. GETs are out of
+  //    scope: the trail is about what a seller changed, and a read that writes is
+  //    already the rule above's business.
+  const usedAuditExemption = new Set();
+  for (const route of routes) {
+    if (!(route.path === AUDITED_MOUNT || route.path.startsWith(`${AUDITED_MOUNT}/`))) continue;
+    if (route.method === "GET" || route.method === "HEAD") continue;
+    const at = auditRegister.findIndex(
+      (entry) => entry.method === route.method && entry.path === route.path,
+    );
+    if (at >= 0) usedAuditExemption.add(at);
+    if (carriesAudit(route)) {
+      if (at >= 0) {
+        violations.push({
+          rule: "stale-audit-exemption",
+          route,
+          message: `${route.method} ${route.path} carries auditRoute now, so its UNAUDITED_SELLER_WRITES entry would cover the line being deleted again; delete the entry`,
+        });
+      }
+      continue;
+    }
+    if (at >= 0) {
+      const entry = auditRegister[at];
+      for (const problem of auditExemptionProblems(entry, root)) {
+        violations.push({ rule: "audit-exemption-basis", route, message: problem });
+      }
+      // The one basis whose proof lives on the route itself rather than in a file:
+      // "the actor is a customer" is the guard on the chain.
+      const basis = AUDIT_BASES[entry.basis];
+      if (basis && basis.guard && !route.guards.includes(basis.guard)) {
+        violations.push({
+          rule: "audit-exemption-basis",
+          route,
+          message: `${route.method} ${route.path} is ${entry.basis}, which it proves by carrying ${basis.guard}; it carries ${route.guards.length ? route.guards.join(", ") : "no identity guard"}`,
+        });
+      }
+      continue;
+    }
+    violations.push({
+      rule: "missing-audit",
+      route,
+      message: `${route.method} ${route.path} changes state on the seller mount and leaves no audit row; put auditRoute(action, targetType, ...) on the registration, or add it to UNAUDITED_SELLER_WRITES with the reason it does not need a line`,
+    });
+  }
+  // Only against the real tree: a fixture tree carries none of the register's routes, so
+  // every entry would read as dead there and the fixture cases would fail for a reason
+  // that is not about them. Same reason `unscopedWrites` is gated on the root below.
+  if (root === ROOT) auditRegister.forEach((entry, i) => {
+    if (usedAuditExemption.has(i)) return;
+    violations.push({
+      rule: "dead-audit-exemption",
+      route: { method: entry.method, path: entry.path, file: "UNAUDITED_SELLER_WRITES", line: 0 },
+      message: `${entry.method} ${entry.path} is in UNAUDITED_SELLER_WRITES but no route matches it; delete the entry`,
+    });
+  });
+
   // 2c. Every write is read by the CSRF rules above, or says why it needs none.
   //     The per-route rule only reads the files in the register, so on its own a
   //     new route file ships its writes unread. The fixture trees are excluded for
@@ -2268,6 +2513,12 @@ module.exports = {
   gatewayMountArguments,
   limiterProblems,
   LIMITER_BASELINE,
+  ROOT,
+  AUDIT_BASES,
+  UNAUDITED_SELLER_WRITES,
+  carriesAudit,
+  auditExemptionProblems,
+  writesBehindHandler,
   collectRoutes,
   checkRouteGuards,
   checkNotFoundHandlers,
@@ -2284,6 +2535,7 @@ if (require.main === module) {
   const all = [...violations.map((v) => `${v.route.file}:${v.route.line} ${v.message}`), ...notFound.map((v) => `${v.file} ${v.message}`)];
   console.log(`route guards: ${routes.length} handlers read, ${ALLOWED.length} public entries`);
   console.log(`limiter register: ${LIMITER_BASELINE.length} routes with no limiter of their own, ${gatewayLimiterMounts().length} limited mounts at the edge`);
+  console.log(`audit register: ${UNAUDITED_SELLER_WRITES.length} seller writes with no audit line of their own`);
   console.log(`not-found contract: ${SERVICES.length} services checked`);
   if (all.length) {
     console.error(`\n${all.length} violation(s):`);

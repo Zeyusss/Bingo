@@ -151,6 +151,55 @@ describe("auditRoute", () => {
     await new Promise((r) => setImmediate(r));
     expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
   });
+
+  // The target is not always in the path or the response: a seller reporting a review
+  // sends the review's id in the body and gets the report row back, and the review is what
+  // an admin filters the trail by.
+  it("takes the target id from the request body when the route names it there", async () => {
+    const db = makeDb();
+    const reviewId = "64b7f0f0f0f0f0f0f0f0f0f0";
+    run(auditRoute("review.report", "review", { bodyField: "reviewId" }, db),
+      { seller, params: {}, body: { reviewId, reason: "spam" } }, 201, { success: true, report: { id: "rep1" } });
+    await new Promise((r) => setImmediate(r));
+    expect(db.audit_logs.create.mock.calls[0][0].data).toMatchObject({
+      action: "review.report",
+      targetType: "review",
+      targetId: reviewId,
+    });
+  });
+
+  it("refuses a body field that is not an id, rather than storing what the caller wrote", async () => {
+    // The field is a caller's string until it is checked, and this collection is kept for
+    // good: a sentence here would be free text in the one place the module keeps none.
+    const db = makeDb();
+    run(auditRoute("review.report", "review", { bodyField: "reviewId" }, db),
+      { seller, params: {}, body: { reviewId: "not an id: delete my competitor's review" } }, 201, { success: true });
+    await new Promise((r) => setImmediate(r));
+    const data = db.audit_logs.create.mock.calls[0][0].data;
+    expect(data.targetId).toBeNull();
+    expect(JSON.stringify(data)).not.toContain("competitor");
+  });
+
+  it("keeps a fixed-vocabulary body field, and drops a value that is not one of its words", async () => {
+    // The field NAMES cannot say which document an upload replaced, so the route asks for
+    // that one value; it goes through the same filter every other metadata value does.
+    const db = makeDb();
+    run(auditRoute("seller.verification_document", "seller", { enumFields: ["documentType"] }, db),
+      { seller, params: {}, body: { documentType: "idFront", imageData: "data:image/webp;base64,AAAA" } }, 200, {});
+    await new Promise((r) => setImmediate(r));
+    expect(db.audit_logs.create.mock.calls[0][0].data.metadata).toEqual({
+      fields: ["documentType", "imageData"],
+      documentType: "idFront",
+    });
+
+    const second = makeDb();
+    run(auditRoute("seller.verification_document", "seller", { enumFields: ["documentType"] }, second),
+      { seller, params: {}, body: { documentType: "a sentence the seller typed" } }, 200, {});
+    await new Promise((r) => setImmediate(r));
+    const data = second.audit_logs.create.mock.calls[0][0].data;
+    expect(data.metadata.documentType).toBeUndefined();
+    expect(data.metadata.droppedKeys).toEqual(["documentType"]);
+  });
 });
 
 describe("safeAuditMetadata", () => {
