@@ -24,6 +24,7 @@ import {
   partialRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { cancelledInLogRefusesCancel } from "@packages/utils/cancel-refusal";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-note";
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { moneyStatementForStatus, orderStatusLabel } from "@packages/utils/order-status";
@@ -445,6 +446,10 @@ const page = () => {
 
   const canCancel =
     (order?.status === "Paid" || isPendingCod) &&
+    // The log's answer first: an order its own log has ended is not offered a cancel, whatever
+    // the status column still says. The route refuses on the same fact, so the button and the
+    // door cannot disagree about it.
+    !cancelledInLogRefusesCancel(order?.state) &&
     (!order?.deliveryStatus || order?.deliveryStatus === "Ordered") &&
     // The bank has taken the payment back, so there is nothing here to cancel. This is not
     // only about the button: the cancel route refuses a row whose refund status says

@@ -58,6 +58,25 @@ export const refundStateRefusesCancel = (refundStatus: string | null | undefined
  * cannot be shown to be safe, and a card that hides a cancel the door would allow is the one
  * disagreement this rule tolerates, beside the chargeback-lost row the card already hides.
  */
+/**
+ * Whether the order's own log already ends it, which no column can override.
+ *
+ * `orders.status` is a projection, and the writers that move it have not always moved the log
+ * with it: the row that taught this carries `status: "Paid"` over a log whose third event is
+ * `cancelled`. A cancel that trusts the column on that row appends a second cancellation, puts
+ * the units back on the shelf twice, and - on a cash order - queues a refund obligation for
+ * cash nobody ever collected. The log is the authority on whether the order is over, so both
+ * readers ask it: the buyer's card from the state its payload already carries, and the route
+ * from the same fold every screen uses.
+ *
+ * It answers from the fold rather than from a scan for one event kind because a cancellation
+ * is not one kind: `isCancellationEvent` covers the refusal and the close as well, and the
+ * fold is where that list already lives.
+ */
+export const cancelledInLogRefusesCancel = (
+  state: { wasCancelled?: boolean | null } | null | undefined,
+): boolean => state?.wasCancelled === true;
+
 export type CancelRefundRecord = {
   refundSettledMinor?: number | null;
   /** The money state the order's own log folds to, from `orderStateForScreen`. */

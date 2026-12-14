@@ -7,7 +7,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
-import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { cancelledInLogRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
@@ -7243,6 +7243,25 @@ export const cancelOrder = async (
     // and not the claim's cap, which subtracts what was committed rather than what was settled.
     const refundOnRecord = await refundOnRecordRefusal(prisma, order);
     if (refundOnRecord.message) return sendApiError(res, 409, refundOnRecord.message);
+
+    // The column is not the authority on whether the order is over, and on this door it is not
+    // the only place the ending is written. A row can read `Paid` over a log whose third event
+    // is `cancelled`; a cancel that trusts the column there appends a second cancellation,
+    // restocks units that are already back, and on a cash order queues a refund obligation for
+    // cash nobody collected. So the log answers too, folded exactly as every screen folds it.
+    // It is asked here rather than first because it is the only guard on this door that needs a
+    // read: the two above refuse from the row alone, and an order they refuse does not pay for a
+    // query.
+    const cancelLogEvents = (
+      await prisma.order_events.findMany({
+        where: { orderId },
+        orderBy: { seq: "asc" },
+        select: HEADLINE_EVENT_SELECT,
+      })
+    ).map(storedHeadlineEvent);
+    if (cancelledInLogRefusesCancel(orderStateForScreen(order.stateProjection, order.stateVersion, cancelLogEvents))) {
+      return sendApiError(res, 409, "This order is already cancelled.");
+    }
 
     // An open case holds this order's money, and its decision is the only path
     // that may refund it. Cancelling here would refund under this route's key

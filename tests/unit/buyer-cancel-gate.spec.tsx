@@ -48,7 +48,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import { REFUND_STATES } from "../../packages/utils/refund-copy";
 import { MONEY_OUTCOME_KINDS, type MoneyOutcome } from "../../packages/utils/money-outcome";
-import { refundOnRecordRefusesCancel, refundStateRefusesCancel } from "../../packages/utils/cancel-refusal";
+import { cancelledInLogRefusesCancel, refundOnRecordRefusesCancel, refundStateRefusesCancel } from "../../packages/utils/cancel-refusal";
 
 const state = (over: Record<string, any> = {}) => ({
   status: "Paid",
@@ -97,6 +97,34 @@ afterEach(() => {
 
 it("offers the button on a paid order with no refund state", async () => {
   route(row());
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Total Paid/)).toBeTruthy());
+  expect(button()).toBeTruthy();
+});
+
+// The other column the button used to decide from. `orders.status` is a projection and the log
+// is the record: ORD-1089's row reads Paid while its own log has already ended it, so the card
+// offered Cancel Order on an order the log says is cancelled - and the route accepted it, landing
+// a second cancellation, restocking units that were already back, and on a cash row recording a
+// refund of cash nobody collected. Both readers ask the fold's `wasCancelled` now.
+it("hides the button on a row whose log has ended it, while the column still says Paid", async () => {
+  // The predicate itself, both ways: true only for the fold's answer, and never for a row the
+  // fold has not ended (or one whose state has not loaded).
+  expect(cancelledInLogRefusesCancel({ wasCancelled: true })).toBe(true);
+  expect(cancelledInLogRefusesCancel({ wasCancelled: false })).toBe(false);
+  expect(cancelledInLogRefusesCancel(null)).toBe(false);
+  expect(cancelledInLogRefusesCancel(undefined)).toBe(false);
+
+  route(row({ status: "Paid", state: state({ status: "Cancelled", wasCancelled: true }) }));
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+  expect(button()).toBeNull();
+});
+
+// The control for the case above: the same paid row, the same card, a log that has not ended.
+// Without it the case would pass on a page that hides the button from everyone.
+it("offers the button on the same paid row when the log has not ended", async () => {
+  route(row({ status: "Paid", state: state({ wasCancelled: false }) }));
   render(<OrderPage />);
   await waitFor(() => expect(screen.getByText(/Total Paid/)).toBeTruthy());
   expect(button()).toBeTruthy();
