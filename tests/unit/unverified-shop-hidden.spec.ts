@@ -4,6 +4,9 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    // Declared, not defaulted: the money readers now ask the payment for an uncleared drift, and a
+    // double without the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findMany: jest.fn(async () => []) },
     shops: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     followers: { count: jest.fn() },
     orders: { groupBy: jest.fn(), findMany: jest.fn() },

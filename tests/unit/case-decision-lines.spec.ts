@@ -8,6 +8,9 @@
 jest.mock("@packages/libs/prisma", () => {
   const orderEventRows: any[] = [];
   const tx = {
+    // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
+    // the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
     // Row 693's release reads the order's remaining open cases inside the same
     // transaction. Zero here means this was the last one; the release then finds
     // no recorded fee on the doubles below and writes nothing, which keeps these
@@ -37,6 +40,9 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: { create: jest.fn() },
   };
   const prisma: any = {
+    // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
+    // the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), aggregateRaw: jest.fn() },
     // The decision touches the order row after its transaction, so a cancel and a decision
     // conflict; the assertions here are about the release inside the transaction, which is

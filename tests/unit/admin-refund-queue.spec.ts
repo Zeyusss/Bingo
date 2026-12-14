@@ -11,6 +11,9 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
+    // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
+    // the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
     orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     // The queue reads the cases directly: an order a case decided can read
     // "refunded" and still owe the refund, so the order row alone cannot answer.

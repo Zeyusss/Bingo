@@ -27,6 +27,9 @@ jest.mock("@packages/libs/prisma", () => {
   // count would make every case green whatever the append did.
   const orderEventRows: any[] = [];
   const tx = {
+    // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
+    // the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
     // Row 693's release reads the order's remaining open cases inside the same
     // transaction. Zero here means this was the last one; the release then finds
     // no recorded fee on the doubles below and writes nothing, which keeps these
@@ -77,6 +80,9 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn(async () => null) },
   };
   const prisma: any = {
+    // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
+    // the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
     order_cases: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(), aggregateRaw: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     // Row 804: a refunding decision names the order lines it gives back, so the

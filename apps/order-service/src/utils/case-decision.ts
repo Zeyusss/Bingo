@@ -81,6 +81,7 @@ import {
   releaseOrderMoneyIfLastCaseClosed,
 } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { driftStampFor } from "@packages/utils/payment-drift";
 import { countOrderCasesWhere, readOrderCases } from "./order-case-rows";
 
 const logger = createLogger("order-service");
@@ -660,6 +661,10 @@ export const settleManualRefund = async (input: {
         // over. Without it in this projection the guard below reads undefined and
         // passes, which is the defect it exists to close.
         refundUnattributedAt: true,
+        // The payment the drift is about. The mark is one fact about one payment, and it is stored
+        // on the payment; this projection carries the key the row is read by, inside the same
+        // transaction and for the same reason.
+        paymentIntentId: true,
         // Read inside the transaction as well as before it. The guard above is a
         // read outside, and a chargeback landing between the two would settle a
         // payment the bank had just taken back - on the one row where the money is
@@ -672,6 +677,19 @@ export const settleManualRefund = async (input: {
         chargebackLostMinor: true,
       },
     });
+    // The payment-level drift, read inside the transaction: the charge.refunded handler stamps the
+    // payment at any moment, so a check made before the transaction opened is a check about a
+    // payment that may have changed. An order row can also still carry the mark during the
+    // migration, and either one is the same situation to a reader - money went back that no order
+    // describes - so both hold the decision.
+    const driftOnPayment = (fresh as any)?.paymentIntentId
+      ? await tx.payment_drifts.findUnique({
+          where: { paymentIntentId: (fresh as any).paymentIntentId },
+          select: { clearedAt: true, providerMinor: true, recordedMinor: true },
+        })
+      : null;
+    const paymentDrifted = Boolean(driftOnPayment && !driftOnPayment.clearedAt);
+
     const disputeInside = handPayoutBlockedByDispute(fresh as any);
     if (disputeInside.blocked && !disputeInside.lost) {
       refusal = { reason: "chargeback_dispute", message: disputeInside.message };
@@ -911,7 +929,7 @@ export const settleManualRefund = async (input: {
       });
       return;
     }
-    if (fresh?.refundUnattributedAt) {
+    if (fresh?.refundUnattributedAt || paymentDrifted) {
       // A refund on this payment could not be placed on an order, so no figure on this
       // row describes what has already gone back: the marker carries none of it, and
       // refundedMinor holds this case's reservation. Pricing the decision here would pay
@@ -1560,7 +1578,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   let lostChargeback = false;
   if (check.refunds) {
     const state = order.refundStatus;
-    const unattributed = order.refundUnattributedAt;
+    // The payment as well as the row: the stamp is a fact about the payment, and a payment-only
+    // drift is exactly the state the fan-out cannot reach. Asking only the column let a refunding
+    // decision through on a payment whose money nobody could place.
+    const unattributed =
+      order.refundUnattributedAt ??
+      (await driftStampFor(prisma, (order as { paymentIntentId?: string | null }).paymentIntentId));
     // "refunded" is not blocked on its own, on purpose. A case that refunded part
     // of an order leaves exactly that status behind, and reopening it must be
     // able to pay what is left: refusing every refunding outcome once the status

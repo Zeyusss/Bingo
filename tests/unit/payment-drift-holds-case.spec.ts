@@ -1,0 +1,220 @@
+// The unattributed-refund mark is a fact about the PAYMENT, not about one order on it.
+//
+// Stripe reports amount_refunded against a charge; the webhook tries to place that money on the
+// orders the charge covers and cannot. What it knows at that moment is the charge, the payment
+// intent and the two figures. It does not know which order the money belonged to - that is the
+// whole point of "unattributed" - and the orders on the payment all carry the same mark today
+// because the writer fans out over them.
+//
+// A case decision must refuse while that mark stands, on the payment, whoever wrote it: pricing a
+// decision off a row whose payment has money returned that no row describes pays the buyer money
+// the provider may already have sent back. This file pins the payment-level hold, so the guard
+// reads the payment row rather than a copy of the fact stamped onto each order.
+jest.mock("@packages/libs/prisma", () => {
+  const tx = {
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
+    orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    payment_drifts: { findUnique: jest.fn(), upsert: jest.fn(), updateMany: jest.fn() },
+    case_events: { create: jest.fn() },
+    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn() },
+    ledger_refusals: { create: jest.fn() },
+    wallet_locks: { upsert: jest.fn(async () => ({ serial: 1 })) },
+    shops: { findUnique: jest.fn(async () => null) },
+  };
+  const prisma: any = {
+    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    orders: { findUnique: jest.fn() },
+    payment_drifts: { findUnique: jest.fn() },
+    order_items: { findMany: jest.fn() },
+    case_events: { create: jest.fn(), findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    shops: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn() },
+    ledger_entries: { findFirst: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
+  };
+  prisma.__tx = tx;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
+  resolveProvider: jest.fn(),
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-capture", () => ({
+  captureStateAtProvider: jest.fn(async () => "captured"),
+}));
+
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerForOrder: jest.fn(),
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+  paidDirectlyToSellerMinor: jest.fn(),
+  unattributedMinorForShop: jest.fn(),
+  discountMinorForShop: jest.fn(),
+  ledgerStartOf: jest.fn(),
+  releaseDelayDaysForShop: jest.fn(),
+  ORDER_LEDGER_SELECT: {},
+}));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  __esModule: true,
+  completeOrders: jest.fn(),
+}));
+
+const prisma = require("@packages/libs/prisma").default;
+const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
+
+const db = prisma as any;
+const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+const PAYMENT_INTENT = "pi_payment_drift_1";
+
+const decidedCase = {
+  id: "case-1",
+  orderId: ORDER_ID,
+  userId: "buyer-1",
+  status: "decided",
+  decidedAt: new Date("2026-12-09T06:00:00.000Z"),
+  decisionAmountMinor: 200_00,
+  refundStatus: "manual_pending",
+  refundKey: "case-refund-case-1",
+  reopenedAt: null,
+  autoDecidedAt: null,
+};
+
+// A cash decision on a payment: the reservation is on the order, nothing has been paid out, and
+// no order carries an unattributed mark. Every field on this row is answerable - which is why the
+// old guard, reading the order, pays it.
+const cleanRow = {
+  id: ORDER_ID,
+  userId: "buyer-1",
+  shopId: "shop-1",
+  status: "Paid",
+  isDeleted: false,
+  paymentMethod: "Card",
+  paymentIntentId: PAYMENT_INTENT,
+  total: 500,
+  platformFeeMinor: 0,
+  platformFeeRecordedAt: null,
+  refundedMinor: 200_00,
+  refundSettledMinor: 0,
+  refundSettledBaseMinor: 0,
+  refundStatus: "manual_pending",
+  refundUnattributedAt: null,
+  fundsHeldBy: null,
+  chargebackLostAt: null,
+  chargebackLostMinor: null,
+  needsReconciliationAt: null,
+  reconciliationReason: null,
+  reconciliationKind: null,
+  deliveryStatus: null,
+  deliveredAt: null,
+  deliveryConfirmedAt: null,
+  cashRemittedAt: null,
+};
+
+// The drift as the webhook leaves it on the payment: Stripe says 200.00 came back, the orders
+// record nothing for it, and no order can say which of them it belonged to.
+const driftOnThePayment = {
+  id: "drift-1",
+  paymentIntentId: PAYMENT_INTENT,
+  reason: "unaccounted",
+  providerMinor: 200_00,
+  recordedMinor: 0,
+  stampedAt: new Date("2026-12-09T07:00:00.000Z"),
+  clearedAt: null,
+  clearedBy: null,
+};
+
+const project = (row: Record<string, any>, select?: Record<string, any>) =>
+  select ? Object.fromEntries(Object.keys(select).map((key) => [key, row[key]])) : { ...row };
+
+const settle = () => settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+const settlementDebits = () =>
+  db.__tx.ledger_entries.create.mock.calls
+    .map(([args]: any[]) => args?.data)
+    .filter((data: any) => data && data.entryType === "cod_settlement");
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
+  db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));
+  db.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
+  db.orders.findUnique.mockResolvedValue({ ...cleanRow });
+  db.__tx.orders.findUnique.mockImplementation(async (args: any) => project(cleanRow, args?.select));
+  db.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.__tx.order_cases.update.mockResolvedValue({});
+  db.__tx.case_events.create.mockResolvedValue({});
+  db.__tx.ledger_entries.create.mockResolvedValue({});
+  db.ledger_entries.findFirst.mockResolvedValue(null);
+  // No drift on the payment unless a case says otherwise.
+  db.__tx.payment_drifts.findUnique.mockResolvedValue(null);
+  db.payment_drifts.findUnique.mockResolvedValue(null);
+});
+
+describe("a payment whose refund could not be attributed", () => {
+  it("holds the case decision on the payment's own row, with no mark on any order", async () => {
+    // The whole point: the fact lives on the payment, and no order has to be stamped for the hold
+    // to work. An order-level guard reads null here and pays.
+    db.__tx.payment_drifts.findUnique.mockResolvedValue({ ...driftOnThePayment });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    expect((result as any).code).toBe(409);
+    expect((result as any).reason).toBe("order_refund_unattributed");
+    expect((result as any).message).toBe(
+      "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order's case, which is what ends this state, or settle it at the payment provider."
+    );
+    expect(settlementDebits()).toHaveLength(0);
+    expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
+  });
+
+  it("reads the payment inside the transaction, so a drift landing mid-decision still holds it", async () => {
+    // The webhook stamps the payment at any moment. A read taken before the transaction opened is
+    // a read about a payment that may have changed, and a drift that arrives during the decision
+    // must refuse the payout rather than be paid over.
+    let reads = 0;
+    db.__tx.payment_drifts.findUnique.mockImplementation(async () => {
+      reads += 1;
+      return reads > 0 ? { ...driftOnThePayment } : null;
+    });
+
+    const result = await settle();
+
+    expect(reads).toBeGreaterThan(0);
+    expect(result.ok).toBe(false);
+    expect((result as any).reason).toBe("order_refund_unattributed");
+    expect(settlementDebits()).toHaveLength(0);
+  });
+
+  it("pays a payment with no drift and no mark, so the guard holds one situation and not the route", async () => {
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(settlementDebits()).toHaveLength(1);
+    expect(settlementDebits()[0].amountMinor).toBe(200_00);
+  });
+
+  it("pays once the drift has been cleared, because a cleared drift is a person's answer", async () => {
+    db.__tx.payment_drifts.findUnique.mockResolvedValue({
+      ...driftOnThePayment,
+      clearedAt: new Date("2026-12-09T08:00:00.000Z"),
+      clearedBy: "admin-1",
+    });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(settlementDebits()).toHaveLength(1);
+  });
+});

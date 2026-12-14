@@ -137,6 +137,7 @@ import {
   withOrderEvent,
 } from "../../utils/order-events";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { driftStampFor, unclearedDriftWhere } from "@packages/utils/payment-drift";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -3131,7 +3132,45 @@ export const createOrder = async (
           // order had room for any of it, or the orders record less than the
           // charge says moved and the plan cannot close the gap. A case on these
           // orders must not decide a refund of its own until a person has looked.
-          const marked = await prisma.orders.updateMany({
+          const driftReason = writeConflict
+            ? "write_conflict"
+            : !plan
+              ? "no_plan"
+              : unaccountedMinor > 0
+                ? "unaccounted"
+                : "unplaced_unexplained";
+          // The fact is about the payment, so it is stamped on the payment. The orders on it are
+          // stamped too, from this same decision, because the readers that ask "does this order's
+          // payment have a drift" have not all moved to the payment row yet; while both exist they
+          // cannot disagree, because one decision writes both. The order column loses its writer
+          // once every reader reads the row.
+          // One transaction, because the two statements are one fact: a drift on the payment with no
+          // stamp on any order is exactly the state a column-only reader goes blind on, and two
+          // statements can leave it. The fan-out ends in step 2; until then this makes the pair
+          // atomic rather than merely adjacent.
+          await prisma.$transaction(async (tx: any) => {
+          await tx.payment_drifts.upsert({
+            where: { paymentIntentId: intentId },
+            create: {
+              paymentIntentId: intentId,
+              reason: driftReason,
+              providerMinor: refundedMinor,
+              recordedMinor: recordedTotal,
+              stampedAt: new Date(),
+            },
+            // A second event for the same payment restates the same fact: refresh the figures and
+            // clear any earlier clearance, because a person clearing a drift cannot have been
+            // answering a drift that had not happened yet.
+            update: {
+              reason: driftReason,
+              providerMinor: refundedMinor,
+              recordedMinor: recordedTotal,
+              stampedAt: new Date(),
+              clearedAt: null,
+              clearedBy: null,
+            },
+          });
+          const marked = await tx.orders.updateMany({
             where: { paymentIntentId: intentId, isDeleted: false },
             data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
           });
@@ -3144,6 +3183,7 @@ export const createOrder = async (
           // protect a writer that does not exist yet, not a race that does. The miss
           // the count exists for is the absent arm - no live order on the payment.
           markedUnattributed = marked.count > 0;
+          });
           if (!markedUnattributed) {
             logger.error(
               `[stripe] Charge ${charge.id} (payment ${intentId}): the refund money could not be placed on any order and the orders could not be marked unattributed either - no live order matches this payment now. Nothing holds a case on it and ${unplacedMinor} minor units are unaccounted for. Needs reconciliation.`
@@ -6121,6 +6161,16 @@ export const getRefundsNeedingAttention = async (
       ...new Set(casesRefusingTheRefund.map((row: any) => row.orderId).filter(Boolean)),
     ];
 
+    // The drifted payments, asked before the query rather than through a relation this collection
+    // does not have. An empty set matches nothing, so the arm is always present and there is no
+    // branch for a wrong set to take; a payment-level drift lists its orders here even when no row
+    // has been stamped yet, which is the state the two statements used to be able to leave.
+    const driftedPaymentIntentIds = [
+      ...(await prisma.payment_drifts.findMany({
+        where: unclearedDriftWhere(),
+        select: { paymentIntentId: true },
+      })).map((row: any) => row.paymentIntentId),
+    ];
     const where = {
       // A plain false. Prisma cannot express "no value there" for this field: it
       // is required in the schema, so `isSet: false` is refused at runtime, and
@@ -6179,6 +6229,9 @@ export const getRefundsNeedingAttention = async (
         // something else moved - so filtering on the statuses the other arms read would leave this arm
         // listing only rows they already list. What it is, in one line: the row the record cannot
         // place, whatever its refund status.
+        {
+          paymentIntentId: { in: driftedPaymentIntentIds },
+        },
         {
           refundUnattributedAt: { isSet: true },
           // The row the record cannot place, whatever its refund status: that is what this arm
@@ -6530,7 +6583,13 @@ export const settleManualOrderRefund = async (
     // that comes back short or paginated answers "none" on exactly the payment this stamp marks, and
     // "none" is the answer that lets a payout through. Same sentence as the case routes, one
     // situation.
-    if ((order as { refundUnattributedAt?: unknown }).refundUnattributedAt) {
+    // The payment as well as the row: the stamp is a fact about the payment, and an order row that
+    // has not been stamped yet must not let a payout through on the one route whose whole purpose
+    // is to stop a second payout.
+    if (
+      (order as { refundUnattributedAt?: unknown }).refundUnattributedAt ||
+      (await driftStampFor(prisma, (order as { paymentIntentId?: string | null }).paymentIntentId))
+    ) {
       return sendApiError(res, 409, ORDER_REFUND_UNATTRIBUTED_MESSAGE);
     }
 
@@ -6552,6 +6611,14 @@ export const settleManualOrderRefund = async (
           chargebackLostMinor: true,
         },
       });
+      // The drift is the same question as the dispute one and is asked here for the same reason:
+      // the guard above reads the payment outside this transaction, and a drift that lands between
+      // the two would be paid over on the one route whose whole purpose is to stop a second payout.
+      // The case route reads tx.payment_drifts inside its own transaction; this is that shape.
+      if (await driftStampFor(tx, (order as { paymentIntentId?: string | null }).paymentIntentId)) {
+        disputeInside = ORDER_REFUND_UNATTRIBUTED_MESSAGE;
+        return true;
+      }
       const blocked = handPayoutBlockedByDispute(fresh ?? {});
       if (!blocked.blocked) return false;
       disputeInside = blocked.message;

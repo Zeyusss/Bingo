@@ -2059,3 +2059,33 @@ model order_number_counter {
   // three orders.
   seq Int
 }
+
+// The provider's record of a payment could not be reconciled to the orders it covers: Stripe says
+// this much came back and no order can say which of them it belonged to. That is one fact about one
+// payment, so it is one row here - stamped by the charge.refunded handler, read by every route that
+// must not price a refund while it stands, and cleared by an admin who settles it by hand.
+//
+// The orders on the payment are still stamped as well, because the readers that answer "does this
+// order's payment have a drift" have not all moved here yet. Both are written from the same
+// decision, so they cannot disagree while both exist; the order column loses its writer once every
+// reader reads this row.
+model payment_drifts {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  // The intent the charge names. One drift per payment: a second event for the same intent
+  // refreshes the figures rather than adding a row, because it is the same fact restated.
+  paymentIntentId String   @unique
+  // Which arm of the classifier stamped it - write_conflict, no_plan, unaccounted or
+  // unplaced_unexplained - so a person reading the row knows what to check first.
+  reason          String?
+  // What the provider said came back and what the orders record, in minor units, as they stood
+  // when the row was stamped. The same two figures the warning line carries.
+  providerMinor   Int?
+  recordedMinor   Int?
+  stampedAt       DateTime @default(now())
+  // Set by the admin clear. A cleared row is a person's answer, so it stops holding cases; the
+  // figures stay, which is why the row is cleared rather than deleted.
+  clearedAt       DateTime?
+  clearedBy       String?
+
+  @@index([clearedAt])
+}

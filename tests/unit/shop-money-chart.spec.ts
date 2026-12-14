@@ -19,6 +19,9 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 jest.mock("@packages/libs/prisma", () => {
   const state: any = { orders: [], ledger: [] };
   const api = {
+    // Declared, not defaulted: the money readers now ask the payment for an uncleared drift, and a
+    // double without the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findMany: jest.fn(async () => []) },
     shops: { findUnique: async () => ({ id: "shop-1" }) },
     orders: { findMany: async () => state.orders.map((row: any) => ({ ...row })) },
     ledger_entries: { findMany: async () => state.ledger.map((row: any) => ({ ...row })) },

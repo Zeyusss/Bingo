@@ -8,6 +8,9 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
+    // Declared, not defaulted: the money readers now ask the payment for an uncleared drift, and a
+    // double without the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})) },
     orders: {
       findMany: jest.fn(),
       findFirst: jest.fn(),

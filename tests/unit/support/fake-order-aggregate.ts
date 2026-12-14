@@ -148,6 +148,10 @@ const runPipeline = (pipeline: any[]): any[] => {
 };
 
 export const fakePrisma = {
+  // Declared, not defaulted: the money readers now ask the payment for an uncleared drift, and a
+  // double without the member is a TypeError rather than a silent empty answer. No drift in these
+  // fixtures unless a case says so.
+  payment_drifts: { findMany: async () => [] },
   shops: {
     findUnique: async ({ where }: any) =>
       state.shop && state.shop.sellerId === where.sellerId ? state.shop : null,

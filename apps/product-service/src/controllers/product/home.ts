@@ -7,6 +7,7 @@ import { visibleShopIds } from "../../utils/shop-visibility";
 import { topShopWhere } from "../../utils/shop-visibility-filters";
 import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
+import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // top shops
@@ -36,10 +37,13 @@ export const topShops = async (
         refundSettledMinor: true,
         refundStatus: true,
         refundUnattributedAt: true,
+        // The payment, so the shop's net revenue asks the payment for a drift rather than relying
+        // on the order row's copy of it.
+        paymentIntentId: true,
       },
     });
     const netByShop = new Map<string, number>();
-    for (const row of salesRows) {
+    for (const row of withPaymentDrift(salesRows, await readPaymentDrifts(prisma))) {
       const shopId = row.shopId as string;
       netByShop.set(shopId, (netByShop.get(shopId) ?? 0) + netRevenueOf(row));
     }

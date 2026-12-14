@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { unclearedDriftWhere } from "@packages/utils/payment-drift";
 import { netRevenueOf } from "@packages/utils/order-status";
 // The recorded allocations a decision writes (row 804), and the reader that
 // refuses a row it cannot read rather than taking too little off a product.
@@ -190,6 +191,16 @@ export const fetchProductLineTotals = async (
 export const fetchRefundedLineDeductions = async (
   shopId: string,
 ): Promise<Map<string, number>> => {
+  // A drift is a fact about the payment, so this asks which payments carry one rather than which
+  // order rows are stamped: "this order's payment has a drift" is a different question from "this
+  // row carries the mark", and it is the one that stays true once the writer stops stamping orders.
+  // The order-column arm stays while the writer still fans out - one decision writes both, so the
+  // two arms cannot disagree - and the payment arm is the one that survives the migration.
+  const driftedPayments = await prisma.payment_drifts.findMany({
+    where: unclearedDriftWhere(),
+    select: { paymentIntentId: true },
+  });
+  const driftedIntentIds = driftedPayments.map((row: any) => row.paymentIntentId);
   const touched = await prisma.orders.findMany({
     where: {
       shopId,
@@ -198,6 +209,13 @@ export const fetchRefundedLineDeductions = async (
       OR: [
         { refundedMinor: { gt: 0 } },
         { refundUnattributedAt: { isSet: true } },
+        // The arm is always in the query, even with an empty set: an `in: []` matches nothing, which
+        // is the same answer as leaving it out, and keeping it unconditional means the shape cannot
+        // silently change - a case can assert the arm is there, and there is no branch for a wrong
+        // drift set to take. An empty set is still indistinguishable from a correct empty result,
+        // which is the honest limit: the arm is always computed, so what a reader can rely on is
+        // that it was asked, not that the answer was right.
+        { paymentIntentId: { in: driftedIntentIds } },
         { refundStatus: "refunded" },
         // Row 924: a coupon order is measured at what the buyer paid, so it has a
         // deduction to report even when every line of it stayed.

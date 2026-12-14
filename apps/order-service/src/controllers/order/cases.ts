@@ -6,6 +6,7 @@
 // generic 500, and keeps Prisma's text (a file path, a code excerpt) on the
 // server. Answering error.message here put that text on an admin's screen.
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
+import { unclearedDriftWhere } from "@packages/utils/payment-drift";
 import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
@@ -2158,7 +2159,15 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
 
     const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
     if (!order) return sendApiError(res, 404, "The order this case is about no longer exists.");
-    if (!order.refundUnattributedAt) {
+    // The mark is a fact about the payment, so the fast path accepts either: the payment row the
+    // webhook stamps now, or an order row that still carries the column during the migration. A
+    // route that only looked at the order would refuse to clear a drift the hold is enforcing, and
+    // the case would stay on hold with no route able to release it.
+    const driftOnPayment = order.paymentIntentId
+      ? await prisma.payment_drifts.findUnique({ where: { paymentIntentId: order.paymentIntentId } })
+      : null;
+    const paymentDrifted = Boolean(driftOnPayment && !driftOnPayment.clearedAt);
+    if (!order.refundUnattributedAt && !paymentDrifted) {
       return sendApiError(res, 409, "This order's payment is not marked as having an unattributed refund.");
     }
 
@@ -2202,6 +2211,10 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     // owed by exactly that settlement (row 1300). Set by the precondition below, on every attempt.
     let settledBaseMinor: number | null = null;
 
+    // The drift row as the transaction read it, so the audit line can name the payment and the two
+    // figures the webhook stamped rather than describing them.
+    let driftFigures: { providerMinor: number | null; recordedMinor: number | null } | null = null;
+
     // refundedMinor is a running total that case decisions write too, so the add,
     // the cap check against the fresh value, the guarded increment and the retry
     // all live in one helper. This endpoint only says what the clear means.
@@ -2218,7 +2231,18 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           where: { id: order.id },
           select: { refundUnattributedAt: true, refundSettledMinor: true },
         });
-        if (!fresh?.refundUnattributedAt) {
+        // Read inside the transaction for the same reason the order is: two concurrent clears both
+        // pass the route's read, and the second must find the payment already cleared rather than
+        // add its amount to a drift somebody else answered.
+        const freshDrift = order.paymentIntentId
+          ? await tx.payment_drifts.findUnique({
+              where: { paymentIntentId: order.paymentIntentId },
+              select: { clearedAt: true, providerMinor: true, recordedMinor: true },
+            })
+          : null;
+        driftFigures = freshDrift ?? null;
+        const stillDrifted = Boolean(freshDrift && !freshDrift.clearedAt);
+        if (!fresh?.refundUnattributedAt && !stillDrifted) {
           return {
             reason: "not_marked",
             message: "This order's payment is not marked as having an unattributed refund.",
@@ -2256,6 +2280,12 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
                 : "The unattributed mark was cleared, and none of the refund was attributed to this order.") +
               (owedMinor !== null
                 ? ` This order still owes ${formatEgp(owedMinor / 100)}, which is recorded on it by this clear.`
+                : "") +
+              (order.paymentIntentId
+                ? ` The unattributed refund is a fact about payment ${order.paymentIntentId}` +
+                  (driftFigures
+                    ? `, stamped with ${((driftFigures.providerMinor ?? 0) / 100).toFixed(2)} EGP returned by the provider against ${((driftFigures.recordedMinor ?? 0) / 100).toFixed(2)} EGP recorded on the orders; that drift is cleared by this.`
+                    : `; that drift is cleared by this.`)
                 : ""),
           },
         });
@@ -2296,6 +2326,26 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             new Error(`order ${order.id} moved before its unattributed mark could be cleared`),
             { code: "CASE_ORDER_GONE" },
           );
+        }
+        // The payment row is cleared in the same transaction as the order's mark and the figure, so
+        // the hold and the amount on the books cannot disagree: a committed clear leaves neither
+        // the order column nor the payment row holding the case, and a rolled-back one leaves both.
+        if (order.paymentIntentId) {
+          const driftCleared = await tx.payment_drifts.updateMany({
+            // The two-arm form, because a drift stamped by the webhook has no clearedAt at all.
+            where: { paymentIntentId: order.paymentIntentId, ...unclearedDriftWhere() },
+            data: { clearedAt: now, clearedBy: adminId },
+          });
+          // The count is read for the same reason the order clear's is: a miss here leaves the
+          // payment drifted while the order's mark is gone, and the only thing stopping a second
+          // clear is the order's own compare-and-set. The transaction is what makes a miss a
+          // rollback rather than a silently half-cleared payment.
+          if (driftCleared?.count !== 1) {
+            throw Object.assign(
+              new Error(`payment ${order.paymentIntentId} moved before its drift could be cleared`),
+              { code: "CASE_ORDER_GONE" },
+            );
+          }
         }
         // The marker, and the status when the clear reaches the total. This route was the
         // only writer that recorded money and left the refund status untouched as well as
@@ -2369,6 +2419,21 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           // refund. The case below pins the refusal that makes it unreachable rather than the
           // line itself, because a case for an unreachable line proves nothing.
           if (orderTotalMinor(order.total) > 0 && refundedTotal >= orderTotalMinor(order.total)) {
+            // Neither descriptor is passed `moneyMoved`, and that is load-bearing here: this route
+            // records money that has ALREADY left the provider, so the record's cap arm runs and
+            // the "reached the total" condition around this block is a backstop rather than a live
+            // gate - withRefundedMinor has already refused a zero-total row before this line. If
+            // this route ever starts passing moneyMoved: true for a different reason, the cap is
+            // bypassed entirely (order-refund-record.ts: `if (!input.moneyMoved)` is the whole of
+            // it) and the condition above becomes the only thing between a zero-total row and a
+            // refund. Whoever adds that flag is reading this line, which is why the warning is
+            // here and not in the register.
+            //
+            // The status is taken from the promotion and the cleared fields from the record, which
+            // is two answers to one question in one write. They agree because both are functions
+            // of this route's own outcome; tests/unit/clear-route-status-agreement.spec.ts drives
+            // both from one input so a future change to either descriptor reds instead of landing
+            // a row whose status and fields describe different refunds.
             const promotion = refundRecord(true);
             const statusPromotion = refundStatusPromotion({
               orderId: order.id,

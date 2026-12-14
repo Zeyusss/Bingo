@@ -176,6 +176,13 @@ const SCHEMA = {
     "releasedMinor", "releaseNumber", "releaseRefusedAt", "releaseRefusedReason",
     "releaseRefusedCaseId"
   ],
+  // The payment-level drift the webhook now stamps beside the orders: a collection the double does
+  // not know is a rejected write, and the handler's try/catch turns that into "no notice sent"
+  // rather than "the double is missing a table".
+  payment_drifts: [
+    "id", "paymentIntentId", "reason", "providerMinor", "recordedMinor", "stampedAt", "clearedAt",
+    "clearedBy"
+  ],
   users: [
     "id", "tokenVersion", "name", "email", "password", "phone", "role", "avatarId", "avatar",
     "avatarLastChanged", "createdAt", "updatedAt", "shopReviews", "productReviews", "images",
@@ -524,7 +531,9 @@ describe("row 597: the webhook reads the count of the write that holds a case on
     // true (cleanupAbandonedOrders) requires the payment reference to be unset
     // first, so no order on a payment can be soft-deleted in the gap. It is kept
     // deliberately, to protect a future writer, not a race that exists today.
-    const double = installRowStore(refundedOrderSeed());
+    // The drift stamp and the order fan-out are one transaction now, so the double has to model
+    // one: the writer's claim is that the payment row and the order rows commit together.
+    const double = installRowStore(refundedOrderSeed(), { transaction: true });
     (stripe as any).charges.retrieve.mockRejectedValue(new Error("stripe down"));
     const findOrders = (prismaMock as any).orders.findMany;
     let firstRead = true;
@@ -554,7 +563,9 @@ describe("row 597: the webhook reads the count of the write that holds a case on
   });
 
   it("still says the orders are marked when the mark lands", async () => {
-    const double = installRowStore(refundedOrderSeed());
+    // The drift stamp and the order fan-out are one transaction now, so the double has to model
+    // one: the writer's claim is that the payment row and the order rows commit together.
+    const double = installRowStore(refundedOrderSeed(), { transaction: true });
     (stripe as any).charges.retrieve.mockRejectedValue(new Error("stripe down"));
 
     await chargeRefund({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });

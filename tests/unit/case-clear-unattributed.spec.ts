@@ -5,10 +5,19 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn(), del: jest.fn() } }));
 jest.mock("@packages/libs/prisma", () => {
-  const tx = { orders: { findUnique: jest.fn(), updateMany: jest.fn() }, case_events: { create: jest.fn() } };
+  // payment_drifts is declared here rather than defaulted to an empty object on purpose: a member
+  // this double does not have is a TypeError, and a member that answers undefined is a route that
+  // takes its "no drift on this payment" arm. Either is loud; silently gaining the member is what
+  // this double must not do, because a suite that proves the mock proves nothing.
+  const tx = {
+    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    payment_drifts: { findUnique: jest.fn(), updateMany: jest.fn() },
+    case_events: { create: jest.fn() },
+  };
   const prisma: any = {
     order_cases: { findUnique: jest.fn() },
     orders: { findUnique: jest.fn() },
+    payment_drifts: { findUnique: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;
@@ -605,5 +614,64 @@ describe("clearing an unattributed refund", () => {
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// The hold reads the payment row, so a drift that lives only there has to be clearable through this
+// route or the case it holds has no way out. The order column is null throughout this case: nothing
+// on the order says anything is wrong, which is exactly the state the payment-level stamp creates.
+describe("a drift that lives only on the payment", () => {
+  it("clears the payment row and names it, with no mark on the order at all", async () => {
+    const paymentOrder = { ...marked, paymentIntentId: "pi_drift_1", refundUnattributedAt: null };
+    db.orders.findUnique.mockResolvedValue({ ...paymentOrder });
+    db.payment_drifts.findUnique.mockResolvedValue({
+      paymentIntentId: "pi_drift_1",
+      clearedAt: null,
+      providerMinor: 200_00,
+      recordedMinor: 0,
+    });
+    tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 0,
+      refundUnattributedAt: null,
+      refundSettledMinor: 0,
+      refundStatus: "manual_pending",
+    });
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 200_00, recordedMinor: 0 });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+    tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    tx.case_events.create.mockResolvedValue({});
+
+    const res = await run({ amountMinor: 50_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The payment row is the thing cleared, and it is cleared by a person.
+    expect(tx.payment_drifts.updateMany).toHaveBeenCalledWith({
+      where: {
+        paymentIntentId: "pi_drift_1",
+        // The two-arm form: a drift the webhook stamped carries no clearedAt at all.
+        OR: [{ clearedAt: null }, { clearedAt: { isSet: false } }],
+      },
+      data: expect.objectContaining({ clearedAt: expect.any(Date), clearedBy: "admin-1" }),
+    });
+    // The audit line names the payment and the two figures the webhook stamped, so a person
+    // reading the case timeline can find the charge without querying for it.
+    const event = tx.case_events.create.mock.calls
+      .map(([args]: any[]) => args?.data)
+      .find((data: any) => data?.kind === "refund_attributed");
+    expect(event.note).toContain("pi_drift_1");
+    expect(event.note).toContain("200.00 EGP");
+    expect(event.note).toContain("0.00 EGP");
+  });
+
+  it("refuses when neither the order nor the payment is marked, so the route does not clear what is not there", async () => {
+    const cleanOrder = { ...marked, paymentIntentId: "pi_clean_1", refundUnattributedAt: null };
+    db.orders.findUnique.mockResolvedValue({ ...cleanOrder });
+    db.payment_drifts.findUnique.mockResolvedValue(null);
+    tx.payment_drifts.findUnique.mockResolvedValue(null);
+
+    const res = await run({ amountMinor: 0 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(tx.payment_drifts.updateMany).not.toHaveBeenCalled();
   });
 });

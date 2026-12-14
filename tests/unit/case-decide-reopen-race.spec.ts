@@ -23,6 +23,9 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
+    // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
+    // the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
     orders: {
       update: jest.fn(),
       findUnique: jest.fn(),
@@ -53,6 +56,9 @@ jest.mock("@packages/libs/prisma", () => {
     },
   };
   const prisma: any = {
+    // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
+    // the member is a TypeError rather than a silent empty answer.
+    payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
     order_cases: {
       findUnique: jest.fn(),
       findMany: jest.fn(async () => [{ id: "case-1" }]),
