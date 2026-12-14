@@ -18,6 +18,7 @@ import {
   destinationSummaryOf,
   destinationVerificationWait,
   payoutCapabilityRefusal,
+  WITHDRAWALS_OPEN,
   withdrawalAvailabilityRefusal,
 } from "@packages/utils/seller-payout-destinations";
 import {
@@ -436,6 +437,12 @@ export const listShopWithdrawals = async (req: any, res: Response, next: any) =>
     });
     return res.status(200).json({
       success: true,
+      // Whether a seller can send a new request at all. The queue an operator works answers
+      // "why is nothing coming through", and without this it answers with an empty list: a
+      // closed intake and a quiet one look the same. Read from the one constant the request
+      // route refuses on, the same way the seller's own wallet response reads it, so the
+      // console and the endpoint cannot disagree about whether the door is open.
+      withdrawalsOpen: WITHDRAWALS_OPEN,
       withdrawals: rows.map((row: any) => withdrawalView(row)),
     });
   } catch (error) {

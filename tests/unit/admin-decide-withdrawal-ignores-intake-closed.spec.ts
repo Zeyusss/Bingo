@@ -1,0 +1,67 @@
+// The console's sentence says intake is closed but requests already in the queue can still be
+// decided and paid. That is true today because nothing on the decision path reads
+// `WITHDRAWALS_OPEN` - the refusal lives on the create route only.
+//
+// It is true only until someone makes the decide route consult it, and a case that asserted the
+// console's text would pass whatever the decide route did. So this drives the handler itself with
+// the flag false and asserts it still decides: the day the flag reaches this path, this reds rather
+// than the sentence quietly becoming a lie.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    withdrawal_requests: { findUnique: jest.fn(async () => null) },
+    seller_payout_methods: { findUnique: jest.fn(async () => null) },
+  },
+}));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+// The flag the create route refuses on, forced closed here. Only the constant is overridden: every
+// other export is the real one, so the handler is judged against the real rules around it.
+jest.mock("@packages/utils/seller-payout-destinations", () => ({
+  ...jest.requireActual("@packages/utils/seller-payout-destinations"),
+  WITHDRAWALS_OPEN: false,
+}));
+jest.mock("../../apps/order-service/src/utils/withdrawal-decide", () => ({
+  decideWithdrawalById: jest.fn(async () => ({
+    ok: true,
+    withdrawal: { id: "w1", status: "approved", amountMinor: 1000 },
+  })),
+}));
+jest.mock("../../apps/order-service/src/utils/withdrawal-notify", () => ({
+  notifyAdminsOfWithdrawalRequest: jest.fn(async () => ({})),
+  notifySellerOfWithdrawalDecision: jest.fn(async () => ({})),
+}));
+
+import { adminDecideWithdrawal } from "../../apps/order-service/src/controllers/order/withdrawals";
+import { decideWithdrawalById } from "../../apps/order-service/src/utils/withdrawal-decide";
+import { WITHDRAWALS_OPEN } from "@packages/utils/seller-payout-destinations";
+
+const decide = decideWithdrawalById as jest.Mock;
+
+const respond = () => {
+  const res: any = {};
+  res.status = jest.fn(() => res);
+  res.json = jest.fn(() => res);
+  return res;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
+
+it("decides a queued request while intake is closed", async () => {
+  expect(WITHDRAWALS_OPEN).toBe(false);
+  const res = respond();
+
+  await adminDecideWithdrawal(
+    { params: { id: "w1" }, body: { action: "approve" }, admin: { id: "a1" } },
+    res,
+    jest.fn(),
+  );
+
+  // The decision ran. A refusal here would leave an approved-but-unpayable queue behind the closed
+  // door, which is the opposite of what the console promises.
+  expect(decide).toHaveBeenCalledTimes(1);
+  expect(res.status).toHaveBeenCalledWith(200);
+});
