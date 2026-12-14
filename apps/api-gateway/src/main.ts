@@ -1,5 +1,5 @@
 import express, { Request, Response, NextFunction } from "express";
-import { parseCorsOrigins } from "@packages/utils/cors-origins";
+import { CORS_EXPOSED_HEADERS, parseCorsOrigins } from "@packages/utils/cors-origins";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 import { originBackstop } from "@packages/middleware/origin-backstop";
 import cors from "cors";
@@ -111,6 +111,10 @@ app.use(
     // X-CSRF-Token: the double-submit header the UIs send on cookie-authenticated
     // writes (row 297). Without it here the browser refuses the preflight.
     allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token"],
+    // Retry-After and the rate-limit headers, so a refused request reaches the page with the
+    // wait it names still readable. Without this the browser strips them and a page can only
+    // guess how long the refusal lasts. See packages/utils/cors-origins.ts.
+    exposedHeaders: CORS_EXPOSED_HEADERS,
     credentials: true,
   })
 );

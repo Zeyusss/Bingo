@@ -81,3 +81,30 @@ export const parseCorsOrigins = (
   }
   return origins;
 };
+
+// The response headers a browser client is allowed to read.
+//
+// CORS does not hide a response from JavaScript, it hides its headers: only the safelisted ones
+// (Cache-Control, Content-Language, Content-Type, Expires, Last-Modified, Pragma) reach
+// `response.headers.get(...)` unless the response names the rest in Access-Control-Expose-Headers.
+// Retry-After and the rate-limit family are none of them safelisted, so until this list existed a
+// refused request arrived at the page with its headers stripped: measured on the live stack, the
+// gateway sent `Retry-After: 60` and the seller page's `response.headers.get("retry-after")` was
+// null. Every page that wanted to say "try again in N seconds" was guessing, not just one.
+//
+// Named one by one rather than "*": on a credentialed response a wildcard is not honoured, so
+// `*` here would look right and expose nothing.
+export const CORS_EXPOSED_HEADERS = [
+  // The wait a refusal names, in seconds. The one every 429 from this gateway carries.
+  "Retry-After",
+  // The rate-limit family the gateway's own limiter sets (apps/api-gateway/src/rate-limiters.ts),
+  // so a page can say which limit it hit and when it lifts without a second round trip.
+  "X-RateLimit-Limit",
+  "X-RateLimit-Remaining",
+  "X-RateLimit-Reset",
+  // The same family in the IETF draft spelling, which express-rate-limit also emits.
+  "RateLimit-Limit",
+  "RateLimit-Remaining",
+  "RateLimit-Reset",
+  "RateLimit-Policy",
+];
