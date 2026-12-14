@@ -37,3 +37,23 @@ export class ReconnectBudget {
     return delay;
   }
 }
+
+/**
+ * The chat socket's URL, or null when there is nothing to connect to.
+ *
+ * `new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!)` with the variable unset built a
+ * socket against `undefined`, which fails, closes, and takes the reconnect path - and that path
+ * refreshes a single-use token on every attempt. A missing variable therefore looked like a
+ * sign-out loop on every page visit rather than like a configuration error. A URL that is present
+ * but not a socket URL is the same failure with a better disguise, so it is refused here too.
+ */
+export const chatSocketUrl = (raw: string | undefined | null): string | null => {
+  const value = (raw ?? "").trim();
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "ws:" || parsed.protocol === "wss:" ? value : null;
+  } catch {
+    return null;
+  }
+};
