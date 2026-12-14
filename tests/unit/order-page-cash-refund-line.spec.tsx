@@ -142,6 +142,42 @@ it("says the full cash came back instead of telling the buyer to pay on arrival"
   expect(screen.queryByText(/You pay when it arrives/)).toBeNull();
 });
 
+// The same shape as the service actually serves: the headline arrives with an empty sentence, so
+// the block's comparison has no text to work with and this path used to refill the instruction
+// from the status view. The reviewer found it by adding exactly this field to the case above.
+it("does not refill the cash instruction when the headline arrives with no sentence", async () => {
+  route(
+    {
+      ...cashOrder,
+      status: "Pending",
+      total: 80,
+      refundSettledMinor: 8000,
+      orderHeadline: { label: "Order placed", sentence: "", buyerUpdate: false },
+      state: {
+        status: "Pending",
+        deliveryStatus: "Processing",
+        moneyState: "unpaid",
+        headline: "placed",
+        paymentTerms: "cod",
+        problemOpen: false,
+        problemResolved: false,
+        caseOpen: false,
+        refundedMinor: 0,
+        unknownKinds: [],
+      },
+    },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
+  expect(
+    screen.getByText(/Nothing left to pay: the full 80 EGP came back to you in cash\./),
+  ).toBeTruthy();
+  expect(screen.queryByText(/You pay when it arrives/)).toBeNull();
+});
+
 it("prints no refund line for a cash order with no case", async () => {
   route(cashOrder, "missing");
 
