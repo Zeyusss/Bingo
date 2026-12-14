@@ -330,6 +330,44 @@ describe("OTP", () => {
       warn.mockRestore();
     });
 
+    it("the address set stops at the ceiling, so a refused guess adds no member", async () => {
+      store.set(`otp:register:${email}`, "123456");
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+      // This set was the one unbounded thing the guessing path wrote: one member per
+      // guess, refused or not, for as long as the code lived, and nothing ever removed
+      // one. Its width is read once, at the ceiling, so a member past that is memory no
+      // reader looks at.
+      const guessersKey = () =>
+        [...sets.keys()].find((k) => k.startsWith(`otp_guessers:register:${email}:`)) ?? "";
+      const wrongGuess = (ip: string) =>
+        verifyUserRegistrationOtp(email, "000000", "register", ip);
+
+      // Every guess up to and including the one that crosses the ceiling is judged, so
+      // each of those addresses is part of how wide the guessing got.
+      const judgedGuesses = MAX_JUDGED_GUESSES_PER_CODE + 1;
+      for (let i = 0; i < judgedGuesses; i++) {
+        await expect(wrongGuess(`10.1.0.${i}`)).rejects.toThrow();
+      }
+      expect(sets.get(guessersKey())?.size).toBe(judgedGuesses);
+
+      // Past it every guess is refused by the ceiling, and the set does not move: two
+      // hundred more addresses, two hundred more refusals, no new member. The refusal
+      // costs the counter that was already being written and nothing that accumulates.
+      for (let i = 0; i < 200; i++) {
+        await expect(wrongGuess(`10.2.0.${i}`)).rejects.toThrow(
+          "still valid until it expires",
+        );
+      }
+      expect(sets.get(guessersKey())?.size).toBe(judgedGuesses);
+
+      // And the bound is not bought from the person holding the code.
+      expect(store.get(`otp:register:${email}`)).toBe("123456");
+      await expect(
+        verifyUserRegistrationOtp(email, "123456", "register", "10.9.9.9"),
+      ).resolves.toBeUndefined();
+      warn.mockRestore();
+    });
+
     it("a correct code still works after this address mistyped twice", async () => {
       store.set(`otp:register:${email}`, "123456");
       await expect(

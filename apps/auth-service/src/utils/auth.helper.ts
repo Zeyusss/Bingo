@@ -374,7 +374,19 @@ export const verifyUserRegistrationOtp = async (
   const judgedKey = otpJudgedGuessesKey(scope, email, generation);
   const guessersKey = otpGuessersKey(scope, email, generation);
   const judged = await redis.incr(judgedKey);
-  await redis.sadd(guessersKey, ip || "unknown");
+  // The addresses are recorded only while the code still answers a guess, so the set's
+  // membership is bounded by the same constant that bounds judging. The write used to sit
+  // above the ceiling check, which made every refused guess past the ceiling a new member:
+  // the set grew one entry per request for the code's whole life, nothing ever removed
+  // one, and the only thing limiting it was the route limiter, which answers a different
+  // question. One member per judged guess is all the width reading needs, and the count
+  // that crosses the ceiling is the last one recorded - its address is part of how wide
+  // the guessing got. Past that the code is exhausted, the width cannot change, and
+  // nothing is written. The INCR is atomic, so however many requests arrive at once, at
+  // most MAX_JUDGED_GUESSES_PER_CODE + 1 of them reach this write for one code.
+  if (judged <= MAX_JUDGED_GUESSES_PER_CODE + 1) {
+    await redis.sadd(guessersKey, ip || "unknown");
+  }
   if (judged === 1) {
     await redis.expire(judgedKey, counterTtl);
     await redis.expire(guessersKey, counterTtl);
