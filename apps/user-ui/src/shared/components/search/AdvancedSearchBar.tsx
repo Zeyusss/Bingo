@@ -33,6 +33,24 @@ interface AdvancedSearchBarProps {
   className?: string;
 }
 
+/**
+ * Whether the buyer chose a filter worth searching for on its own.
+ *
+ * `inStock` is deliberately not here: it defaults to true and `appendSearchFilters` writes booleans
+ * into the URL unconditionally, so it is present on every search this page has ever made and cannot
+ * answer whether anything was chosen. A guard built on it would always pass, which looks like a fix
+ * and is not one.
+ */
+export const hasChosenFilter = (filters: Record<string, any> = {}): boolean =>
+  Boolean(
+    filters.categories ||
+      filters.brand ||
+      filters.minPrice ||
+      filters.maxPrice ||
+      (Array.isArray(filters.tags) && filters.tags.length > 0) ||
+      (filters.sortBy && filters.sortBy !== "relevance"),
+  );
+
 const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
   placeholder = "Search for handmade products...",
   showFilters = true,
@@ -171,7 +189,11 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
     const finalQuery = searchQuery || query;
     const finalFilters = selectedFilters || filters;
 
-    if (!finalQuery.trim()) return;
+    // A filter with no search text is still a search. This used to return here, which is why
+    // picking a category in the filter modal and pressing Apply closed the modal and did nothing:
+    // no URL, no request. The search page already answers a filter-only URL - it runs a search
+    // when there is no `q` but a filter is set - so the only thing missing was this condition.
+    if (!finalQuery.trim() && !hasChosenFilter(finalFilters)) return;
 
     const updatedRecent = [
       finalQuery,
@@ -186,7 +208,9 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
       onSearch(finalQuery, finalFilters);
     } else {
       const params = new URLSearchParams();
-      params.set("q", finalQuery);
+      // Only when there is one: `?q=&categories=...` is a different URL for the same search, and
+      // the filter-only case is the whole point of the guard above.
+      if (finalQuery.trim()) params.set("q", finalQuery);
 
       appendSearchFilters(params, finalFilters);
 
