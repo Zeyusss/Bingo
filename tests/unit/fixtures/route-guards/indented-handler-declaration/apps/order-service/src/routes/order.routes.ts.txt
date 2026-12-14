@@ -1,0 +1,13 @@
+import express from "express";
+const router = express.Router();
+ const listOneSpace = async (_req: any, res: any) => {
+  const rows = await prisma.orders.findMany({ where: { buyerId: "one" } });
+  res.json(rows);
+};
+	export const listOneTab = async (_req: any, res: any) => {
+  const rows = await prisma.orders.findMany({ where: { buyerId: "two" } });
+  res.json(rows);
+};
+router.get("/mine", isAuthenticated, listOneSpace);
+router.get("/mine-tab", isAuthenticated, listOneTab);
+export default router;

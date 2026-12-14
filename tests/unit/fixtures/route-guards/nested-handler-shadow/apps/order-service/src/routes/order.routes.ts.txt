@@ -1,0 +1,10 @@
+import express from "express";
+const router = express.Router();
+function buildHandlers() {
+  const listOrders = async (_req: any, res: any) => {
+    res.json({ ok: true });
+  };
+  return listOrders;
+}
+router.get("/mine", isAuthenticated, listOrders);
+export default router;

@@ -1810,6 +1810,19 @@ function balanced(src, open) {
   return null;
 }
 
+// How many brackets are open at `at`, over a source whose strings have been blanked by
+// blankStrings (so a brace inside a string does not count). Zero is the top level of the
+// file; a declaration inside a function or a block is deeper than that.
+function depthIn(scan, at) {
+  let depth = 0;
+  for (let i = 0; i < at && i < scan.length; i++) {
+    const c = scan[i];
+    if (c === "{" || c === "(" || c === "[") depth++;
+    else if (c === "}" || c === ")" || c === "]") depth--;
+  }
+  return depth;
+}
+
 // A component file is read as it is, because the comment walker cannot read JSX.
 // It knows strings, so a `//` inside one is safe, but JSX text is neither a
 // string nor a comment: a `//` in it would blank the rest of that line, and an
@@ -1857,15 +1870,29 @@ function handlerBody(root, fromRel, name, aliasHops = 0) {
   for (let hop = 0; hop < 6; hop++) {
     const src = readStripped(root, rel);
     if (src === null) return { error: `${rel} cannot be read` };
-    // Anchored to the start of a line. Unanchored, this matched the first
+    // The declaration of that name at the top level of the file, at any indentation.
+    //
+    // Anchored to the start of a line, because unanchored this matched the first
     // declaration of that name anywhere in the file - including one nested inside a
-    // function - so a shadowed name above the real handler was credited instead of
-    // it, and an unguarded read passed quietly. Every top-level declaration in this
-    // repository is unindented, and a declaration this cannot find fails closed.
-    const decl = new RegExp(
-      `^(?:export\\s+)?(?:const|let|function|async\\s+function)\\s+${safe}\\b`,
-      "m",
-    ).exec(src);
+    // function - so a shadowed name above the real handler was credited instead of it,
+    // and an unguarded read passed quietly. Indentation cannot tell those two apart, so
+    // the anchor keeps every candidate and the first one whose bracket depth is zero is
+    // the declaration read; a declaration inside a block is skipped and the search goes
+    // on. A declaration this cannot find fails closed, and the message says what was
+    // looked for: a line that starts a declaration of that name, at any indentation,
+    // outside any block.
+    const declPattern = new RegExp(
+      `^[ \\t]*(?:export\\s+)?(?:const|let|function|async\\s+function)\\s+${safe}\\b`,
+      "gm",
+    );
+    const scan = blankStrings(src);
+    let decl = null;
+    for (const candidate of src.matchAll(declPattern)) {
+      if (depthIn(scan, candidate.index) === 0) {
+        decl = candidate;
+        break;
+      }
+    }
     if (decl) {
       let open = -1;
       if (/function/.test(decl[0])) {
@@ -1906,7 +1933,11 @@ function handlerBody(root, fromRel, name, aliasHops = 0) {
       : barrel
         ? resolveImport(root, rel, barrel[1])
         : null;
-    if (!next) return { error: `${name} is not declared in ${rel} and no relative import or re-export of it leads to a declaration` };
+    if (!next) {
+      return {
+        error: `${name} is not declared at the top level of ${rel} (no line starts a declaration of it, at any indentation, outside a block) and no relative import or re-export of it leads to a declaration`,
+      };
+    }
     rel = next;
   }
   return { error: `${name} is re-exported through too many files` };
