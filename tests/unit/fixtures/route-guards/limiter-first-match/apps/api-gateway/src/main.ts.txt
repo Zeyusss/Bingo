@@ -3,6 +3,11 @@
 // The checker has to credit the service mount: crediting the longest one would
 // let a mount that never executes decide whether the route is bounded, and here
 // that mount proxies to a service the route does not live in.
+// Both limiters are built here with the default the real gateway uses, because a
+// register entry's reason has to name a rate this tree can resolve.
+const apiLimiter = createRateLimiter("api", 60 * 1000, limitFromEnv("RATE_LIMIT_API_MAX", 200), "API rate limit exceeded.");
+const productLimiter = createRateLimiter("api-product", 60 * 1000, limitFromEnv("RATE_LIMIT_API_MAX", 200), "API rate limit exceeded.");
+
 app.use("/order", apiLimiter, proxy(services.order, makeProxyOptions("/order")));
 app.use("/order/api/limiter-probe", productLimiter, proxy(services.product, makeProxyOptions("/order/api/limiter-probe")));
 

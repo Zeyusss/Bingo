@@ -1,0 +1,7 @@
+// The fixture's limiter factory and the name its mounts use, so a reason naming
+// 200 a minute has a source in this tree for the checker to read. The real file
+// builds these from limitFromEnv defaults; this is the same shape, small.
+export const createApiRouteLimiter = (route: string) =>
+  createRateLimiter(`api-${route}`, 60 * 1000, limitFromEnv("RATE_LIMIT_API_MAX", 200), "API rate limit exceeded.");
+
+export const apiLimiter = createApiRouteLimiter("api");

@@ -1285,8 +1285,22 @@ function limiterBucketProblems(root = ROOT) {
 // named no bound at all, so every line of the register left its one question
 // unanswered. A reason now names a rate the path actually has, or a tighter bound
 // that lives in code and says whose it is.
-const RATE_IN_REASON = /\b(\d{1,5})\s*(?:a|per)\s*(?:minute|second|hour|day|window)\b/i;
-const CODE_BOUND_IN_REASON = /\b(?:the handler|the scheduler|the job|the guard)\b/i;
+const RATE_IN_REASON = /\b(\d{1,5})\s*(?:a|an|per|\/)\s*(minute|second|hour|day|window)\b/gi;
+// A number the handler's source owns has to sit in a rate shape, not merely appear
+// in the file. Any controller holds a dozen numbers that mean something else - 400
+// is an HTTP status, 5000 is a map size, 100 is a page cap - and a lane reading
+// "capped at 100" can write "100 a minute" in the same entry. A bare presence check
+// credited all of those; these four shapes are what a bound looks like in this repo.
+const RATE_SHAPED_IN_SOURCE = [
+  // MAX_PER_WINDOW = 120, SEEN_RATE_LIMIT = 120, maxPerWindow: 120
+  (n) => new RegExp(`\\b[A-Za-z0-9_]*(?:MAX|LIMIT|RATE|BUDGET|QUOTA|CAP)[A-Za-z0-9_]*\\s*[:=]\\s*${n}\\b`, "i"),
+  // max: 200, limit: 30, rate: 5, quota: 10
+  (n) => new RegExp(`\\b(?:max|limit|rate|budget|quota|cap)\\s*[:=]\\s*${n}\\b`, "i"),
+  // windowMs: 60000 - the window beside the number is the pair that makes a rate
+  (n) => new RegExp(`\\bwindowMs\\s*[:=]\\s*${n}\\b`),
+  // 120 * 1000 beside a window, or a call to a limiter factory carrying the number
+  (n) => new RegExp(`\\b${n}\\s*\\*\\s*1000\\b`),
+];
 
 // The default max behind each limiter this repo builds, read out of the source
 // rather than restated here: RATE_LIMIT_API_MAX with its 200 is a number that
@@ -1300,9 +1314,19 @@ function limiterMaxima(root = ROOT) {
   };
   const GATEWAY_FILES = ["apps/api-gateway/src/rate-limiters.ts", "apps/api-gateway/src/main.ts"];
   const sources = GATEWAY_FILES.map((rel) => [rel, read(rel)]).filter(([, src]) => src !== null);
+  // The max and the window it applies to, because a reason that says "200 an hour"
+  // about a bucket that refills every minute understates the bound, and a rule that
+  // compares numbers alone cannot see that.
+  const windowOf = (call) => {
+    const parts = call.split(",").map((part) => part.trim());
+    const expr = /^(\d+)(?:\s*\*\s*(\d+))?$/.exec(parts[1] || "");
+    if (!expr) return null;
+    const ms = Number(expr[1]) * (expr[2] ? Number(expr[2]) : 1);
+    return ms % 3600000 === 0 ? "hour" : ms % 60000 === 0 ? "minute" : ms % 1000 === 0 ? "second" : null;
+  };
   const defaultOf = (call) => {
     const env = /limitFromEnv\(\s*["'][A-Z0-9_]+["']\s*,\s*(\d+)\s*\)/.exec(call);
-    return env ? Number(env[1]) : null;
+    return env ? { max: Number(env[1]), window: windowOf(call) } : null;
   };
   // A variable that holds one limiter: `const webhookLimiter = createRateLimiter(...)`.
   // A factory: `const createApiRouteLimiter = (route) => createRateLimiter(...)`, whose
@@ -1369,7 +1393,7 @@ function boundMaximaOf(limiter, maxima, root = ROOT) {
   return [...out];
 }
 
-function baselineBoundProblems(entry, mounts = gatewayLimiterMounts(), root = ROOT) {
+function baselineBoundProblems(entry, mounts = gatewayLimiterMounts(), root = ROOT, handlerSource = "") {
   const out = [];
   const where = `${entry.method} ${entry.path}`;
   const reason = entry.reason || "";
@@ -1379,27 +1403,63 @@ function baselineBoundProblems(entry, mounts = gatewayLimiterMounts(), root = RO
   // are the numbers that actually run.
   const mount = mounts.find((m) => entry.path === m.prefix || entry.path.startsWith(`${m.prefix}/`));
   const limiters = mount ? [...new Set(mounts.filter((m) => m.prefix === mount.prefix).map((m) => m.limiter))] : [];
-  const allowed = new Set();
-  for (const name of limiters) for (const n of boundMaximaOf(name, maxima, root)) allowed.add(n);
-  const rate = RATE_IN_REASON.exec(reason);
-  if (rate && (allowed.size === 0 || allowed.has(Number(rate[1])))) return out;
-  // A tighter bound than the mount's, named with its owner: "the handler's own
-  // 120 a minute per user id". The number is not the mount's, and saying whose it
-  // is is what makes it checkable.
-  if (rate && CODE_BOUND_IN_REASON.test(reason)) return out;
+  const allowed = new Map();
+  for (const name of limiters) for (const bound of boundMaximaOf(name, maxima, root)) allowed.set(bound.max, bound.window);
+  const rates = [...reason.matchAll(RATE_IN_REASON)].map((m) => ({ n: Number(m[1]), unit: m[2].toLowerCase() }));
+  // A number is owned by the code when it is a literal in the file the route's
+  // handler is declared in - a module constant like MAX_PER_WINDOW is outside the
+  // function and still that handler's bound. This replaced a keyword: an escape
+  // that fired on the words "the handler" let any number through, including a
+  // wrong one, which made the rule satisfiable by wording. A number the source
+  // does not contain is a number somebody invented, and it fails whether or not
+  // the sentence around it sounds like a bound.
+  const inSource = (n) => RATE_SHAPED_IN_SOURCE.some((pattern) => pattern(n).test(handlerSource));
+  // Three ways a rate can be wrong, reported apart so a test can tell them from each
+  // other: a window the bucket does not count in, a number nobody has, and no rate at
+  // all. One sentence for all of them let a case red through the wrong branch and
+  // still look like proof.
+  const wrongWindow = rates.filter((rate) => allowed.has(rate.n) && allowed.get(rate.n) && rate.unit !== allowed.get(rate.n));
+  const unknown = rates.filter((rate) => !allowed.has(rate.n) && !inSource(rate.n));
+  if (rates.length && !wrongWindow.length && !unknown.length) return out;
+  const rateText = (n, unit) => `${n} ${unit === "hour" ? "an hour" : `a ${unit}`}`;
   const has = allowed.size
-    ? `${[...allowed].sort((a, b) => a - b).join(" and ")} a minute`
-    : "this check cannot read a max for the limiter on that mount";
+    ? [...allowed.entries()].sort((a, b) => a[0] - b[0]).map(([n, w]) => rateText(n, w || "window")).join(" and ")
+    : "no max this check could read for the limiter on that mount";
+  const problems = [];
+  if (wrongWindow.length) {
+    const asWritten = wrongWindow.map((rate) => rateText(rate.n, rate.unit)).join(" and ");
+    const asCounted = [...new Set(wrongWindow.map((rate) => rateText(rate.n, allowed.get(rate.n))))].join(" and ");
+    problems.push(`${asWritten} where the path's bucket counts ${asCounted}`);
+  }
+  if (unknown.length) {
+    problems.push(
+      `${unknown.map((rate) => rateText(rate.n, rate.unit)).join(" and ")} which is neither a rate the path has (${has}) nor a number in a rate shape in the source of the handler the route binds (MAX_PER_WINDOW = N, max: N, limit: N, windowMs: N)${handlerSource ? "" : ", and this check could not read that source, so it cannot credit the number and fails closed"}`,
+    );
+  }
   out.push({
     rule: "limiter-exemption-bound",
-    message: rate
-      ? `${where} is exempt because the edge limits its mount, but its reason names ${rate[1]} a minute and the limiters on ${JSON.stringify(mount ? mount.prefix : "")} are ${has}; name the rate the path has, or the tighter bound and whose it is`
-      : `${where} is exempt because the edge limits its mount, but its reason names no rate at all - the limiters on ${JSON.stringify(mount ? mount.prefix : "")} are ${has}. A reason that describes the route is not one a reader can hold the entry to, so say which does the work, the scope or the bucket, and put the number next to it`,
+    message: !rates.length
+      ? `${where} is exempt because the edge limits its mount, but its reason names no rate at all - the limiters on ${JSON.stringify(mount ? mount.prefix : "")} are ${has}. A reason that describes the route is not one a reader can hold the entry to, so say which does the work, the scope or the bucket, and put the number next to it`
+      : `${where} is exempt because the edge limits its mount, but its reason names ${problems.join("; and ")}. A number a reason quotes has to be a bound a reader can look up, in the shape the code states it`,
   });
   return out;
 }
 
-function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService = null, root = ROOT) {
+// The text a code-owned bound can be found in: the file the route's handler is
+// declared in, since a module constant (MAX_PER_WINDOW = 120) is that handler's
+// bound even though it sits outside the function. Falls back to the handler body
+// when the file cannot be read, and returns "" when neither can, which the rule
+// treats as no source at all.
+function handlerSourceOf(route, root = ROOT) {
+  if (!route) return "";
+  const hb = handlerBody(root, route.file, route.handler);
+  if (!hb || hb.error) return "";
+  const file = hb.rel ? readStripped(root, hb.rel) : null;
+  return file || hb.body || "";
+}
+
+
+function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService = null, root = ROOT, route = null) {
   const out = [];
   const where = `${entry.method} ${entry.path}`;
   const add = (rule, message) => out.push({ rule, message });
@@ -1443,7 +1503,7 @@ function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService =
     // by a mount that then proxies somewhere the route does not exist.
     add("limiter-mount-target", `${where} lives in ${owningService}-service but the mount ${JSON.stringify(mount.prefix)} it is credited to proxies to ${mount.service}; the limiter bounds a request that never reaches this route`);
   }
-  out.push(...baselineBoundProblems(entry, mounts, root));
+  out.push(...baselineBoundProblems(entry, mounts, root, handlerSourceOf(route, root)));
   return out;
 }
 
@@ -2491,9 +2551,11 @@ function checkRouteGuards(
   const routeService = new Map(
     routes.map((r) => [`${r.method} ${r.path}`, serviceOf(r.file)]),
   );
+  const routeByKey = new Map(routes.map((r) => [`${r.method} ${r.path}`, r]));
   limiterBaseline.forEach((entry, i) => {
     const owning = routeService.get(`${entry.method} ${entry.path}`) ?? null;
-    for (const problem of limiterProblems(entry, edgeMounts, owning)) {
+    const bound = routeByKey.get(`${entry.method} ${entry.path}`) ?? null;
+    for (const problem of limiterProblems(entry, edgeMounts, owning, root, bound)) {
       violations.push({
         rule: problem.rule,
         route: { method: entry.method, path: entry.path, file: "LIMITER_BASELINE", line: 0 },
@@ -2684,6 +2746,7 @@ module.exports = {
   limiterMaxima,
   boundMaximaOf,
   baselineBoundProblems,
+  handlerSourceOf,
   LIMITER_BASELINE,
   ROOT,
   AUDIT_BASES,
