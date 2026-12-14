@@ -615,7 +615,6 @@ const LIMITER_BASELINE = [
   { method: "DELETE", path: "/seller/api/notifications/bulk-delete-read", basis: "edge-limiter", reason: "a seller clears their own read notifications" },
   { method: "PATCH", path: "/seller/api/notifications/mark-all-read", basis: "edge-limiter", reason: "a seller marks their own notifications read" },
   { method: "DELETE", path: "/seller/api/remove-event/:id", basis: "edge-limiter", reason: "a seller deletes their own event" },
-  { method: "POST", path: "/seller/api/report-review", basis: "edge-limiter", reason: "a seller reports a review of their shop" },
   { method: "PUT", path: "/seller/api/restore", basis: "edge-limiter", reason: "a seller restores their own shop" },
   { method: "POST", path: "/seller/api/track-visitor", basis: "edge-limiter", reason: "records the caller's own shop-visit ping" },
   { method: "POST", path: "/seller/api/unfollow-shop", basis: "edge-limiter", reason: "removes a buyer's follow of a shop" },
