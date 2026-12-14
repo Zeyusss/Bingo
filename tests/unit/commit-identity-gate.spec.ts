@@ -194,6 +194,20 @@ describe("the check refuses a commit that is not the user's", () => {
     expect(run.stderr).toContain("committer is");
   });
 
+  it("shows the space that went missing, not only that the identity is wrong", () => {
+    // `git am` collapses the two spaces in the name to one, and `git log` still reads as two at
+    // a glance, so a lane concludes the gate is wrong rather than the commit. Both sides are
+    // printed with the spaces escaped, and a difference that is only whitespace says so.
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut whose author lost a space (#2)", { author: { name: "Zeyad Ali", email: EMAIL } });
+    const run = check(dir, [`${base}..HEAD`]);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('author is "Zeyad\\x20Ali <dght839@gmail.com>"');
+    expect(run.stderr).toContain('must be "Zeyad\\x20\\x20Ali <dght839@gmail.com>"');
+    expect(run.stderr).toContain("differ only in whitespace");
+  });
+
   it("refuses a subject with no PR number", () => {
     const dir = repo();
     const base = commit(dir, "The base (#1)");
