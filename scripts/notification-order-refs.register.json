@@ -9,13 +9,13 @@
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "const copy = buyerRefundCopy.refunded({ lead: `Order ${order.id} was refunded`, scope: \"order\", method: \"card\", }); await prisma.notifications.create(",
+      "match": "const copy = buyerRefundCopy.refunded({ lead: `Order ${order.id} was refunded`, scope: \"order\", method: \"card\", moneyBack: true, });",
       "needs": "helper",
       "why": "The sentence is `buyerRefundCopy.refunded({ lead: `Order ${order.id} was refunded` })`: the lead is the caller's text, so the copy builder's new `orderNumber` option does not reach it. Two things are needed and they belong together - the lead printed through `orderReferenceOf(order)`, and `orderNumber: true` on the read in this handler, which selects the refund and money fields and not the number."
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "const copy = buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded`, scope: \"order\", method: \"cash\", amountMinor: owedMinor, }); await prism",
+      "match": "const copy = buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded`, scope: \"order\", method: \"cash\", amountMinor: owedMinor, moneyBack: true, });",
       "needs": "read",
       "why": "The handler holds `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming the order by number here needs a read this path does not do - the copy builder's `orderNumber` option cannot help, because the lead replaces its opening clause."
     },

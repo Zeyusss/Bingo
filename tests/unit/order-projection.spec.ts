@@ -50,7 +50,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { refundedCardSentence } from "../../packages/utils/refund-copy";
+import { refundedCardSentence, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
 import {
   deriveOrderState,
   deriveOrderStateFromProjection,
@@ -1527,7 +1527,9 @@ describe("one order headline for the buyer detail and seller list", () => {
   it.each([
     { refundStatus: null, refundSettledMinor: null, label: "Shipped", part: "left the shop" },
     { refundStatus: "pending", refundSettledMinor: null, label: "Refund pending", part: "not been able to confirm" },
-    { refundStatus: "refunded", refundSettledMinor: 25000, label: "Refund issued", part: "is being processed" },
+    // The settled figure reaches the total, so this row holds the completion and the sentence
+    // says it: the label and the line both come from that one fact.
+    { refundStatus: "refunded", refundSettledMinor: 25000, label: "Refund issued", part: "is complete" },
     { refundStatus: "refunded", refundSettledMinor: 10000, label: "Partially refunded", part: "has been refunded" },
     { refundStatus: "manual_settled", refundSettledMinor: null, label: "Shipped", part: "left the shop" },
   ])("uses existing words for $label; reads the same fact from the fold or the order row", async ({ label, part, ...facts }) => {
@@ -1581,7 +1583,7 @@ describe("one order headline for the buyer detail and seller list", () => {
     const [seller] = await runList();
     expect(seller.orderHeadline).toEqual(buyer.orderHeadline);
     expect(seller.orderHeadline).toMatchObject({ label: "Cancelled", sentence: "The shop is no longer available, so this order was cancelled.", buyerUpdate: false });
-    expect(seller.orderHeadline.refundDetail.sentence).toContain(refundedCardSentence());
+    expect(seller.orderHeadline.refundDetail.sentence).toContain(refundedSettledSentence());
     expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
   });
 

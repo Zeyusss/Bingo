@@ -701,7 +701,7 @@ export const tellBuyerAboutTheRefund = async (details: {
           // the email and the page cannot promise two different windows. The
           // instruction under it is the email's own line: it is an instruction, not
           // a promise about money, and it is true on every arm below.
-          refundSentence: refundLineFor("refunded"),
+          refundSentence: refundLineFor("refunded", "card", { moneyBack: details.refunded === true }),
           refundPending: details.refundPending === true,
           refundManual: details.refundManual === true,
           refundLine: details.refunded

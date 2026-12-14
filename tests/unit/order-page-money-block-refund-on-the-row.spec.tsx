@@ -125,7 +125,7 @@ it("does not tell a buyer they paid money that came back in full", async () => {
   expect(money).toEqual([
     "Order total 500 EGP",
     "Refunded 500 EGP",
-    `Refund: ${refundLineFor("refunded", "card")}`,
+    `Refund: ${refundLineFor("refunded", "card", { moneyBack: true })}`,
     DATE_LINE,
   ]);
   // The claim itself, named: "Total Paid" is what a receipt says, and the money is not paid.
@@ -266,6 +266,8 @@ it("says whole when the status does, even with no settled figure sent", async ()
 
   expect(paragraphs("money-block")).toEqual([
     "Order total 500 EGP",
+    // The processing sentence, not the completion one: the status says refunded, but no settled
+    // figure came with it, so this page cannot see the money move and says only what it sees.
     `Refund: ${refundLineFor("refunded", "card")}`,
     DATE_LINE,
   ]);

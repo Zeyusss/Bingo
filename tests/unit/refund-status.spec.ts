@@ -1,4 +1,4 @@
-import { refundedCardSentence } from "../../packages/utils/refund-copy";
+import { refundProcessingLabel, refundedCardSentence } from "../../packages/utils/refund-copy";
 import {
   caseRefusedLabel,
   caseRefusedLine,
@@ -247,7 +247,9 @@ describe("a case that decided no refund", () => {
 // word at all, beside a table that said "Refund issued".
 describe("refundWordsFor", () => {
   it("prints the label of whatever state the order records", () => {
-    expect(refundWordsFor({ ...card, refundStatus: "refunded" })).toBe("Refund issued");
+    // No settled figure on this row, so the page cannot see a completion and the label says so:
+    // the label follows the same fact the sentence does (refund-status.ts, the status arm).
+    expect(refundWordsFor({ ...card, refundStatus: "refunded" })).toBe(refundProcessingLabel);
     expect(refundWordsFor({ ...card, refundStatus: "pending" })).toBe("Refund pending");
     expect(refundWordsFor({ ...card, refundStatus: "manual" })).toBe("Refund by hand");
     expect(refundWordsFor({ ...card, refundStatus: "manual_pending" })).toBe("Refund by hand");

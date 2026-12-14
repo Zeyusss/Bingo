@@ -76,7 +76,7 @@ const ROWS: Row[] = [
     expected: {
       kind: "settled",
       label: refundLabelFor("refunded"),
-      line: refundLineFor("refunded", "card"),
+      line: refundLineFor("refunded", "card", { moneyBack: true }),
     },
   },
   {
@@ -87,7 +87,7 @@ const ROWS: Row[] = [
     expected: {
       kind: "settled",
       label: refundLabelFor("refunded"),
-      line: refundLineFor("refunded", "card"),
+      line: refundLineFor("refunded", "card", { moneyBack: true }),
     },
   },
   {

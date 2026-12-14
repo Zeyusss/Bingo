@@ -154,6 +154,9 @@ const tellBuyerAboutTheDecision = async (
       // A cash refund is handed over, so the closing line must not describe a
       // card statement.
       method: refundMethodFor({ paymentMethod }),
+      // The two states above are the un-settled ones; anything else reaching this arm is a
+      // refund the decision recorded as paid, which is the fact the completion words need.
+      moneyBack: refundStatus === "refunded" || refundStatus === "manual_settled",
     });
     title = copy.title;
     message = copy.message;

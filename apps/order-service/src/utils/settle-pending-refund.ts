@@ -329,6 +329,9 @@ export const settlePendingRefund = async (
       orderId: order.id,
       orderNumber: order.orderNumber,
       method: refundMethodFor(order),
+      // The state here is what the provider answered on this attempt: "refunded" is a settled
+      // refund, "pending" is one it took and has not settled.
+      moneyBack: state === "refunded",
     });
     try {
       await db.notifications.create({

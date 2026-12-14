@@ -6664,10 +6664,13 @@ export const settleManualOrderRefund = async (
         // landed, with the words the rest of the product uses.
         try {
           if (order.userId) {
+            // moneyBack: the provider answered that it had already refunded this order, which
+            // is the settlement itself. This notice is the one place that knows the money is back.
             const copy = buyerRefundCopy.refunded({
               lead: `Order ${order.id} was refunded`,
               scope: "order",
               method: "card",
+              moneyBack: true,
             });
             await prisma.notifications.create({
               data: {
@@ -6921,11 +6924,14 @@ export const settleManualOrderRefund = async (
       // carries the amount, and "Order X was refunded ... 0.00" is a false sentence
       // about money. The row still closes; the ledger row is the record.
       if (order.userId && owedMinor > 0) {
+        // moneyBack: a person recorded the handover, so the money is in the buyer's hand
+        // rather than in flight.
         const copy = buyerRefundCopy.refunded({
           lead: `Order ${orderId} was refunded`,
           scope: "order",
           method: "cash",
           amountMinor: owedMinor,
+          moneyBack: true,
         });
         await prisma.notifications.create({
           data: {
@@ -6975,7 +6981,16 @@ const cancelledMessage = (
   // while the row underneath said nothing had happened (row 599).
   unrecorded = false,
 ): string =>
-  buyerRefundCopy[refund]({ orderId: order.id, orderNumber: order.orderNumber, by, method, unrecorded }).message;
+  buyerRefundCopy[refund]({
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    by,
+    method,
+    unrecorded,
+    // The same fact the notification for this refund reads: the settle state is the provider's
+    // own answer here, so "refunded" means the money went back.
+    moneyBack: refund === "refunded",
+  }).message;
 
 // A cancellation that stands has to reach both sides, whichever way the refund
 // went: the seller's dashboard, stock and payout all changed without a word
@@ -7038,6 +7053,9 @@ const notifyCancellation = async (
     by,
     method: refundMethodFor(order),
     unrecorded: !refundRecorded,
+    // This module's settle state is the provider's own answer, not a projection: "refunded" is
+    // only ever the arm a caller reaches after the refund was paid out.
+    moneyBack: refund === "refunded",
   });
 
 
