@@ -23,7 +23,7 @@ export default function RootLayout({
         className="page-surface"
         suppressHydrationWarning
         style={{
-          backgroundImage: "url('/assets/wd-furniture-background.webp')",
+          backgroundImage: "url('/assets/bingo-page-surface.webp')",
           backgroundRepeat: "repeat",
           backgroundSize: "auto", 
         }}>

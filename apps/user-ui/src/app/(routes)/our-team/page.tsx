@@ -72,6 +72,10 @@ export default function page() {
 
 
         <section className='mt-16 mx-auto'>
+  {/* The page had no heading at all: it began at the first card, so a screen reader announced a
+      list of people with nothing saying what the list was. This is the page's own name, and it is
+      the only heading above the cards. */}
+  <h1 className="text-4xl font-semibold text-gray-900 text-center">Our team</h1>
   <div className="flex flex-wrap justify-center gap-20  mt-12">
             {teamMembers.map((member) => (
               <div

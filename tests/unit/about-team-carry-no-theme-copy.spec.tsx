@@ -1,0 +1,60 @@
+/**
+ * @jest-environment jsdom
+ */
+// The about and team pages carry no theme copy and no theme imagery.
+//
+// The first cut removed the blocks that named another company and left the page reading as a
+// handmade store: a stock banner, two flatlays, "About our online store", and a "Why choose
+// handmade" section. The rule was too narrow; the reason behind it was not. These cases are the
+// ratchet: if the words or the files come back, this reds.
+import { render, screen } from "@testing-library/react";
+import AboutUs from "../../apps/user-ui/src/app/(routes)/about-us/page";
+import OurTeam from "../../apps/user-ui/src/app/(routes)/our-team/page";
+
+const THEME_WORDS = [
+  "handcrafted journey",
+  "About our online store",
+  "Why choose handmade",
+  "SEEMINGLY ELEGANT DESIGN",
+];
+
+const THEME_ASSETS = ["w-our-team-top", "il_500x500", "OIP (1)", "wd-furniture-background"];
+
+const srcs = (container: HTMLElement) =>
+  Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("src") ?? "");
+
+describe("the about page", () => {
+  it("says none of the theme's sentences", () => {
+    const { container } = render(<AboutUs />);
+    for (const words of THEME_WORDS) expect(container.textContent).not.toContain(words);
+  });
+
+  it("loads none of the theme's pictures", () => {
+    const { container } = render(<AboutUs />);
+    for (const asset of THEME_ASSETS) {
+      expect(srcs(container).some((src) => src.includes(asset))).toBe(false);
+    }
+  });
+
+  it("keeps what this page owns: the heading, the line about who built it, and the team", () => {
+    const { container } = render(<AboutUs />);
+    expect(screen.getByRole("heading", { name: "About Us", level: 1 })).toBeTruthy();
+    expect(container.textContent).toContain("Developed by");
+    expect(container.textContent).toContain("Our Team");
+  });
+});
+
+describe("the team page", () => {
+  it("has a heading, which it did not have at all before", () => {
+    render(<OurTeam />);
+    expect(screen.getByRole("heading", { name: "Our team", level: 1 })).toBeTruthy();
+  });
+
+  it("says none of the theme's sentences and loads none of its pictures", () => {
+    const { container } = render(<OurTeam />);
+    for (const words of THEME_WORDS) expect(container.textContent).not.toContain(words);
+    for (const asset of THEME_ASSETS) {
+      expect(srcs(container).some((src) => src.includes(asset))).toBe(false);
+    }
+  });
+});
