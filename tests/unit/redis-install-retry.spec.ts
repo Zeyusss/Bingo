@@ -29,13 +29,14 @@ const read = (name: string) =>
 
 type Workflow = { file: string; step: string; exportsBin: boolean };
 
+// ci.yml is no longer in this list: its unit job builds redis-server from source instead
+// of installing it from apt, because the apt route went red twice on 2026-12-14 after three
+// attempts, a retry loop and a hand-added archive source, and `main` is a required check -
+// so while it was red every pull request in the queue was blocked behind a package the
+// runner's index did not carry. The build step is pinned by the cases at the bottom of this
+// file; the apt cases below still apply to the E2E flow, which keeps its install.
 const WORKFLOWS: Workflow[] = [
   { file: "e2e.yml", step: "Install Redis for the live-badge spec", exportsBin: true },
-  {
-    file: "ci.yml",
-    step: "Install redis-server for the unit suites that start their own Redis",
-    exportsBin: false,
-  },
 ];
 
 // The block of the workflow one step owns: its `- name:` line and everything under
@@ -145,5 +146,62 @@ describe.each(WORKFLOWS)("the Redis install step in $file", (workflow: Workflow)
       const exportBin = commands.indexOf("REDIS_TEST_BIN=$(command -v redis-server)");
       expect(exportBin).toBeGreaterThan(check);
     }
+  });
+});
+
+// The unit job builds redis-server from source now. What these cases pin is the three
+// things that make that a fix rather than a way around the check: the binary comes from
+// redis's own download host at a named version, it is exported where the four suites look
+// (REDIS_TEST_BIN), and the suite still runs - a gate that skips the thing it cannot run is
+// how a red job becomes a green lie.
+describe("the Redis build step in ci.yml", () => {
+  const ci = read("ci.yml");
+  const body = stepBody(ci, "Build redis-server for the unit suites that start their own Redis");
+  const commands = code(body).join("\n");
+
+  it("is the step this file is about, and it no longer installs from apt", () => {
+    expect(body).not.toBe("");
+    expect(commands).toContain("download.redis.io");
+    expect(commands).toMatch(/version=7\.\d+\.\d+/);
+    expect(commands).toContain("redis-server");
+    // No apt anywhere in this step: apt is what failed, and a fallback back to it would
+    // put the queue behind the same package again.
+    expect(commands).not.toContain("apt-get install");
+    expect(commands).not.toContain("apt-cache");
+  });
+
+  it("exports the binary where the four suites look for it", () => {
+    expect(commands).toContain("REDIS_TEST_BIN=");
+    expect(commands).toContain("$GITHUB_ENV");
+    // The path the specs probe as a last resort, so a runner that ignores the export still
+    // finds the build.
+    expect(commands).toMatch(/\/tmp\/redis-\$\{version\}\/src\/redis-server/);
+  });
+
+  it("checks the tarball's digest before it compiles it", () => {
+    // A literal, not a .sha256 fetched from the same host in the same run: whoever controls
+    // the tarball controls a checksum served beside it, and this step compiles what it
+    // downloads in the job that gates master.
+    const digest = commands.match(/[0-9a-f]{64}/g) ?? [];
+    expect(digest.length).toBeGreaterThan(0);
+    expect(commands).toContain("sha256sum -c -");
+    // The digest has to be the one checked against the file that was downloaded, and the
+    // check has to sit between the download and the unpack, or it guards nothing.
+    const check = commands.indexOf("sha256sum -c -");
+    expect(commands.indexOf("curl ")).toBeLessThan(check);
+    expect(check).toBeLessThan(commands.indexOf("tar -xzf"));
+    // And the download is pinned to https with a bounded retry rather than a bare fetch.
+    expect(commands).toContain("--proto '=https'");
+    expect(commands).toContain("--retry 3");
+  });
+
+  it("still runs the unit suite after the build, and never skips it", () => {
+    const buildAt = ci.indexOf("Build redis-server for the unit suites");
+    const unitAt = ci.indexOf("npm run test:unit");
+    expect(buildAt).toBeGreaterThan(-1);
+    expect(unitAt).toBeGreaterThan(buildAt);
+    // The build fails the job if it cannot produce a binary; nothing skips the suite when
+    // it is missing, which is the guarantee the four specs themselves make.
+    expect(body).toContain("set -euo pipefail");
   });
 });
