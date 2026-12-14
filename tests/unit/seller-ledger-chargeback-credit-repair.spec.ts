@@ -137,8 +137,12 @@ it("writes nothing for a legacy debit whose legacy credit the ledger already hol
   expect(result.legacyChargebackDebits).toBe(0);
 });
 
-it("does not credit a legacy debit while its dispute is still open", async () => {
-  // Crediting here would cancel a live chargeback on exactly the path the debit exists for.
+it("skips a legacy debit whose dispute is still open: no sync, no count, no record", async () => {
+  // The debit legitimately stands while a dispute is open - the bank kept part of the money - so
+  // there is nothing to repair and nobody to tell. The row is skipped before the sync, not handed
+  // to it: the sync is the whole order sync and would plan a sale_reversal it cannot write, which
+  // is a person-facing alarm for a row that needs no person. Nothing is lost, because this arm
+  // re-derives on every sweep and picks the row up once its dispute reads won.
   state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
   state.disputes = [{ disputeId: "dp_1", state: "open" }];
 
@@ -146,9 +150,22 @@ it("does not credit a legacy debit while its dispute is still open", async () =>
 
   expect(sync).not.toHaveBeenCalled();
   expect(result.chargebackCreditsWritten).toBe(0);
-  expect(result.legacyChargebackDebits).toBe(1);
-  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("order-2"));
-  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("its dispute is open"));
+  expect(result.legacyChargebackDebits).toBe(0);
+  expect(logger.warning).not.toHaveBeenCalled();
+  expect(recordReconciliation).not.toHaveBeenCalled();
+});
+
+it("skips a legacy debit whose dispute was lost", async () => {
+  // The same shape one state further on: the bank kept the money, the wallet took the debit, and
+  // nothing is owed back. Counting it would put a row in the only report this pass makes about a
+  // population that needs nothing done to it, and calling the sync would queue an alarm.
+  state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+  state.disputes = [{ disputeId: "dp_1", state: "lost" }];
+
+  const result = await repairSellerLedger();
+
+  expect(sync).not.toHaveBeenCalled();
+  expect(result.legacyChargebackDebits).toBe(0);
 });
 
 it("reports a legacy debit with no dispute row at all", async () => {
@@ -215,10 +232,10 @@ it("does not treat another dispute's own credit as money back for the legacy deb
   expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("still not written after the sync"));
 });
 
-it("does not credit a legacy debit whose order carries two disputes", async () => {
-  // Two disputes on one order are two chargebacks, and a key with no dispute in it cannot say
-  // which of them the debit belongs to. Crediting it would return money for a dispute that
-  // may still be open.
+it("skips a legacy debit whose order carries two disputes, one of them open", async () => {
+  // Two disputes on one order are two chargebacks, and a key with no dispute in it cannot say which
+  // of them the debit belongs to. While either is not won the bank kept part of the money, so the
+  // debit stands and the row is skipped before the sync.
   state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
   state.disputes = [{ disputeId: "dp_1", state: "won" }, { disputeId: "dp_2", state: "open" }];
 
@@ -226,23 +243,19 @@ it("does not credit a legacy debit whose order carries two disputes", async () =
 
   expect(sync).not.toHaveBeenCalled();
   expect(result.chargebackCreditsWritten).toBe(0);
-  expect(result.legacyChargebackDebits).toBe(1);
-  expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("its 2 disputes are won, open"));
+  expect(result.legacyChargebackDebits).toBe(0);
+  expect(logger.warning).not.toHaveBeenCalled();
 });
 
-// A refusal that withholds money used to leave only a warning and a counter. The counter says
-// how many rows are stuck and the warning names one of them once; neither waits for anybody.
-// These cases hold the record that does: one per withheld order, keyed on the order so the next
-// pass refreshes it rather than stacking a second copy, with the dispute states in the reason.
 describe("a withheld legacy chargeback debit reaches a person", () => {
   const record = recordReconciliation as jest.Mock;
-
-  it("records the order once, with the states that stopped the credit", async () => {
+  // The only shape that still reaches a person is a legacy debit whose order carries no dispute row:
+  // there is no dispute id to derive a credit from, so nothing can be planned and the row needs a
+  // backfill or a person. Every other shape is handed to the writer, which decides for itself - so
+  // the cases below are the record for that one shape and the absence of a record for the rest.
+  it("records the order once, with the reason a person is needed", async () => {
     state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
-    state.disputes = [
-      { disputeId: "dp_1", state: "lost" },
-      { disputeId: "dp_2", state: "open" },
-    ];
+    state.disputes = [];
 
     const result = await repairSellerLedger();
 
@@ -255,39 +268,12 @@ describe("a withheld legacy chargeback debit reaches a person", () => {
       amountMinor: 45000,
       orderIds: ["order-2"],
     });
-    // The reason names each dispute with its own state, so a person reads which chargeback is
-    // which rather than that two states exist, and it says why the debit cannot simply be
-    // credited: the key names the order, not the dispute.
-    expect(input.reason).toContain("2 disputes on this order");
-    expect(input.reason).toContain("dp_1 is lost");
-    expect(input.reason).toContain("dp_2 is open");
-    expect(input.reason).toContain("cannot be attributed to a single dispute");
-    expect(input.reason).toContain("stands until every one is won");
-  });
-
-  it("names a single dispute with its own state", async () => {
-    state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
-    state.disputes = [{ disputeId: "dp_9", state: "open" }];
-
-    await repairSellerLedger();
-
-    const reason = record.mock.calls[0][0].reason;
-    expect(reason).toContain("1 dispute on this order");
-    expect(reason).toContain("dp_9 is open");
-  });
-
-  it("says plainly when there is no dispute row to judge the debit by", async () => {
-    state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
-    state.disputes = [];
-
-    await repairSellerLedger();
-
-    expect(record.mock.calls[0][0].reason).toContain("no dispute row");
+    expect(input.reason).toContain("no dispute row");
   });
 
   it("keys the record on the order, so a second pass refreshes it instead of adding another", async () => {
     state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
-    state.disputes = [{ disputeId: "dp_1", state: "open" }];
+    state.disputes = [];
 
     await repairSellerLedger();
     await repairSellerLedger();
@@ -296,6 +282,20 @@ describe("a withheld legacy chargeback debit reaches a person", () => {
     const keys = record.mock.calls.map(([input]) => input.eventId);
     expect(new Set(keys).size).toBe(1);
     expect(keys[0]).toBe("seller-ledger-repair:legacy-chargeback:order-2");
+  });
+
+  it("records nothing for an open or lost dispute, because the row is skipped", async () => {
+    // Nothing is owed while a dispute is open or lost, so no person is needed and the sync is not
+    // called either - it would queue an alarm for a row that needs nobody.
+    state.debits = [{ id: "row-3", orderId: "order-2", idempotencyKey: "order:order-2:chargeback", amountMinor: 45000 }];
+    state.disputes = [
+      { disputeId: "dp_1", state: "lost" },
+      { disputeId: "dp_2", state: "open" },
+    ];
+    await repairSellerLedger();
+
+    expect(sync).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
   });
 
   it("records nothing when the dispute was won, because that row is credited instead", async () => {

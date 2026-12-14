@@ -433,14 +433,18 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
               where: { orderId: row.orderId },
               select: { disputeId: true, state: true },
             })) as Array<{ disputeId: string; state: string }>;
+            // A debit with no dispute row at all is the one shape the writer cannot help with: there
+            // is no dispute id to derive a credit from, so nothing can be planned and the row needs a
+            // dispute-id backfill or a person. Every other shape is handed to the sync below, because
+            // the writer's own credit loop skips every dispute that is not won and writes the legacy
+            // won key only when it is absent - so calling it cannot cancel a live chargeback, which
+            // is the premise the old early return rested on and the reason it withheld rows the
+            // sweep could repair.
             const everyDisputeWon = disputes.length > 0 && disputes.every((dispute) => dispute.state === "won");
-            if (!everyDisputeWon) {
+            if (disputes.length === 0) {
               result.legacyChargebackDebits += 1;
-              const states = [...new Set(disputes.map((dispute) => String(dispute.state ?? "unknown")))].join(", ");
               logger.warning(
-                disputes.length === 0
-                  ? `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and no dispute row, so nothing says whether it was won. Not credited: this needs a person.`
-                  : `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and ${disputes.length === 1 ? `its dispute is ${states}` : `its ${disputes.length} disputes are ${states}`}. Not credited: the debit stands until every dispute on the order is won, because a lost or open one means the bank kept part of it.`,
+                `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and no dispute row, so nothing says whether it was won. Not credited: this needs a person.`,
               );
               // A log line scrolls, and this is the one row the pass refuses to credit while it
               // keeps counting it - so it is exactly the row somebody has to look at. The ruling
@@ -452,19 +456,11 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
               // pass until a person clears it, so a key carrying the run would pile up one record
               // per sweep until nobody reads the queue. The queue refreshes a record it already
               // holds, so a redelivery updates the clock and the reason in place.
-              // Named dispute by dispute, because the person reading this has the order in front of
-              // them and not the log line: "won, open" says two states exist, not which chargeback
-              // is which, and the reason has to answer the question the row raises - why a debit on
-              // an order with a won dispute cannot simply be credited. It cannot, because the key
-              // this debit was written under names the order and not the dispute, so nothing on the
-              // row says which of them the money belongs to.
-              const namedDisputes = disputes
-                .map((dispute) => `${dispute.disputeId} is ${String(dispute.state ?? "unknown")}`)
-                .join(", ");
+              // The reason answers the question the row raises for the person holding the order:
+              // the debit is keyed per order, the order carries no dispute, so there is no id to
+              // derive a credit from and nothing here can say whether the chargeback was won.
               const withheldReason =
-                disputes.length === 0
-                  ? "no dispute row on the order, so nothing says whether the chargeback was won"
-                  : `${disputes.length === 1 ? "1 dispute on this order" : `${disputes.length} disputes on this order`}: ${namedDisputes}. The debit is keyed per order and cannot be attributed to a single dispute, so it stands until every one is won`;
+                "no dispute row on the order, so nothing says whether the chargeback was won and no credit can be derived from it";
               try {
                 await recordReconciliation({
                   eventId: `seller-ledger-repair:legacy-chargeback:${row.orderId}`,
@@ -482,6 +478,14 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
               }
               return;
             }
+            // Not every dispute won: the debit legitimately stands, because a lost or open one
+            // means the bank kept part of the money. The row is skipped before the sync rather than
+            // handed to it. The sync is the whole order sync and not only the credit loop - on a row
+            // like this it plans a sale_reversal it cannot write and records a reversal-unwritable
+            // refusal, which is a person-facing alarm queued for a row whose whole premise is that
+            // it needs nobody. Nothing is lost by skipping: this arm re-derives on every sweep, so
+            // the row is picked up on the first pass after its dispute reads won.
+            if (!everyDisputeWon) return;
             const legacyCreditKey = legacyChargebackWonKeyOf(row.orderId);
             const existingLegacyCredit = await prisma.ledger_entries.findUnique({
               where: { idempotencyKey: legacyCreditKey },
@@ -522,6 +526,9 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
               .filter((credit) => !disputeCreditKeys.has(String(credit.idempotencyKey)))
               .reduce((sum, credit) => sum + Math.round(Number(credit.amountMinor) || 0), 0);
             if (alreadyBack >= debitMinor) return;
+            // Only won-only rows reach here - the rest were skipped before the sync - so this is
+            // the repair that was owed and did not happen, which is what the counter is for: the
+            // only report this pass makes about it.
             result.legacyChargebackDebits += 1;
             logger.warning(
               `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order and the credit is still not written after the sync: ${alreadyBack} of ${debitMinor} minor units are back. Not credited: this needs a person.`,
