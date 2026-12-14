@@ -1,4 +1,5 @@
 import type { Request } from "express";
+import { UPSTREAM_TIMEOUT_CODE, UPSTREAM_UNREACHABLE_CODE } from "@packages/utils/http/retry-policy";
 
 // One shape for both proxy failures, so a page can tell them apart without
 // parsing prose. A timeout is 504 and its message says the work may still be
@@ -64,7 +65,7 @@ export const makeProxyErrorHandler =
     );
     res.status(status).json({
       status: "error",
-      code: timedOut ? "upstream_timeout" : "upstream_unreachable",
+      code: timedOut ? UPSTREAM_TIMEOUT_CODE : UPSTREAM_UNREACHABLE_CODE,
       message,
     });
   };

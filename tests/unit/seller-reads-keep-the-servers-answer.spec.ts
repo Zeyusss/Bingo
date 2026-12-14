@@ -59,7 +59,10 @@ describe("a 5xx that carries the route's own sentence", () => {
     ]) {
       expect(isRetryableRequest(genericAnswer(sentence), { method: "GET" })).toBe(true);
     }
-    // No body at all is the transient class too: a gateway or a crash with nothing to say.
+    // A 5xx with no prose at all is retryable too, and the comment here says only that: it is a
+    // service answering without a sentence, not a gateway. This repo's gateway always writes one
+    // (`apps/api-gateway/src/proxy-errors.ts`), which is why the gateway's own class is keyed on
+    // its codes below rather than on the absence of a message.
     expect(isRetryableRequest({ response: { status: 500 } }, { method: "GET" })).toBe(true);
     expect(isRetryableRequest({ code: "ERR_NETWORK" }, { method: "GET" })).toBe(true);
   });
@@ -79,12 +82,16 @@ describe("a 5xx that carries the route's own sentence", () => {
 });
 
 describe("what the request manager counts and what it hands back", () => {
-  it("does not count a failure the server answered toward the breaker", () => {
-    // An HTTP answer, of any status, proves the service is reachable - which is the only thing a
-    // breaker asks. Counting these is how one corrupt row opened it: five answered failures in
-    // sixty seconds, from three reads that retry.
+  it("does not count a failure the route decided, and does count one that answered nothing", () => {
+    // A 5xx carrying the route's own sentence is that route's decision about this request:
+    // counting it is how one corrupt row opened the breaker, five answered failures in sixty
+    // seconds from three reads that retry. A 5xx with nothing to say is the transient class and
+    // still counts, and a 4xx is a decision about the request either way.
     expect(breakerCountsFailure(routeAnswer())).toBe(false);
-    expect(breakerCountsFailure({ response: { status: 503 } })).toBe(false);
+    expect(breakerCountsFailure({ response: { status: 503 } })).toBe(true);
+    expect(breakerCountsFailure({ response: { status: 500, data: { message: "Internal Server Error" } } })).toBe(true);
+    expect(breakerCountsFailure({ response: { status: 409, data: { message: "A case owns this refund." } } })).toBe(false);
+    expect(breakerCountsFailure({ response: { status: 429, data: { message: "You have tried to withdraw ten times this hour." } } })).toBe(false);
   });
 
   it("still counts the failures a breaker exists for", () => {
@@ -123,5 +130,74 @@ describe("what the request manager counts and what it hands back", () => {
     expect(source).toContain("reject(rejectionFor(request.lastError, error));");
     // The threshold itself is unchanged: five counted failures in the window still opens it.
     expect(source).toContain("this.failureCount >= this.circuitConfig.failureThreshold");
+  });
+});
+
+describe("a gateway failure, which carries a sentence and is still not a decision", () => {
+  // `apps/api-gateway/src/proxy-errors.ts` answers an upstream failure with a status, a code and
+  // a sentence written for the reader, so it passes every test a route's answer passes. It is
+  // the opposite: nothing behind the gateway answered, and a 504 is the timeout a retry exists
+  // for. Reading only the prose called an outage a decision, which is how the first cut of this
+  // change made a dead upstream unretryable at both layers and invisible to the breaker.
+  const gateway = (status: number, code: string, message: string) => ({
+    response: { status, data: { status: "error", code, message } },
+  });
+  const unreachable = gateway(
+    502,
+    "upstream_unreachable",
+    "The server could not be reached. This request changed nothing.",
+  );
+  const timedOut = gateway(
+    504,
+    "upstream_timeout",
+    "The server took too long to answer. Try again in a moment.",
+  );
+
+  it("stays retryable at both layers, because the service behind it did not answer", () => {
+    for (const error of [unreachable, timedOut]) {
+      expect(isRetryableRequest(error, { method: "GET" })).toBe(true);
+      expect(mayRetryQuery(0, error, 3)).toBe(true);
+      // The budget still applies: the gateway class is retryable, not unlimited.
+      expect(mayRetryQuery(3, error, 3)).toBe(false);
+    }
+  });
+
+  it("counts toward the breaker, because an unreachable upstream is the outage it exists for", () => {
+    expect(breakerCountsFailure(unreachable)).toBe(true);
+    expect(breakerCountsFailure(timedOut)).toBe(true);
+  });
+
+  it("is still never repeated when the method may have changed something", () => {
+    expect(isRetryableRequest(unreachable, { method: "POST" })).toBe(false);
+  });
+});
+
+describe("the breaker's window", () => {
+  it("is measured from the last failure it counted, not from an answer it ignored", () => {
+    const { requestManager: manager } = require("../../apps/seller-ui/src/utils/requestManager");
+    let now = 0;
+    const clock = jest.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      // Four transport failures inside the window.
+      for (let i = 0; i < 4; i++) {
+        (manager as any).recordRequestResult(false, !breakerCountsFailure({ code: "ERR_NETWORK" }));
+      }
+      // An answered 500 fifty seconds later: not counted, and it must not restart the window.
+      now = 50_000;
+      (manager as any).recordRequestResult(false, !breakerCountsFailure(routeAnswer()));
+      // One transport failure past the window, driven the way a request is: the admission check
+      // runs first and is what clears a count that has aged out.
+      now = 105_000;
+      expect((manager as any).isRequestAllowed()).toBe(true);
+      (manager as any).recordRequestResult(false, !breakerCountsFailure({ code: "ERR_NETWORK" }));
+
+      // The four at t=0 are outside the window, so the count restarted at one and the breaker is
+      // still closed. With the answered 500 having restarted the window they would still be
+      // inside it, this would be the fifth, and the breaker would open on evidence older than
+      // its own monitoring window.
+      expect((manager as any).isRequestAllowed()).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
