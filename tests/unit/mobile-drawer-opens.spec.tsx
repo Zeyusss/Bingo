@@ -53,6 +53,22 @@ it("opens the panel when the menu button is clicked", () => {
   expect(drawer(container)!.className).not.toContain("-translate-x-full");
 });
 
+it("is opened by a real button with a name, not a bare icon", () => {
+  const { container, getByLabelText } = render(React.createElement(Header));
+  const toggle = getByLabelText("Open menu");
+
+  // A bare <Menu> with an onClick is pointer-only - no tab stop, and nothing for a screen reader to
+  // announce - so the drawer could not be opened without a thumb. The exit got the same treatment;
+  // this is the way in, and the containment case on the other side pins the way out.
+  expect(toggle.tagName).toBe("BUTTON");
+  expect(toggle.getAttribute("type")).toBe("button");
+  expect(drawer(container)!.className).toContain("-translate-x-full");
+
+  fireEvent.click(toggle);
+
+  expect(drawer(container)!.className).toContain("translate-x-0");
+});
+
 it("closes it again from the panel's own close control", () => {
   const { container } = render(React.createElement(Header));
   fireEvent.click(container.querySelector("svg.lucide-menu")!);

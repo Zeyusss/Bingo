@@ -64,7 +64,16 @@ const Header = () => {
       <div
         className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-4 py-3 lg:hidden border-b bg-white"
       >
-        <Menu className="cursor-pointer" onClick={() => setIsSidebarOpen(true)} />
+        {/* The way into the drawer, named and focusable like the way out of it. A bare icon with an
+            onClick is pointer-only: no tab stop, nothing for a screen reader to announce. */}
+        <button
+          type="button"
+          onClick={() => setIsSidebarOpen(true)}
+          aria-label="Open menu"
+          className="p-2 -my-2 rounded-full hover:bg-gray-100"
+        >
+          <Menu />
+        </button>
         <Link href="/" className="text-xl font-bold text-orange-500 flex items-center gap-1">
           <span>Bingo</span>
           <span className="text-sm text-gray-600">Handmade</span>
