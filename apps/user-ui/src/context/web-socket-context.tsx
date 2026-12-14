@@ -1,6 +1,6 @@
 'use client'
 
-import { ReconnectBudget } from "@packages/utils/socket-retry";
+import { ReconnectBudget, chatSocketUrl } from "@packages/utils/socket-retry";
 import { csrfFetch } from "@packages/libs/auth/csrf-client";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 
@@ -14,6 +14,7 @@ export const WebSocketProvider =({
     user:any;
 })=>{
     const [wsReady,setWsReady] = useState(false);
+    const [socketUnavailable,setSocketUnavailable] = useState(false);
     const wsRef = useRef<WebSocket | null>(null);
     const [unreadCounts,setUnreadCounts] = useState<Record<string,number>>({});
 
@@ -31,8 +32,18 @@ export const WebSocketProvider =({
     // closed at once was retried at one second forever.
     const budget = new ReconnectBudget();
 
+    // Nothing to connect to is a configuration error, not a dropped connection: building a socket
+    // against an unset variable fails, closes, and re-enters the reconnect path below, which
+    // refreshes a single-use token on every round. The page keeps working without the socket; it
+    // just says so instead of spinning.
+    const socketUrl = chatSocketUrl(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI);
+    if (!socketUrl) {
+      setSocketUnavailable(true);
+      return;
+    }
+
     const connect = () => {
-      const ws = new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!);
+      const ws = new WebSocket(socketUrl);
       wsRef.current = ws;
 
       ws.onopen = ()=>{
@@ -100,7 +111,7 @@ export const WebSocketProvider =({
     // The app never waits on the socket. `if (!wsReady) return null` used to sit
     // here, so a chat outage blanked the whole shop, dashboard and order pages.
     return (
-        <WebSocketContext.Provider value={{ws:wsRef.current,wsReady,unreadCounts}}>
+        <WebSocketContext.Provider value={{ws:wsRef.current,wsReady,unreadCounts,socketUnavailable}}>
         {children}
     </WebSocketContext.Provider>
     )
