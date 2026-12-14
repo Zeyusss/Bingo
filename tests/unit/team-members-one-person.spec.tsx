@@ -18,13 +18,20 @@ import { render, screen } from "@testing-library/react";
 import { teamMembers } from "../../apps/user-ui/src/shared/team-members";
 import OurTeam from "../../apps/user-ui/src/app/(routes)/our-team/page";
 
-const ROOT = join(__dirname, "../..", "apps/user-ui/src");
-const ABOUT = join(ROOT, "app/(routes)/about-us/page.tsx");
+const REPO = join(__dirname, "../..");
+const USER_UI = join(REPO, "apps/user-ui/src");
+const ABOUT = join(USER_UI, "app/(routes)/about-us/page.tsx");
+// The scan walks every app and every package, not just the one these pages live in: a name
+// reintroduced on the seller or admin surface is the same false claim on a different page, and a
+// guard scoped to the app that happened to need it first protects nothing else.
+const SCANNED = [join(REPO, "apps"), join(REPO, "packages")];
+const SKIP = new Set(["node_modules", ".next", "dist", "build", "coverage"]);
 
 /** Every .ts/.tsx file under a directory, so a new page cannot be missed by a fixed list. */
 const sourceFiles = (dir: string): string[] => {
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
+    if (SKIP.has(entry)) continue;
     const path = join(dir, entry);
     if (statSync(path).isDirectory()) out.push(...sourceFiles(path));
     else if (/\.(ts|tsx)$/.test(entry)) out.push(path);
@@ -67,13 +74,21 @@ it("says About the founder on the about page too, and no team plural on either s
   // scans prose would red on the history rather than on the page.
 });
 
-it("names nobody else anywhere in the app", () => {
+it("names nobody else anywhere in the apps or the packages", () => {
+  // This case used to be called "anywhere in the app" and walked apps/user-ui/src alone, which
+  // said more than it measured: a name put back on the seller or admin surface stayed green. It
+  // now walks every app and every package. This file is the one exception - its own array below
+  // names the three, which is how it refuses them.
   const gone = ["Mostafa", "Sohila", "Mahmoud"];
+  const self = __filename;
+  const files = SCANNED.flatMap((dir) => sourceFiles(dir)).filter((file) => file !== self);
+  // A walk that found nothing would pass every assertion after it.
+  expect(files.length).toBeGreaterThan(100);
   const offenders: string[] = [];
-  for (const file of sourceFiles(ROOT)) {
+  for (const file of files) {
     const text = readFileSync(file, "utf8");
     for (const name of gone) {
-      if (text.includes(name)) offenders.push(`${name} in ${file.slice(ROOT.length + 1)}`);
+      if (text.includes(name)) offenders.push(`${name} in ${file.slice(REPO.length + 1)}`);
     }
   }
   expect(offenders).toEqual([]);
