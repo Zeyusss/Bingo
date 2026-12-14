@@ -1,0 +1,10 @@
+// A guarded write whose where carries a real call to guardFor() and, in a message, the same name as
+// text. The quoted name is not a call and must not enter the reading; the call must.
+const guardFor = () => ({ refundStatus: "manual_pending" });
+
+export const clearRefundOwed = async (tx: any, orderId: string) => {
+  await tx.orders.updateMany({
+    where: { id: orderId, ...guardFor() },
+    data: { refundStatus: null, refundNote: "cleared after guardFor() matched" },
+  });
+};

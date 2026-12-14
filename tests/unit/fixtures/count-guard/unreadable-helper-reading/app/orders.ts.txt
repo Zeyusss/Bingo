@@ -1,0 +1,13 @@
+// A guarded write whose where comes from a helper this reader cannot resolve: the same name is
+// defined twice with different bodies, so helperBody refuses to choose between them. There is no
+// reading to hash here, and the claim hash must say so rather than settle it with a marker.
+const refundableWhere = () => ({ refundStatus: "manual_pending" });
+
+const refundableWhere = () => ({ refundStatus: "refund_pending", refundOwedMinor: { gt: 0 } });
+
+export const clearRefundOwed = async (tx: any, orderId: string) => {
+  await tx.orders.updateMany({
+    where: { id: orderId, AND: [refundableWhere()] },
+    data: { refundOwedMinor: null },
+  });
+};
