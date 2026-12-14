@@ -1107,11 +1107,12 @@ const WithdrawalsPage = () => {
                     : "None of your destinations can receive money"}
                 </option>
               ) : null}
+              {/* The identity only: the two states are the amber lines under the field, and
+                  the half-width column ellipsised them mid-word ("... cannot be paid yet · not
+                  check") at both 1024 and 1440. Any suffix returns at some width. */}
               {liveDestinations.map((row) => (
                 <option key={row.id} value={row.id}>
                   {destinationNameOf(row.type)} · {row.masked ?? row.identifierMasked ?? ""}
-                  {cannotBePaidYet(row) ? " · cannot be paid yet" : ""}
-                  {row.verifiedStatus && row.verifiedStatus !== "verified" ? " · not checked yet" : ""}
                 </option>
               ))}
             </select>

@@ -199,7 +199,11 @@ it("keeps a rail we have no account on in the list, and says it cannot be paid y
   // Offered, because the address is kept for the day the rail opens - not hidden like the
   // retired one, and not dressed as ready either.
   await waitFor(() => expect(optionText()).toContain("Payoneer"));
-  expect(optionText()).toContain("cannot be paid yet");
+  // The option names the destination; the state is the line under the field. It was a suffix
+  // on the option until the half-width column ellipsised it mid-word at 1024 and 1440, so the
+  // pin moved to the sentence that can wrap. What this case is about - the rail stays in the
+  // list and the screen says it cannot be paid yet - is asserted on that sentence below.
+  expect(optionText()).not.toContain("cannot be paid yet");
   expect(screen.queryByText(/A payout destination you saved is retired/)).toBeNull();
   // The reason the endpoint gives, and the way out of it, before an amount is typed.
   const reason = screen.getByText(/We do not have a Payoneer payout programme yet/);
