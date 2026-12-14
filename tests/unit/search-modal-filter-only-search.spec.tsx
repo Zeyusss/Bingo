@@ -82,3 +82,20 @@ it("still does nothing when there is neither text nor a filter", async () => {
 
   expect(mockPush).not.toHaveBeenCalled();
 });
+
+// The guard above lets a filter-only apply through, and the recent-searches write sat under it
+// unconditionally: the empty string went into the list, the list renders whenever it has entries,
+// and the row it produced is a button calling the same handler with no text. Neither case above
+// looks at the stored list, which is why #1770 did not catch it. This one asserts the list is
+// unchanged rather than merely that "" is absent.
+it("leaves the recent searches alone when the apply carries no text", async () => {
+  window.localStorage.setItem("recentSearches", JSON.stringify(["vase"]));
+  render(<AdvancedSearchBar />);
+  await openFilters();
+
+  fireEvent.click(screen.getByText("Home Decor"));
+  fireEvent.click(screen.getByText("Apply Filters"));
+
+  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(window.localStorage.getItem("recentSearches") || "[]")).toEqual(["vase"]);
+});
