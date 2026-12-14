@@ -16,6 +16,18 @@
 import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 import { REFUND_UNPRICED_STATES, refundOwedReading } from "@packages/utils/order-status";
 
+// The two sentences the card prints on a row that records no amount, written once because
+// five cases assert them and five copies drift. What the cases are about is the words a
+// seller reads, so the words live in one place and every case compares to it.
+const UNPRICED_NOTE =
+  "This row records no amount for this order's refund, so this card does not name one. " +
+  "A refund sent from it is priced from the order or the case behind it. " +
+  "Check the order before sending anything: the refund may already have gone back.";
+const UNPRICED_FAILED_NOTE =
+  "This refund could not be sent automatically, and this row records no amount for it, so this card does not name one. " +
+  "A refund sent from it is priced from the order or the case behind it. " +
+  "Check the order before sending anything: the refund may already have gone back.";
+
 describe("the seller's owed figure on an unsent refund", () => {
   it("is what the order still owes, not a cap larger than the order", () => {
     const summary = orderPaymentSummary(
@@ -117,9 +129,7 @@ describe("the card's three answers agree with the total's", () => {
     // The settled money stays on the card: it is money that went back.
     expect(summary.refunded).toBe(100);
     // The caveat the plain manual branch carries travels with the early return.
-    expect(summary.note).toBe(
-      "This row records no amount for this order's refund, so this card does not name one. Check the order before sending anything: the refund may already have gone back.",
-    );
+    expect(summary.note).toBe(UNPRICED_NOTE);
   });
 
   it("says a pending second refund needs checking too, because the release matches pending", () => {
@@ -128,20 +138,14 @@ describe("the card's three answers agree with the total's", () => {
     // 96-101`), and it clears the cap without changing the status (`case-decision.ts:705-714`).
     const summary = partialWithSecondRefund("pending");
     expect(summary.statusText).toBe("Paid, partly refunded, another refund to check");
-    expect(summary.note).toBe(
-      "This row records no amount for this order's refund, so this card does not name one. " +
-        "Check the order before sending anything: the refund may already have gone back.",
-    );
+    expect(summary.note).toBe(UNPRICED_NOTE);
     expect(summary.note).not.toMatch(/queued/);
   });
 
   it("keeps the failed fact on a second refund but sends the seller to check as well", () => {
     const summary = partialWithSecondRefund("failed");
     expect(summary.statusText).toBe("Paid, partly refunded, another refund to check");
-    expect(summary.note).toBe(
-      "This refund could not be sent automatically, and this row records no amount for it, so this card does not name one. " +
-        "Check the order before sending anything: the refund may already have gone back.",
-    );
+    expect(summary.note).toBe(UNPRICED_FAILED_NOTE);
     expect(summary.note).not.toMatch(/waiting for someone to send it/);
   });
 
@@ -204,10 +208,7 @@ describe("the card's three answers agree with the total's", () => {
       false,
     );
     expect(summary.owed).toBeUndefined();
-    expect(summary.note).toBe(
-      "This refund could not be sent automatically, and this row records no amount for it, so this card does not name one. " +
-        "Check the order before sending anything: the refund may already have gone back.",
-    );
+    expect(summary.note).toBe(UNPRICED_FAILED_NOTE);
     expect(summary.note).not.toMatch(/waiting for someone to send it/);
   });
 
@@ -251,8 +252,7 @@ describe("the unpriced state list and the reading agree", () => {
 describe("the seller's explanation for a case closed after a chargeback", () => {
   const CASE_NOTE =
     "This refund case was recorded as closed after a chargeback. No separate payout is recorded for this case.";
-  const NO_CASE_NOTE =
-    "This row records no amount for this order's refund, so this card does not name one. Check the order before sending anything: the refund may already have gone back.";
+  const NO_CASE_NOTE = UNPRICED_NOTE;
   const closed = { refundCaseCloseReason: "chargeback_closed_without_payout" as const };
 
   it("explains the closed case when the close cleared the order's refund status", () => {
@@ -355,5 +355,47 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
     expect(verifying.note).toMatch(/could not be checked with the payment provider/);
     const disputed = orderPaymentSummary({ status: "Paid", total: 500, refundStatus: "disputed", ...closed }, true);
     expect(disputed.statusText).toBe("Paid, payment disputed");
+  });
+});
+
+describe("a capless refund says where its figure would come from", () => {
+  // The card used to stop at "this card does not name one", which is true and reads as
+  // "nothing here is priced anywhere". A refund sent from a capless queued row is priced:
+  // the automated sweep and the admin settle route both read `refundStillOwedMinor`, which
+  // answers the order's total less what settled for a row whose writer recorded no cap
+  // (`@packages/utils/order-status:545-546`). So the sentence names where the figure comes
+  // from, and still puts no number on a row whose own record has none.
+  const capless = (refundStatus: string) =>
+    orderPaymentSummary(
+      { status: "Paid", total: 300, refundStatus, refundOwedMinor: null },
+      false,
+    );
+
+  it("says it on a manual row and on a case-owned row, in the same words", () => {
+    const manual = capless("manual");
+    const caseOwned = capless("manual_pending");
+    expect(manual.note).toBe(UNPRICED_NOTE);
+    expect(caseOwned.note).toBe(UNPRICED_NOTE);
+    // One row, one answer. The two shapes are priced from different sources - the order for
+    // `manual`, the owning case's decision amount for `manual_pending` - so a sentence naming
+    // only one of them is false on the other, and two sentences would hand the seller the
+    // split instead of closing it.
+    expect(caseOwned.note).toBe(manual.note);
+  });
+
+  it("names no figure, and nothing that reads as a recorded amount", () => {
+    const note = capless("manual").note ?? "";
+    // No digits and no currency: a number on this card would read as the amount the row
+    // records, and the row records none. That is the whole reason the sentence exists.
+    expect(note).not.toMatch(/\d/);
+    expect(note).not.toMatch(/EGP/);
+    expect(note).toMatch(/priced from the order or the case behind it/);
+  });
+
+  it("keeps the check, because the refund may already have gone back", () => {
+    // The pricing fact must not read as permission to send: a capless row cannot say whether
+    // a queue still owns it or its reservation was released (`case-release.ts:68-73,96-101`).
+    expect(capless("manual").note).toMatch(/Check the order before sending anything/);
+    expect(capless("manual_pending").note).toMatch(/Check the order before sending anything/);
   });
 });
