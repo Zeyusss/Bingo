@@ -17,7 +17,10 @@ jest.mock("@packages/libs/prisma", () => {
     // the spec is asserting the route rather than a number it cannot see.
     order_items: { findMany: jest.fn() },
     products: { findMany: jest.fn() },
-    order_cases: { findFirst: jest.fn(), create: jest.fn() },
+    // aggregateRaw is declared because the ask route now asks the open-case question in the
+    // database's own types as well as through the typed filter: a double without it throws and the
+    // route answers 500, which reads as "the ask failed" rather than "the fake lost a shape".
+    order_cases: { findFirst: jest.fn(), create: jest.fn(), aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []) },
     case_events: { create: jest.fn() },
     help_requests: { findFirst: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     shops: { findUnique: jest.fn() },
@@ -152,5 +155,32 @@ describe("opening a case on what is already on file", () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(body.message).toContain("no reason");
     expect(db.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+// The ask route's open-case gate asked only the typed filter, so a case whose orderId is a plain
+// string - six live rows hold one, and the partial unique index treats a string key and an ObjectId
+// key as different entries - was invisible to it. The buyer was told nothing, asked again, and a
+// second request is what makes a second case possible on a route that claims per request rather
+// than per order.
+describe("the ask route asks the open-case question in the database's own types", () => {
+  it("refuses a second ask when the only open case is a string-keyed row", async () => {
+    db.order_cases.findFirst.mockResolvedValue(null);
+    // The both-types read is two steps: the ids come from the raw match, the rows from a typed
+    // findMany on those ids. Only the ids read has to speak the database's types.
+    db.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: "64b7f0f0f0f0f0f0f0f0f0f1" } }]);
+    db.order_cases.findMany.mockResolvedValue([
+      { id: "64b7f0f0f0f0f0f0f0f0f0f1", orderId: "order-1", status: "open", openedAt: new Date("2026-12-10T10:00:00Z") },
+    ]);
+
+    const { res, body } = await call(createHelpRequest, {
+      orderId: "order-1",
+      type: "damaged",
+      message: "The parcel arrived damaged at the corner",
+    });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body.message)).toContain("already has a case open");
+    expect(db.help_requests.create).not.toHaveBeenCalled();
   });
 });
