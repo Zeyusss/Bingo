@@ -40,6 +40,7 @@ import {
   legacyChargebackWonKeyOf,
   ledgerDirectionOf,
   reversalEntryFor,
+  WalletFiguresUnreadable,
   sellerEarningMinorOf,
   type OrderForLedger,
   type PlannedEntry,
@@ -1124,6 +1125,33 @@ export const readShopLedger = async (
  * already counts: holding a release that has not happened yet would take the same
  * money off twice.
  */
+/**
+ * A ledger row's own amount, or a refusal.
+ *
+ * `Math.round(Number(row.amountMinor) || 0)` read an unreadable amount as zero INSIDE the hold, which
+ * is the direction that costs money: the hold and the reserved refund are both subtracted from what
+ * the seller may withdraw, so a row that contributed nothing overstates the balance - and the balance
+ * is what the request route refuses on and what the pay guard prices. A seller can then ask for money
+ * a case is holding.
+ *
+ * A stated zero is a different fact and still reads zero here: every writer rounds a movement that
+ * happened, so a row whose amount cannot be read is a broken row rather than a movement of nothing.
+ * Same rule as `figureRead` in `walletBalanceOf`, one layer down - there it is a figure passed in,
+ * here it is a figure read out of a row.
+ */
+const ledgerRowAmount = (value: unknown, where: string): number => {
+  const amount =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  if (!Number.isFinite(amount)) {
+    throw new WalletFiguresUnreadable("a ledger row's amountMinor", where);
+  }
+  return Math.round(amount);
+};
+
 export const heldMinorForShop = async (
   shopId: string,
   client: any = prisma,
@@ -1168,7 +1196,7 @@ export const heldMinorForShop = async (
   for (const row of rows) {
     const orderId = String(row.orderId ?? "");
     if (!orderId) continue;
-    const amount = Math.round(Number(row.amountMinor) || 0);
+    const amount = ledgerRowAmount(row.amountMinor, "heldMinorForShop");
     // The row's own direction, not its type. An earning is a debit when a coupon took
     // the order's charge to zero and left it owing the platform's fee, so a reader that
     // added every sale_earning row would add the fee the shop owes - reporting a hold on
@@ -1259,11 +1287,15 @@ export const reservedRefundHoldMinorForShop = async (
       .reduce((total, row) => {
         const at = row.availableAt ? new Date(row.availableAt).getTime() : null;
         if (at === null || Number.isNaN(at) || at > now) return total;
-        return total + Math.round(Number(row.amountMinor) || 0);
+        return total + ledgerRowAmount(row.amountMinor, "reservedRefundHoldMinorForShop");
       }, 0);
     const reversed = mine
       .filter((row) => row.entryType === SELLER_ENTRY.reversal && row.direction === "debit")
-      .reduce((total, row) => total + Math.round(Number(row.amountMinor) || 0), 0);
+      .reduce(
+        (total, row) =>
+          total + ledgerRowAmount(row.amountMinor, "reservedRefundHoldMinorForShop"),
+        0,
+      );
     const recordedNet = credited - reversed;
     if (recordedNet <= 0) return sum;
 

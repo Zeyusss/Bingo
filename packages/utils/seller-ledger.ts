@@ -721,7 +721,13 @@ const asDate = (value: Date | string | null | undefined): Date | null => toDate(
 export class WalletFiguresUnreadable extends Error {
   readonly code = "WALLET_FIGURES_UNREADABLE";
 
-  constructor(readonly figure: string) {
+  /** Where the figure was read, for the log line. Defaults to the balance's own reader. */
+  readonly where: string;
+
+  constructor(
+    readonly figure: string,
+    where = "walletBalanceOf",
+  ) {
     // The message is what a seller reads, because `errorMiddleware` echoes it. It used to name the
     // function, the field and an internal verb - "walletBalanceOf: heldMinor was not read, so the
     // balance cannot be priced" - which the verifier saw printed verbatim between three humane
@@ -734,11 +740,12 @@ export class WalletFiguresUnreadable extends Error {
     // here said it could, which was wrong.
     super("Part of your balance could not be read, so we cannot price a withdrawal.");
     this.name = "WalletFiguresUnreadable";
+    this.where = where;
   }
 
   /** For the server log, never for the wire: which figure was missing, and where it was read. */
   get detail(): string {
-    return `walletBalanceOf: ${this.figure} was not read, so the balance cannot be priced`;
+    return `${this.where}: ${this.figure} was not read, so the balance cannot be priced`;
   }
 }
 

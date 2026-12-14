@@ -16,8 +16,11 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: client, prisma: client };
 });
 
-import { walletBalanceOf } from "@packages/utils/seller-ledger";
-import { heldMinorForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
+import { walletBalanceOf, WalletFiguresUnreadable } from "@packages/utils/seller-ledger";
+import {
+  heldMinorForShop,
+  reservedRefundHoldMinorForShop,
+} from "../../apps/order-service/src/utils/seller-ledger-write";
 
 const PAST = new Date(Date.now() - 60 * 60 * 1000);
 
@@ -196,5 +199,47 @@ describe("heldMinorForShop nets a reversal on the same order", () => {
     expect(balance.availableMinor).toBe(0);
     expect(balance.pendingReleaseMinor).toBe(6000);
     expect(owed).toBe(0);
+  });
+});
+
+describe("a row whose amount was not read is not a zero", () => {
+  // The hold and the reserved refund are both SUBTRACTED from what the seller may withdraw, so a row
+  // that contributes nothing does not round the figure down - it overstates the balance, and this
+  // figure is what the request route refuses on and what the pay guard prices. A seller can then ask
+  // for money a case is holding. `Math.round(Number(row.amountMinor) || 0)` did exactly that.
+  const unreadable = (orderId: string) => ({
+    orderId,
+    entryType: "sale_earning",
+    direction: "credit",
+    availableAt: PAST,
+  });
+
+  it("refuses the hold rather than reading an unreadable row as nothing held", async () => {
+    const client = clientOf([{ id: "o1" }], [unreadable("o1")]);
+    const error = await heldMinorForShop("shop1", client).catch((thrown) => thrown);
+
+    expect(error).toBeInstanceOf(WalletFiguresUnreadable);
+    // The log line names the reader that could not read it, not the balance's own reader.
+    expect(error.detail).toContain("heldMinorForShop");
+  });
+
+  it("still reads a row that states zero as zero", async () => {
+    // The zero case is the one that already worked, and it has to go on working: a stated zero is a
+    // fact about a movement that happened, not an absence.
+    const client = clientOf([{ id: "o1" }], [earning("o1", 0)]);
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(0);
+  });
+
+  it("still holds a row that states an amount", async () => {
+    const client = clientOf([{ id: "o1" }], [earning("o1", 9000)]);
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(9000);
+  });
+
+  it("refuses the reserved refund when a credit's amount was not read", async () => {
+    const client = clientOf([{ id: "o1" }], [unreadable("o1")]);
+    const error = await reservedRefundHoldMinorForShop("shop1", client).catch((thrown) => thrown);
+
+    expect(error).toBeInstanceOf(WalletFiguresUnreadable);
+    expect(error.detail).toContain("reservedRefundHoldMinorForShop");
   });
 });

@@ -29,7 +29,12 @@ const approvedRow = (over: Record<string, any> = {}) => ({
 
 const fakeClient = (
   row: Record<string, any>,
-  opts: { creditMinor?: number; rival?: Record<string, any> | null } = {},
+  opts: {
+    creditMinor?: number;
+    rival?: Record<string, any> | null;
+    /** A refusal that carries the code but not the figure it held: the arm has to survive it. */
+    refusalWithoutFigure?: boolean;
+  } = {},
 ) => {
   const state = { row: { ...row }, ledger: [] as any[] };
   // The wallet the pay transition reads inside its own transaction. A credit that covers
@@ -84,7 +89,17 @@ const fakeClient = (
       findMany: jest.fn(async () => [{ id: state.row.id, amountMinor: state.row.amountMinor }]),
       findFirst: jest.fn(async () => opts.rival ?? null),
     },
-    $transaction: jest.fn(async (cb: any) => cb(tx)),
+    $transaction: jest.fn(async (cb: any) => {
+      try {
+        return await cb(tx);
+      } catch (error: any) {
+        // The only thrower of INSUFFICIENT_BALANCE sets `availableMinor` at the throw, so this
+        // option is how a case reaches the arm that has to cope without it - a second thrower, or a
+        // future edit, is the reason that arm exists.
+        if (opts.refusalWithoutFigure) delete error.availableMinor;
+        throw error;
+      }
+    }),
   };
   return { client, state, tx };
 };
@@ -305,6 +320,38 @@ describe("refusal", () => {
     // The refusal does not touch decisionNote: that column keeps meaning "why a decision
     // was made", and the pair above is what says the pay attempt was refused.
     expect(state.row.decisionNote).toBeUndefined();
+  });
+
+  it("records no figure, and names none, when the refusal carried none", async () => {
+    const { client, state } = fakeClient(approvedRow(), {
+      creditMinor: 10_000,
+      refusalWithoutFigure: true,
+    });
+    const outcome = await decideWithdrawalById(
+      {
+        id: "wd_1",
+        action: "pay",
+        actor: "admin",
+        actorId: "admin_1",
+        settledMinor: 49_500,
+        payoutReference: "PMB-778813",
+        now: NOW,
+      },
+      client as any,
+    );
+
+    expect(outcome.ok).toBe(false);
+    // A zero here is a statement about the seller's money made from a figure nobody read: it is
+    // persisted on the row and printed by the admin page. Absent stays absent.
+    expect(state.row.payRefusedAvailableMinor).toBeNull();
+    expect(state.row.payRefusedAt).toBeInstanceOf(Date);
+    if (!outcome.ok && outcome.reason === "refused") {
+      expect(outcome.message).not.toContain("The wallet held");
+      expect(outcome.message).toContain("how much it held could not be read");
+      // The figure the decision was made on is known and still printed.
+      expect(outcome.message).toContain("495.00 EGP");
+      expect(outcome.message).toContain("can be paid");
+    }
   });
 
   it("pays when the wallet covers it, and clears an earlier refusal", async () => {
