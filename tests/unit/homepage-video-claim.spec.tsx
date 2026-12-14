@@ -121,7 +121,12 @@ describe("no Bingo page plays somebody else's video as its own", () => {
 
   it("team page: keeps its own copy and carries no embed", () => {
     const { container } = render(<OurTeam />);
-    expect(screen.getByRole("heading", { name: "We love what we do" })).toBeTruthy();
+    // The page's own copy is the four team cards. "We love what we do" was the theme's demo
+    // section, removed with the rest of it, so this asserts on what the page still says: the
+    // people on it, and none of the theme's furniture around them.
+    expect(screen.getByRole("heading", { name: "Zeyad Mohamed" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "We love what we do" })).toBeNull();
+    expect(container.textContent).not.toContain("SEEMINGLY ELEGANT DESIGN");
     expect(embedsOn(container)).toEqual([]);
     expect(screen.queryByRole("heading", { name: /Bingo HandMade collection/i })).toBeNull();
     expect(container.textContent).not.toContain("How we start our business");
