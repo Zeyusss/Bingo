@@ -72,6 +72,7 @@ import {
   ADMIN_CASE_LIMIT,
   CASE_ADMIN_READ_LIMIT,
   CASE_BUYER_LIMIT,
+  CASE_BUYER_READ_LIMIT,
   CASE_SELLER_LIMIT,
   couponRateLimiter,
 } from '../middleware/rateLimiter';
@@ -147,6 +148,23 @@ export const caseAdminRateLimiter = rateLimit({
 // while carrying one. The window, the limit, the Redis prefix and the words are
 // the ones they were built from before, so the bucket a buyer is already
 // spending is the bucket that counts.
+// The buyer's case reads get their own bucket: see CASE_BUYER_READ_LIMIT. Same construction, a
+// different prefix and ceiling, so a reload never spends a write's allowance.
+export const caseBuyerReadRateLimiter = rateLimit({
+  windowMs: CASE_BUYER_READ_LIMIT.windowMs,
+  max: CASE_BUYER_READ_LIMIT.max,
+  store: new RedisRateLimitStore(CASE_BUYER_READ_LIMIT.prefix),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
+  message: {
+    status: "error",
+    message: CASE_BUYER_READ_LIMIT.message,
+    code: "rate_limited",
+  },
+});
+
 export const caseBuyerRateLimiter = rateLimit({
   windowMs: CASE_BUYER_LIMIT.windowMs,
   max: CASE_BUYER_LIMIT.max,
@@ -246,7 +264,7 @@ const adminCsrf = requireCsrf(["admin"]);
 // address: two buyers behind one carrier NAT must not share a bucket, and a
 // signed-in account must not get a fresh one by changing network.
 router.post("/help-request", isAuthenticated, hasUserAccount, userCsrf, caseBuyerRateLimiter, createHelpRequest);
-router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, getHelpRequest);
+router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, caseBuyerReadRateLimiter, getHelpRequest);
 // The photo goes up before the case exists, because a case cannot be created with a
 // photo it does not have yet. Same guards as the open it belongs to.
 router.post(
@@ -292,7 +310,7 @@ export const caseAdminReadRateLimiter = rateLimit({
 // of bucket is made here rather than by a second route, because two registrations of the
 // same path would be two places to keep in step.
 export const caseReadRateLimiter = (req: any, res: any, next: any) =>
-  (isAdminCaller(req) ? caseAdminReadRateLimiter : caseBuyerRateLimiter)(req, res, next);
+  (isAdminCaller(req) ? caseAdminReadRateLimiter : caseBuyerReadRateLimiter)(req, res, next);
 
 router.get("/cases/:orderId", isAuthenticated, caseReadRateLimiter, getCase);
 router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);

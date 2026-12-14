@@ -86,6 +86,9 @@ jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
     // missing here does not fail an assertion - it fails the import, and the whole suite
     // does not run.
     CASE_ADMIN_READ_LIMIT: { prefix: "order-case-admin-read", windowMs: 3_600_000, max: 600, message: "Too many case reads from this account." },
+    // The buyer's read bucket, split from the write one so a reload of a failing case screen
+    // does not spend the allowance that stops a loop of case creations.
+    CASE_BUYER_READ_LIMIT: { prefix: "order-case-buyer-read", windowMs: 3_600_000, max: 120, message: "Too many case page loads." },
     createRateLimiter: () => passthrough,
     couponRateLimiter: passthrough,
     caseAdminRateLimiter: passthrough,

@@ -34,10 +34,16 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 import fs from "fs";
 import path from "path";
 import redis from "@packages/libs/redis";
-import { ADMIN_CASE_LIMIT, CASE_BUYER_LIMIT, CASE_SELLER_LIMIT } from "../../apps/order-service/src/middleware/rateLimiter";
+import {
+  ADMIN_CASE_LIMIT,
+  CASE_BUYER_LIMIT,
+  CASE_BUYER_READ_LIMIT,
+  CASE_SELLER_LIMIT,
+} from "../../apps/order-service/src/middleware/rateLimiter";
 import {
   caseAdminRateLimiter,
   caseBuyerRateLimiter,
+  caseBuyerReadRateLimiter,
   caseReadRateLimiter,
   caseSellerRateLimiter,
   refundQueueAdminRateLimiter,
@@ -266,10 +272,13 @@ describe("the buyer and seller case limiters", () => {
 
   it("builds both in the routes file, where the scanner can see them, on every route that needs one", () => {
     expect(routes).toMatch(/const caseBuyerRateLimiter = rateLimit\(\{/);
+    // The read has its own limiter now, built in this file for the same reason as the rest:
+    // a limiter imported from the middleware folder reads to the scanner as no limiter.
+    expect(routes).toMatch(/const caseBuyerReadRateLimiter = rateLimit\(\{/);
     expect(routes).toMatch(/const caseSellerRateLimiter = rateLimit\(\{/);
     for (const [routePath, limiter] of [
       ['"/help-request", isAuthenticated', "caseBuyerRateLimiter"],
-      ['"/help-request/:orderId"', "caseBuyerRateLimiter"],
+      ['"/help-request/:orderId"', "caseBuyerReadRateLimiter"],
       ['"/cases", isAuthenticated, hasUserAccount', "caseBuyerRateLimiter"],
       // The case read picks its bucket at the call: an admin spends the admin read
       // allowance and everyone else spends the buyer's. The scanner can only see the name
@@ -287,11 +296,25 @@ describe("the buyer and seller case limiters", () => {
     }
   });
 
-  it("spends the buyer's bucket on the case read when the caller is not an admin", async () => {
+  it("counts a buyer's read on the read bucket, by account like the write bucket", async () => {
+    // The read limiter is exercised here as a limiter, not only as a name in the routes file:
+    // an import kept for a scanner pin and never called is an import that goes stale the first
+    // time the pin's shape changes.
+    expect(await countedKey(caseBuyerReadRateLimiter, buyer("buyer-1"))).toBe(
+      `ratelimit:${CASE_BUYER_READ_LIMIT.prefix}:user-buyer-1`,
+    );
+    expect(await countedKey(caseBuyerReadRateLimiter, buyer("buyer-2"))).toBe(
+      `ratelimit:${CASE_BUYER_READ_LIMIT.prefix}:user-buyer-2`,
+    );
+  });
+
+  it("spends the buyer's READ bucket on the case read when the caller is not an admin", async () => {
     // The route row above stopped naming caseBuyerRateLimiter when the read got a
     // dispatcher, so the buyer's allowance needs a case of its own: a non-admin read over
-    // the buyer ceiling is refused in the buyer's words, not the admin's.
-    db.incr.mockResolvedValueOnce(CASE_BUYER_LIMIT.max + 1);
+    // the read ceiling is refused in the read bucket's words, not the admin's and not the
+    // write bucket's. Reads and writes were one bucket until this cut, which is why the
+    // ceiling here is the read one.
+    db.incr.mockResolvedValueOnce(CASE_BUYER_READ_LIMIT.max + 1);
     const res = makeRefusalRes();
     const next = jest.fn();
     await caseReadRateLimiter(
@@ -301,7 +324,7 @@ describe("the buyer and seller case limiters", () => {
     );
     expect(res.status).toHaveBeenCalledWith(429);
     expect(res.send).toHaveBeenCalledWith(
-      expect.objectContaining({ message: CASE_BUYER_LIMIT.message }),
+      expect.objectContaining({ message: CASE_BUYER_READ_LIMIT.message }),
     );
     expect(next).not.toHaveBeenCalled();
   });
