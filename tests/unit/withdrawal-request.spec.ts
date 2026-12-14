@@ -35,6 +35,7 @@ import {
   decideWithdrawalRequest,
   requestWithdrawal,
 } from "../../apps/order-service/src/controllers/order/withdrawals";
+import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import {
   commitWithdrawalRequest,
   withdrawalRetryDelayMsFor,
@@ -735,5 +736,45 @@ describe("the route", () => {
     );
     expect(res.statusCode).toBe(409);
     expect(res.body.message).toBe("You can request up to 100.00 EGP right now.");
+  });
+});
+
+// A balance the caller could not read is not a zero balance, and the two states print different
+// sentences. Both live in this file so a future edit that collapses them reds here rather than
+// somewhere downstream: "up to 0.00 EGP" is a statement about the seller's money, and it must only
+// be said when the read actually said zero.
+describe("an unread balance is not a zero balance", () => {
+  const UNREAD =
+    "Your available balance could not be read just now, so this request cannot be checked. Nothing has been sent.";
+
+  it("refuses for the read when the figure was never supplied", () => {
+    expect(refusalOf({ availableMinor: undefined })).toEqual({ status: 409, message: UNREAD });
+    expect(refusalOf({ availableMinor: null })).toEqual({ status: 409, message: UNREAD });
+  });
+
+  it("still refuses a genuine zero with the ceiling sentence, because that is a different fact", () => {
+    expect(refusalOf({ availableMinor: 0 })).toEqual({
+      status: 409,
+      message: "You can request up to 0.00 EGP right now.",
+    });
+  });
+
+  it("and the ceiling the page prints says which of the two it is", () => {
+    const unread = withdrawalCeiling({ issuer: "vodafone", availableMinor: undefined });
+    expect(unread.availableKnown).toBe(false);
+    expect(unread.ceilingMinor).toBe(0);
+    expect(unread.sentence).toBe(
+      "We could not read your available balance just now, so the amount cannot be checked. Nothing has been sent.",
+    );
+    expect(unread.sentence).not.toContain("withdraw up to");
+
+    const empty = withdrawalCeiling({ issuer: "vodafone", availableMinor: 0 });
+    expect(empty.availableKnown).toBe(true);
+    // A genuine zero under a channel's floor: the page names the figure it read and the floor it
+    // cannot reach, which is a fact about the seller's money - and the opposite of the sentence
+    // above, which names no figure at all because there is none to name.
+    expect(empty.sentence).toBe(
+      "You have 0.00 EGP available, and the smallest payout on this channel is 1.00 EGP, so nothing can be asked for yet.",
+    );
   });
 });

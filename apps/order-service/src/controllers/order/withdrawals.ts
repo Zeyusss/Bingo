@@ -194,7 +194,18 @@ export const decideWithdrawalRequest = (
     if (amountRefusal) return { ok: false, status: 400, message: amountRefusal };
   }
 
-  const available = Math.round(Number(input.availableMinor ?? 0));
+  // A balance the caller did not read is not a zero balance. The refusal below names the ceiling,
+  // so defaulting here would tell the seller they can request "up to 0.00 EGP" - a statement about
+  // their money made from a figure nobody read. This refuses for the read, and says so.
+  if (typeof input.availableMinor !== "number" || !Number.isFinite(input.availableMinor)) {
+    return {
+      ok: false,
+      status: 409,
+      message:
+        "Your available balance could not be read just now, so this request cannot be checked. Nothing has been sent.",
+    };
+  }
+  const available = Math.round(input.availableMinor);
   if (amount > available) {
     return {
       ok: false,

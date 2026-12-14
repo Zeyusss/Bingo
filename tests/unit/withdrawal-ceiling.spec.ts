@@ -258,4 +258,22 @@ describe("withdrawalCeiling", () => {
     expect(ceiling.ceilingMinor).toBe(0);
     expect(ceiling.binding).toBe("minimum");
   });
+
+  it("reaches that branch from the page: the balance is passed through unread", () => {
+    // The module is only half the fix. `withdrawalCeiling` answers "could not be read" for an
+    // absent figure, and the page turned an absent figure into a genuine zero before calling it,
+    // so the loading screen said "nothing can be asked for yet" on every load. Asserted on the
+    // binding rather than on a rendered tree: the page is a client component whose wallet query
+    // is what supplies this value, and the defect was in the two characters `?? 0`.
+    const page = require("fs").readFileSync(
+      require("path").join(
+        __dirname,
+        "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page.tsx",
+      ),
+      "utf8",
+    ) as string;
+
+    expect(page).toContain("wallet.data === undefined ? undefined : Number(wallet.data.availableMinor)");
+    expect(page).not.toContain("Number(wallet.data?.availableMinor ?? 0)");
+  });
 });
