@@ -788,7 +788,12 @@ const WithdrawalsPage = () => {
   // Already net of what this seller has asked for and nobody has decided: the endpoint does
   // that subtraction once. Subtracting the pending sum again here would offer less than the
   // request route allows, which is the same bug pointing the other way.
-  const availableMinor = Number(wallet.data?.availableMinor ?? 0);
+  // Undefined while the wallet has not been read, and passed through as undefined: the ceiling
+  // module answers "the balance could not be read" for that, and `Number(undefined ?? 0)` here
+  // turned every load into a genuine zero - the screen saying there was nothing to ask for
+  // before it had asked the server anything.
+  const availableMinor =
+    wallet.data === undefined ? undefined : Number(wallet.data.availableMinor);
   // What the shop owes, in minor units: its debits, each netted against that order's own
   // unreleased credit first, plus a hold, less the credits the shop has already released,
   // floored at zero. Not how far `availableMinor` is under zero - a pending request lowers
@@ -1205,7 +1210,9 @@ const WithdrawalsPage = () => {
             Available balance
           </div>
           <div className="mt-2 text-3xl font-semibold tracking-tight text-gray-900">
-            {wallet.isLoading ? "—" : formatEgp((availableMinor) / 100)}
+            {wallet.isLoading || availableMinor === undefined
+              ? "—"
+              : formatEgp(availableMinor / 100)}
           </div>
           {owedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-amber-700">

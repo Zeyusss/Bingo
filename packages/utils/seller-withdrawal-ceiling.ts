@@ -38,6 +38,13 @@ export type WithdrawalBinding =
 export type WithdrawalCeiling = {
   /** The largest amount the route would accept, in minor units. Zero when nothing can be asked for. */
   ceilingMinor: number;
+  /**
+   * False when the caller did not supply the available figure. The ceiling is then zero because
+   * nothing can be checked, not because the seller has nothing left - the two states print
+   * different sentences, and a screen that says "you have nothing left" when it could not read the
+   * balance is stating a fact about the seller's money that it does not have.
+   */
+  availableKnown: boolean;
   /** Which figure set the ceiling, so the sentence can name it. */
   binding: WithdrawalBinding;
   /** The channel's floor, for the caller that wants to print it on its own. */
@@ -162,7 +169,25 @@ export const withdrawalCeiling = (input: {
   payableAfter?: Date | string | null;
   now?: Date;
 }): WithdrawalCeiling => {
-  const available = Math.max(0, Math.round(Number(input.availableMinor ?? 0)));
+  const availableKnown =
+    typeof input.availableMinor === "number" && Number.isFinite(input.availableMinor);
+  const available = availableKnown ? Math.max(0, Math.round(input.availableMinor as number)) : 0;
+  if (!availableKnown) {
+    // Nothing to check the amount against. Zero with `availableKnown: false` says exactly that:
+    // the field cannot offer a figure, and neither sentence claims the wallet is empty.
+    return {
+      ceilingMinor: 0,
+      availableKnown: false,
+      binding: "balance",
+      minimumMinor: 0,
+      noun: "available",
+      reason: null,
+      sentence:
+        "We could not read your available balance just now, so the amount cannot be checked. Nothing has been sent.",
+      refusal:
+        "Your available balance could not be read just now, so this request cannot be checked. Nothing has been sent.",
+    };
+  }
   if (!isPayoutIssuer(input.issuer)) {
     // No destination chosen, so there is no floor and no cap to check against - but the balance
     // is still a fact about the seller, and the page prints it beside the headline that sums the
@@ -170,6 +195,7 @@ export const withdrawalCeiling = (input: {
     // rules, which cannot be stated until the channel is.
     return {
       ceilingMinor: available,
+      availableKnown: true,
       binding: "channel",
       minimumMinor: 0,
       noun: "available",
@@ -187,6 +213,7 @@ export const withdrawalCeiling = (input: {
   if (cooling) {
     return {
       ceilingMinor: 0,
+      availableKnown: true,
       binding: "cooling",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -220,6 +247,7 @@ export const withdrawalCeiling = (input: {
     const capBound = ceiling < available;
     return {
       ceilingMinor: 0,
+      availableKnown: true,
       binding: "minimum",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -236,6 +264,7 @@ export const withdrawalCeiling = (input: {
   if (ceiling === perTransaction) {
     return {
       ceilingMinor: ceiling,
+      availableKnown: true,
       binding: "transaction",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -249,6 +278,7 @@ export const withdrawalCeiling = (input: {
   if (ceiling === remainingDaily) {
     return {
       ceilingMinor: ceiling,
+      availableKnown: true,
       binding: "daily",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -260,6 +290,7 @@ export const withdrawalCeiling = (input: {
   if (ceiling === remainingMonthly) {
     return {
       ceilingMinor: ceiling,
+      availableKnown: true,
       binding: "monthly",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -270,6 +301,7 @@ export const withdrawalCeiling = (input: {
   }
   return {
     ceilingMinor: ceiling,
+    availableKnown: true,
     binding: "balance",
     minimumMinor: minimum,
     noun: "available",
