@@ -76,19 +76,41 @@ import { deriveOrderStateWithDetermined, readOrderStateProjection } from "@packa
  * It lives here rather than in the schedule so it can be driven: importing the job starts a
  * scheduler, and a rule that decides what an operator is told should not be untestable for
  * that reason.
+ *
+ * It takes the page's own record rather than the findings alone, because the line has to say how
+ * much of the table was looked at. A count of findings reads as the state of every order: on the
+ * landing database this line named 97 findings over 60 compared orders and said nothing about the
+ * other 136, so "97 order(s) do not match their log" could be read as the answer for all 196. The
+ * argument is the record so that leaving the counts out is a compile error rather than a thing to
+ * remember - there is no way to call this with findings that arrived without a compared count.
  */
 export const summariseReplayFindings = (
-  findings: ProjectionDrift[],
+  replay: ProjectionReplay,
   namedLimit = 10,
 ): { contradicting: number; silent: number; structural: number; summary: string } => {
+  const { orders, compared, findings } = replay;
   const contradictingKinds = new Set(["status", "deliveryStatus", "refundSettledMinor"]);
   const contradicting = findings.filter((finding) => contradictingKinds.has(finding.kind)).length;
   const silent = findings.filter((finding) => finding.kind === "log-silent").length;
   const structural = findings.length - contradicting - silent;
   const named = findings.slice(0, namedLimit).map((finding) => `${finding.orderId}:${finding.kind}`);
-  const summary = `${findings.length} order(s) do not match their log: ${contradicting} contradicting it, ${silent} whose log never named the column, ${structural} structural - ${named.join(", ")}${
-    findings.length > namedLimit ? `, and ${findings.length - namedLimit} more` : ""
-  }`;
+  // One row can be two findings - a status and a delivery column that both disagree - so the count
+  // in front of the sentence is the findings, and the rows they touch are counted apart from it.
+  // Calling the findings "order(s)", as this line did, overstated the rows on the landing database
+  // by 36: 97 findings over 61 orders. The two are equal only when every row carries exactly one
+  // finding, which is why the case that pins this has one row and two of them.
+  const ordersWithFindings = new Set(findings.map((finding) => finding.orderId)).size;
+  // The rows the check could not compare at all, and why: `compared` counts the orders whose log
+  // folded to a state, so what is left are rows with no event to fold - written before the chain
+  // existed, or moved without recording one. They are not clean, they are unexamined, and the line
+  // says so before it lists the ones that are not.
+  const withoutEvents = orders - compared;
+  const summary =
+    `${findings.length} finding(s) across ${ordersWithFindings} order(s): ${contradicting} where the log contradicts the row, ` +
+    `${silent} where the log never named the column, ${structural} structural. ${compared} of ${orders} order(s) ` +
+    `compared, ${withoutEvents} carry no events and were not compared - ${named.join(", ")}${
+      findings.length > namedLimit ? `, and ${findings.length - namedLimit} more` : ""
+    }`;
   return { contradicting, silent, structural, summary };
 };
 
