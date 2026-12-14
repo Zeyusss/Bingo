@@ -1,6 +1,6 @@
 'use client'
 
-import { ReconnectBudget } from "@packages/utils/socket-retry";
+import { ReconnectBudget, chatEndpointOf } from "@packages/utils/socket-retry";
 import { csrfFetch } from "@packages/libs/auth/csrf-client";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 
@@ -13,12 +13,19 @@ export const WebSocketProvider =({
     children:React.ReactNode;
     seller:any;
 })=>{
+    // A build can ship without the chat endpoint, and `new WebSocket(undefined)` throws.
+    // The reconnect budget cannot tell that from a down server, so the app spent it against a
+    // socket that was never going to open and the inbox said "reconnecting" forever. The
+    // endpoint is read once here and published as `chatAvailable`, so every screen says the
+    // same thing about a build that has no chat rather than each guessing from a closed socket.
+    const chatEndpoint = chatEndpointOf(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI);
+    const chatAvailable = chatEndpoint !== null;
     const [wsReady,setWsReady] = useState(false);
     const wsRef = useRef<WebSocket | null>(null);
     const [unreadCounts,setUnreadCounts] = useState<Record<string,number>>({});
 
     useEffect(()=>{
-    if(!seller?.id) return;
+    if(!seller?.id || !chatEndpoint) return;
 
     // Same as the buyer side: the socket closes when its 15-minute token
     // expires or the session ends, so it has to come back on its own.
@@ -30,7 +37,7 @@ export const WebSocketProvider =({
     const budget = new ReconnectBudget();
 
     const connect = () => {
-      const ws = new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!);
+      const ws = new WebSocket(chatEndpoint!);
       wsRef.current = ws;
 
       ws.onopen = ()=>{
@@ -89,11 +96,11 @@ export const WebSocketProvider =({
         if (retryTimer) clearTimeout(retryTimer);
         wsRef.current?.close();
     }
-    },[seller?.id])
+    },[seller?.id, chatEndpoint])
 
     // Never gate the dashboard on the socket.
     return (
-        <WebSocketContext.Provider value={{ws:wsRef.current,wsReady,unreadCounts}}>
+        <WebSocketContext.Provider value={{ws:wsRef.current,wsReady,chatAvailable,unreadCounts}}>
         {children}
     </WebSocketContext.Provider>
     )

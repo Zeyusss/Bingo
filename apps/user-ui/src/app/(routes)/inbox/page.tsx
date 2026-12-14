@@ -112,7 +112,9 @@ const Page = () => {
   const [needsReload, setNeedsReload] = useState(false);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
   const webSocketContext = useWebSocket();
-  const { ws, wsReady } = webSocketContext || { ws: null, wsReady: false };
+  // `chatAvailable` is false only on a build with no usable chat endpoint. Absent from
+  // the context (a screen rendered without the provider) keeps the old reading.
+  const { ws, wsReady, chatAvailable = true } = webSocketContext || { ws: null, wsReady: false };
 
   // The badge is cleared per message, so a MARK_AS_SEEN has to name the ones on
   // screen. Nothing rendered means nothing was seen: no frame goes, and the
@@ -378,6 +380,10 @@ const Page = () => {
   const handleRetryMessage = useCallback(
     (msg: any) => {
       if (!selectedChat || !user || !msg?.id) return;
+      if (!chatAvailable) {
+        setSendError("Chat is not available on this build, so nothing was sent. Your message is still in the box.");
+        return;
+      }
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         setSendError("Chat is reconnecting. Your message was not sent. Try again when connected.");
         return;
@@ -794,6 +800,10 @@ const Page = () => {
   const handleSend = async (e: any) => {
     e.preventDefault();
     if (!message.trim() || !selectedChat) return;
+    if (!chatAvailable) {
+      setSendError("Chat is not available on this build, so nothing was sent. Your message is still in the box.");
+      return;
+    }
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       setSendError("Chat is reconnecting. Your message was not sent. Try again when connected.");
       return;
@@ -858,6 +868,10 @@ const Page = () => {
 
   const handleSendImage = (imageUrl: string) => {
     if (!selectedChat || !user) return;
+    if (!chatAvailable) {
+      setSendError("Chat is not available on this build, so nothing was sent. Your image is still attached.");
+      return;
+    }
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       setSendError("Chat is reconnecting. Your image was not sent. Try again when connected.");
       return;
@@ -1033,7 +1047,7 @@ const Page = () => {
                       height={48}
                       className="rounded-full border-2 border-white shadow-sm object-cover w-12 h-12"
                     />
-                    {(!wsReady || selectedChat.seller?.isOnline) && (
+                    {chatAvailable && (!wsReady || selectedChat.seller?.isOnline) && (
                       <span
                         className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white ${
                           wsReady ? "bg-green-500" : "bg-amber-400"
@@ -1064,11 +1078,13 @@ const Page = () => {
                           frame it holds may be minutes old. "Online" right
                           beside "Chat is reconnecting" reads as a fact the page
                           cannot support. */}
-                      {!wsReady
-                        ? "Online status may be out of date"
-                        : selectedChat.seller?.isOnline
-                          ? "Online"
-                          : formatLastSeen(selectedChat.seller?.lastSeenAt)}
+                      {!chatAvailable
+                        ? "Online status is not available on this build"
+                        : !wsReady
+                          ? "Online status may be out of date"
+                          : selectedChat.seller?.isOnline
+                            ? "Online"
+                            : formatLastSeen(selectedChat.seller?.lastSeenAt)}
                     </p>
                   </div>
                 </div>
@@ -1077,14 +1093,22 @@ const Page = () => {
                     missing messages the server already stored, and nothing on
                     the page said so. The refetch above fixes it once the socket
                     is back; this says it while it is not. */}
-                {!wsReady && (
+                {!chatAvailable ? (
+                  <div
+                    role="status"
+                    className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
+                  >
+                    Chat is not available on this build. You can read your messages here, but
+                    nothing can be sent until it is.
+                  </div>
+                ) : !wsReady ? (
                   <div
                     role="status"
                     className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
                   >
                     Chat is reconnecting. Messages may be out of date until it reconnects.
                   </div>
-                )}
+                ) : null}
                 {/* Reconnected, but this thread was not refetched because the
                     reader had paged back. The reconnecting banner going away
                     would otherwise say the thread is current. */}

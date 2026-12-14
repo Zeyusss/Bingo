@@ -37,3 +37,27 @@ export class ReconnectBudget {
     return delay;
   }
 }
+
+/**
+ * The chat endpoint this build was given, or null when it has none.
+ *
+ * `new WebSocket(undefined)` throws, and a build without the variable therefore spent the
+ * budget above reconnecting to a socket that was never going to open - the inbox said "Chat
+ * is reconnecting" forever and told the sender their message was not sent, when nothing had
+ * tried to send it. A missing endpoint is a fact about the build, not a transient failure, so
+ * it is read once here and the app renders what it is: chat is not available.
+ *
+ * Only `ws://` and `wss://` are accepted. A relative or http(s) value is a misconfiguration
+ * with the same effect as no value, and treating it as usable would put the app back in the
+ * reconnect loop this function exists to keep it out of.
+ */
+export const chatEndpointOf = (raw: string | null | undefined): string | null => {
+  const url = String(raw ?? "").trim();
+  if (!/^wss?:\/\//i.test(url)) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.host ? parsed.toString().replace(/\/$/, "") : null;
+  } catch {
+    return null;
+  }
+};

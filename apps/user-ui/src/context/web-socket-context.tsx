@@ -1,6 +1,6 @@
 'use client'
 
-import { ReconnectBudget } from "@packages/utils/socket-retry";
+import { ReconnectBudget, chatEndpointOf } from "@packages/utils/socket-retry";
 import { csrfFetch } from "@packages/libs/auth/csrf-client";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 
@@ -13,12 +13,19 @@ export const WebSocketProvider =({
     children:React.ReactNode;
     user:any;
 })=>{
+    // A build can ship without the chat endpoint, and `new WebSocket(undefined)` throws.
+    // The reconnect budget cannot tell that from a down server, so the app spent it against a
+    // socket that was never going to open and the inbox said "reconnecting" forever. The
+    // endpoint is read once here and published as `chatAvailable`, so every screen says the
+    // same thing about a build that has no chat rather than each guessing from a closed socket.
+    const chatEndpoint = chatEndpointOf(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI);
+    const chatAvailable = chatEndpoint !== null;
     const [wsReady,setWsReady] = useState(false);
     const wsRef = useRef<WebSocket | null>(null);
     const [unreadCounts,setUnreadCounts] = useState<Record<string,number>>({});
 
     useEffect(()=>{
-    if(!user?.id) return;
+    if(!user?.id || !chatEndpoint) return;
 
     // The socket closes on its own: the access token behind it lives 15 minutes,
     // the server closes it when the session ends, and a restart of the chat
@@ -32,7 +39,7 @@ export const WebSocketProvider =({
     const budget = new ReconnectBudget();
 
     const connect = () => {
-      const ws = new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!);
+      const ws = new WebSocket(chatEndpoint!);
       wsRef.current = ws;
 
       ws.onopen = ()=>{
@@ -95,12 +102,12 @@ export const WebSocketProvider =({
         if (retryTimer) clearTimeout(retryTimer);
         wsRef.current?.close();
     }
-    },[user?.id])
+    },[user?.id, chatEndpoint])
 
     // The app never waits on the socket. `if (!wsReady) return null` used to sit
     // here, so a chat outage blanked the whole shop, dashboard and order pages.
     return (
-        <WebSocketContext.Provider value={{ws:wsRef.current,wsReady,unreadCounts}}>
+        <WebSocketContext.Provider value={{ws:wsRef.current,wsReady,chatAvailable,unreadCounts}}>
         {children}
     </WebSocketContext.Provider>
     )
