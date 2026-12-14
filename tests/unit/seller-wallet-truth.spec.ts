@@ -85,7 +85,7 @@ const SHOP_ID = "shop_1";
 const balance = () =>
   walletBalanceOf(
     mockDb.ledger.filter((row) => row.account === "seller"),
-    { now: new Date(), heldMinor: 0, pendingRequestMinor: 0 },
+    { now: new Date(), heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */},
   );
 
 const setOrder = (overrides: Record<string, unknown> = {}) => {

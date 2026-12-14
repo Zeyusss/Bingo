@@ -238,7 +238,9 @@ describe("walletBalanceOf on a direction it cannot read", () => {
   const { walletBalanceOf } = require("@packages/utils/seller-ledger");
   const PAST = new Date("2026-12-01T00:00:00.000Z");
   const NOW = new Date("2026-12-10T12:00:00.000Z");
-  const options = { now: NOW };
+  // Stated zeros: this fixture has no hold, no pending request and no reserved refund, and the
+  // balance refuses to price itself without them (packages/utils/seller-ledger.ts walletBalanceOf).
+  const options = { now: NOW, heldMinor: 0, pendingRequestMinor: 0, refundReservedMinor: 0 };
 
   // The shape the live stack produced: a 500.00 credit, a 100.00 debit, and a row whose
   // direction is a third value. The classified rows alone are 400.00.
