@@ -21,6 +21,31 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   ORDER_LEDGER_SELECT: {},
   syncSellerLedgerForOrder: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
 }));
+// The suite hung rather than failed: something under the repair pass imports
+// packages/libs/redis, that module opens a real client at load, the client never connects in
+// a unit run, and its reconnecting handler at packages/libs/redis/index.ts:44 keeps the event
+// loop alive until Jest's per-case timeout fires. The same spec hangs on master's own tree, so
+// the change that exposed it did not cause it.
+//
+// The mock answers the two methods this path actually reaches, not none and not thirteen. The
+// repair pass calls recordReconciliation (seller-ledger-repair.job.ts:469) to queue a withheld
+// chargeback debit, and that call reads and writes through Redis: hget then hset. Stubbing only
+// the connection would leave hget undefined, the call would throw, and the throw is swallowed
+// twice - reconciliation-queue.ts:88-94 catches around the hget and treats a failure as "no
+// existing record", and the hset that follows reaches the job's own catch at :476, which only
+// logs. Two reconciliation records the real pass writes would disappear and this file would
+// stay green. So hset is a named mock and the case below asserts it was called.
+const mockHset = jest.fn(async () => 1);
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: {
+    hget: jest.fn(async () => null),
+    hset: mockHset,
+    on: jest.fn(),
+    quit: jest.fn(async () => "OK"),
+  },
+}));
+
 jest.mock("@packages/libs/prisma", () => {
   const state: any = { rows: [] };
   // Measured on a replica set: `orderId: null` matches only an explicit null,
@@ -104,6 +129,18 @@ it("counts every row with no order on one page, absent or null, and still repair
   for (const call of db.orders.findUnique.mock.calls) {
     expect(call[0].where.id).not.toBeNull();
   }
+  // The reconciliation record this pass writes really is written, under the key the sweep reads,
+  // naming this order, with the arm's own kind - and the write resolved rather than rejecting into
+  // the catch that only logs. `toHaveBeenCalled` alone did not say that: a mock whose hset throws
+  // is still a mock whose hset was called, so the failure the comment above describes stayed green.
+  // These two assertions are what go red when hset rejects, and when the record moves to another
+  // key, another event id, or another kind.
+  expect(mockHset).toHaveBeenCalledWith(
+    "stripe-reconciliation:pending",
+    "seller-ledger-repair:legacy-chargeback:order-1",
+    expect.stringContaining('"kind":"legacy-chargeback-debit-withheld"'),
+  );
+  await expect(mockHset.mock.results[0].value).resolves.toBe(1);
   // One line per pass, not one per row, and not an error. The pass logs other warnings - the
   // chargeback arm's own refusal among them - so the assertion is about this line, matched by
   // its message.
