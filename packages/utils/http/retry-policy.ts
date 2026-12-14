@@ -23,8 +23,6 @@
 // and cancels, seller-ui clicks resends and cancels, and user-ui is where a
 // buyer places and cancels orders.
 
-import { routeSentenceOf } from "@packages/error-handler/generic-messages";
-
 const RETRYABLE_STATUSES = [408];
 
 /**
@@ -40,6 +38,33 @@ const RETRYABLE_STATUSES = [408];
  */
 export const UPSTREAM_UNREACHABLE_CODE = "upstream_unreachable";
 export const UPSTREAM_TIMEOUT_CODE = "upstream_timeout";
+
+/**
+ * Whether this failure is a route's decision about the request rather than a blip.
+ *
+ * The marker is the body's `code`, not its prose. A route that decided something writes one -
+ * `RECORD_UNREADABLE`, `WALLET_FIGURES_UNREADABLE`, `HAND_PAYOUT_REFERENCE_REQUIRED` - and a
+ * gateway failure writes one too, which is why that class is asked about first and escapes to
+ * transient.
+ *
+ * Prose is deliberately not the test. Two specs written before this rule existed, at two layers,
+ * both assert that a 500 carrying an arbitrary body message IS repeated:
+ * `tests/unit/mutation-single-attempt.spec.ts` (`{message: "boom"}`, a read is repeated) and
+ * `tests/ui/click-flows.mjs:462-479` (`reads >= 3` in a real browser, against the real request
+ * manager). That is the system's existing contract, and an earlier version of this change read the
+ * sentence instead and broke it. A route that writes a deliberate sentence with no code is
+ * therefore retried, exactly as before; if that ever needs to change, the honest fix is for that
+ * route to emit a code.
+ */
+export const hasRouteCode = (
+  // `data` may carry either key: this is asked about every failure a caller holds, and those are
+  // typed by the message they read as often as by the code. A signature naming only `code` is
+  // narrower than the values it is asked about, and TypeScript says so at the call site.
+  error?: { response?: { status?: number; data?: { code?: unknown; message?: unknown } } } | null,
+): boolean => {
+  const code = error?.response?.data?.code;
+  return typeof code === "string" && code.trim() !== "";
+};
 
 export const isUpstreamFailure = (
   // `data` may carry either key: this predicate is asked about every failure a caller holds, and
@@ -89,10 +114,12 @@ export const isRetryableRequest = (
   // ("Internal Server Error", "Internal server error", "Database error", "Service
   // unavailable") are not a route's answer: they say nothing a reader can act on, so they
   // stay retryable and are the transient class this rule leaves alone.
-  // The gateway saying the service is down outranks the prose: its body carries a sentence and
-  // a code, and a retry is exactly what that failure wants.
+  // The gateway saying the service is down outranks the marker: its body carries a code, and a
+  // retry is exactly what that failure wants.
   if (isUpstreamFailure(error)) return true;
-  if (routeSentenceOf(error) !== null) return false;
+  // A route that wrote a code decided something about this request, so asking again asks the same
+  // question. A 5xx with prose and no code is not a decision and stays retryable.
+  if (hasRouteCode(error)) return false;
   return status >= 500 || RETRYABLE_STATUSES.includes(status);
 };
 
@@ -116,6 +143,6 @@ export const mayRetryQuery = (
   // would be undone by React Query's own retry, which is how the page's reads were attempted
   // eight times over a failure the first answer had already settled.
   if (isUpstreamFailure(error)) return failureCount < budget;
-  if (routeSentenceOf(error) !== null) return false;
+  if (hasRouteCode(error)) return false;
   return failureCount < budget;
 };

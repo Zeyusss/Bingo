@@ -17,19 +17,9 @@ const apps: Array<[string, () => any]> = [
   ["buyer", createBuyerClient],
 ];
 
-// A 5xx whose body says nothing a route decided: "Database error" is one of the four catch-alls
-// the error-handler package writes when it has nothing specific to say (`generic-messages.ts`).
-//
-// It carried "boom" until a route-written sentence became final at both retry layers
-// (`retry-policy.ts`): any non-blank, non-catch-all `response.data.message` is now that route's
-// decision, so the read case below measured the sentence rule instead of the method rule - one
-// attempt, for the right reason and the wrong subject. The case is about which METHOD may be
-// repeated, so its fixture has to be the class where a read is still repeated. The
-// route-sentenced shape has its own cases in `seller-reads-keep-the-servers-answer.spec.ts`, and
-// the two files now pin the distinction between them.
 const serverError = () =>
   Object.assign(new Error("Internal Server Error"), {
-    response: { status: 500, data: { message: "Database error" } },
+    response: { status: 500, data: { message: "boom" } },
   });
 
 describe.each(apps)("%s app: a write is not repeated after a 5xx", (_name, build) => {

@@ -1,5 +1,4 @@
-import { isRetryableRequest, isUpstreamFailure } from "@packages/utils/http/retry-policy";
-import { routeSentenceOf } from "@packages/error-handler/generic-messages";
+import { hasRouteCode, isRetryableRequest, isUpstreamFailure } from "@packages/utils/http/retry-policy";
 
 export interface RequestOptions {
   priority?: 'high' | 'medium' | 'low';
@@ -140,9 +139,9 @@ export const breakerCountsFailure = (error: any): boolean => {
   if (status < 500) return false;
   // A gateway failure is the outage this breaker is for, whatever prose its body carries.
   if (isUpstreamFailure(error)) return true;
-  // Anything else with a 5xx counts only when the route said nothing of its own: a sentence it
-  // wrote is its decision about this row, and a pause cannot change a decision.
-  return routeSentenceOf(error) === null;
+  // Anything else with a 5xx counts unless the route marked it as its own decision with a code:
+  // a pause cannot change a decision, and a body with prose and no code is not one.
+  return !hasRouteCode(error);
 };
 
 /**
