@@ -38,3 +38,57 @@
 # every service and every UI caller.
 paths-ignore:
   - tests/unit
+
+# One query is excluded by id, and the reason is longer than the line that does it.
+#
+# js/missing-rate-limiting flags a route handler that performs an expensive action unless
+# a rate-limiting middleware precedes it in the chain. express-rate-limit is hardcoded in
+# the query's library as a class matching `API::moduleImport("express-rate-limit")` and its
+# `.getMember("rateLimit")`, through the API graph - so the import shape does not matter and
+# no version range is involved. What the query is unreliable about is the position of the
+# limiter in the chain, and that is the part this repository cannot accommodate.
+#
+# Measured, not assumed. On master 36 of the 40 routes in
+# apps/seller-service/src/routes/seller.routes.ts carry no limiter and are correctly
+# flagged; the four that carry one put it first in the argument list and are clean. On
+# PR #1730, where all forty carry one, eighteen are still flagged - every one of them with
+# the limiter after the auth and CSRF guards. The controlled version is a probe on a
+# throwaway branch (PR #1736, closed; branch probe/codeql-limiter-position kept): the same
+# `rateLimit(sellerShopReadOptions())` on two otherwise identical seller routes, first in
+# the chain on one and after isSeller, sellerCsrf and auditRoute on the other. One analysis,
+# both lines in the diff: the first is not reported, the second is.
+#
+# It is not a clean position rule either. On master's alert set, auth-service's twelve
+# routes that carry a limiter at index 4 are all flagged, while admin-service's and
+# order-service's late-position limiters are not. So the query neither reliably sees a
+# limiter we place nor reliably reports its absence - and an unreliable required check on a
+# security rule is worse than no check, because it teaches people to ignore the red.
+#
+# We are not moving the limiter to satisfy it. A per-account limiter has to run after
+# isAuthenticated to key on the authenticated account, and after sellerCsrf so that a
+# request failing CSRF never spends the allowance. Put first, it keys on the client address
+# - the per-IP backstop the per-account work exists to get past - and lets an unauthenticated
+# caller burn an account's bucket. That is a worse product than a red check.
+#
+# And the checker credits a limiter-shaped name: a middleware called somethingLimiter that
+# limits nothing satisfies it, and `rateLimit(anything())` reads exactly like a real limiter.
+# What actually proves a route refuses is a spec that drives it and asserts the 429.
+#
+# What enforces the property instead: scripts/check-route-guards.js, run in CI by
+# tests/unit/route-guards.spec.ts. It is a fail-closed static contract over the route
+# tables - anything it cannot follow is a violation rather than a line quietly left out -
+# and its limiter rule reads the whole middleware chain, so position does not matter to it.
+# A route that deliberately relies on the edge limiter instead of one of its own has to be
+# listed there with a written reason. #1730 extends the routes that carry their own.
+#
+# What this loses, stated where the next person will read it: the query was the thing that
+# found the routes with no limiter at all - the 36 in the seller file on master, which are
+# real. #1730 fixes 22 of them; the rest sit in the checker's register with reasons. Losing
+# an independent second opinion on that property is the cost of this exclusion.
+#
+# Putting it back: a custom query pack with a RateLimitingMiddleware subclass that models a
+# limiter at any position in the chain, or an upstream fix to the query's chain modelling.
+# Until one of those exists, this comment is the reminder that the rule is off and why.
+query-filters:
+  - exclude:
+      id: js/missing-rate-limiting
