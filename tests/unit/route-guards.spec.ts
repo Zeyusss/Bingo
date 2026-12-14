@@ -1213,6 +1213,27 @@ describe("every state-changing seller route leaves an audit row", () => {
     expect(rulesWith("missing-audit", entry)).toContain("audit-exemption-basis");
   });
 
+  it("follows a helper that is a property of an object literal in the same module", () => {
+    // The residual a reviewer named on #1727: `helpers.saveShopName()` is a property of an object
+    // literal, not a top-level declaration, so the reader could not resolve it - and an
+    // unresolvable name is treated as outside its claim, which let a basis that says "no write is
+    // reachable" print ok over a helper that writes a row.
+    const entry = register("/seller/api/audit-probe", {
+      proof: { file: "apps/seller-service/src/controllers/probe.ts", handler: "createViaObjectLiteral" },
+    });
+    expect(rulesWith("missing-audit", entry)).toContain("audit-exemption-basis");
+  });
+
+  it("accepts an object-literal property that writes nothing (positive control)", () => {
+    // Without this the rule could pass by refusing every handler that mentions an object literal,
+    // which would be a different rule and a worse one.
+    const entry = register("/seller/api/audit-probe", {
+      proof: { file: "apps/seller-service/src/controllers/probe.ts", handler: "createViaReadOnlyObjectLiteral" },
+    });
+    const rules = rulesWith("missing-audit", entry);
+    expect(rules).not.toContain("audit-exemption-basis");
+  });
+
   it("refuses a delete registered under the notification read-flag basis", () => {
     // The basis is PATCH-only because a prefix waiver with no method is how two deletes hid
     // behind it: after a delete, the row that says the seller was told is gone. Read on the

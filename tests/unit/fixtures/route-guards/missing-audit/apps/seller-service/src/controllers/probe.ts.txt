@@ -20,3 +20,19 @@ export const createViaHelper = async () => {
 export const createViaConciseHelper = async () => {
   return conciseSave();
 };
+
+// A helper that is a property of an object literal in the same module, and the two handlers that
+// call it. The one that writes proves the reader follows this shape; the one that does not is the
+// positive control, so the rule is not just "refuse anything with an object literal in it".
+const helpers = {
+  saveShopName: async () => prisma.shops.update({ where: { id: "s1" }, data: { name: "x" } }),
+  readOnlyNote: async () => "note",
+};
+
+export const createViaObjectLiteral = async () => {
+  return helpers.saveShopName();
+};
+
+export const createViaReadOnlyObjectLiteral = async () => {
+  return helpers.readOnlyNote();
+};

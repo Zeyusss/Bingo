@@ -2049,6 +2049,99 @@ function escapeForRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// The body of `name` when it is a property of an object literal in this file.
+//
+// Two spellings, and both are only read inside a block (bracket depth above zero): `name: async
+// (x) => {...}`, `name: (x) => expr`, `name: function (x) {...}`, and method shorthand
+// `name(x) {...}`. At depth zero the first is a variable declaration the declaration search above
+// has already looked for and the second would be a call, so the depth test - not a naming
+// convention - is what keeps the two apart. The method form also requires the closing paren to be
+// followed by `{`, which a call's line does not have.
+//
+// Why it is here: a helper written this way was an unresolvable name, and an unresolvable name is
+// treated as outside this reader's claim - so a basis saying "no write is reachable from the
+// handler" printed ok on a handler whose helper writes a row. Found by a reviewer on #1727 and
+// pinned by the fixture case that calls helpers.saveShopName().
+function objectLiteralBody(src, name) {
+  const safe = escapeForRegExp(name);
+  const scan = blankStrings(src);
+  const tries = [];
+  for (const m of src.matchAll(new RegExp(`^[ \\t]*${safe}[ \\t]*:[ \\t]*`, "gm"))) {
+    if (depthIn(scan, m.index) !== 0) tries.push({ at: m.index + m[0].length, form: "property" });
+  }
+  for (const m of src.matchAll(new RegExp(`^[ \\t]*(?:async[ \\t]+)?${safe}[ \\t]*(\\()`, "gm"))) {
+    if (depthIn(scan, m.index) !== 0) tries.push({ at: m.index + m[0].length - 1, form: "method" });
+  }
+  for (const attempt of tries) {
+    if (attempt.form === "method") {
+      const inner = balanced(src, attempt.at);
+      if (inner === null) continue;
+      const after = attempt.at + inner.length + 2;
+      const braceAt = src.indexOf("{", after);
+      if (braceAt < 0 || src.slice(after, braceAt).trim() !== "") continue;
+      const body = balanced(src, braceAt);
+      if (body !== null) return body;
+      continue;
+    }
+    const rest = src.slice(attempt.at);
+    if (/^function\b/.test(rest)) {
+      const open = src.indexOf("(", attempt.at);
+      if (open < 0) continue;
+      const inner = balanced(src, open);
+      if (inner === null) continue;
+      const after = open + inner.length + 2;
+      const braceAt = src.indexOf("{", after);
+      if (braceAt < 0) continue;
+      const body = balanced(src, braceAt);
+      if (body !== null) return body;
+      continue;
+    }
+    // An arrow, and only an arrow: `name: someFunction` is an alias this reader does not follow,
+    // and a `=>` after the value's own terminator belongs to something else.
+    const arrow = src.indexOf("=>", attempt.at);
+    const terminator = [",", ";", "}"]
+      .map((c) => src.indexOf(c, attempt.at))
+      .filter((i) => i >= 0)
+      .sort((a, b) => a - b)[0];
+    if (arrow < 0 || (terminator !== undefined && arrow > terminator)) continue;
+    if (/^[ \t\r\n]*\{/.test(src.slice(arrow + 2))) {
+      const body = balanced(src, src.indexOf("{", arrow));
+      if (body !== null) return body;
+    } else {
+      // A concise arrow that is an object property ends at a `,` or the closing `}`, not at a
+      // `;` - `statementEnd` looks for a semicolon and returned -1 here, so the body came back
+      // unread and the write in it was invisible. Measured on the fixture: the property form read
+      // as no body until this looked for the value's own terminator.
+      const end = objectValueEnd(src, arrow + 2);
+      if (end > 0) return src.slice(arrow + 2, end);
+    }
+  }
+  return null;
+}
+
+// Where an object-literal value ends: the first `,` or `}` at the value's own depth, or a `;` if
+// one comes first. -1 when the file ends inside it.
+function objectValueEnd(src, from) {
+  const scan = blankStrings(src);
+  let depth = 0;
+  let quote = null;
+  for (let i = from; i < scan.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "(" || c === "{" || c === "[") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) return c === "}" ? i : -1;
+      depth--;
+    } else if ((c === "," || c === ";") && depth === 0) return i;
+  }
+  return -1;
+}
+
 function handlerBody(root, fromRel, name, aliasHops = 0) {
   // A handler written inline on the registration is not a name at all. Building a
   // pattern out of it threw "Invalid regular expression" and lost the route name
@@ -2115,6 +2208,11 @@ function handlerBody(root, fromRel, name, aliasHops = 0) {
       if (alias && aliasHops < 1) return handlerBody(root, rel, alias[1], aliasHops + 1);
       return { error: `${name} is declared in ${rel} but its body cannot be read` };
     }
+    // A helper that is a property of an object literal in this module. Before this, the name was
+    // unresolvable here and the reader treated it as outside its claim, which is how a basis that
+    // says "no write is reachable" stayed green over a helper that writes one.
+    const propertyBody = objectLiteralBody(src, name);
+    if (propertyBody !== null) return { body: propertyBody, rel };
     const named = new RegExp(`(?:import|export)\\s*\\{[^}]*\\b${safe}\\b[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`).exec(src);
     const barrel = named
       ? null
