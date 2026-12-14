@@ -41,7 +41,10 @@ jest.mock("@packages/libs/prisma", () => ({
       // snapshot and reads it back for the sequence number.
       findUnique: jest.fn().mockResolvedValue({ stateVersion: 0, stateProjection: null }),
     },
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn() },
+    order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn() },
     chargeback_disputes: { findMany: jest.fn(), count: jest.fn(), updateMany: jest.fn() },
     reconciliation_work_items: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),

@@ -23,6 +23,9 @@ jest.mock("@packages/libs/prisma", () => {
     // fake answers the writer's two reads honestly: a row is claimable once, and findUnique
     // answers only after a create has stored it.
     order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(async (args: any) =>
         orderEventRows.some((row) => row?.idempotencyKey === args?.where?.idempotencyKey) ? { seq: 1 } : null,
       ),

@@ -87,8 +87,14 @@ import { deriveOrderStateWithDetermined, readOrderStateProjection } from "@packa
 export const summariseReplayFindings = (
   replay: ProjectionReplay,
   namedLimit = 10,
-): { contradicting: number; silent: number; structural: number; summary: string } => {
-  const { orders, compared, findings } = replay;
+  /**
+   * How many rows this page's log shows were healed: a write found the row's `stateVersion`
+   * behind its log and moved it up to the log's own next number before appending. Not a
+   * finding - nothing is wrong after it - but a number nobody could believe was repaired, so
+   * the line says how many. Zero is the ordinary night and stays out of the sentence.
+   */
+): { contradicting: number; silent: number; structural: number; heals: number; summary: string } => {
+  const { orders, compared, findings, heals } = replay;
   const contradictingKinds = new Set(["status", "deliveryStatus", "refundSettledMinor"]);
   const contradicting = findings.filter((finding) => contradictingKinds.has(finding.kind)).length;
   const silent = findings.filter((finding) => finding.kind === "log-silent").length;
@@ -105,13 +111,17 @@ export const summariseReplayFindings = (
   // existed, or moved without recording one. They are not clean, they are unexamined, and the line
   // says so before it lists the ones that are not.
   const withoutEvents = orders - compared;
+  // The heal is not a finding: nothing is wrong with the row after it. It is a number nobody
+  // could believe that was repaired, so the line says how many, and says nothing on the
+  // ordinary night when the count is zero.
+  const healed = heals > 0 ? `; ${heals} log(s) healed to their version` : "";
   const summary =
     `${findings.length} finding(s) across ${ordersWithFindings} order(s): ${contradicting} where the log contradicts the row, ` +
     `${silent} where the log never named the column, ${structural} structural. ${compared} of ${orders} order(s) ` +
     `compared, ${withoutEvents} carry no events and were not compared - ${named.join(", ")}${
       findings.length > namedLimit ? `, and ${findings.length - namedLimit} more` : ""
-    }`;
-  return { contradicting, silent, structural, summary };
+    }${healed}`;
+  return { contradicting, silent, structural, heals, summary };
 };
 
 export type ProjectionDrift = {
@@ -136,6 +146,8 @@ export type ProjectionReplay = {
   orders: number;
   compared: number;
   findings: ProjectionDrift[];
+  /** Log rows that say the writer moved a row's version up to its log's next number. */
+  heals: number;
 };
 
 export type ReplayOptions = {
@@ -164,7 +176,7 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
     ...(options.limit ? { take: options.limit } : {}),
   });
 
-  if (orders.length === 0) return { orders: 0, compared: 0, findings: [] };
+  if (orders.length === 0) return { orders: 0, compared: 0, findings: [], heals: 0 };
 
   // One read for the whole page, then grouped in memory: a per-order query turns a
   // replay of a large table into a round trip per row, which is how a nightly check
@@ -183,6 +195,9 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
   }
 
   const findings: ProjectionDrift[] = [];
+  // The heals this page's logs carry. Counted from the events already read, so the line can
+  // say how many rows were repaired without a second query.
+  const heals = events.filter((event: any) => String(event.kind) === "log_seq_healed").length;
   let compared = 0;
 
   for (const order of orders) {
@@ -392,5 +407,5 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
     }
   }
 
-  return { orders: orders.length, compared, findings };
+  return { orders: orders.length, compared, findings, heals };
 };

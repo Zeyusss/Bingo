@@ -145,7 +145,17 @@ describe("the state snapshot", () => {
       deliveryStatus: "Packed",
       version: 1,
     });
-    expect(db.order_events.findMany).not.toHaveBeenCalled();
+    // The writer asks the log one thing before it appends: the highest `seq` it already
+    // carries, so a row whose version is behind its log takes the log's next number instead
+    // of one the log already holds. A row with no events answers 0 and the version stays the
+    // one the increment produced.
+    expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
+    expect((db.order_events.findMany.mock.calls[0] as any[])[0]).toEqual({
+      where: { orderId: "order-1" },
+      orderBy: { seq: "desc" },
+      take: 1,
+      select: { seq: true },
+    });
   });
 
   it("is current only when its stamp is the row's own stateVersion", () => {

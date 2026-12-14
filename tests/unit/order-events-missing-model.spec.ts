@@ -24,7 +24,9 @@ const completeDouble = () => ({
       findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (a: any) => a?.data ?? {}) },
   orders: {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-    findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
+    // The row before the write and after it: the claim increments, so a double that answers the
+    // same version both times is not modelling the write it is standing in for.
+    findUnique: jest.fn().mockResolvedValueOnce({ stateVersion: 0 }).mockResolvedValue({ stateVersion: 1 }),
   },
 });
 

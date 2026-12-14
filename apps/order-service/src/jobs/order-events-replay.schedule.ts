@@ -38,13 +38,13 @@ export const orderEventsReplayJob = scheduleJob(
     const startedAt = new Date().toISOString();
     const started = Date.now();
     try {
-      const { orders, compared, findings } = await findProjectionDrift(prisma);
+      const { orders, compared, findings, heals } = await findProjectionDrift(prisma);
       if (findings.length === 0) {
         await recordJobRun("order_events_replay", {
           status: "Success",
           startedAt,
           durationMs: Date.now() - started,
-          details: { orders, compared, withoutEvents: orders - compared },
+          details: { orders, compared, withoutEvents: orders - compared, heals },
         });
         return;
       }
@@ -56,7 +56,7 @@ export const orderEventsReplayJob = scheduleJob(
       // scheduler; `refundedMinor` is one of the contradiction kinds there. It is handed the
       // whole replay, not the findings, because the line has to say how many orders were
       // compared and how many carry no events: a finding count alone reads as the whole table.
-      const { summary } = summariseReplayFindings({ orders, compared, findings }, NAMED_IN_LOG);
+      const { summary } = summariseReplayFindings({ orders, compared, findings, heals }, NAMED_IN_LOG);
       // Logged with the ids first, then recorded as a failed run: the log line is
       // for whoever is awake, the record is for whoever looks tomorrow.
       logger.error(`[order-events-replay] ${summary}`);

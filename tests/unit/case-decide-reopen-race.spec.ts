@@ -33,6 +33,9 @@ jest.mock("@packages/libs/prisma", () => {
     case_events: { create: jest.fn() },
     // The close the drain runs inside this transaction appends its event here.
     order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },

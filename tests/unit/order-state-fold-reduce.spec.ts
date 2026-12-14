@@ -209,6 +209,11 @@ const EXPECTED: Record<string, Expectation> = {
   chargeback_opened: { from: PAID, to: { ...PAID, moneyState: "disputed" } },
   chargeback_lost: { from: PAID, to: { ...PAID, moneyState: "disputed" } },
   chargeback_won: { from: PAID, to: { ...PAID, moneyState: "paid" } },
+  // The writer's own marker, not a fact about the order: it says the row's version was behind
+  // its log and the write moved it up before appending the fact it was called for. It decides
+  // nothing, so the answer is the state it was handed - which is why the row's `to` is its
+  // `from`.
+  log_seq_healed: { from: PAID, to: { ...PAID } },
 };
 
 // The arrival is a fact of its own because the column cannot hold it: a cancellation

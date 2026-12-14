@@ -74,6 +74,10 @@ export const ORDER_EVENT_KINDS = [
   "chargeback_opened",
   "chargeback_won",
   "chargeback_lost",
+  // The writer's own marker, not a fact about the order: the row's `stateVersion` was behind
+  // its log and the write moved it up to the log's next number before appending the fact it
+  // was called for. It is a kind rather than a flag so the nightly read can count heals.
+  "log_seq_healed",
 ] as const;
 
 export type OrderEventKind = (typeof ORDER_EVENT_KINDS)[number];
@@ -515,6 +519,7 @@ export const KNOWN_ORDER_EVENT_KINDS = [
   "chargeback_opened",
   "chargeback_lost",
   "chargeback_won",
+  "log_seq_healed",
 ] as const;
 
 /**
@@ -690,6 +695,10 @@ export const applyOrderEvent = (
       // The bank gave the money back, so the dispute is over and what the
       // order kept is what it kept before it.
       return next({ moneyState: state.refundedMinor > 0 ? "partly_refunded" : "paid" });
+    // The writer's own marker: it says the row's version was behind its log and the write
+    // moved it up before appending the fact it was called for. It decides no field.
+    case "log_seq_healed":
+      return state;
     default:
       // An unknown kind is not folded into a guess. A log that carries one is
       // a log written by code this file does not know, and the replay check

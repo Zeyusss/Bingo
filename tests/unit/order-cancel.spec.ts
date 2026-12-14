@@ -16,7 +16,10 @@ const fakeTx = (options: { redemptions?: any[] } = {}) => {
     calls.push({ model, op, args });
   };
   const tx = {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       // The cancellation prices its cap against the settled marker, so it reads the
       // marker in the same transaction (row 1300).
@@ -241,7 +244,10 @@ const liveRow = (fields: Record<string, any>) => {
     // client it is handed: without it the writer refuses rather than writing a status with no
     // event behind it. Same shape as the module mock above, so a case that reads the courtesy
     // answer and a case that only cares about the claim both get a working fake.
-    order_events: { findUnique: async () => null, create: async (args: any) => args?.data ?? {} },
+    order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]), findUnique: async () => null, create: async (args: any) => args?.data ?? {} },
     orders: {
       // recordOrderEvent reads the row's position before it claims the transition, and asks for
       // that one column: a fake that answers the whole row would let a select-shaped read pass

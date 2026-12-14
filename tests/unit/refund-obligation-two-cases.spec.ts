@@ -79,6 +79,9 @@ it("closes only the order no case holds, and leaves the obligation for the other
     },
     // The close appends one event per order it closes, in this same transaction.
     order_events: {
+        // The writer reads the log's highest seq before it appends (a row whose version
+        // is behind its log heals rather than reusing a number); an empty log answers 0.
+        findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
