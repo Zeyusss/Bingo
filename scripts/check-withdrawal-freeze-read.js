@@ -99,7 +99,7 @@ const ALLOW = [
       "the pending total the commit re-reads inside its own transaction, which is where the cap is actually enforced: it sums COUNTED_TOWARD_CAPS, so a request in an unclassified state is not in the total and a second payout can be committed against money already spoken for. Deferred to row 1207 rather than fixed here for the same reason as the others - one change moves the complement everywhere it is summed",
   },
   {
-    match: "apps/order-service/src/utils/withdrawal-decide.ts:174",
+    match: "apps/order-service/src/utils/withdrawal-decide.ts:190",
     exempts: 1,
     reason:
       "the shop's pending rows read through the decision's transaction before it pays: COUNTED_TOWARD_CAPS again, so an unclassified request is invisible to the affordability question and the payout is priced against a total that is missing it. Deferred to row 1207, which owns the complement for every caps sum",
