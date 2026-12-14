@@ -110,6 +110,22 @@ export type WithdrawalPayHooks = {
   afterBalanceRead?: (attempt: number) => Promise<void>;
 };
 
+/**
+ * A money figure as a number, or null when it was not read.
+ *
+ * Null rather than zero, because zero is a fact about the seller's money and absence is not. Used on
+ * a figure that is persisted and printed, so a default here becomes a claim a person reads.
+ */
+const minorOrNull = (value: unknown): number | null => {
+  const amount =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  return Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : null;
+};
+
 export const decideWithdrawalById = async (
   request: DecideWithdrawalRequest,
   client: any = prisma,
@@ -324,7 +340,13 @@ export const decideWithdrawalById = async (
       // in decisionNote: that field is scoped to why a decision was made, and the fail
       // path already writes it. Two meanings in one column is how a reader ends up
       // trusting the wrong one.
-      const heldMinor = Math.max(0, Math.round(Number(error.availableMinor) || 0));
+      // A refusal whose error carries no figure is not a refusal of zero. `Number(...) || 0` wrote
+      // 0 to `payRefusedAvailableMinor` and printed "The wallet held 0.00 EGP of the X it tried to
+      // pay" - a statement about the seller's money made from a figure nobody read, kept on the row
+      // and read back by the admin page. The only thrower of this code sets the figure today, so
+      // this arm is unreachable as things stand; it is written for the second thrower, because the
+      // column is nullable and the sentence has to survive it.
+      const heldRead = minorOrNull(error.availableMinor);
       const refusedSettledMinor = Math.max(
         0,
         Math.round(Number(error.settledMinor ?? settled) || 0),
@@ -334,7 +356,7 @@ export const decideWithdrawalById = async (
           where: { id: request.id, status: "approved" },
           data: {
             payRefusedAt: new Date(),
-            payRefusedAvailableMinor: heldMinor,
+            payRefusedAvailableMinor: heldRead,
             payRefusedSettledMinor: refusedSettledMinor,
             updatedAt: new Date(),
           },
@@ -346,7 +368,7 @@ export const decideWithdrawalById = async (
           console.error("[withdrawal] refusal not recorded on the row", {
             withdrawalId: String(request.id),
             settledMinor: refusedSettledMinor,
-            availableMinor: heldMinor,
+            availableMinor: heldRead,
             error: writeError?.message ?? writeError,
           });
         });
@@ -358,8 +380,11 @@ export const decideWithdrawalById = async (
         // chargeback, a second payout, a new case hold or a reservation all produce the
         // same figure, so naming a refund here would be false in those cases.
         message:
-          `The wallet held ${formatEgp(heldMinor / 100)} of the ` +
-          `${formatEgp(refusedSettledMinor / 100)} it tried to pay. The request stays ` +
+          (heldRead === null
+            ? `The wallet could not cover the ${formatEgp(refusedSettledMinor / 100)} it tried to ` +
+              "pay, and how much it held could not be read. The request stays "
+            : `The wallet held ${formatEgp(heldRead / 100)} of the ` +
+              `${formatEgp(refusedSettledMinor / 100)} it tried to pay. The request stays `) +
           // "can be paid", not "will pay": nothing re-attempts a refused payout. Every
           // reader and writer of payRefusedAt is the two pages and this service, and no
           // job touches withdrawal_requests, so a promise of automatic payment would be

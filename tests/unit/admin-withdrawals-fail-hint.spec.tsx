@@ -80,3 +80,48 @@ describe("the hint on the fail form", () => {
     await waitFor(() => expect(record.disabled).toBe(false));
   });
 });
+
+describe("the refused-payout sentence on the row", () => {
+  // The sentence is a fact about the seller's money that an admin reads and repeats. The figure it
+  // held is nullable on the row, and `?? 0` printed "The wallet held 0.00 EGP" for a figure nobody
+  // measured - the same rule the money side now follows, at the last place it was still broken.
+  const openRow = async (over: Record<string, any>) => {
+    http.get.mockResolvedValue({ data: { success: true, withdrawals: [row(over)] } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const utils = render(
+      <QueryClientProvider client={client}>
+        <AdminWithdrawalsPage />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(utils.container.textContent).toContain("4,500.00"));
+    return utils;
+  };
+
+  it("prints the figure the row carries", async () => {
+    const { container } = await openRow({
+      payRefusedAt: "2026-12-08T09:30:00.000Z",
+      payRefusedAvailableMinor: 120_000,
+      payRefusedSettledMinor: 450_000,
+    });
+    const text = container.textContent ?? "";
+
+    expect(text).toContain("The wallet held");
+    expect(text).toContain("1,200.00");
+    expect(text).toContain("4,500.00");
+  });
+
+  it("does not turn a figure the row does not carry into 0.00", async () => {
+    const { container } = await openRow({
+      payRefusedAt: "2026-12-08T09:30:00.000Z",
+      payRefusedAvailableMinor: null,
+      payRefusedSettledMinor: 450_000,
+    });
+    const text = container.textContent ?? "";
+
+    expect(text).not.toContain("The wallet held");
+    expect(text).not.toContain("0.00 EGP of the");
+    // What is known: the amount it tried to pay, and that the held figure was not read.
+    expect(text).toContain("how much it held could not be read");
+    expect(text).toContain("4,500.00");
+  });
+});

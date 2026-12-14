@@ -828,10 +828,23 @@ const WithdrawalsQueuePage = () => {
                   ) : null}
                   {row.payRefusedAt ? (
                     <div className="mt-1 text-xs text-amber-700">
-                      The wallet held{" "}
-                      {formatEgp((row.payRefusedAvailableMinor ?? 0) / 100)} of the{" "}
-                      {formatEgp((row.payRefusedSettledMinor ?? row.settledMinor ?? row.amountMinor) / 100)}{" "}
-                      it tried to pay.
+                      {row.payRefusedAvailableMinor == null ? (
+                        // A row can carry the refusal without the figure it held - the column is
+                        // nullable and a writer that did not read it writes null. `?? 0` printed
+                        // "held 0.00 EGP", which is a fact about the seller's money that nobody
+                        // measured; the sentence says what is known instead.
+                        <>
+                          The wallet could not cover the{" "}
+                          {formatEgp((row.payRefusedSettledMinor ?? row.settledMinor ?? row.amountMinor) / 100)}{" "}
+                          it tried to pay, and how much it held could not be read.
+                        </>
+                      ) : (
+                        <>
+                          The wallet held {formatEgp(row.payRefusedAvailableMinor / 100)} of the{" "}
+                          {formatEgp((row.payRefusedSettledMinor ?? row.settledMinor ?? row.amountMinor) / 100)}{" "}
+                          it tried to pay.
+                        </>
+                      )}
                     </div>
                   ) : null}
                   {row.payoutReference ? (
