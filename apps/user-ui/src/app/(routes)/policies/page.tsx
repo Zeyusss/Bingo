@@ -10,7 +10,7 @@ export default function Page() {
     { title: "Off-Platform", href: "/policies/off-platform", icon: ShieldCheck },
     { title: "Content Moderation", href: "/policies/content-policy", icon: FileText },
     { title: "Handmade Policy", href: "/policies/handmade", icon: Users },
-    { title: "Purchase Protection For Sellers", href: "/policies/purchies", icon: ShoppingBag },
+    { title: "Sellers and Refunds", href: "/policies/purchies", icon: ShoppingBag },
     { title: "Community Policy", href: "/policies/commuinty", icon: Users },
     { title: "Buyer Policy", href: "/policies/buyer-policy", icon: ShoppingBag },
     { title: "Cases Policy", href: "/policies/cases", icon: Gavel },

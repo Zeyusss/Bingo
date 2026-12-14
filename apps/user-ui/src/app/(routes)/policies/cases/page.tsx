@@ -51,7 +51,9 @@ Here are a couple of things to keep in mind:
       	A buyer can only use one method of dispute resolution against sellers on Bingo. If a buyer has filed a chargeback with their credit card company, they cannot also open a case. If a buyer files a chargeback after opening a case on Bingo, that Bingo case will be closed.
       </li>
       <li>
-        If a buyer paid through PayPal, Bingo may advise them to contact PayPal for a refund.
+        {/* PayPal is not one of the ways an order can be paid on Bingo: checkout takes a card
+            or cash on delivery. A buyer who paid by card can still raise a chargeback with their
+            bank, and the paragraph above covers what happens then. */}
       </li>
       
     
@@ -68,7 +70,9 @@ Here are a couple of things to keep in mind:
   <li>The buyer has reported the order issue to the seller by selecting Help with Order within the Purchases and Reviews section, and has given the seller 48 hours to resolve the issue.</li>
   <li>The buyer wants to open a case because the item never arrived, arrived after the estimated delivery date window, or does not match the listing description, as described below.</li>
 </ol><br />
-           <strong> <h1 className="text-gray-700 text-[18px]  text-semibold">Bingo’s Purchase Protection Program</h1></strong> 
+           {/* Not a programme: Bingo decides the case and refunds, which the sentences under this heading
+    describe correctly. The name promised a coverage scheme that does not exist. */}
+           <strong> <h1 className="text-gray-700 text-[18px]  text-semibold">How Bingo decides a case</h1></strong> 
   <p className="text-gray-500 ml-2" >
   In many cases, order issues can be resolved directly with the seller, or items can be returned according to the seller’s return policy. 
   However, we believe that you should always get the item you ordered, or get your money back, so when those expectations aren’t met, Bingo will step in to support you.
@@ -91,7 +95,7 @@ Here are a couple of things to keep in mind:
 <p  className="text-gray-500 ml-4 ">If an item was shipped and has a tracking number, you may be able to open a shipping carrier claim by directly contacting the carrier.</p>
 
 <strong> <h4  className="text-gray-700 ml-2 text-[18px]">Exceptions</h4></strong> 
-<p  className="text-gray-500 ml-4">Items delayed due to events outside the seller’s control, such as carrier strikes, natural disasters, war, or similar force majeure events, as determined by Bingo, do not qualify for the Purchase Protection Program.</p>
+<p  className="text-gray-500 ml-4">Items delayed due to events outside the seller’s control, such as carrier strikes, natural disasters, war, or similar force majeure events, as determined by Bingo, do not qualify for a case through Bingo.</p>
 <strong><h1 className="text-gray-700 text-[18px]  font-bold">B. Undamaged Items and Packaging</h1></strong>
 <p className="text-gray-500 text-[16px] ml-4">Items arrive undamaged, and are packaged to withstand handling in transit.</p>
  <strong><h1 className="text-gray-700 text-[18px]  font-bold">C. Items Match the Listing Description</h1></strong>
@@ -111,8 +115,12 @@ Here are a couple of things to keep in mind:
 
 </div>
 <div>
-  <strong><h1 className="text-gray-700 text-[18px]  font-bold">Bingo’s Purchase Protection Program for Sellers:</h1></strong>
-  <p  className="text-gray-500 ml-4">Bingo’s Purchase Protection Program for Sellers helps qualified sellers to resolve eligible non-delivery, damaged, and not-as-described cases. We understand that things can still go wrong, even if a seller has taken all of the necessary steps to ensure a good buyer experience. In these cases, where an order meets all of our requirements, Bingo will refund buyers for orders (including shipping & taxes) and sellers will not be held responsible.</p>
+  {/* This said a seller who met the requirements "will not be held responsible". Nothing in the
+      order service covers a refund on a seller's behalf: there is no protection state, and every
+      refund path writes a reversal against the seller's own earning row. So the page says what the
+      ledger does. */}
+  <strong><h1 className="text-gray-700 text-[18px]  font-bold">What a refund costs a seller</h1></strong>
+  <p  className="text-gray-500 ml-4">Bingo does not run a seller protection programme. When a case is decided in the buyer&apos;s favour, Bingo refunds the buyer and the amount is taken off the seller&apos;s balance for that order, including the original shipping. Meeting the shipping and listing steps on the seller policy page does not change who pays; it only makes a case less likely to be decided against the shop.</p>
 </div>
      
 
@@ -132,7 +140,7 @@ Here are a couple of things to keep in mind:
       <li>Items that are accurately described but don’t meet a buyer's expectations.</li>
       <li>Cost of shipping disputes.</li>
       <li>Items that are purchased in person.</li>
-      <li>Transactions where payment is not processed by Bingo Payments, for example in an offsite transaction.</li>
+      <li>Transactions paid outside Bingo, for example an offsite transaction between a buyer and a seller.</li>
       <li>Disputes covered by local warranty or return laws applicable to a seller or their product</li>
       </ul>
       <br/>
@@ -145,12 +153,15 @@ Here are a couple of things to keep in mind:
    {/* section4 */}
     <section id="section4" className="pt-[100px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Case Resolution </h2>
-          <p className="text-gray-500 ml-4">Once a case is opened, Bingo will usually resolve and close the case automatically on behalf of the buyer and seller. Bingo reserves the right to resolve the case on a seller’s behalf, including, but not limited to, by issuing a refund to the buyer and recouping funds from the seller’s account if payment was made via Bingo Payments.</p>
+          <p className="text-gray-500 ml-4">Once a case is opened, Bingo will usually resolve and close the case automatically on behalf of the buyer and seller. Bingo reserves the right to resolve the case on a seller’s behalf, including, but not limited to, by issuing a refund to the buyer and recouping the amount from the seller&apos;s balance.</p>
      <br />
   <p className="text-gray-500 ml-4">In some cases, Bingo may need to investigate further in order to resolve the case. Each case must remain open until a resolution has been reached. Bingo may reach out to you to provide more information on the case, and you should promptly respond. Sellers must respond within 2 calendar days.</p>
        <br /> <p className="text-gray-500 ml-4">Bingo reserves the right to resolve an order issue before the 48-hour window for circumstances including, but not limited to, seller inactivity, harassment, refusal of service, manipulation, and undermining the integrity of the case system. </p>
         <br /><p className="text-gray-500 ml-4">Bingo may close or resolve a case due to lack of participation from either party, or reopen a previously closed case to further investigate tracking issues or other aspects of the dispute. To maintain the integrity of the case system, a seller cannot encourage or require a buyer to close a case as a condition of resolving the dispute.</p>
-        <br /><p className="text-gray-500 ml-4">In the unlikely event that a case remains unresolved for more than 365 days, it is considered to be a late delivery, and the only acceptable resolution is a full refund.</p>
+        {/* "A case unresolved for more than 365 days is a late delivery and the only acceptable
+            resolution is a full refund" was here. There is no 365 anywhere in the order service -
+            no job, no timer, no branch - so the sentence promised a rule nothing kept. */}
+
         </section>
      
       

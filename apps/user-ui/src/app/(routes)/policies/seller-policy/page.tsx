@@ -57,7 +57,7 @@ export default function Home() {
       <ol className="list-[lower-alpha] pl-5 space-y-1 text-gray-500 mt-2 ml-6">
         <li>Reviews</li>
         <li>Bingo’s Case System</li>
-        <li>Bingo's Purchase Protection Program for Sellers</li>
+        <li>Who pays for a refund</li>
         <li>Your Seller Account and Bingo’s Terms</li>
       
       </ol>
@@ -223,11 +223,16 @@ If you are unable to complete a transaction, you must notify the buyer via Messa
     <p className="text-gray-500 text-[16px] ml-1">limited to, automatically closing the case and issuing a refund to the buyer, or reviewing the case further to help the buyer and seller resolve it as quickly as possible.</p><br/>
     <p className="text-gray-500 text-[16px] ml-1">Bingo reserves the right to resolve an order issue before the 48-hour window for circumstances including, but not limited to, seller inactivity, harassment, refusal of service, manipulation, and undermining the integrity of the case system.</p><br/>
     <p className="text-gray-500 text-[16px] ml-1">
-      Buyers may file a case for items that never arrive, arrive late or, arrive damaged, or do not match the listing description as part of Bingo’s Purchase Protection Program Bingo may request your assistance in resolving a case opened against your shop. By using Bingo’s case system, you understand that Bingo may use your personal information for the purpose of resolving disputes with other members. </p><br/></li>
-    <li className="text-[18px] text-gray-700 font-semibold">Bingo's Purchase Protection Program for Sellers<br/>
-    <p className="text-gray-500 text-[16px] ml-1">For certain cases, sellers are protected by Bingo's Purchase Protection Program. If the case falls outside of Bingo's Purchase Protection Program for Sellers, unless otherwise required by law, you will be required to refund the order, including original shipping and return shipping. Bingo reserves the right to issue a refund to the buyer and recoup funds from your account, including your payment account reserve, if payment was made via Bingo Payments.</p><br/></li>
+      Buyers may file a case for items that never arrive, arrive late or damaged, or do not match the listing description. Bingo may request your assistance in resolving a case opened against your shop. By using Bingo’s case system, you understand that Bingo may use your personal information for the purpose of resolving disputes with other members. </p><br/></li>
+    {/* "For certain cases, sellers are protected by Bingo's Purchase Protection Program." There is
+        no such programme: no protection state in the order service, and every refund path writes a
+        reversal against the seller's own earning row. The rest of the sentence was true and stays.
+        The comment sits above the list item rather than between the label and the paragraph, so the
+        hard break there still separates two blocks. */}
+    <li className="text-[18px] text-gray-700 font-semibold">Who pays for a refund<br/>
+    <p className="text-gray-500 text-[16px] ml-1">Unless otherwise required by law, you are required to refund the order, including original shipping and return shipping. Bingo reserves the right to issue a refund to the buyer and recoup the amount from your balance, including any reserve held against it.</p><br/></li>
     <li className="text-[18px] text-gray-700 font-semibold"> Your Seller Account and Bingo’s Terms<br/>
-    <p className="text-gray-500 text-[16px] ml-1">In order to keep Bingo safe and improve our Services, we may take actions that limit the visibility of your shop, listings or ads, or that impact your payment account. In the event a shop sees unusual order activity, or we otherwise believe that your actions or shop may result in buyer disputes, chargebacks, increased risk of fraud, counterfeiting, or other claims, Bingo may take actions such as limiting visibility of your account, placing restrictions or reserves on your payments account, or suspending your Bingo account, in accordance with our Terms of Use, including this Policy and our Bingo Payments Policy. When appropriate and permitted by law, Bingo will communicate information to the affected seller about the issue.</p><br/>
+    <p className="text-gray-500 text-[16px] ml-1">In order to keep Bingo safe and improve our Services, we may take actions that limit the visibility of your shop, listings or ads, or that impact your payment account. In the event a shop sees unusual order activity, or we otherwise believe that your actions or shop may result in buyer disputes, chargebacks, increased risk of fraud, counterfeiting, or other claims, Bingo may take actions such as limiting visibility of your account, placing restrictions or reserves on your payments account, or suspending your Bingo account, in accordance with our Terms of Use, including this Policy. When appropriate and permitted by law, Bingo will communicate information to the affected seller about the issue.</p><br/>
 
     <br/>
   
