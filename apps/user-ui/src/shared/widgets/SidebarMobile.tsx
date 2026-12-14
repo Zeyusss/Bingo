@@ -3,20 +3,34 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { X, Search, ChevronRight } from "lucide-react";
+import { CATEGORY_OPTIONS } from "@packages/libs/validation/categories";
 
-const categories = [
-  "Jewelry",
-  "Clothing",
-  "Clothing & Fashion",
-  "Home Decor",
-  "Art",
-  "Toys",
-  "Accessories",
-  "Bags",
-  "Ceramics",
-  "Woodwork",
-  "Knitting",
-];
+// Named by canonical slug, never by a typed label. The label comes from the same list the seller
+// form and the product filter use (packages/libs/validation/categories.ts), so it cannot drift
+// from them, and the slug is what `/products?categories=` resolves. The list used to be eleven
+// hand-typed labels, and two of them - "Accessories" and "Woodwork" - were neither a slug nor a
+// canonical label: the resolver passes anything else through unchanged and the filter is an exact
+// match, so those two taps returned an empty page. "Clothing" and "Clothing & Fashion" sat
+// adjacent and were one destination under two names.
+//
+// The subset and its order are an editorial choice; the vocabulary is not. A slug that is not in
+// CATEGORY_OPTIONS is caught by mobile-drawer-categories.spec.tsx rather than shipped.
+export const CATEGORY_SLUGS = [
+  "jewelry",
+  "clothing",
+  "home_decor",
+  "art",
+  "toys",
+  "bags",
+  "ceramics",
+  "furniture",
+  "knitting",
+] as const;
+
+const categories = CATEGORY_SLUGS.flatMap((slug) => {
+  const option = CATEGORY_OPTIONS.find((entry) => entry.value === slug);
+  return option ? [{ slug, label: option.label }] : [];
+});
 
 // Every entry here has to be a route that exists. The drawer used to carry the theme's menu -
 // /demos, /showrooms and /gift-cards, none of which is a page, and /about, which is /about-us - so a
@@ -42,8 +56,8 @@ const SidebarMobile = ({
   const [activeTab, setActiveTab] = useState<"categories" | "menu">("categories");
   const router = useRouter();
 
-  const handleCategoryClick = (category: string) => {
-    router.push(`/products?categories=${encodeURIComponent(category)}`);
+  const handleCategoryClick = (categorySlug: string) => {
+    router.push(`/products?categories=${encodeURIComponent(categorySlug)}`);
     onClose();
   };
 
@@ -122,11 +136,11 @@ const SidebarMobile = ({
           <ul>
             {categories.map((item) => (
               <li
-                key={item}
-                onClick={() => handleCategoryClick(item)}
+                key={item.slug}
+                onClick={() => handleCategoryClick(item.slug)}
                 className="py-2 border-b flex justify-between items-center cursor-pointer hover:text-orange-500"
               >
-                {item} <ChevronRight size={16} />
+                {item.label} <ChevronRight size={16} />
               </li>
             ))}
           </ul>
