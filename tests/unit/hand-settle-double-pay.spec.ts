@@ -51,7 +51,14 @@ jest.mock("@packages/libs/prisma", () => {
     coupon_user_usage: { updateMany: jest.fn() },
     discount_codes: { updateMany: jest.fn(), findUnique: jest.fn() },
   };
-  client.$transaction = (fn: any) => fn(client);
+  // The transaction gets its own drift double rather than the same one, because the two reads this
+  // route makes are distinguished by which client they go through and by nothing else: the guard
+  // outside the transaction asks `prisma`, the re-read inside asks `tx`. Handing both the same fake
+  // made a case that answers by call order, which is a double reading its call site rather than its
+  // argument - and it is why the outer-arm case could not tell the two arms apart.
+  const txClient: any = { ...client, payment_drifts: { findUnique: jest.fn(async () => null) } };
+  client.$transaction = (fn: any) => fn(txClient);
+  client.__tx = txClient;
   return { __esModule: true, default: client };
 });
 
@@ -125,6 +132,7 @@ import prisma from "@packages/libs/prisma";
 import { caseHandRefundPrice, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundRecord } from "../../apps/order-service/src/utils/order-refund-record";
 import { cancelOrder, settleManualOrderRefund } from "../../apps/order-service/src/controllers/order";
+import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/utils/case-decision";
 import { PENDING_REFUND_SELECT, settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
 
 const db = prisma as any;
@@ -680,5 +688,80 @@ describe("the marker the sweep writes when it settles a refund", () => {
         decidedAt: new Date(Date.now() - 60 * 60 * 1000),
       })
     ).toEqual({ kind: "unprovable" });
+  });
+});
+
+// The payout route asks the payment for a drift twice: once outside the transaction, and once inside
+// it, because the outside read is a read about a payment that can change before the commit. Both
+// arms were unexercised - deleting either left the whole suite green - so these two cases are the
+// only thing that tells the inner guard apart from the outer one.
+describe("a drift on the payment, asked outside the transaction and again inside it", () => {
+  const queuedRow = () => ({
+    id: ORDER_ID,
+    refundStatus: "manual",
+    refundOwedMinor: 30000,
+    total: 300,
+    refundedMinor: 30000,
+    refundSettledMinor: 10000,
+    refundAttempts: 1,
+    userId: "buyer-1",
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_1",
+  });
+
+  it("refuses the payout when the drift lands after the outside guard read a clean payment", async () => {
+    // The outer read answers "no drift" and the in-transaction read answers a drift: that is the
+    // window this guard exists for, and it is the only arrangement that distinguishes it from the
+    // guard above.
+    db.orders.findUnique.mockResolvedValue(queuedRow());
+    db.payment_drifts.findUnique.mockResolvedValue(null);
+    db.__tx.payment_drifts.findUnique.mockResolvedValue({
+      clearedAt: null,
+      stampedAt: new Date("2026-12-14T09:00:00Z"),
+    });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE });
+    // Nothing moved: no debit, and nothing told the buyer.
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses on the payment's own row at the outside guard, with the order column clean", async () => {
+    // The outer arm's own case: the payment is drifted when the guard reads it and clean by the time
+    // the transaction reads it, so only the outside read can refuse this one.
+    db.orders.findUnique.mockResolvedValue(queuedRow());
+    db.payment_drifts.findUnique.mockResolvedValue({
+      clearedAt: null,
+      stampedAt: new Date("2026-12-14T09:00:00Z"),
+    });
+    db.__tx.payment_drifts.findUnique.mockResolvedValue(null);
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE });
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses on the order's own column with the payment clean, which is the other arm", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      ...queuedRow(),
+      refundUnattributedAt: new Date("2026-12-14T09:00:00Z"),
+    });
+    db.payment_drifts.findUnique.mockResolvedValue(null);
+    db.__tx.payment_drifts.findUnique.mockResolvedValue(null);
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE });
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    expect(db.notifications.create).not.toHaveBeenCalled();
   });
 });
