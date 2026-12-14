@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan, report, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar } = require("../../scripts/count-guard-check");
+const { scan, report, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar, claimHashOf, resolvedReading } = require("../../scripts/count-guard-check");
 
 const FIXTURES = path.join(__dirname, "fixtures/count-guard");
 
@@ -424,6 +424,7 @@ describe("the guarded-write check", () => {
       stmt: finding.statement,
       reason: "deliberate here, and only here",
       fnHash: finding.fnHash,
+      claimHash: claimHashOf("deliberate here, and only here", finding.resolvedReading),
     };
     // As written, the entry matches its function and says nothing.
     expect(scan({ rootDir: root, roots: ["."], allow: [entry] }).problems).toEqual([]);
@@ -455,6 +456,7 @@ describe("the guarded-write check", () => {
       stmt: finding.statement,
       reason: "deliberate here, and only here",
       fnHash: finding.fnHash,
+      claimHash: claimHashOf("deliberate here, and only here", finding.resolvedReading),
     };
     expect(scan({ rootDir: root, roots: ["."], allow: [entry] }).problems).toEqual([]);
 
@@ -481,12 +483,141 @@ describe("the guarded-write check", () => {
       stmt: finding.statement,
       reason: "deliberate here, and only here",
       fnHash: finding.fnHash,
+      claimHash: claimHashOf("deliberate here, and only here", finding.resolvedReading),
     };
     const file = path.join(root, finding.file);
     const source = fs.readFileSync(file, "utf8");
     fs.writeFileSync(file, source.replace("=> {\n", "=> {\n  // a note about the guard\n"));
 
     expect(scan({ rootDir: root, roots: ["."], allow: [entry] }).problems).toEqual([]);
+  });
+
+  // The claim hash: what the reason actually rests on. fnHash covers the function body and cannot
+  // see a helper the where is built from, so a helper losing an arm left the entry green - the
+  // blind spot this closes. It covers the reason too, because a hash that skipped it would let an
+  // entry's justification be rewritten under a stable hash.
+  it("moves the claim hash when the reason changes and the code does not", () => {
+    const root = materialise("caught-plural-guard");
+    const finding = scan({ rootDir: root, roots: ["."], allow: [] }).findings[0];
+    const entry = {
+      rule: finding.rule,
+      file: finding.file,
+      fn: finding.fn,
+      stmt: finding.statement,
+      reason: "deliberate here, and only here",
+      fnHash: finding.fnHash,
+      claimHash: claimHashOf("deliberate here, and only here", finding.resolvedReading),
+    };
+    expect(scan({ rootDir: root, roots: ["."], allow: [entry] }).problems).toEqual([]);
+
+    const rewritten = { ...entry, reason: "deliberate here, and only here, because it is safe" };
+    expect(scan({ rootDir: root, roots: ["."], allow: [rewritten] }).problems.join("\n")).toContain(
+      "claim moved"
+    );
+  });
+
+  it("moves the claim hash when a helper the statement calls changes", () => {
+    // The reading is the resolved text of every helper the statement calls. Two bodies for one
+    // name is the unreadable case, so this builds the map by hand rather than through the scanner.
+    const helpers = new Map([["guardFor", { bodies: new Set(["() => ({ status: 'open' })"]), aliases: new Set() }]]);
+    const before = resolvedReading("prisma.orders.updateMany({ where: guardFor() })", helpers);
+    expect(before.missing).toEqual([]);
+    const first = claimHashOf("a reason", before.text);
+
+    helpers.set("guardFor", { bodies: new Set(["() => ({ status: 'open', kind: 'probe' })"]), aliases: new Set() });
+    const after = resolvedReading("prisma.orders.updateMany({ where: guardFor() })", helpers);
+    expect(claimHashOf("a reason", after.text)).not.toBe(first);
+  });
+
+  it("refuses to hash a reading it could not resolve", () => {
+    // Two bodies for one name: the reader will not choose, so there is no reading to hash. A
+    // marker would let an unreadable entry look settled.
+    const helpers = new Map([
+      ["guardFor", { bodies: new Set(["() => ({ a: 1 })", "() => ({ b: 2 })"]), aliases: new Set() }],
+    ]);
+    const reading = resolvedReading("prisma.orders.updateMany({ where: guardFor() })", helpers);
+    expect(reading.missing).toEqual(["guardFor"]);
+    expect(reading.text).toBe("");
+  });
+
+  // The ratchet, from the run side rather than the reading side: a reading that does not resolve
+  // gets no claim hash, and an entry in that state that was readable when this landed is a failure
+  // without --strict. The grandfathered branch cannot be reached from a fixture at all, because it
+  // needs a key in UNREADABLE_AT_LANDING - that one stays a reading.
+  it("fails an entry whose reading stops resolving, even without --strict", () => {
+    // The fourth state, which had no case: a helper with two bodies is a reading the scanner will
+    // not choose, so an entry that was readable when the claim hash landed is a hole widening
+    // rather than a hash moving - and it is refused without --strict, which is the whole point.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "count-guard-unreadable-"));
+    fs.mkdirSync(path.join(root, "app"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "app", "orders.ts"),
+      'const guardFor = () => ({ refundStatus: "manual_pending" });\n' +
+        "export const reopenCase = async (tx: any, orderCase: { orderId: string }) => {\n" +
+        "  await tx.orders.updateMany({ where: { id: orderCase.orderId, ...guardFor() }, data: { refundStatus: null } });\n" +
+        "};\n"
+    );
+    const finding = scan({ rootDir: root, roots: ["app"], allow: [] }).findings[0];
+    const entry = {
+      rule: finding.rule,
+      file: finding.file,
+      fn: finding.fn,
+      stmt: finding.statement,
+      reason: "deliberate here",
+      fnHash: finding.fnHash,
+      claimHash: null,
+    };
+    // Readable first, so what fails below is the reading and not a missing hash. The hash is taken
+    // over the reading the scan resolved, so a hash over anything else reds here as "claim moved".
+    const readable = { ...entry, claimHash: claimHashOf("deliberate here", finding.resolvedReading) };
+    expect(scan({ rootDir: root, roots: ["app"], allow: [readable] }).problems).toEqual([]);
+
+    // A second body for the same name, in another scanned file: the reader will not choose.
+    fs.writeFileSync(path.join(root, "app", "other.ts"), 'const guardFor = () => ({ refundStatus: "other" });\n');
+    const problems = scan({ rootDir: root, roots: ["app"], allow: [entry] }).problems.join("\n");
+    expect(problems).toContain("unreadable entry");
+    expect(problems).toContain("the grandfather list only shrinks");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // The blanking in calledHelpers, both halves. A helper named inside a message is not a call:
+  // hashing it would pin the entry to a helper the write never touches, and renaming that helper
+  // would move a claim about this one. A call inside another call is a call, and the reading rests
+  // on it. Reverting the blanking reds the first assertion and leaves the second green.
+  it("does not read a helper name out of a message, and does read a nested call", () => {
+    const root = materialise("quoted-helper-name");
+    const finding = scan({ rootDir: root, roots: ["."], allow: [] }).findings[0];
+    // The real call in the where is in the reading.
+    expect(finding.resolvedReading).toContain("guardFor=");
+
+    const helpers = new Map([["guardFor", { bodies: new Set(["() => ({ a: 1 })"]), aliases: new Set() }]]);
+    // A where that only mentions the name in a message has no reading at all.
+    const quoted = resolvedReading('prisma.orders.updateMany({ where: { note: "call guardFor() here" } })', helpers);
+    expect(quoted.text).toBe("");
+    expect(quoted.missing).toEqual([]);
+    // A call inside another call still counts.
+    const nested = resolvedReading("prisma.orders.updateMany({ where: idOnly(other(guardFor())) })", helpers);
+    expect(nested.text).toContain("guardFor=");
+  });
+
+  it("refuses a claim hash on an entry whose reading does not resolve", () => {
+    const root = materialise("unreadable-helper-reading");
+    const finding = scan({ rootDir: root, roots: ["."], allow: [] }).findings[0];
+    const entry = {
+      rule: finding.rule,
+      file: finding.file,
+      fn: finding.fn,
+      stmt: finding.statement,
+      reason: "ok",
+      fnHash: finding.fnHash,
+      claimHash: "0000000000000000",
+    };
+    const result = scan({ rootDir: root, roots: ["."], allow: [entry] });
+    expect(result.problems.join("\n")).toContain("claim hash on an unreadable entry");
+  });
+
+  it("carries a claim hash on every entry in the repo's own allow-list", () => {
+    expect(scan().allow.filter((entry: any) => !entry.claimHash)).toEqual([]);
   });
 
   it("carries a function hash on every entry in the repo's own allow-list", () => {
@@ -604,6 +735,7 @@ describe("the hash writer", () => {
         stmt: finding.statement,
         reason: "deliberate here, and only here",
         fnHash: finding.fnHash,
+        claimHash: claimHashOf("deliberate here, and only here", finding.resolvedReading),
       };
     };
 
@@ -618,7 +750,7 @@ describe("the hash writer", () => {
     it("says nothing about unreadable when every allowed statement was read", () => {
       const root = materialise("caught-plural-guard");
       const finding = scan({ rootDir: root, roots: ["."], allow: [] }).findings[0];
-      const entry = { rule: finding.rule, file: finding.file, fn: finding.fn, stmt: finding.statement, reason: "ok", fnHash: finding.fnHash };
+      const entry = { rule: finding.rule, file: finding.file, fn: finding.fn, stmt: finding.statement, reason: "ok", fnHash: finding.fnHash, claimHash: claimHashOf("ok", finding.resolvedReading) };
       const lines: string[] = [];
       const spy = jest.spyOn(console, "log").mockImplementation((...args: any[]) => {
         lines.push(args.join(" "));

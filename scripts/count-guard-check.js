@@ -222,6 +222,7 @@ const ALLOW = [
     reason:
       "The failure path's attempt write. The count is not read because zero means the field was already set, which means another run of this job recorded the attempt for the same order - benign, and the next run's confirm gate sees an attempt either way, so the two outcomes are the same fact. Reading the count would only separate 'recorded now' from 'already recorded' in a log line, and nobody acts on that distinction. The hash moved on 2026-12-13 and this entry was re-read on that move: the reminder sentence in this function now names the order by its short number, and the read above it carries `orderNumber` for that. Neither reaches this write - the where is still the order id with the attempt field unset, the data is still the stamp, and zero here still means only that the attempt was already recorded.",
     fnHash: "55030e2c5e0f3cfc",
+    claimHash: "9811ce493e2de784",
   },
   {
     rule: "A",
@@ -232,6 +233,7 @@ const ALLOW = [
     reason:
       "The tombstone-only write: a refund the provider failed before anything counted it has no money to take off, so this write pushes the id that stops it being counted later and reads no count. A miss means the tombstone was already there, which is the same fact, and the caller answers the same refusal either way. The figure it does not touch is why there is nothing to prove about the where: the push is guarded on the id not being present, and a duplicate would be the only harm.",
     fnHash: "3fd8f63669b52c87",
+    claimHash: "3f8e326b5424033b",
   },
   {
     rule: "A",
@@ -242,6 +244,7 @@ const ALLOW = [
     reason:
       "Marks every admin's unread notifications read. Zero matches means there were none; the response says the same either way.",
     fnHash: "2aa5c66583875368",
+    claimHash: "34eebc1656da3a87",
   },
   {
     rule: "A",
@@ -252,6 +255,7 @@ const ALLOW = [
     reason:
       "Marks this admin's unread notifications read. A miss means there were none.",
     fnHash: "5fd04356d2ec332c",
+    claimHash: "37bc1a7ead69b153",
   },
   {
     rule: "A",
@@ -262,6 +266,7 @@ const ALLOW = [
     reason:
       "Deletes this admin's read notifications. A miss means there were none.",
     fnHash: "f9234604202fab57",
+    claimHash: "040e0e3421631e09",
   },
   {
     rule: "A",
@@ -272,6 +277,7 @@ const ALLOW = [
     reason:
       "Deletes the read notifications of every admin. A miss means there were none.",
     fnHash: "1c2ecba3155bbf3b",
+    claimHash: "1e203e9e401f0fb7",
   },
   {
     rule: "A",
@@ -282,6 +288,7 @@ const ALLOW = [
     reason:
       "Resolves the open reports on a review, guarded on resolvedAt unset. A miss means they are already resolved, which is the end state this wants.",
     fnHash: "19f2e22725cf3773",
+    claimHash: "d2675c89e7d75900",
   },
   {
     rule: "A",
@@ -292,6 +299,7 @@ const ALLOW = [
     reason:
       "Clears the account's previous default before the new address is created in the same transaction. A miss means no other address was the default.",
     fnHash: "d55a405d61a4e226",
+    claimHash: "b4c38ad034854115",
   },
   {
     rule: "A",
@@ -302,6 +310,7 @@ const ALLOW = [
     reason:
       "Clears the previous default before the edited address is written in the same transaction. A miss means no other address was the default.",
     fnHash: "ea0e306e53ead385",
+    claimHash: "ff9d9277c394be19",
   },
   {
     rule: "A",
@@ -312,6 +321,7 @@ const ALLOW = [
     reason:
       "Clears the previous default before the new one is written in the same transaction. A miss means no other address was the default.",
     fnHash: "a78c3deb303a2111",
+    claimHash: "447acf9245fed7c3",
   },
   {
     rule: "A",
@@ -322,6 +332,7 @@ const ALLOW = [
     reason:
       "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between, and writing the old hash back would undo it.",
     fnHash: "6416679343a031cd",
+    claimHash: "d8362be336a7c96b",
   },
   {
     rule: "A",
@@ -332,6 +343,7 @@ const ALLOW = [
     reason:
       "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between.",
     fnHash: "a2abd5694a108926",
+    claimHash: "7d21008702c4262f",
   },
   {
     rule: "A",
@@ -342,6 +354,7 @@ const ALLOW = [
     reason:
       "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between.",
     fnHash: "625e7c900f76e3ae",
+    claimHash: "7d21008702c4262f",
   },
   {
     rule: "A",
@@ -352,6 +365,7 @@ const ALLOW = [
     reason:
       "Bumps the token version only if it still holds the version this request read. A miss means the session was already ended or the password changed, and the session it was asked to end is dead either way.",
     fnHash: "ac0806f6c24b8627",
+    claimHash: "e48eb535d4e88527",
   },
   {
     rule: "A",
@@ -362,6 +376,7 @@ const ALLOW = [
     reason:
       "Bumps the token version only if it still holds the version this request read. A miss means the session was already ended or the password changed.",
     fnHash: "ac0806f6c24b8627",
+    claimHash: "3d6308fdadc23784",
   },
   {
     rule: "A",
@@ -372,6 +387,7 @@ const ALLOW = [
     reason:
       "Deletes this shop's records for a file already deleted at ImageKit. A miss means the row is already gone.",
     fnHash: "a81b9f27beb222ff",
+    claimHash: "e052983a4626fb3f",
   },
   {
     rule: "A",
@@ -382,6 +398,7 @@ const ALLOW = [
     reason:
       "Presence stamp on the seller's participant rows. A miss means there are none.",
     fnHash: "103d39fa2ca0c9f5",
+    claimHash: "03ebba3bd4c20dc8",
   },
   {
     rule: "A",
@@ -392,6 +409,7 @@ const ALLOW = [
     reason:
       "Presence stamp on the user's participant rows. A miss means there are none.",
     fnHash: "103d39fa2ca0c9f5",
+    claimHash: "1765c4c3b83117d8",
   },
   {
     rule: "A",
@@ -402,6 +420,7 @@ const ALLOW = [
     reason:
       "Presence stamp when the seller goes offline. A miss means there are no participant rows for them.",
     fnHash: "103d39fa2ca0c9f5",
+    claimHash: "e381cd95a0c3229c",
   },
   {
     rule: "A",
@@ -412,6 +431,7 @@ const ALLOW = [
     reason:
       "Presence stamp when the user goes offline. A miss means there are no participant rows for them.",
     fnHash: "103d39fa2ca0c9f5",
+    claimHash: "95741164c4c87010",
   },
   {
     rule: "A",
@@ -422,6 +442,7 @@ const ALLOW = [
     reason:
       "Takes one off the cart-add counter, guarded on it being above zero. A miss means it is already zero, and it must not go negative.",
     fnHash: "74a457cb7dfa0550",
+    claimHash: "15e64ec68db8bcec",
   },
   {
     rule: "A",
@@ -432,6 +453,7 @@ const ALLOW = [
     reason:
       "Takes one off the wishlist counter, guarded on it being above zero. A miss means it is already zero, and it must not go negative.",
     fnHash: "74a457cb7dfa0550",
+    claimHash: "9bbf05dc5b9001e7",
   },
   {
     rule: "A",
@@ -442,6 +464,7 @@ const ALLOW = [
     reason:
       "Clears the order's funds mark after this case's release landed: the release write just above reads its count and returns false on a miss, so this branch only runs when the release was this run's. The where matches only while the mark is this case's or unset, so a miss means another case took the order and the mark is already the state that order should be in; nothing after the write reads it and the function returns true either way. The hash moved on 2026-12-10 and this entry was re-read on that move. The function has two directions and this entry is the release one: row 1470 put the two arms the eligibility read refuses on the freeze direction, and the release keeps the where described above, because a refunding decision leaves the order Cancelled and then releases, and refusing that clear would strand every decided case behind a mark nothing can clear. The hash moved again the same day for the freeze direction only - a miss there now reads the order inside the same transaction to say which of the three arms refused it (another case's mark, Cancelled, a refund pending) instead of blaming another case for all three - and the release statement and its where are unchanged by that read.",
     fnHash: "bd357032a3f1cea6",
+    claimHash: "bfdbb6671ae65232",
   },
   {
     rule: "A",
@@ -452,6 +475,7 @@ const ALLOW = [
     reason:
       "Bounded by the rows that justify a use: the allowance is read from the redemption and claim rows first, and this write only lands while the stored count is below that number, so a repeated call for the same use adds nothing and the count cannot be pushed above the rows behind it. A miss is still harmless - an absent allowance document is seeded from the buyer's redemption rows on the next claim.",
     fnHash: "eb4fcad5041c8841",
+    claimHash: "53edc49c6a4bac3b",
   },
   {
     rule: "A",
@@ -462,6 +486,7 @@ const ALLOW = [
     reason:
       "The hide is idempotent: the write hides this shop's live products, so zero matches means every product was already hidden and hiding again would change nothing. No caller can be wrong about that. The restore half of retirement is in controllers/admin/sellers.ts, restoreSeller, and it was a defect there and is fixed - it reads its count (sellers.ts:403) - so it is not listed here.",
     fnHash: "8d0e0c5e49ab6669",
+    claimHash: "cc51cd690cebc0be",
   },
   {
     rule: "A",
@@ -472,6 +497,7 @@ const ALLOW = [
     reason:
       "The hide is idempotent: zero matches means the shop's products were already hidden, and hiding them again changes nothing. The restore path in the same file was a defect and is fixed, not listed here.",
     fnHash: "125d0507c3ace6dd",
+    claimHash: "3c3c676128891343",
   },
   {
     rule: "A",
@@ -482,6 +508,7 @@ const ALLOW = [
     reason:
       "The hide is idempotent and the job is meant to be re-runnable: zero matches means this shop has no live products left to hide, and the deletion continues either way.",
     fnHash: "cfe7f9bde4898be2",
+    claimHash: "40142a6928d110cc",
   },
   {
     rule: "A",
@@ -492,6 +519,7 @@ const ALLOW = [
     reason:
       "The P2002 recovery arm: two visits raced to open this shop's analytics row, the create just above lost the race, and the row that won already carries this visit, so the loser's increment is the one that lands. Zero matches means the row was deleted again in the moment between the lost create and this write; the next visit re-creates it, so nothing is silently wrong and one visit goes uncounted. The count is discarded rather than logged - if it were logged, a zero here would be a signal that analytics rows are being deleted under live traffic, which is worth seeing. Known trade: in a narrow window this can over-count by one, because when the winning create seeded the row from the visitor rows it already had, that seed included this visit's row and this increment counts the same visit twice.",
     fnHash: "65b53fc0a433a453",
+    claimHash: "6be5b184145e1861",
   },
   {
     rule: "A",
@@ -502,6 +530,7 @@ const ALLOW = [
     reason:
       "Promotes the row to refunded when a clear brings its committed figure to the order's total. Zero rows means the row's status became one of the five a case, a dispute or the refund path owns, so the promotion is not this route's to make and is left to whoever owns the row now. The clear is not abandoned: the case event, the mark clear and the settled marker in the same transaction are written either way, which is why the count is dropped rather than asserted - a throw here would roll back money facts that are right because a status this route may not touch had moved, and turn another route's state into a failed clear. What a miss leaves behind is a row another route is already watching, so nobody has to be told. This write is one of the two that set refundStatus directly and it may do so: it writes refundStatus and the reservation fields and never orders.status, which is the column the event writer owns, and the fold reads moneyState from order_events and never reads refundStatus, so it adds no money fact a log row would have to explain - though the other side of that is real, and a surface reading the fold will not see this promotion until the column has an event of its own. The hash moved on 2026-12-13, and this entry was re-read on that move: the settled-marker spread in this function now sends `settledMarkerFor(...).data` rather than the builder's own return, because the stamp inside it is now decided by whether the figure moved. That is a different updateMany a few lines above this one and it changes which columns the marker write carries - never this statement, its where or its data. Zero still means the row's status became one of the states a case, a dispute or the refund path owns. This branch's own move, re-cut onto d22ba6fa on 2026-12-13, was re-read on that move. The clear's own update in this function now carries a figure a person gave it, when the request body names one, in the same write that clears refundUnattributedAt; a clear that attributes nothing says so in the case event's note rather than printing a zero as a figure; and the clear's where is pinned to the committed total the figure was priced from, so a decision landing between the route's read and the commit refuses the clear. This guarded statement is the promotion below that one, its where and its data are untouched, and zero here still means the row's status became one another route owns. The hash was regenerated against this merged tree, not carried across. Re-keyed again on 2026-12-13 when the where and the status value moved into refundStatusPromotion: the field is still named in this statement rather than spread from the descriptor, because a spread status is an unprovable pair here and a non-write to the one-writer census, and the guards are worth more than the four characters of spelling they cost. Re-read again on 2026-12-13, when the clear gained a zero-total conjunct above this statement: the promotion now runs only where the order's total is above zero, so a zero total skips this write entirely rather than running it and matching nothing, and zero rows here still means only what it meant above - the row's status became one another route owns. Nothing reaches the new conjunct today, because recordRefundedMinor refuses a zero-total row at the cap before this line and the block runs only for a non-zero amount; it is there so a loosened cap cannot promote an unknown price to a finished refund. The hash moved again on 2026-12-14, and this entry was re-read on that move: the clear now clears the PAYMENT's own drift row (payment_drifts) in the same transaction as the order's mark and this promotion, and reads that update's count so a miss rolls the transaction back instead of leaving a payment drifted with the order's mark gone. The guarded statement here is the promotion, and it is untouched: the where is still statusPromotion.where, the data still names the same four fields, and zero rows still means the row's status became one of the five a case, a dispute or the refund path owns. What changed is which rows the route clears around it, not what a zero on this write means.",
     fnHash: "926e2486dd3933c1",
+    claimHash: "c1b4750d14f267eb",
   },
   {
     rule: "A",
@@ -512,6 +541,7 @@ const ALLOW = [
     reason:
       "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten. The value written is a committed total and not the payout - what has gone back once this payout lands - so a row that reads refunded carries the amount that moved rather than 0, which netRevenueOf would otherwise price at the whole order. The first two moves of the hash on 2026-12-09: row 1266 turned a direction literal into LEDGER_DIRECTION.debit with no behaviour change, and the hand-settle change that made this fill write the committed total rather than the payout changed the value written, as above. The hash moved a third time on 2026-12-09 and this entry was re-read on that move. Row 1300 added three lines to the function around this write: the row it loads now carries refundSettledBaseMinor, and the two arms that clear refundOwedMinor clear the base in the same write. The guarded statement itself did not change. The where is still the id plus the two refundedMinor arms, so zero is still the duplicate, and the value written is still the committed total rather than the payout. The hash moved a fourth time on 2026-12-09 and this entry was re-read on that move. Row 1374 changed how goneBackMinor is computed: owed plus settled where it was the larger of the two. The guarded statement itself did not change. The where is still the id plus the two refundedMinor arms, so zero is still the duplicate. The value written is what has gone back once this payout lands, and it is only written where refundedMinor is absent. The change is a guard, not a fix for a reachable row: a row with no refundedMinor and a settled marker above zero is not produced by any current writer, because each sets refundedMinor in the same guarded write as the marker, so on every row that reaches this write today the settled figure is zero and the two expressions agree. The risk it removes is a future writer that sets the marker without the amount, which the larger-of-two form would have undercounted. The sum does not count the settled money twice: owedMinor is refundStillOwedMinor, which for a capped row is the cap less what settled since the cap's base, so the settled money is not inside owed, and adding it back restores what the cap excluded. With a base above zero the sum is the cap plus the base, the whole committed total, which is what refundedMinor is defined as; the larger-of-two form undercounted it by the base. The hash moved again on 2026-12-09 and this entry was re-read on that move. Rows 1303 and 1444 changed the settle write above this one: the payout's price is now pinned into its own filter as three sameNumberAsRead arms (refundOwedMinor, refundSettledMinor, refundSettledBaseMinor), so a settlement that lands during the provider probe makes that write refuse instead of paying a price taken before it, and the settled marker is written in that same update, raised by what the payout sent rather than assigned. This write and its where are untouched by both, so zero here still means only what it meant above: another path recorded the amount first. The hash moved again on 2026-12-09 and this entry was re-read on that move. Row 1371 changed the answer the provider-settled arm above returns - it now reports what raiseRefundedMinorToTotal left on the record instead of the order's total - and the value the route's own transaction returns so that answer can carry it. The guarded statement itself did not change: it is byte-identical, with no added or removed line inside it, the where is still the id plus the two refundedMinor arms, so zero here still means another path recorded the amount first, and goneBackMinor is computed by the same three lines. The hash moved again on 2026-12-09 and this entry was re-read on that move. Row 1442 put a refusal above the transaction, on the arm that records a hand payout: a settlement with no usable reference is refused before any write, and the string the ledger row, the case row and the audit line carry is now trimmed rather than used as it arrived, and on the queue route, which writes no case row and no audit line, the trimmed value is carried by the ledger row alone. The guarded statement itself did not change - it is byte-identical, the where is still the id plus the two refundedMinor arms, so zero here still means another path recorded the amount first - and goneBackMinor is computed by the same three lines. The hash moved again on 2026-12-13 and this entry was re-read on that move. The queue route gained a refusal above the transaction: an order whose payment carries refundUnattributedAt is refused 409 with the sentence both case routes speak, because a refund that could not be attributed to an order leaves no figure on the row that answers what is still owed, and the row select now carries that column so the refusal can read it. The guarded statement itself did not change - it is byte-identical, the where is still the id plus the two refundedMinor arms, so zero here still means another path recorded the amount first - and goneBackMinor is computed by the same lines. The drift question is now asked a second time inside the transaction that contains this write, because the guard above reads the payment outside it: a drift landing between that read and the commit refuses the payout instead of being paid over. That is a read, not a write. This statement, its where and its data are untouched, and zero here still means another path recorded the amount first. The hash moved again on 2026-12-13, and this entry was re-read on that move: the settled-marker spread below now sends `settledMarkerFor(...).data`, so whether the stamp is written is decided by whether the figure moved rather than by this caller.  This statement, its where and its data are untouched, and zero still means somebody else already set refundedMinor and this settlement is the duplicate. The hash moved again on 2026-12-14 and this entry was re-read on that move: the buyer's settle notification inside this function now reads the fact the record holds - the provider answered that the order was already refunded - and says the refund came back rather than that it is being processed. That is the notification copy, not this write: the where is still the id plus the two refundedMinor arms, and zero here still means another path recorded the amount first. The hash moved again on 2026-12-14, and this entry was re-read on that move: the hand-payout guard above this function now asks the PAYMENT for a drift as well as reading the order's column, because a drift stamped only on the payment is exactly the state a column-only guard lets through on the one route whose purpose is to stop a second payout. The guarded statement itself did not change - it is byte-identical, the where is still the id plus the two refundedMinor arms, so zero here still means another path recorded the amount first - and goneBackMinor is computed by the same lines.",
     fnHash: "f37f5d97958ba3c6",
+    claimHash: "ae6c6d9bd51f595c",
   },
   {
     rule: "A",
@@ -522,6 +552,7 @@ const ALLOW = [
     reason:
       "The stamp lands on orders this run claimed in the same transaction, so a mismatch means the transaction is broken, not that a caller was wrong. Zero is the claim failing, and the claim itself already reports that. The hash moved on 2026-12-09 when this function grew the redemption-duplicate arm, and this entry was re-read on that move: the guarded statement and its where are unchanged, and the new arm does not give a zero a second meaning. A duplicate redemption throws P2002 from inside the same `$transaction`, which rolls the whole thing back and retries the claim, so this write never commits over part of `done` - it either stamps every id this run claimed or the transaction is gone and its answer was never read. Zero still means the claim did not land, and the claim reports that. The hash moved again on 2026-12-10, when the coupon block inside this function stopped asking whether a missing counter was absent with the `count` command and started repairing the row instead: the absence question became an aggregate a transaction permits, the first use is written by the raw document write, and a repair that loses the row to another writer falls back to the guarded increment. None of that is this write - the where and the data are unchanged, and zero still means the claim did not land - but the function hash covers the whole body. The hash moved a third time on 2026-12-10, when the coupon block stopped leaving an unanswerable absence check behind as a discount nobody counted: a lost compare-and-set now recovers the use (the absent-counter repair, then a guard on a fresh read, then an unguarded increment) and refuses only at the code's own cap. None of that is this write - the where and the data are unchanged, and zero still means the claim did not land. The hash moved a fourth time on 2026-12-10, and this entry was re-read on that move: the status write in this function above the stamp now goes through recordOrderEvent (apps/order-service/src/utils/order-events.ts), which sets stateVersion and lastEventAt beside the status it writes and appends the matching row to order_events, and the completion event is chosen by the status the update lands on. That is not this write: its where is still the ids this run claimed, its data is still the notifyPendingAt stamp, and zero still means the claim did not land. The hash moved a fifth time on 2026-12-11, when the completion started resolving a retired code's use through the claim the checkout wrote: where an order's stored coupon text answers to no row, the coupon id now comes from the claim keyed by the order's session, and that path takes the use without the cap or per-user refusal because a retired row's ceiling gates nothing. That is not this write - its where is still the ids this run claimed, its data is still the notifyPendingAt stamp, and zero still means the claim did not land. The hash moved a sixth time on 2026-12-12, and this entry was re-read on that move: the buyer's placed notice above the stamp now names the order by its short number (orderNumberOf(orders[0]), packages/utils/order-number.ts) instead of always printing the 24-character id, and keeps the old hex sentence only as the fallback for a row that carries no number - a row written before the column existed, or one a fixture inserted. That is not this write: its where is still the ids this run claimed, its data is still the notifyPendingAt stamp, and zero still means the claim did not land. The hash moved a seventh time on 2026-12-13, and this entry was re-read on that move: this function's local `isWriteConflict` copy is gone and the retry above this write now imports the shared predicate from packages/utils/write-conflict, so the arm it retries on is the union of the arms the twelve former rule sets carried - code 112 in both spellings, codeName WriteConflict, an errorLabels TransientTransactionError entry, a deadlock message, meta.code and ReservationRaceError - instead of the P2034-or-message pair this file carried. The consequence, which is not about this write: the retry around it now treats shapes as conflicts it did not before - a 112, a codeName, a bare label, a deadlock message, a meta.code or a reservation race - so a lost race on those shapes is retried once where it used to surface, while this guarded statement's where, data and meaning are unchanged. That is not this write: its where is still the ids this run claimed, its data is still the notifyPendingAt stamp, and zero still means the claim did not land.",
     fnHash: "d69a225b097221d3",
+    claimHash: "d6a6ccff11e57819",
   },
   {
     rule: "A",
@@ -532,6 +563,7 @@ const ALLOW = [
     reason:
       "The sellerId and lockedAt match is the ownership check, so zero is the answer it is asking for: this request no longer owns the claim and there is nothing of its own to release. The function returns void and its caller releases in a finally, so that answer is never read - deliberately, because the claim goes stale on its own and a release that throws is logged rather than turned into a failed create for a code that is already written.",
     fnHash: "34036eff862dec74",
+    claimHash: "6ed5421aec031265",
   },
   {
     rule: "A",
@@ -542,6 +574,7 @@ const ALLOW = [
     reason:
       "The fallback restock after the guarded one missed, on the cancel path. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists. The hash moved on 2026-12-13, and this entry was re-read on that move: the order update above this fallback stopped writing `deliveryStatus: \"Cancelled\"`, because a cancellation now records its ending as the fold's own fact and the column keeps the step the parcel reached. That is the order write, not this one - the where here is still the product id alone, the data is still the increment, and zero still means only that the product row is gone. The hash moved on 2026-12-09 and this entry was re-read on that move. Row 583 made the claim's own guard an argument (extraGuard, ANDed with the shared arms) instead of a replacement for them, and moved the shared arms into cancelSafetyArms(order), which this function and the payment_intent.canceled door both call. None of that reaches this write: the where is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone. The change is to the claim's order update above this fallback, which is why the function's hash moved and this statement did not. The hash moved again on 2026-12-10, and this entry was re-read on that move: the order-status write in this function above the fallback now goes through recordOrderEvent (apps/order-service/src/utils/order-events.ts), which bumps stateVersion and stamps lastEventAt in the same statement and appends the matching row to order_events, and the claim takes the actor that event records. That is the order write, not this one: the where here is still the product id alone, the data is still the increment, and zero still means only that the product row is gone. The hash moved again on 2026-12-10, and this entry was re-read on that move: the transition keys in this function now name the order's position (positionedDiscriminator, order-events.ts), because a key built from the status alone made a second cancellation from the same status read as a retry of the first and dropped the fact. That is the order write above this fallback, not this one: the where here is still the product id alone, the data is still the increment, and zero still means only that the product row is gone. The hash moved again on 2026-12-10, and this entry was re-read on that move: the claim's order update now also pins the two figures the queued cap and its base are priced from, refundedMinor and refundSettledMinor, through cancelRefundPriceArms(order) in the same AND as the shared arms and the caller's guard, so a figure that moves between the read and the write refuses the claim instead of pricing a cap from a row that has moved past it. That is the order write, not this one: the where here is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone. The hash moved again on 2026-12-10, and this entry was re-read on that move: the coupon give-back above this fallback changed from one decrement by the code text to one decrement per released row, taken off the coupon row that row names by id, and the claim now carries each released row's id and dedupe key so the undo can restore them. That is the coupon write above this fallback, not this one: the where here is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone. The hash moved again on 2026-12-12, and this entry was re-read on that move: the coupon give-back above this fallback no longer skips when the order row records no code text, so the release runs on the redemption rows alone and the counter comes off the code row each row names. That is the coupon write above this fallback, not this one: the where here is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone. The hash moved again on 2026-12-12, and this entry was re-read on that move: the claim now asks, before it writes anything, whether a decided case on this order still stands against the money moving (utils/order-cancel-decision.ts), and returns false rather than reaching the restock when one does. That is a read above this write and it changes nothing about it: the where is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone. The hash moved again on 2026-12-13, and this entry was re-read on that move: the refund note this function writes on a paid cancellation used to say the refund is with the payment provider and has not settled yet, and the admin refunds queue printed that directly under its own sentence saying the provider state cannot be read from the order - two sentences contradicting each other on the screen where a person settles money, and on rows whose refund attempt answered no-provider the confident sentence was simply false. The two card arms now say who ended the order and that a person is owed the money, and leave the provider state unsaid; the cash arm is unchanged. That is a string in the data written by the order update above this fallback, not this write: the where here is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone.",
     fnHash: "9543455c8a8acd33",
+    claimHash: "190128ad1fe5dc8a",
   },
   {
     rule: "A",
@@ -552,6 +585,7 @@ const ALLOW = [
     reason:
       "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists. The hash moved on 2026-12-13, and this entry was re-read on that move: the order update above this fallback stopped writing `deliveryStatus: \"Cancelled\"`, because a cancellation now records its ending as the fold's own fact and the column keeps the step the parcel reached. That is the order write, not this one - the where here is still the product id alone, the data is still the increment, and zero still means only that the product row is gone. The hash moved on 2026-12-10 and this entry was re-read on that move. Row 1470 put the case-hold arm (noCaseHoldsTheMoney) into the claim's where above this fallback, on the one resolution that refunds: the order update now refuses a row a case opened on between the route's read and this claim, instead of cancelling and refunding an order whose money the case owns. That is a change to the order write, not to this one: the where here is still the product id alone, the data is still the increment, and zero still means only that the product row is gone. The hash moved again on 2026-12-10, and this entry was re-read on that move: the order-status write in this claim above the fallback now goes through recordOrderEvent (apps/order-service/src/utils/order-events.ts), which bumps stateVersion and stamps lastEventAt in the same statement and appends the matching row to order_events. That is the order write, not this one: the where here is still the product id alone, the data is still the increment, and zero still means only that the product row is gone. The hash moved again on 2026-12-10, and this entry was re-read on that move: the transition keys in this function now name the order's position (positionedDiscriminator, order-events.ts), because a key built from the status alone made a second cancellation from the same status read as a retry of the first and dropped the fact. That is the order write above this fallback, not this one: the where here is still the product id alone, the data is still the increment, and zero still means only that the product row is gone. The hash moved again on 2026-12-10, and this entry was re-read on that move: the coupon give-back above this fallback changed from one decrement by the code text to one decrement per released row, taken off the coupon row that row names by id, and the claim now carries each released row's id and dedupe key so the undo can restore them. That is the coupon write above this fallback, not this one: the where here is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone. The hash moved again on 2026-12-12, and this entry was re-read on that move: the dispute claim now asks the same standing-decision question inside its own transaction before the order event, and returns false for the cancel-refund resolution when a decided case still stands. That is a read above this write and it changes nothing about it: the where is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone. The hash moved again on 2026-12-12, and this entry was re-read on that move: the refunding arm of this claim now carries two more arms on the order write above this fallback - the recorded-loss shape (chargebackLossAbsentWhere), so a Paid row whose bank loss is already recorded cannot be refunded here a second time, and the two figures the queued cap is priced from (cancelRefundPriceArms), pinned to what the route read. Both are clauses of the order write above, not of this one: the where here is still the product id alone, the data is still the increment, and zero here still means only that the product row is gone.",
     fnHash: "76d4515334263436",
+    claimHash: "725ce6e97fccd7db",
   },
   {
     rule: "A",
@@ -562,6 +596,7 @@ const ALLOW = [
     reason:
       "Both arms say what a dispute does to the orders of one payment, and repeating the same event changes nothing: the lost arm (chargebackLossStampWhere) stamps an order that carries no stamp and either no recorded loss or a loss belonging to another dispute (the loss record carries the dispute id the arm matches on, a soft-deleted order is left alone because the queue read filters it out so a stamp on one is never seen, and a row stamped before the id existed is treated as already recorded), and it clears chargebackLostAt and chargebackLostMinor as it stamps, the way a win does: the second arm matches exactly the row that carries another dispute's loss, and that figure is what the hand-payout guard reads, so leaving it would keep an earlier loss in front of the guard while the marker named this dispute. The won arm (chargebackWinClearData) clears only the stamps this handler itself wrote, matched by the dispute kind it now writes (row 1189) with its own sentence as the fallback on rows stamped before the kind existed, together with the loss that close recorded and the id it carried. Since row 1434 its where is chargebackWinClearWhere, which is the dispute stamp AND a row that either carries no dispute id or carries this one, so a win on one dispute clears that dispute's stamp and that dispute's own refund state and nothing on a row whose money the bank kept on another dispute; a row stamped before the id existed carries no id, so it is still the win's to clear, and a row carrying a different dispute's id keeps its stamp, its loss and its refund state exactly as they were. That is a narrower match than the reason-only where it replaces, not a wider one. Zero on the lost arm therefore means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show; zero on the won arm means none is left to clear. The count is not the handler's signal either way - the notice it sends is counted from the orders it read and from the write below, which reads its own count for the orders it blocked. The hash moved on 2026-12-09 and this entry was re-read on that move. Row 583 added a call to refuseRefundOverMoneyOnRecord ahead of the processRefund call in the replaced-session arm and in the seller-unavailable arm of the succeeded-payment branch, each reading refundStatus and the refund amounts on the orders the branch had already loaded, and each returning before the provider is asked. Neither is near this write and neither reaches it. The guarded statement itself did not change: the where is still disputeStampWhere or chargebackLossStampWhere, the data is still the same two arms, and zero still means what it meant above. The hash moved again later on 2026-12-09, inside the same function: the any-order branch no longer reads one arbitrary order on the session, it reads them all, and its debt gate names whether the order was ever completed instead of comparing payment intents. That branch runs only when no completable order exists, and it returns before this write's arm is reached in every case it handles. This guarded statement, its where and its data are untouched by that change. The hash moved a third time on 2026-12-09 and this entry was re-read on that move. Row 583 (the shared cancel arms) changed the payment_intent.canceled door that lives inside this function: the claim guard that door built for itself is now cancelSafetyArms(order), the same function the default guard uses, so a caller's own arm is ANDed with the shared ones instead of replacing them, and the read that feeds it selects the columns those arms test. That door runs on a cancelled intent, not on a dispute event, so it does not reach this write. The guarded statement itself did not change: the where is still disputeStampWhere or chargebackLossStampWhere and the data is still the same two arms, so zero still means what it meant above. The hash moved again on 2026-12-09 for row 1455: the arm's event condition now admits `charge.dispute.funds_reinstated` and `won` is true for it, so a reinstatement reaches this write down the won arm - the same clear of the stamp, the loss record and the dispute id, matched by the won arm's own where - which since row 1434 is chargebackWinClearWhere, not the disputeStampWhere this sentence named when row 1455 moved the hash. The guarded statement, its where and its data are untouched; what moved is which events reach them. The hash moved again on 2026-12-10, when this branch was rebased onto master 7da7ab4a, and it moved because the guarded statement changed: master's won arm is disputeStampWhere(intentId) and this branch's is chargebackWinClearWhere(intentId, dispute.id), which is the row-1434 scoping described above. The figure here is the scanner's own for the merged body, taken over the body with comments stripped - a comment cannot move it - and the hash is keyed to that body: master's guarded statement is byte-identical to the merged one here, so what moved the figure is the function body around it, and a body that changes again without this entry being re-read makes --strict fail with a stale entry for orders.ts in createOrder. A dead entry is a different failure: that is the allow-list naming a write that no longer exists. The hash moved again on 2026-12-10 and this entry was re-read on that move. A refusal guard was added inside this function, ahead of this write: the closed arm of the dispute handler now reads the dispute rows of the payment and returns before reaching this write when the incoming status contradicts the state already recorded, so a contradicting closed event writes no order or dispute state. The guarded statement itself did not change - the where is still chargebackWinClearWhere or chargebackLossStampWhere and the data is still the same two arms - so zero still means exactly what it meant above. The refusal does write now, just not here: it puts the event on the reconciliation queue with recordReconciliation before returning, which is a record a person reads rather than a silent no-op. The call is in orders.ts, which is why the number moved; this text is in the script, which is why correcting it costs nothing. The hash moved again on 2026-12-10, and this entry was re-read on that move: the refund-allocation write in the partial-refund branch below now runs for an allocation that adds no figure to the order's committed total, writing the settled marker alone with no refundedMinor in its data, because a provider refund can land on a row a case decision already reserved. Neither reaches this write. The where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The hash moved again on 2026-12-10 for row 1455's notice: the sync loop above this write now keeps the orders it synced and whose seller they belong to, and the notice below is built from the wallet read back after that sync instead of from the fact that a sync was called. The guarded statement, its where and its data are untouched by that, so zero still means what it meant above: every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The hash moved again on 2026-12-10 for row 1523 and this entry was re-read on that move. A conditional write was added inside this function, ahead of this write: the closed arm's claim on the dispute row, whose where carries the states its read saw, so a close whose row moved in between matches nothing and returns before reaching this write with no order or dispute state written. The guarded statement itself did not change - the where is still chargebackWinClearWhere or chargebackLossStampWhere and the data is still the same two arms - so zero still means exactly what it meant above. The claim does write now, just not here: it updates the dispute row it matched, or creates the row the read found absent, and that write is what decides whether the order writes below run at all, which is why the number moved. The figure here is the scanner's own for the merged body, taken over the body with comments stripped, so it covers row 1455's notice, the refund-allocation write and this one together: restoring any of the three in the merged tree makes --strict fail with a dead entry for orders.ts in createOrder, and that is what the hash is keyed to. The hash moved again on 2026-12-10, and this entry was re-read on that move: the settled-total reduce in the refund-allocation branch now declares its accumulator as a number, so the sum the hold reads is not nullable. That is a type annotation and a comment on one statement two hundred lines above this write, which is untouched: the where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The hash moved again on 2026-12-10, and this entry was re-read on that move: the partial-refund branch's plan input now carries each order's settled marker, and the hold that decides whether a payment is marked unattributed asks the markers as well as the committed figure, so an unplaced pool the orders hold only as a reservation is held instead of read as a replay. Neither reaches this write. The hash moved again on 2026-12-10, and this entry was re-read on that move: settledMinorOf now states the settled-marker rule once for the hold and for the writer, and the partial-refund branch's settled total is summed from the orders it refunded rather than from the map it built beside them. Neither reaches this write: the where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. That sentence covers two of the three changes: asPlanInput prices each order's settled marker through settledMinorOf instead of the raw column, and the hold's condition is no longer an equality - it asks whether the record covers the charge's money and whether that much settled, which is the change that stops a payment being held for having recorded too much. The hash moved again on 2026-12-10: settledInFull no longer asks whether any refund is in flight, it asks whether the refunds that moved cover the charge's own refunded figure, so a failed refund no longer opens the promotion gate; and a failed refund now gets its own sentence in the order note and the admin detail, and loses the confirm-it-at-the-provider tail, because a refund that did not go through has nothing at the provider to confirm: the sweep re-issues a cancelled order's refund under a repair key and hands the payment to a person after a day if that keeps failing, and a refund on an order that was not cancelled has nothing retrying it. Neither reaches this write: the where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The hash moved again on 2026-12-10, and this entry was re-read on that move: the four order closes this function's webhook doors run - the replaced-session close, the reclaim close, the seller-unavailable close and the intent-canceled close - now go through withOrderEvent (apps/order-service/src/utils/order-events.ts), so each runs in its own transaction with its own order_events row, its stateVersion bump and a discriminator keyed on the provider event. None of them reaches this write: the where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The hash moved again on 2026-12-10, and this entry was re-read on that move: four refund guards in this function now name `unverified` as well - the chargeback claim's notIn, its settledOrOwed set, and the same notIn on the two other write paths that stamp a refund state. That is the status a committed refund carries when the payment provider could not be read, and a refund that is owed or whose outcome is unknown must not be overwritten: overwriting it loses the row the settle sweep is asking the provider about, and the question is then never answered. The guarded statement, its where and its data are untouched by that: the where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The hash moved again on 2026-12-10, and this entry was re-read on that move: the reinstatement arm now writes the dispute row's state as well as its amount, because the ledger's credit loop takes only a dispute whose state is won (seller-ledger-write.ts:685), so a row left at lost is a debit nothing ever credits back. The guarded statement, its where and its data are untouched by that: the where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The hash moved again on 2026-12-10, and this entry was re-read on that move: the caller now states what it is applying as one field, `decision: \"won\" | \"lost\" | \"open\"`, instead of a `won` boolean, so a call cannot say a win and a loss at once, and the open-dispute write's refund-state clause is now one constant shared by both arms instead of a copy inside each. Neither reaches this write: the where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The same move changed the claim above this write and not this write: each order's own conditional update now takes its lost arm's refund-state clause from the one constant REFUND_STATE_A_DISPUTE_MUST_NOT_OVERWRITE, and the count it returns is read as claimed.count === 1, so an order whose own refund state refuses the claim is not counted as blocked. The where and the data below are the ones this entry has always named - won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), with the same two data arms - and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The hash moved again on 2026-12-10, and this entry was re-read on that move: the function now returns the order ids its claim blocked, as blockedOrderIds, beside the count it already returned, so the reinstatement arm in orders.ts re-opens the refund obligation for exactly the orders this decision cleared rather than for whatever a later read happens to show. The ids are the ones the same claim matched, so the list and the count cannot disagree, and the guarded statement, its where and its data are untouched by that: the where is still won ? chargebackWinClearWhere(intentId, dispute.id) : chargebackLossStampWhere(intentId, dispute.id), the data is still the same two arms, and zero still means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show. The same stamp statement now uses the caller's transaction on the opening path; the predicate and zero-count meaning are unchanged.",
     fnHash: "7c44fc6409acaae9",
+    claimHash: "f208cf2c917912fc",
   },
   {
     rule: "A",
@@ -572,6 +607,7 @@ const ALLOW = [
     reason:
       "Row 1523. This deletes the dispute row this event created, and only while it still carries this event's own state: the claim that wrote it matched the same three keys, so a row a later decision has already moved no longer matches and is left where that decision put it. Zero means either the claim above never landed, so there is nothing to undo, or another decision took the row after it, and in both cases the row that exists is the one a person should see. It runs only on the path that is about to refuse the whole event, before anything on the order has been written.",
     fnHash: "03994aff2aab4c69",
+    claimHash: "65a616e30603c7b2",
   },
   {
     rule: "A",
@@ -582,6 +618,7 @@ const ALLOW = [
     reason:
       "Row 1523. This puts a row this event claimed back to the state, decision time and amount it carried when the read that decided took them, and it matches only while the row still says what this event wrote: a row a later decision moved matches nothing, so the undo cannot overwrite a decision that arrived after it. The values restored are the ones read off the same row - the read selects all three for this purpose - not a guess. Like the delete beside it, it runs only on the refusal path, before anything on the order has been written. The statement gained one field on 2026-12-10 and this entry was re-read on that move: the undo now also puts back ordersWrittenAt, the marker that says whether the decision this claim committed was ever applied to the orders - utils/chargeback-writes-sweep.ts acts on a decided row carrying an explicit null, and a repair must never run for a decision that was taken back. The values restored are still the ones the read selected. Where the row carried no marker at all the undo writes null rather than leaving the field alone, because this client reads an absent field and an explicit null alike and cannot put back an absence; that is the safe direction, since the state it restores is the state the read saw, and for a row with no marker that state is not a decided one, so no sweep selects it. Zero still means the claim above never landed or another decision took the row after it, and in both cases the row that exists is the one a person should see.",
     fnHash: "03994aff2aab4c69",
+    claimHash: "2a9076506a58dbdc",
   },
   {
     rule: "A",
@@ -592,6 +629,7 @@ const ALLOW = [
     reason:
       "Clearing the default flag on whichever destination currently holds it, inside the transaction that has already bumped the shop's guard row. Zero matches is the ordinary case - a shop's first destination has no default to clear - and the caller reads the row the create below returns, not this count. The count is not what keeps a shop to one default either: the guard row is, and this clear runs after the winner committed, so the row it clears is the one the winner left. The statement and the hash are the scanner's own, taken from a scan with an empty allow-list and then --write-fn-hashes.",
     fnHash: "557d5c18e29facc3",
+    claimHash: "e352438f6e7c9103",
   },
   {
     rule: "A",
@@ -602,6 +640,7 @@ const ALLOW = [
     reason:
       "Writes the per-order fee share, the marker that says the fee was written, and who is holding the money, all in one write so the three cannot disagree. A miss means the order completed or vanished between read and write; the intent-level fee is still recorded by recordPlatformFee and the admin list prints feeRecorded:false, so the gap is visible rather than silent. A missed fundsHeldBy is the same gap: the order reads as one paid before the switch, which keeps its money out of the seller's wallet rather than counting money the platform does not hold. A missed marker is the same gap again, read the other way: the fee stays unknown rather than being counted as a waived commission the shop was never granted.",
     fnHash: "6fa2a66e7e5ea57b",
+    claimHash: "841ac9da388fb1ca",
   },
   {
     rule: "A",
@@ -612,6 +651,7 @@ const ALLOW = [
     reason:
       "The attach lands once per session, so a miss means the orders already carry an intent or are no longer pending_payment. It can also mean a cancellation closed the orders between the Stripe mint and this write, which is why the live-order re-check after the mint counts pending and abandoned orders again and, when none is left to pay for, cancels the intent and answers 409 with checkout_closed, logging a cancel that fails because the intent is then payable and somebody has to know. Without that re-check the miss leaves a payable intent attached to nothing while the handler hands the buyer a client secret. The case is pinned by the spec case named \"cancels an intent it minted after the orders closed underneath it\" in tests/unit/create-payment-intent.spec.ts, which asserts paymentIntents.cancel with pi_1 and a 409; the name, not a line number, because the number drifts. The function also decides `fundsHeldBy` for the fee it records, now from the intent's own `transfer_data.destination` rather than from whether it carries an application fee: an intent minted before the charge moved onto the platform account can carry a fee that floored to zero and still transfer the sale to the seller, and reading the fee as a proxy recorded the platform as the holder of money it never holds. The hash moved again on 2026-12-13, and this entry was re-read on that move: the fee write's retry predicate in this function now delegates to the shared isWriteConflict plus a local isConnectionFailure, so the conflict arms are no longer a thirteenth copy of that rule and the connection arms are named for the different fact they are. That is a change to the predicate above the guarded write, not to this statement: the where is still the session id, the pending_payment status and the absent-intent arm, the data is still the intent id, and zero still means the orders already carry an intent or are no longer pending_payment.",
     fnHash: "0e86705e5d40164c",
+    claimHash: "e3a611cbe10799fe",
   },
   {
     rule: "A",
@@ -622,6 +662,7 @@ const ALLOW = [
     reason:
       "Hands the claim back, conditioned on the lease this run set. A miss means another sweep took the lease in the meantime, and clearing that run's lease is exactly what must not happen.",
     fnHash: "620370cba29c1637",
+    claimHash: "db81608bd0b9bb74",
   },
   {
     rule: "A",
@@ -632,6 +673,7 @@ const ALLOW = [
     reason:
       "Stamps the first sighting of a charge. The function returns false either way, so a miss delays the cancel rather than allowing one. The hash moved on 2026-12-10, and this entry was re-read on that move: the close that follows this stamp now goes through recordOrderEventIn (apps/order-service/src/utils/order-events.ts) inside the same transaction, so the order's status, its stateVersion and its order_events row move together. That is the close, not this write: the where is still the id, status 'abandoned' and the two arms, the data is still the paidIntentSeenAt stamp, and a miss still only delays the cancel.",
     fnHash: "ea9f829e4be5bd27",
+    claimHash: "58e62c859747b061",
   },
   {
     rule: "A",
@@ -642,6 +684,7 @@ const ALLOW = [
     reason:
       "The write already sits in its own try/catch that logs a warning, so a thrown stamp cannot abort the sweep; this entry covers the other case, a write that matches zero rows and throws nothing. A zero match here needs the row to be gone between the read that produced orderId and this stamp, and a row that is gone has already left the sweep's own query, so the cost is bounded by that race rather than repeating on every run: the next run does not see the order at all. Nothing records the miss and nothing needs to, because there is no work left to repeat. Delete the entry if the sweep ever stops being a skip.",
     fnHash: "b686a666a5fb6052",
+    claimHash: "2fd715084e4efa0f",
   },
   {
     rule: "A",
@@ -652,6 +695,7 @@ const ALLOW = [
     reason:
       "Clears an intent on a stale abandoned order so the same charge cannot be attached twice. A miss leaves the intent, which is the safe direction. The hash moved on 2026-12-10, and this entry was re-read on that move: the batch close of refunded abandoned orders below this write now runs one order at a time, each through withOrderEvent, so every close carries its own event and its own stateVersion bump instead of one updateMany over the set. That is the close, not this write: the where here is still the stale order's id, status 'abandoned' and notAwaitingReconciliation, the data is still paymentIntentId: null, and a miss still leaves the intent, which is the safe direction.",
     fnHash: "e280d4172b3e3805",
+    claimHash: "feab0a5bca3a7df7",
   },
   {
     rule: "A",
@@ -662,6 +706,7 @@ const ALLOW = [
     reason:
       "Deletes this shop's records for a file already deleted at ImageKit. A miss means the row is already gone.",
     fnHash: "303e4e3d7cf4833e",
+    claimHash: "e052983a4626fb3f",
   },
   {
     rule: "A",
@@ -672,6 +717,7 @@ const ALLOW = [
     reason:
       "Removes terminal reservation rows for products this run just hard-deleted. A miss means there are none, or the product came back and its rows are kept.",
     fnHash: "85a2fc807ca33480",
+    claimHash: "29bed0fffcbbc193",
   },
   {
     rule: "A",
@@ -682,6 +728,7 @@ const ALLOW = [
     reason:
       "Deletes the reminder record of a buyer who has not opted out. A miss means there is no record to delete.",
     fnHash: "12ea34f0a34669de",
+    claimHash: "6b9048724386b066",
   },
   {
     rule: "A",
@@ -692,6 +739,7 @@ const ALLOW = [
     reason:
       "Resets the reminder history on the opt-out row, which is kept. A miss means there is no opt-out row.",
     fnHash: "12ea34f0a34669de",
+    claimHash: "64395e86fd71184c",
   },
   {
     rule: "A",
@@ -702,6 +750,7 @@ const ALLOW = [
     reason:
       "Releases the email lease only if it still holds the lease this run took. A miss means another run owns it now, and clearing that run's lease is what this must not do.",
     fnHash: "46836c64e8ec63ba",
+    claimHash: "e026bb406d6f57cb",
   },
   {
     rule: "A",
@@ -712,6 +761,7 @@ const ALLOW = [
     reason:
       "Marks this seller's unread notifications read. A miss means there were none.",
     fnHash: "484181e6d297f0b9",
+    claimHash: "7dcc48d9b8e663b9",
   },
   {
     rule: "A",
@@ -722,6 +772,7 @@ const ALLOW = [
     reason:
       "Writing the refusal mark on an order, and clearing it, one document at a time by id. Zero matches means the order was never marked (the clear, which is the ordinary case) or that it vanished between the read above this write and the write itself (the stamp) - the refusal is logged with its reason either way, the sweep asks again, and no decision is taken from this count.",
     fnHash: "7d9afd4f2f583a2e",
+    claimHash: "b9de929b966f35df",
   },
 ];
 
@@ -1790,7 +1841,62 @@ function callSites(masked, code, aliases) {
   return sites.sort((a, b) => a.index - b.index);
 }
 
+// ---------------------------------------------------------------------------
+// The claim hash
+//
+// fnHash covers the enclosing function body and nothing else - code.slice(scope.start,
+// scope.end) - and a helper the where is built from lives outside that slice. Dropping an arm
+// from one, adding one, or making it return null therefore leaves fnHash byte-identical and the
+// entry green, which is the blind spot this closes rather than a hypothetical: it was measured.
+//
+// claimHash is over the reading the claim actually rests on: the entry's reason, and the resolved
+// text of every helper the statement calls. The reason is in it because a hash that skipped the
+// reason would let an entry's justification be rewritten under a stable hash - the same failure
+// one level up. A change in either moves it.
+//
+// An entry whose reading cannot be resolved gets no claimHash at all, rather than a hash of a
+// marker: a marker would let an unreadable entry look settled. Those entries are printed as their
+// own outcome on every run, and the set that was already unreadable when this landed is listed
+// here so that the population can only shrink - one that appears later fails the run even without
+// --strict.
+// Empty on purpose. No entry in the list was unreadable when the claim hash landed, so the ratchet
+// starts at zero and the first entry that stops resolving is a failure rather than the first
+// grandfather. Adding a key here is how the hole would widen, so it is a decision, not a default.
+const UNREADABLE_AT_LANDING = new Set([]);
+
+// The names a statement calls, read from the statement with its string contents blanked: a helper
+// named inside a message (`note: "call guardFor() here"`) is not a call, and hashing it would pin
+// the entry to a helper the write never touches. A nested call (`idOnly(other(guardFor()))`) still
+// counts, because it is one - the reading rests on it.
+const calledHelpers = (statement, helpers) => {
+  const names = new Set();
+  for (const match of blankStrings(String(statement)).matchAll(/([\w$]+)\s*\(/g)) {
+    if (helpers.has(match[1])) names.add(match[1]);
+  }
+  return [...names].sort();
+};
+
+/** The resolved text of the helpers a statement calls, and the names that would not resolve. */
+const resolvedReading = (statement, helpers) => {
+  const parts = [];
+  const missing = [];
+  for (const name of calledHelpers(statement, helpers)) {
+    const body = helperBody(name, helpers);
+    if (body === null) missing.push(name);
+    else parts.push(`${name}=${normalise(body)}`);
+  }
+  return { text: parts.join("\n"), missing };
+};
+
+const claimHashOf = (reason, resolved) =>
+  crypto
+    .createHash("sha256")
+    .update(normalise(`${reason}\u0000${resolved}`))
+    .digest("hex")
+    .slice(0, 16);
+
 function scanFile(relative, source, findings, helpers = new Map(), state = []) {
+  const firstNewFinding = findings.length;
   const code = stripComments(source);
   const masked = blankStrings(code);
   // The read decision looks at code, so it gets the mask that keeps `${...}`.
@@ -2006,6 +2112,15 @@ function scanFile(relative, source, findings, helpers = new Map(), state = []) {
         unreadable,
       });
     }
+  }
+
+  // What the claim rests on, recorded with the finding: the resolved helper text, and whether
+  // anything the statement calls could not be resolved. The check below hashes it with the entry's
+  // reason; the writer stores the result beside fnHash.
+  for (let k = firstNewFinding; k < findings.length; k++) {
+    const reading = resolvedReading(findings[k].statement, helpers);
+    findings[k].resolvedReading = reading.text;
+    findings[k].unreadableHelpers = reading.missing;
   }
 }
 
@@ -2280,6 +2395,8 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
 
   const problems = [];
   const used = new Map();
+  const unreadableEntries = [];
+  const ownList = allow === ALLOW;
   for (const finding of findings) {
     const matches = allow.filter(
       (entry) =>
@@ -2302,11 +2419,56 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
         `stale entry: ${finding.file} in ${finding.fn} - the function changed since this reason was written. Read the reason again (${finding.file}:${finding.fnSpan}), then regenerate with --write-fn-hashes`
       );
     }
+    // The claim hash: four states, named rather than counted.
+    //
+    //   resolvable and matching      nothing to say
+    //   resolvable and moved         the reading under the claim changed (a helper it calls, or
+    //                                the reason itself) - read the entry again, then regenerate
+    //   unreadable and grandfathered counted and printed, not a failure: it was unreadable when
+    //                                this landed, and the population may only shrink
+    //   unreadable and new           a failure even without --strict: the hole is widening
+    if (finding.allow) {
+      const entry = finding.allow;
+      const key = `${entry.file}::${entry.fn}`;
+      if (finding.unreadableHelpers.length > 0) {
+        const names = finding.unreadableHelpers.join(", ");
+        // One exit, said the same way by both refusals: resolve the helper, or withdraw the entry.
+        // Clearing the hash is not an exit - the entry was readable when the claim hash landed, so
+        // it is not grandfathered, and the next run refuses it for being unreadable instead. A gate
+        // that tells you to do something it then refuses is worse than one with no advice.
+        if (entry.claimHash) {
+          problems.push(
+            `claim hash on an unreadable entry: ${entry.file} in ${entry.fn} - the reading no longer resolves (${names}), so the stored hash is about something this run could not read. Resolve the helper or withdraw the entry: clearing the hash does not clear this, because an entry that was readable when the claim hash landed is not grandfathered`
+          );
+        } else if (!UNREADABLE_AT_LANDING.has(key)) {
+          problems.push(
+            `unreadable entry: ${entry.file} in ${entry.fn} - ${names} no longer resolves, and this entry was readable when the claim hash landed. Resolve the helper or withdraw the entry; the grandfather list only shrinks, and clearing the hash is not one of the ways out`
+          );
+        } else {
+          unreadableEntries.push(`${entry.file} in ${entry.fn} (${names})`);
+        }
+      } else {
+        const expected = claimHashOf(entry.reason || "", finding.resolvedReading);
+        // Only the repo's own list is held to carrying one, the same rule fnHash follows: a fixture
+        // entry is about the statement key, and requiring a hash there would make every fixture case
+        // about this one instead.
+        if (!entry.claimHash) {
+          if (ownList) {
+            problems.push(
+              `entry without a claim hash: ${entry.file} in ${entry.fn} - regenerate with --write-fn-hashes, then read the entry it prints`
+            );
+          }
+        } else if (entry.claimHash !== expected) {
+          problems.push(
+            `claim moved: ${entry.file} in ${entry.fn} - the reading under this claim changed since it was written, in the reason or in a helper the write calls. Read it again (${finding.file}:${finding.fnSpan}), then regenerate with --write-fn-hashes`
+          );
+        }
+      }
+    }
   }
   // The repo's own list is held to the hash, and it is the list that is checked:
   // a fixture entry without one is fine, an entry in ALLOW without one is back to
   // the statement-only key that let the payment.ts reason go stale.
-  const ownList = allow === ALLOW;
   for (const entry of allow) {
     const count = used.get(entry) || 0;
     if (ownList && !entry.fnHash) {
@@ -2339,7 +2501,7 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
     missing: state.filter((item) => item.missing).length,
     unprovable: state.filter((item) => item.unprovable).length,
   };
-  return { findings, problems, counts, allow, state };
+  return { findings, problems, counts, allow, state, unreadableEntries };
 }
 
 // ---------------------------------------------------------------------------
@@ -2476,6 +2638,14 @@ function report(result, { strict = false, json = false } = {}) {
   console.log(
     `\nallow-list: ${result.allow.length} entries, ${result.problems.length === 0 ? "all matched" : "problems below"}`
   );
+  // The unreadable population is printed on every run, not only when it grows: a list nobody reads
+  // is how it grows. The entries that were already unreadable when the claim hash landed are the
+  // only ones allowed to stay, and a new one is a problem even without --strict.
+  const claimHashes = result.allow.filter((entry) => entry.claimHash).length;
+  console.log(
+    `claim hashes: ${claimHashes} of ${result.allow.length} entries carry one; unreadable readings: ${result.unreadableEntries.length} (grandfathered at landing: ${UNREADABLE_AT_LANDING.size})`
+  );
+  for (const entry of result.unreadableEntries) console.log(`  UNREADABLE ${entry}`);
   for (const problem of result.problems) console.log(`  PROBLEM ${problem}`);
   return result.problems.length > 0 || (strict && unlistedAll > 0) ? 1 : 0;
 }
@@ -2488,7 +2658,12 @@ function report(result, { strict = false, json = false } = {}) {
 function writeFnHashes({ file = __filename } = {}) {
   const result = scan();
   const wanted = new Map();
-  for (const finding of result.findings) if (finding.allow) wanted.set(finding.allow, finding.fnHash);
+  const readings = new Map();
+  for (const finding of result.findings) {
+    if (!finding.allow) continue;
+    wanted.set(finding.allow, finding.fnHash);
+    readings.set(finding.allow, finding);
+  }
   // A scan that read nothing still walks the list, writes nothing for every
   // entry and then reports "fn hashes: 0 of 45 entries written" with exit 0 over
   // a tree it never opened. An entry with no finding is an entry whose hash this
@@ -2545,6 +2720,28 @@ function writeFnHashes({ file = __filename } = {}) {
         end++;
       }
     }
+    // The claim hash is written in the same walk and for the same reason: a generator that
+    // refreshed one and left the other stale would be the trap this pair exists to close,
+    // one level up. An entry whose reading does not resolve gets null rather than a hash of a
+    // marker, and the checker prints it as its own outcome.
+    const claim = readings.get(target);
+    const claimValue =
+      claim && claim.unreadableHelpers.length === 0
+        ? `    claimHash: "${claimHashOf(target.reason || "", claim.resolvedReading)}",`
+        : "    claimHash: null,";
+    const claimAt = lines.findIndex((line, k) => k > i && k < end && line.startsWith("    claimHash:"));
+    if (claimAt >= 0) {
+      if (lines[claimAt] !== claimValue) {
+        lines[claimAt] = claimValue;
+        written.push([target, "claim changed"]);
+      }
+    } else {
+      const afterFn = lines.findIndex((line, k) => k > i && k < end && line.startsWith("    fnHash: "));
+      const insertAt = afterFn >= 0 ? afterFn + 1 : end;
+      lines.splice(insertAt, 0, claimValue);
+      written.push([target, "claim added"]);
+      end++;
+    }
     entry++;
     i = end + 1;
   }
@@ -2585,6 +2782,8 @@ if (require.main === module) {
 
 module.exports = {
   scan,
+  claimHashOf,
+  resolvedReading,
   writeFnHashes,
   holdsAHigherBar,
   scanFile,
