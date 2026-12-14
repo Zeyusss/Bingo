@@ -1,4 +1,11 @@
-import { REFUND_WAITING_TIME, refundedCardSentence, refundedCardTitle, refundedCashTitle } from "@packages/utils/refund-copy";
+import {
+  REFUND_WAITING_TIME,
+  refundedCardSentence,
+  refundedCardTitle,
+  refundedCashTitle,
+  refundedSettledSentence,
+  refundedSettledTitle,
+} from "@packages/utils/refund-copy";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "@packages/utils/currency";
 import { isCashOnDelivery } from "./payment-method";
@@ -111,6 +118,14 @@ export type BuyerRefundCopyOptions = {
    * and nothing is tracking what the buyer is waiting for.
    */
   unrecorded?: boolean;
+  /**
+   * The record holds a completion: the provider paid the refund out, or a person handed the cash
+   * over. Absent means "not known", and the message then says the refund is being processed - the
+   * conservative direction, because an understatement is a buyer waiting longer than they had to
+   * and an overclaim is a buyer told their money is back when it is not. A call site that has
+   * observed the settlement passes true; one that has not says nothing it cannot support.
+   */
+  moneyBack?: boolean;
 };
 
 const openingClause = ({ orderId, orderNumber, by, lead }: BuyerRefundCopyOptions): string => {
@@ -165,7 +180,12 @@ export const buyerRefundCopy: Record<
           // not processing anything - the money was handed over - so the cash arm takes the
           // title that says so rather than a provider claim over a sentence about a statement
           // the buyer will never see it on.
-          title: options.method === "cash" ? refundedCashTitle() : refundedCardTitle(),
+          title:
+            options.method === "cash"
+              ? refundedCashTitle()
+              : options.moneyBack === true
+                ? refundedSettledTitle()
+                : refundedCardTitle(),
           // Issued, not "on its way": the provider has a refund, which is not the
           // same claim as the money arriving.
           //
@@ -181,7 +201,11 @@ export const buyerRefundCopy: Record<
                 // payment was refunded" over a partial agreed refund was told the rest came back
                 // too. The clause that carries the distinction now makes no completion claim
                 // either, which the old one did twice over.
-                `${openingClause(options)}. ${refundedCardSentence(options.scope === "agreed" ? "agreed" : null)}`,
+                `${openingClause(options)}. ${
+                  options.moneyBack === true
+                    ? refundedSettledSentence(options.scope === "agreed" ? "agreed" : null)
+                    : refundedCardSentence(options.scope === "agreed" ? "agreed" : null)
+                }`,
         },
 
   pending: (options) => {

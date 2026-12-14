@@ -109,6 +109,27 @@ export const refundedCardSentence = (scope?: "agreed" | null): string =>
     : `The refund is being processed, and the amount will show in your bank or wallet once your provider completes it, which can take ${REFUND_WAITING_TIME}.`;
 
 /**
+ * What a buyer is told once the record shows the refund completed, as one string.
+ *
+ * The sentence above is right for every arm that cannot see an end state, and wrong on the arms
+ * that can: `refundSettledMinor` reaching the order's total, or the fold's money state being
+ * "refunded" because the refund event said the whole order was refunded. On those rows the
+ * record holds a completion, and "the refund is being processed" understates a fact the code
+ * already has - the same kind of false as claiming one it cannot see, in the other direction.
+ *
+ * So the sentence follows the fact, and `refundLineFor`'s `moneyBack` is how a caller says it
+ * holds one. No caller gets this by default: a path that has not checked gets the processing
+ * sentence, so a forgotten call site understates rather than overclaims.
+ *
+ * The window stays in it. The record's completion is the provider's; the buyer's statement can
+ * still lag by days, which is the only part of this a bank controls.
+ */
+export const refundedSettledSentence = (scope?: "agreed" | null): string =>
+  scope === "agreed"
+    ? `The refund of the amount you agreed is complete: it has gone back to your payment method, and it can take ${REFUND_WAITING_TIME} to show in your bank or wallet, depending on your provider.`
+    : `The refund is complete: it has gone back to your payment method, and it can take ${REFUND_WAITING_TIME} to show in your bank or wallet, depending on your provider.`;
+
+/**
  * The headline over that sentence.
  *
  * It said "Your refund was issued", which is the same completed claim one line higher, and a
@@ -122,6 +143,16 @@ export const refundedCardSentence = (scope?: "agreed" | null): string =>
 export const refundedCardTitle = (): string => "Your refund is being processed";
 
 /**
+ * The headline over the completion sentence.
+ *
+ * Same rule as the sentence: the title carries the strongest claim the caller's record supports,
+ * and on a settled refund that claim is that the money went back. It says "has gone back" rather
+ * than "is complete" because the buyer's own bank is still the last step, and the sentence under
+ * it gives the window.
+ */
+export const refundedSettledTitle = (): string => "Your refund has gone back";
+
+/**
  * The headline over the cash refund, which is not processing anything: the money was handed
  * over. The card title said "Your refund was issued" for both methods, so a cash buyer read a
  * provider claim over a sentence saying there was nothing to wait for. It is a separate string
@@ -129,12 +160,23 @@ export const refundedCardTitle = (): string => "Your refund is being processed";
  */
 export const refundedCashTitle = (): string => "Your refund was handed back";
 
-export const refundLineFor = (state: RefundState, method?: "card" | "cash" | null): string => {
+export const refundLineFor = (
+  state: RefundState,
+  method?: "card" | "cash" | null,
+  /**
+   * Whether the caller's record holds a completion: a settled figure at the order's total, or a
+   * refund event that said the whole order was refunded. Absent means "not known", which is the
+   * conservative answer - the processing sentence claims nothing the page cannot see.
+   */
+  facts: { moneyBack?: boolean } = {},
+): string => {
   if (state === "refunded") {
     if (method === "cash") {
+      // A hand payout has no provider step to be pending: the handover is the event, and the
+      // state is only written once it happened.
       return "It was handed back to you in cash, so there is nothing to wait for on a statement.";
     }
-    return refundedCardSentence();
+    return facts.moneyBack === true ? refundedSettledSentence() : refundedCardSentence();
   }
   if (state === "pending") {
     // No time bound, and no channel. The escalation clock measures the order row's
@@ -237,6 +279,18 @@ export const refundLabelFor = (state: RefundState): string => {
   if (state === "disputed") return "Payment disputed";
   return "Refund needs review";
 };
+
+/**
+ * The label for a refund the buyer's page cannot see completed.
+ *
+ * The state's own label is "Refund issued", which is a completion claim, and it is the right
+ * word on the arms whose record holds one. On the arm where the column says "refunded" and
+ * nothing proves it settled, the label and the line under it have to say the same thing, and
+ * this is the label that agrees with the processing sentence. Kept apart from `refundLabelFor`
+ * so the admin table, which reads the column rather than the buyer's view, keeps the state's
+ * own word.
+ */
+export const refundProcessingLabel = "Refund processing";
 
 // The buyer's refund words that more than one app has to print.
 //

@@ -44,7 +44,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import { refundLineFor } from "../../packages/utils/refund-copy";
 
-const REFUNDED = refundLineFor("refunded", "card");
+const REFUNDED = refundLineFor("refunded", "card", { moneyBack: true });
 const STILL_OWED = refundLineFor("manual_pending");
 
 // Paid, online, 500 EGP, all of it settled back, and nothing naming the refund.

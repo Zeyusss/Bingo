@@ -140,7 +140,7 @@ import { sendEmail } from "@packages/mail";
 import { stripe, logger as sharedLogger } from "../../apps/order-service/src/controllers/order/shared";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { runOrderNotifications } from "../../apps/order-service/src/jobs/order-notifications.job";
-import { refundedCardTitle } from "../../packages/utils/refund-copy";
+import { refundedCardTitle, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
 import {
   cancelOrder,
   createOrder,
@@ -409,7 +409,7 @@ describe("row 596: settlePendingRefund reads the count of the write that records
     expect(result.state).toBe("refunded");
     const notices = deps.db.rows.notifications;
     expect(notices).toHaveLength(1);
-    expect(notices[0].title).toBe(refundedCardTitle());
+    expect(notices[0].title).toBe(refundedSettledTitle());
     expect(notices[0].receiverId).toBe("buyer-1");
     expect(deps.db.rows.orders[0].refundStatus).toBe("refunded");
   });
@@ -465,7 +465,7 @@ describe("row 596, second half: the reconciled-refund log follows the same count
     expect(deps.db.entries.some((e: any) => e.on === "tx" && e.model === "orders")).toBe(true);
     const notices = deps.db.rows.notifications;
     expect(notices).toHaveLength(1);
-    expect(notices[0].title).toBe(refundedCardTitle());
+    expect(notices[0].title).toBe(refundedSettledTitle());
   });
 });
 

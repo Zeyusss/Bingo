@@ -34,7 +34,7 @@ describe("a settled figure at the order's total with no status", () => {
     const view = refundViewOf(settledInFull);
     expect(view.kind).toBe("settled");
     if (view.kind !== "settled") throw new Error("unreachable");
-    expect(view.line).toBe(refundLineFor("refunded", "card"));
+    expect(view.line).toBe(refundLineFor("refunded", "card", { moneyBack: true }));
     expect(view.label).toBe(refundLabelFor("refunded"));
   });
 
@@ -61,7 +61,7 @@ describe("a status that says the money has not come back, beside a full settleme
     const view = refundViewOf({ ...settledInFull, refundStatus: "manual_pending" });
     expect(view.kind).toBe("settled");
     if (view.kind !== "settled") throw new Error("unreachable");
-    expect(view.line).toBe(refundLineFor("refunded", "card"));
+    expect(view.line).toBe(refundLineFor("refunded", "card", { moneyBack: true }));
     expect(view.line).not.toBe(refundLineFor("manual_pending"));
   });
 

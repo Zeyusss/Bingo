@@ -76,7 +76,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => {
   };
 });
 
-import { refundedCardTitle, refundedCashTitle } from "../../packages/utils/refund-copy";
+import { refundedCardTitle, refundedCashTitle, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
 import prisma from "@packages/libs/prisma";
 import { netRevenueOf, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
@@ -1744,7 +1744,7 @@ describe("settleManualOrderRefund", () => {
     expect(db.notifications.create).toHaveBeenCalledTimes(1);
     const notice = db.notifications.create.mock.calls[0][0].data;
     expect(notice.receiverId).toBe("u1");
-    expect(notice.title).toBe(refundedCardTitle());
+    expect(notice.title).toBe(refundedSettledTitle());
     expect(notice.message).toMatch(/Order o1 was refunded/);
     expect(notice.message).toMatch(/5 to 10 business days/);
     expect(notice.redirect_link).toBe("/order/o1");

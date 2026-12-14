@@ -1,5 +1,10 @@
 // A cancelled order whose refund is still "pending" used to be confirmed once
-import { refundedCardSentence, refundedCardTitle } from "../../packages/utils/refund-copy";
+import {
+  refundedCardSentence,
+  refundedCardTitle,
+  refundedSettledSentence,
+  refundedSettledTitle,
+} from "../../packages/utils/refund-copy";
 // and then left: the buyer was told it "will be settled shortly" while nothing
 // retried. These tests pin the settle step: retry only when the provider
 // definitely has no refund, never when the state is unknown, and tell the buyer
@@ -183,7 +188,7 @@ describe("settlePendingRefund", () => {
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("issued"), refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }) });
     const result = await settlePendingRefund(makeOrder(), deps);
     expect(result.state).toBe("refunded");
-    expect(titles(deps)).toEqual([refundedCardTitle()]);
+    expect(titles(deps)).toEqual([refundedSettledTitle()]);
   });
 
   it("clears the reservation and the note on the reconciled branch too", async () => {
@@ -342,7 +347,7 @@ describe("settlePendingRefund", () => {
         },
       },
     ]);
-    expect(titles(deps)).toEqual([refundedCardTitle()]);
+    expect(titles(deps)).toEqual([refundedSettledTitle()]);
   });
 
   it("counts the attempt before calling the provider, so a crash does not retry every run", async () => {
@@ -568,22 +573,24 @@ describe("settlePendingRefund", () => {
     expect(buyerCopy(nothingToRefund)).toBeUndefined();
   });
 
-  it("says the refund is being processed, not that it was issued", async () => {
-    // The order page and the notification say the same sentence, from the same module. It used
-    // to claim the refund "has been issued to your payment method", which is a completed claim
-    // neither surface can see: on a clean refund the money is in flight, and on a refund that
-    // settles short the provider reports less than the order committed.
+  it("says the refund came back, because this job settled it", async () => {
+    // The order page and the notification say the same sentence, from the same module, chosen by
+    // the same fact. This job only reaches the settled arm once the provider answered that the
+    // refund paid out, so the completion claim is one the caller holds - and the processing
+    // sentence would understate it on the one notice a buyer reads once and cannot check.
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("issued"), refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }) });
     await settlePendingRefund(makeOrder(), deps);
 
     const buyer = deps.prisma.notifications.create.mock.calls
       .map((call: any[]) => call[0].data)
       .find((data: any) => data.receiverId === "user-1");
-    expect(buyer.title).toBe(refundedCardTitle());
-    expect(buyer.message).toBe(`Order ORD-1042 was cancelled. ${refundedCardSentence()}`);
-    // The completed claim is gone from both lines, in every shape it has been written in.
-    expect(buyer.title).not.toMatch(/was issued|has been issued/i);
-    expect(buyer.message).not.toMatch(/was issued|has been issued|was refunded:/i);
+    expect(buyer.title).toBe(refundedSettledTitle());
+    expect(buyer.message).toBe(`Order ORD-1042 was cancelled. ${refundedSettledSentence()}`);
+    // The completion words, and not the processing sentence that belongs to the paths which
+    // cannot see an end state: this job only gets here on a refund the provider paid out.
+    expect(buyer.title).toMatch(/has gone back/i);
+    expect(buyer.message).toMatch(/is complete/i);
+    expect(buyer.message).not.toContain(refundedCardSentence());
     expect(buyer.message).not.toMatch(/on its way/i);
   });
 

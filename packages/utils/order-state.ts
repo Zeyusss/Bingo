@@ -1321,7 +1321,7 @@ const moneyLineOf = (
         // Every piastre came back and the log still calls the refund partial: the
         // whole-order sentence is the true one, and "500.00 EGP of 500.00 EGP has been
         // refunded" is arithmetic on a money line.
-        return [refundLineFor("refunded", ctx.refundMethod ?? "card")];
+        return [refundLineFor("refunded", ctx.refundMethod ?? "card", { moneyBack: true })];
       }
       return [
         partialRefundSentence(formatEgp(refundedMinor / 100), formatEgp(totalMinor / 100)),
@@ -1331,7 +1331,7 @@ const moneyLineOf = (
     case "refunded":
       return state.headline === "refunded"
         ? []
-        : [refundLineFor("refunded", ctx.refundMethod ?? "card")];
+        : [refundLineFor("refunded", ctx.refundMethod ?? "card", { moneyBack: true })];
   }
   // The assignment is the compile-time guarantee: a money state with no arm fails to
   // typecheck here. The return is the runtime answer, because `order.state` arrives as
@@ -1455,7 +1455,7 @@ export const orderStatusView = (
     case "refunded":
       buyerUpdate = !ctx.refundAmountReplacesRefusal;
       // The refund sentence is the status line here: the money is the outcome.
-      sentence = ctx.refundAmountReplacesRefusal ? "" : refundLineFor("refunded", ctx.refundMethod ?? "card");
+      sentence = ctx.refundAmountReplacesRefusal ? "" : refundLineFor("refunded", ctx.refundMethod ?? "card", { moneyBack: true });
       break;
     case "cancelled":
       buyerUpdate = ctx.cancelledBy === "buyer" || ctx.cancelledCause === "session_replaced" ||

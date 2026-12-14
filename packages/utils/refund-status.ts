@@ -25,6 +25,7 @@ import {
   partialRefundNote,
   refundedAmountSentence,
   refundLabelFor,
+  refundProcessingLabel,
   refundLineFor,
   settledReachesTotal,
   type RefundState,
@@ -178,8 +179,11 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
 // at all - so it must never read as money on its way, and it carries no deadline:
 // the reconciliation job's own attempts move the age its escalation measures, so a
 // day in the sentence would be a promise the job cannot keep.
-export const refundLine = (status: RefundStatus, method?: "card" | "cash" | null): string =>
-  refundLineFor(status, method);
+export const refundLine = (
+  status: RefundStatus,
+  method?: "card" | "cash" | null,
+  facts: { moneyBack?: boolean } = {},
+): string => refundLineFor(status, method, facts);
 
 /**
  * The line for a refund that failed at the provider while the order still reads
@@ -502,7 +506,9 @@ export const refundCaveatOf = (view: RefundView): string | null =>
 const settledView = (order: OrderRefund): RefundView => ({
   kind: "settled",
   label: refundLabelFor("refunded"),
-  line: refundLineFor("refunded", refundMethodOf(order)),
+  // This view is only built when a settled figure reaches the order's total, so the record
+  // holds the completion and the sentence says so.
+  line: refundLineFor("refunded", refundMethodOf(order), { moneyBack: true }),
 });
 
 export const refundViewOf = (
@@ -691,8 +697,14 @@ export const refundViewOf = (
     return {
       kind: "status",
       status,
-      label: refundLabelFor(status),
-      line: refundLine(status, refundMethodOf(order)),
+      // The label follows the same fact the sentence does: a row whose record holds a
+      // completion says "Refund issued", and one whose record does not says "Refund
+      // processing". A label that kept the state's own word over the processing sentence is
+      // the pair this cut exists to remove, one layer out from where it started.
+      label: status === "refunded" && !inFull ? refundProcessingLabel : refundLabelFor(status),
+      line: refundLine(status, refundMethodOf(order), {
+        moneyBack: status === "refunded" && inFull,
+      }),
       caveat: failureCaveat(order, status),
     };
   }
