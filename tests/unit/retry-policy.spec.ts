@@ -12,7 +12,11 @@ describe("a retry is only ever safe for a read", () => {
   const cases: Array<[string, string, any, boolean]> = [
     ["GET 500", "GET", status(500), true],
     ["HEAD 503", "HEAD", status(503), true],
-    ["GET 429", "GET", status(429), true],
+    // A refusal is not retryable, for a read or a write: the bucket behind it is a
+    // fixed window, so a second send inside the window is refused again and spends
+    // another of the allowance. tests/unit/case-read-429-budget.spec.ts measures what
+    // the retry cost on the case route's buyer bucket.
+    ["GET 429", "GET", status(429), false],
     ["GET 408", "GET", status(408), true],
     ["GET with no response at all", "GET", noResponse(), true],
     ["POST 500", "POST", status(500), false],
@@ -48,15 +52,17 @@ describe("both consoles use the one predicate", () => {
     expect(source).toContain('from "@packages/utils/http/retry-policy"');
     // A local definition would be the drift this test exists to catch.
     expect(source).not.toMatch(/private\s+canRetryMethod/);
-    expect(source).toMatch(/canRetryMethod\(/);
+    // Which of the two shared predicates it uses is its own business: the managers
+    // reach the rule through isRetryableRequest, the buyer app through canRetryMethod.
+    expect(source).toMatch(/canRetryMethod\(|isRetryableRequest\(/);
     if (keepsOwnRetryLoop) expect(source).not.toMatch(/status\s*>=\s*500/);
   });
 });
 
-// The buyer app is the third client of the same rule, and its 429 branch is the
-// one place a later edit could quietly put a write back on the retry path. These
-// two cases drive the real instance through a real adapter and count attempts.
-describe("the buyer app retries a 429 for a read and not for a write", () => {
+// The buyer app is the third client of the same rule, and its 429 arm is the one
+// place a retry could quietly put a request back on the wire. These cases drive the
+// real instance through a real adapter and count attempts.
+describe("the buyer app does not send a refused request again", () => {
   const loadInstance = () => {
     jest.resetModules();
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -90,13 +96,15 @@ describe("the buyer app retries a 429 for a read and not for a write", () => {
     return { adapter, calls: () => calls };
   };
 
-  it("sends a GET again after a 429", async () => {
+  it("sends a refused GET once and no more", async () => {
+    // A 429 is the server refusing the request, so the refusal itself is the answer.
+    // Sending it again is refused again and counts again: one page load used to cost
+    // four of the buyer's thirty an hour on the case route.
     const instance = loadInstance();
     const counter = adapterCounting(1);
     instance.defaults.adapter = counter.adapter;
-    const res = await instance.get("/order/api/get-order-details/1");
-    expect(res.status).toBe(200);
-    expect(counter.calls()).toBe(2);
+    await expect(instance.get("/order/api/get-order-details/1")).rejects.toBeTruthy();
+    expect(counter.calls()).toBe(1);
   });
 
   it("never sends a POST again after a 429", async () => {

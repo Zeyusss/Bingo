@@ -75,10 +75,18 @@ describe("which failures a request may be repeated after", () => {
     expect(retryBudgetFor({}, "GET", { response: { status: 503 } }, 3)).toBe(3);
   });
 
-  it("allows one retry of a 429 for any method unless the caller chose a count", () => {
-    const { rateLimitRetryLimit } = require("../../apps/seller-ui/src/utils/requestManager");
-    expect(rateLimitRetryLimit({})).toBe(1);
-    expect(rateLimitRetryLimit({ retries: 3, explicitRetries: true })).toBe(3);
-    expect(rateLimitRetryLimit({ retries: 0, explicitRetries: true })).toBe(0);
+  it("re-queues a failed request in one place only, and a refusal is not it", () => {
+    // The 429 arm used to unshift the request back onto the queue. Re-queued inside
+    // the same fixed window it is refused again, and every refusal is a counted
+    // request against the allowance the window was holding for it.
+    const source = read("apps/seller-ui/src/utils/requestManager.ts");
+    expect(source.match(/queue\.unshift/g) ?? []).toHaveLength(1);
+    expect(source).not.toContain("rateLimitRetryLimit");
+    const arm = source.slice(
+      source.indexOf("status === 429"),
+      source.indexOf("this.handleRateLimit"),
+    );
+    expect(arm).toContain("429");
+    expect(arm).not.toContain("unshift");
   });
 });

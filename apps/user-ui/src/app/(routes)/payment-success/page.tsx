@@ -10,10 +10,11 @@ import { MAX_LOOKS, nextLookDelayMs, viewAfterFailedLook } from './poll';
 
 // The settle look is a background read the buyer did not start, and the page's own
 // window is its retry owner: it counts refusals and honours the wait the server
-// named. So the look asks the shared instance for two things - no toast, and no
-// automatic 429 retry - because a retry behind one look spends a second refusal
-// against the buyer's own sixty-a-minute allowance while the page counts one.
-const SETTLE_LOOK_CONFIG = { quiet: true, noRateLimitRetry: true };
+// named. The look asks the shared instance for no toast, because the outcome is the
+// page's to say. Nothing retries a 429 behind it (packages/utils/http/retry-policy.ts
+// says why), so one look is one counted request against the buyer's own allowance -
+// which is the number the window counts.
+const SETTLE_LOOK_CONFIG = { quiet: true };
 
 // The looks an unsettled payment is worth, and how far apart: about a minute in
 // total, which is what the settle needs, in seven looks rather than thirteen. Each

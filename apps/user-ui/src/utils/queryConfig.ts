@@ -1,23 +1,24 @@
 import { QueryClient, DefaultOptions } from '@tanstack/react-query';
+import { mayRetryQuery } from '@packages/utils/http/retry-policy';
 
 // request priority mapping for intelligent caching
 const CACHE_STRATEGIES = {
   critical: {
     staleTime: 1000 * 60 * 2, 
     gcTime: 1000 * 60 * 10, 
-    retry: 3,
+    retry: (failureCount: number, error: any) => mayRetryQuery(failureCount, error, 3),
     retryDelay: (attemptIndex: number) => Math.min(1000 * 2 ** attemptIndex, 30000),
   },
   high: {
     staleTime: 1000 * 60 * 5, 
     gcTime: 1000 * 60 * 15, 
-    retry: 2,
+    retry: (failureCount: number, error: any) => mayRetryQuery(failureCount, error, 2),
     retryDelay: (attemptIndex: number) => Math.min(1000 * 2 ** attemptIndex, 20000),
   },
   medium: {
     staleTime: 1000 * 60 * 10, 
     gcTime: 1000 * 60 * 30, 
-    retry: 1,
+    retry: (failureCount: number, error: any) => mayRetryQuery(failureCount, error, 1),
     retryDelay: (attemptIndex: number) => Math.min(1000 * 2 ** attemptIndex, 15000),
   },
   low: {
@@ -41,20 +42,12 @@ const defaultOptions: DefaultOptions = {
     
     retry: (failureCount, error: any) => {
       const status = error?.response?.status;
-      
-      if (status >= 400 && status < 500 && status !== 429) {
-        return false;
-      }
-      
-      if (status === 429) {
-        return failureCount < 2; 
-      }
-      
-      if (status >= 500) {
-        return failureCount < 3; 
-      }
-      
-      return failureCount < 2;
+
+      // A 4xx is not repeated, and a 429 is the 4xx that says why - mayRetryQuery refuses
+      // it for every query client in the tree, so this cannot drift from the interceptor.
+      if (status >= 400 && status < 500) return false;
+
+      return mayRetryQuery(failureCount, error, status >= 500 ? 3 : 2);
     },
     
     retryDelay: (attemptIndex) => {

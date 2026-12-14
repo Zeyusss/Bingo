@@ -117,7 +117,7 @@ describe("a quiet request says nothing when it fails", () => {
       instance.put("/order/api/verify-coupon", { couponCode: "SAVE10" }),
     ).rejects.toBeTruthy();
     expect(toast.error).toHaveBeenCalledWith(
-      "The server is busy, so this was not sent. Try again in a moment.",
+      "The server refused it; try again in a moment.",
       expect.objectContaining({ id: "rate-limit-toast" }),
     );
   });
@@ -136,10 +136,9 @@ describe("a quiet request says nothing when it fails", () => {
   });
 });
 
-// The retryable branch has its own three sentences - "Optimizing your
-// experience", "High traffic detected", "Retrying automatically". A background
-// read must not show any of them either: the buyer did nothing, so there is
-// nothing of theirs to retry. Without the guard the quiet call below toasts.
+// A 429 has one sentence, and a background read must not show it: the buyer did
+// nothing, so the refusal is not theirs to read. Without the guard the quiet call
+// below toasts.
 describe("a quiet read that is retried says nothing", () => {
   const alwaysRateLimited = async (config: any) => {
     const error: any = new Error("429");
@@ -159,8 +158,10 @@ describe("a quiet read that is retried says nothing", () => {
     return fresh;
   };
 
-  // The request's own retry count is already spent, so each call is one attempt
-  // and the toast branch is reached without waiting out a backoff.
+  // Nothing retries a 429 now, so each call is one attempt and the toast branch is
+  // reached without waiting out a backoff. The spent count is kept because it is what
+  // the old retry path read, and a regression that revived it would still be one
+  // attempt here.
   const spent = { metadata: { retryCount: 3 } };
 
   it("fires nothing for a quiet read, and still speaks for a request the buyer made", async () => {
@@ -171,9 +172,13 @@ describe("a quiet read that is retried says nothing", () => {
     expect(toast.loading).not.toHaveBeenCalled();
 
     await expect(freshClient().get("/product/api/get-products", spent)).rejects.toBeTruthy();
-    expect(toast.loading).toHaveBeenCalledWith(
-      "Optimizing your experience...",
+    // One sentence, and it is the truth about a refusal: the server refused it, nothing
+    // was written, and nothing is going to retry it. This adapter sends no header, so the
+    // words fall back to "in a moment" rather than naming a wait.
+    expect(toast.error).toHaveBeenCalledWith(
+      "The server refused it; try again in a moment.",
       expect.objectContaining({ id: "rate-limit-toast" }),
     );
+    expect(toast.loading).not.toHaveBeenCalled();
   });
 });

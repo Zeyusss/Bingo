@@ -3,12 +3,13 @@
  */
 // One retry owner, measured on the real instance.
 //
-// The page's looks go through the shared Axios instance, whose 429 interceptor
-// re-sends a GET up to three times before the caller ever sees a refusal. That is
-// the right default for a one-shot read and the wrong one for a poll that owns its
-// own window: one refused look became up to four requests, and with a sixty-second
-// `retry-after` up to three minutes inside the interceptor before the page learned
-// anything at all - against the sixty-a-minute allowance this cut exists to protect.
+// The page's looks go through the shared Axios instance, whose 429 interceptor used
+// to re-send a refused GET once before the caller ever saw the refusal. That was the
+// wrong default for a poll that owns its own window - one refused look became two
+// requests, and the second was refused too - and nothing retries a 429 now
+// (packages/utils/http/retry-policy.ts). This spec keeps the real instance and swaps
+// its transport instead: the adapter is the network, and every count below is a
+// request that actually left.
 //
 // The page's other specs replace the instance with a mock, so they cannot see any
 // of that. This one keeps the real instance and swaps its transport instead: the
@@ -102,9 +103,9 @@ describe("the settle poll on the shared instance", () => {
 
     await run(120_000);
 
-    // Three looks, three requests. Before the opt-out each refusal was re-sent up to
-    // three times inside the interceptor, so this count was six or more and every one
-    // of them spent the buyer's own allowance.
+    // Three looks, three requests. Before this change each refusal was re-sent once
+    // inside the interceptor, so this count was four and every one of them spent the
+    // buyer's own allowance.
     expect(sent.filter((url) => url.includes(ORDER_LOOK))).toHaveLength(3);
     expect(text()).toContain("We could not check just now");
     expect(text()).not.toContain("We could not confirm this payment");
@@ -115,7 +116,7 @@ describe("the settle poll on the shared instance", () => {
     expect(hotToast.error).not.toHaveBeenCalled();
   });
 
-  it("still retries a read that did not opt out, which is what the opt-out buys", async () => {
+  it("sends a refused read once for a caller that did not ask for quiet too", async () => {
     answers = [{ status: 429 }];
     const refused = axiosInstance.get(ORDER_LOOK).then(
       () => "answered",
@@ -124,14 +125,18 @@ describe("the settle poll on the shared instance", () => {
     await run(120_000);
     await act(async () => {});
 
-    // Two sends: the interceptor's own policy, unchanged for every caller that does
-    // not ask it to stand down. It sends the refused read once more - the `_rateLimitRetry`
-    // flag stops it at one extra send even though the retry budget is three - and that
-    // one extra send is what the settle look used to pay on every refusal.
-    expect(sent).toHaveLength(2);
+    // One send. The interceptor used to send the refused read once more - the
+    // `_rateLimitRetry` flag stopped it at one extra send even though the retry budget
+    // is three - and that extra send was another request against the same allowance.
+    expect(sent).toHaveLength(1);
     expect(await refused).toBe("refused");
     // And it does speak, which is what the settle look's `quiet` buys: the same
-    // interceptor, the same refusal, one voice or two depending on the caller.
-    expect(hotToast.loading).toHaveBeenCalled();
+    // interceptor, the same refusal, one voice or none depending on the caller.
+    // The adapter sends retry-after: 60, so the sentence names the wait the server named
+    // instead of calling an hour "a moment".
+    expect(hotToast.error).toHaveBeenCalledWith(
+      "The server refused it; try again in 1 minute.",
+      expect.objectContaining({ id: "rate-limit-toast" }),
+    );
   });
 });
