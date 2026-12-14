@@ -325,7 +325,20 @@ jobs:
           "/tmp/redis-${version}/src/redis-server" --version
           echo "REDIS_TEST_BIN=/tmp/redis-${version}/src/redis-server" >> "$GITHUB_ENV"
 
-      - run: npm run test:unit
+      # Captured as well as printed. GitHub's summary of a failed step is "Process completed
+      # with exit code 1" and it carries no case name - the annotation's title is empty
+      # whatever the step is called, so naming the steps is not what puts a name on the run
+      # page. On d120410e (2026-12-14) that was the whole of what the check page said while
+      # the finding sat in a log of fifteen thousand lines. The last step in this job turns
+      # this file into one annotation per failing case, the way e2e.yml already does for the
+      # integration suite. `set -o pipefail` keeps the step's exit status the suite's: without
+      # it, tee's own status is what the step reports, and a red suite would read green.
+      - name: Unit suite
+        id: unit
+        run: |
+          mkdir -p /tmp/ci-logs
+          set -o pipefail
+          npm run test:unit 2>&1 | tee /tmp/ci-logs/unit.log
 
       # Fails on ESLint errors only. Warnings stay visible: the summary prints
       # the count per rule on every run, so growth in any of them is obvious.
@@ -581,3 +594,14 @@ jobs:
       # runs nothing. Lint runs in the direct `npx eslint .` step above; this line only builds.
       - run: npx nx affected -t build
       - run: npx nx affected -t test --exclude="*-e2e,@auth-service/*-e2e"
+
+      # A red unit run has to say which case failed. The step above captures its output for
+      # this: it decides nothing, changes no exit status, and the step that failed stays
+      # failed with or without it - so it is gated on that step's own outcome rather than on
+      # the job, and a passing log is never read as a failure.
+      - name: Name the failing cases
+        if: failure()
+        run: |
+          if [ "${{ steps.unit.outcome }}" = "failure" ]; then
+            node scripts/name-failing-cases.js --log /tmp/ci-logs/unit.log --flavour jest
+          fi
