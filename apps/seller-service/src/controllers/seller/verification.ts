@@ -1,3 +1,4 @@
+import { formatDay } from "@packages/utils/date";
 import { NextFunction, Response } from "express";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
@@ -381,7 +382,7 @@ Please sign this document, take a clear photo of the signed contract, and upload
 
 ---
 Bingo-The-Awaken Platform
-Generated on: ${new Date().toLocaleDateString()}
+Generated on: ${formatDay(new Date())}
     `;
 
     res.setHeader("Content-Type", "text/plain");
