@@ -25,6 +25,7 @@ import {
   gatewayLimiterMounts,
   limiterBucketProblems,
   baselineBoundProblems,
+  handlerSourceOf,
   wrapperBody,
   LIMITER_GROUPS,
   LIMITER_BASELINE,
@@ -1058,48 +1059,98 @@ describe("every state-changing route carries a limiter", () => {
     // "gives every handler the guard" test proves by passing.
   });
 
+  // Each case below asserts the branch its message comes from, not just that it
+  // failed: three different defects red through the same rule, and a case that only
+  // checks the rule name cannot tell a window mismatch from a number nobody has - so
+  // deleting one of the checks would leave the suite green.
+  const ruleOf = (entry: any, source = "") => baselineBoundProblems(entry, gatewayLimiterMounts(), ROOT, source);
+  const messageOf = (entry: any, source = "") => ruleOf(entry, source)[0]?.message ?? "";
+
   it("refuses a reason that describes the route and names no bound", () => {
-    // The defect this rule was written for: 71 of the 72 entries said what the
-    // route does and nothing about what keeps it from being called as fast as a
-    // client can call it. A reason has to name a rate the path actually has, or a
-    // tighter bound and whose it is.
-    const entry = {
+    // The defect this rule was written for: 71 of the 72 entries said what the route
+    // does and nothing about what keeps it from being called as fast as a client can.
+    const message = messageOf({
       method: "PUT",
       path: "/product/api/update-product/:productId",
       basis: "edge-limiter",
       reason: "a seller edits their own listing",
-    };
-    const rules = baselineBoundProblems(entry as any, gatewayLimiterMounts(), ROOT).map((p: any) => p.rule);
-    expect(rules).toEqual(["limiter-exemption-bound"]);
+    });
+    expect(message).toContain("names no rate at all");
   });
 
   it("refuses a rate the mount does not have and accepts the one it does", () => {
     const where = "/product/api/update-product/:productId";
     const entry = (reason: string) => ({ method: "PUT", path: where, basis: "edge-limiter", reason });
-    expect(
-      baselineBoundProblems(
-        entry("edits one listing; 900 a minute per address bounds the rate") as any,
-        gatewayLimiterMounts(),
-        ROOT,
-      ).map((p: any) => p.rule),
-    ).toEqual(["limiter-exemption-bound"]);
-    expect(
-      baselineBoundProblems(
-        entry("edits one listing; the api-product mount's 200 a minute per address bounds the rate") as any,
-        gatewayLimiterMounts(),
-        ROOT,
-      ),
-    ).toEqual([]);
+    expect(messageOf(entry("edits one listing; 900 a minute per address bounds the rate"))).toContain(
+      "neither a rate the path has (200 a minute and 600 a minute)",
+    );
+    expect(ruleOf(entry("edits one listing; the api-product mount's 200 a minute per address bounds the rate"))).toEqual([]);
   });
 
-  it("accepts a bound tighter than the mount when the reason says whose it is", () => {
-    const entry = {
+  it("refuses a number the mount has with a window it does not count in", () => {
+    // The mount's bucket refills every minute. "200 an hour" is a bound four times
+    // looser than the one that runs, and it has to red through the window branch -
+    // not through "names no rate", which is how it red while the regex could not see
+    // "an hour" and which hid the window comparison being switched off.
+    const message = messageOf({
+      method: "PUT",
+      path: "/product/api/update-product/:productId",
+      basis: "edge-limiter",
+      reason: "edits one listing; the api-product mount's 200 an hour per address bounds the rate",
+    });
+    expect(message).toContain("names 200 an hour where the path's bucket counts 200 a minute");
+  });
+
+  it("accepts a code-owned bound whose number sits in a rate shape in the handler's source", () => {
+    // The escape is the source, not a keyword: 120 is MAX_PER_WINDOW in the file the
+    // route's handler is declared in, so a reason quoting it has something to check
+    // against. 999 in the same sentence has no source and fails.
+    const route = { file: "apps/product-service/src/routes/product.routes.ts", handler: "trackEvent" };
+    const source = handlerSourceOf(route, ROOT);
+    const entry = (n: number) => ({
       method: "POST",
       path: "/product/api/track-event",
       basis: "edge-limiter",
-      reason: "records one event; the handler's own 120 a minute per user id does the work",
+      reason: `records one event; the handler's own ${n} a minute per user id does the work`,
+    });
+    expect(ruleOf(entry(120) as any, source)).toEqual([]);
+    expect(messageOf(entry(999) as any, source)).toContain("neither a rate the path has");
+  });
+
+  it("refuses a number that is in the handler's file but not in a rate shape", () => {
+    // 400 is an HTTP status in the cart controller, 5000 is a map size in the tracker
+    // and 100 is a page cap in the admin lists. A presence check credited all three;
+    // a lane reading "capped at 100" writing "100 a minute" is the accident this
+    // closes, and it reds through the source branch.
+    const cart = handlerSourceOf({ file: "apps/product-service/src/routes/cart.routes.ts", handler: "addToCart" }, ROOT);
+    expect(cart).toContain("status(400)");
+    const message = messageOf(
+      {
+        method: "POST",
+        path: "/product/api/cart/add",
+        basis: "edge-limiter",
+        reason: "adds one line to the caller's cart; the handler's own 400 a minute per user bounds it",
+      },
+      cart,
+    );
+    expect(message).toContain("neither a rate the path has");
+    expect(message).toContain("nor a number in a rate shape");
+  });
+
+  it("fails closed when the mount resolves to no max and the number is in no source", () => {
+    // A limiter this check cannot resolve used to admit any rate at all. Now the
+    // number has to be somewhere, and with no max read and no handler source there
+    // is nowhere for it to be.
+    const entry = {
+      method: "PUT",
+      path: "/order/api/limiter-probe",
+      basis: "edge-limiter",
+      reason: "updates one probe; 200 a minute per address bounds the rate",
     };
-    expect(baselineBoundProblems(entry as any, gatewayLimiterMounts(), ROOT)).toEqual([]);
+    const unknown = [{ prefix: "/order/api", limiter: "apiLimiter", service: "order" }];
+    expect(
+      baselineBoundProblems(entry as any, unknown, path.join(FIXTURES, "limiter-present"), "").map((p: any) => p.rule),
+    ).toEqual(["limiter-exemption-bound"]);
   });
 });
 
