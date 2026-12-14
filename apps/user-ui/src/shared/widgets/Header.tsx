@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { ShoppingCart, Menu } from "lucide-react";
 import ProfileIcon from "../../assets/svgs/profile-icon";
 import HeartIcon from "../../assets/svgs/heart-icon";
@@ -30,34 +30,13 @@ const Header = () => {
 
   const router = useRouter();
 
-  const [showMobileHeader, setShowMobileHeader] = useState(true);
 
 
-  useEffect(() => {
-  
-
-  if (typeof window === 'undefined') return;
-  
-  let lastScrollY = window.scrollY;
-  let ticking = false;
-
-  const updateScroll = () => {
-    const currentScrollY = window.scrollY;
-    setShowMobileHeader(currentScrollY < lastScrollY);
-    lastScrollY = currentScrollY;
-    ticking = false;
-  };
-
-  const handleScroll = () => {
-    if (!ticking) {
-      requestAnimationFrame(updateScroll);
-      ticking = true;
-    }
-  };
-
-  window.addEventListener("scroll", handleScroll);
-  return () => window.removeEventListener("scroll", handleScroll);
-}, []);
+  // The mobile bar used to slide away on any downward scroll and come back only when the reader
+  // scrolled up. It is the only way into the drawer - the bottom bar carries Home, Shop, Wishlist,
+  // Compare, Cart and Account, and no menu - so on a phone that left the drawer reachable only from
+  // the top of the page. The panel below still opens and closes on its own state; this stops the
+  // button it opens from being off-screen when a reader has scrolled a listing.
 
   const handleSearch = (query: string, filters?: any) => {
     const params = new URLSearchParams();
@@ -83,9 +62,7 @@ const Header = () => {
       <TopBar />
 
       <div
-        className={`fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-4 py-3 lg:hidden border-b bg-white transition-transform duration-300 ${
-          showMobileHeader ? "translate-y-0" : "-translate-y-full"
-        }`}
+        className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-4 py-3 lg:hidden border-b bg-white"
       >
         <Menu className="cursor-pointer" onClick={() => setIsSidebarOpen(true)} />
         <Link href="/" className="text-xl font-bold text-orange-500 flex items-center gap-1">
