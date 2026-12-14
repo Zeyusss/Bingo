@@ -23,6 +23,8 @@
 // and cancels, seller-ui clicks resends and cancels, and user-ui is where a
 // buyer places and cancels orders.
 
+import { routeSentenceOf } from "@packages/error-handler/generic-messages";
+
 const RETRYABLE_STATUSES = [408];
 
 /** Only reads may be retried. Anything else can have changed state. */
@@ -44,12 +46,23 @@ export const canRetryMethod = (
  * waits it itself and counts the refusals.
  */
 export const isRetryableRequest = (
-  error?: { response?: { status?: number } } | null,
+  error?: { response?: { status?: number; data?: { message?: unknown } }; code?: string } | null,
   config?: { method?: string } | null,
 ): boolean => {
   if (!canRetryMethod(config)) return false;
   const status = error?.response?.status;
   if (status == null) return true;
+  // A 5xx that carries a sentence the route wrote is an answer, not a blip, and sending the
+  // same request again asks a question the server has already answered: the row is still
+  // corrupt, the balance still cannot be priced. Measured on the withdrawals page at
+  // c90fc6ef with one ledger row corrupted - three reads, each retried three times here and
+  // once more by the query layer, spent about twenty seconds before the page could say
+  // anything, and the retries themselves tripped the request manager's circuit breaker,
+  // whose own sentence then replaced the route's answer. The package's four catch-alls
+  // ("Internal Server Error", "Internal server error", "Database error", "Service
+  // unavailable") are not a route's answer: they say nothing a reader can act on, so they
+  // stay retryable and are the transient class this rule leaves alone.
+  if (routeSentenceOf(error) !== null) return false;
   return status >= 500 || RETRYABLE_STATUSES.includes(status);
 };
 
@@ -64,9 +77,14 @@ export const isRetryableRequest = (
  */
 export const mayRetryQuery = (
   failureCount: number,
-  error?: { response?: { status?: number } } | null,
+  error?: { response?: { status?: number; data?: { message?: unknown } }; code?: string } | null,
   budget = 0,
 ): boolean => {
   if (error?.response?.status === 429) return false;
+  // The same rule one layer up: a route that answered with its own sentence has decided, so
+  // the query layer must not spend its budget asking again. Without this the manager's rule
+  // would be undone by React Query's own retry, which is how the page's reads were attempted
+  // eight times over a failure the first answer had already settled.
+  if (routeSentenceOf(error) !== null) return false;
   return failureCount < budget;
 };
