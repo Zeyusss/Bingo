@@ -250,8 +250,15 @@ const SellerPayments = () => {
               </span>
             </div>
           )}
+          {/* This one is a sentence, not a badge: it names a figure and then one clause per
+              reason a row could not be priced, so it grows with the shop. It carried the same
+              `shrink-0 whitespace-nowrap` as the pills around it, which made it the one pill that
+              could neither give width back nor wrap - at 1280 it ran past the content area and the
+              card's `overflow-hidden` cut it mid-phrase, at "the provider has not confirmed". So it
+              may wrap inside itself and it may shrink; the radius goes from `rounded-full` to
+              `rounded-2xl` because a two-line capsule has ends that clip the words. */}
           {((summary.owedTotal || 0) > 0 || (summary.owedUnknownCount || 0) > 0 || (summary.owedVerifyingCount || 0) > 0) && (
-            <div className="bg-amber-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-amber-200 shadow-sm">
+            <div className="bg-amber-50 min-w-0 max-w-full px-4 py-2 rounded-2xl border border-amber-200 shadow-sm">
               <span className="text-sm text-amber-800 font-[Work Sans]">
                 {(summary.owedTotal || 0) > 0
                   ? `Refunds still to send: ${formatEgp(summary.owedTotal)} (back to buyers)`
