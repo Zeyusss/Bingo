@@ -514,12 +514,32 @@ export const STATUS: Record<string, { label: string; className: string }> = {
  */
 export type AvailableBucket = "held" | "awaitingRemittance" | "pendingRelease" | "withdrawn";
 
+/**
+ * The explanation, or the state where there is none to give.
+ *
+ * `pendingReleaseUnread` is not a fourth bucket: it is the case where the payload did not carry
+ * the pending-release figure at all, so the page cannot rank the buckets honestly. Ranking them
+ * anyway is what the verifier saw on a payload missing that field: the pending-release candidate
+ * fell out at zero, the awaiting-remittance sentence took its place, and the page explained a
+ * balance by naming a smaller true fact while 3,460.80 of unreleased earnings went unmentioned.
+ * A missing figure is not a zero figure - the same rule the balance itself follows.
+ */
+export type AvailableExplanation =
+  | { bucket: AvailableBucket; amountMinor: number }
+  | { bucket: "pendingReleaseUnread" };
+
 export const explainAvailable = (input: {
   heldMinor: number;
   awaitingRemittanceMinor: number;
-  pendingReleaseMinor: number;
+  pendingReleaseMinor: number | undefined;
   withdrawnMinor: number;
-}): { bucket: AvailableBucket; amountMinor: number } | null => {
+}): AvailableExplanation | null => {
+  if (
+    typeof input.pendingReleaseMinor !== "number" ||
+    !Number.isFinite(input.pendingReleaseMinor)
+  ) {
+    return { bucket: "pendingReleaseUnread" };
+  }
   const candidates = ([
     { bucket: "held", amountMinor: Math.max(0, Math.round(Number(input.heldMinor ?? 0))) },
     {
@@ -622,11 +642,25 @@ export const shortfallSentenceOf = (input: {
 export const CLOSED_PANEL_SENTENCE =
   "You can't request a withdrawal yet. The figure above is the balance recorded so far, not a promise of what you can withdraw when withdrawals open.";
 
-const availableClauseOf = (
-  bucket: AvailableBucket,
+// The pending-release figure as the payload has it, or undefined when it has none: a string is
+// read as its number, and a missing or unreadable field stays missing rather than becoming zero.
+const pendingReleaseMinorOf = (data: unknown): number | undefined => {
+  const raw = (data as { pendingReleaseMinor?: unknown } | undefined)?.pendingReleaseMinor;
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+};
+
+export const availableClauseOf = (
+  bucket: AvailableBucket | "pendingReleaseUnread",
   amount: string,
 ): string => {
   switch (bucket) {
+    case "pendingReleaseUnread":
+      // Names the missing read and promises no figure. The alternative - falling through to a
+      // sentence about a different bucket - is a true fact used to explain a number it does not
+      // explain.
+      return "Part of your earnings is still waiting to be released, and the amount could not be read just now, so this figure does not explain itself yet. Reload the page to read it again.";
     case "held":
       return `${amount} is on hold while we settle a case on one of your orders. If the case goes your way, it stops being held.`;
     case "awaitingRemittance":
@@ -853,7 +887,9 @@ const WithdrawalsPage = () => {
       : explainAvailable({
           heldMinor,
           awaitingRemittanceMinor: Number(wallet.data?.awaitingRemittanceMinor ?? 0),
-          pendingReleaseMinor: Number(wallet.data?.pendingReleaseMinor ?? 0),
+          // Passed through as absent rather than as zero: a payload that did not carry this
+          // figure must not be ranked against the others as if it were the smallest one.
+          pendingReleaseMinor: pendingReleaseMinorOf(wallet.data),
           withdrawnMinor: Number(wallet.data?.withdrawnMinor ?? 0),
         });
 
@@ -1227,7 +1263,12 @@ const WithdrawalsPage = () => {
             </p>
           ) : availableClause ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
-              {availableClauseOf(availableClause.bucket, formatEgp((availableClause.amountMinor) / 100))}
+              {availableClauseOf(
+                availableClause.bucket,
+                "amountMinor" in availableClause
+                  ? formatEgp((availableClause.amountMinor) / 100)
+                  : "",
+              )}
             </p>
           ) : null}
           {wallet.data?.caveat ? (

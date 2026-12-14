@@ -75,6 +75,10 @@ it("reads zero owed when a request and a hold are the same money", async () => {
     pendingRequestMinor: 100000,
     heldMinor: 100000,
     refundReservedMinor: 0,
+    // The endpoint always answers this figure; the fixture carried it implicitly as zero through
+    // the page's old default. It is stated here because an absent one is now a different state -
+    // the page says it could not read the figure rather than explaining the balance without it.
+    pendingReleaseMinor: 0,
   });
 
   renderPage();
@@ -92,6 +96,10 @@ it("says nothing about a shortfall, and names the hold instead", async () => {
     pendingRequestMinor: 100000,
     heldMinor: 100000,
     refundReservedMinor: 0,
+    // The endpoint always answers this figure; the fixture carried it implicitly as zero through
+    // the page's old default. It is stated here because an absent one is now a different state -
+    // the page says it could not read the figure rather than explaining the balance without it.
+    pendingReleaseMinor: 0,
   });
 
   renderPage();
@@ -114,6 +122,7 @@ it("shows the request on the waiting card, which is where the 1,000 now appears"
     awaitingPaymentMinor: 0,
     heldMinor: 100000,
     refundReservedMinor: 0,
+    pendingReleaseMinor: 0,
   });
 
   renderPage();

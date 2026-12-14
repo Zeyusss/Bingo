@@ -1,4 +1,4 @@
-import { explainAvailable } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import { availableClauseOf, explainAvailable } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
 
 /**
  * The clause names ONE bucket, and which one is a judgement, not an accident: a seller whose
@@ -71,5 +71,62 @@ describe("explainAvailable", () => {
         withdrawnMinor: 0,
       }),
     ).toBeNull();
+  });
+});
+
+describe("a payload that did not carry the pending-release figure", () => {
+  // The verifier produced this by removing `pendingReleaseMinor` from the wallet payload: the
+  // balance still read 94.80 - correct, it is the endpoint's own available figure - and the
+  // sentence "3,460.80 is earned but not released yet" disappeared, replaced by the courier
+  // remittance sentence. No NaN, no dash, no refusal: a different true fact took its place, and
+  // 3,460.80 of unreleased earnings went unmentioned on the screen that exists to explain it.
+  const absent = {
+    heldMinor: 0,
+    awaitingRemittanceMinor: 5000,
+    pendingReleaseMinor: undefined,
+    withdrawnMinor: 0,
+  };
+
+  it("refuses to rank the buckets rather than ranking a missing figure as zero", () => {
+    expect(explainAvailable(absent)).toEqual({ bucket: "pendingReleaseUnread" });
+  });
+
+  it("does not let the remittance sentence stand in for it", () => {
+    const explanation = explainAvailable(absent);
+
+    // The larger bucket is not the explanation while one of the buckets cannot be read: naming
+    // it is a true fact offered in place of the one the seller needs.
+    expect(explanation).not.toEqual({ bucket: "awaitingRemittance", amountMinor: 5000 });
+  });
+
+  it("says the figure could not be read, and names no amount", () => {
+    const sentence = availableClauseOf("pendingReleaseUnread", "");
+
+    expect(sentence).toMatch(/could not be read/);
+    expect(sentence).toMatch(/still waiting to be released/);
+    // No figure, because the page has none to give: a number here would be invented.
+    expect(sentence).not.toMatch(/\d/);
+  });
+
+  it("still ranks normally when the figure is there", () => {
+    expect(explainAvailable({ ...absent, pendingReleaseMinor: 346080 })).toEqual({
+      bucket: "pendingRelease",
+      amountMinor: 346080,
+    });
+  });
+
+  it("is reached from the page, which passes the figure through as absent", () => {
+    // The module alone is not the fix: the page defaulted the figure to zero before calling it,
+    // so the unread branch was unreachable - the same shape as the balance's own `?? 0`.
+    const page = require("fs").readFileSync(
+      require("path").join(
+        __dirname,
+        "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page.tsx",
+      ),
+      "utf8",
+    ) as string;
+
+    expect(page).toContain("pendingReleaseMinor: pendingReleaseMinorOf(wallet.data)");
+    expect(page).not.toContain("pendingReleaseMinor: Number(wallet.data?.pendingReleaseMinor ?? 0)");
   });
 });
