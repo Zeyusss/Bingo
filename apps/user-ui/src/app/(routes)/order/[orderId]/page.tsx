@@ -715,9 +715,19 @@ const page = () => {
   // - so the block prints and the headline's figure-less copy is suppressed instead.
   const sameStatement = sameSentenceKey && paymentLine !== null && paymentLine === orderHeadline.sentence;
 
+  // The third site that can print a cash instruction, and the one the settled-in-full fix missed.
+  // On the service-served path the headline's sentence arrives empty (`sentence: ""`), so there is
+  // no text to compare, `orderHeadlineKey` is undefined, and this line refilled the empty sentence
+  // from the status view without asking any code - which put "You pay when it arrives." directly
+  // above "Nothing left to pay". The status view carries the code of the sentence it set, so the
+  // same comparison the other two sites make is available here: when its code is the block's, the
+  // block already prints that fact with the figure in it, and this line stands down.
+  const statusSentenceIsTheBlocks =
+    statusView?.key !== undefined && paymentLineKey !== null && statusView.key === paymentLineKey;
   const specificStatusLine = order.orderHeadline && !orderHeadline.sentence && statusView?.sentence &&
     orderHeadline.label === statusView.label &&
-    statusView.sentence !== orderHeadline.sentence
+    statusView.sentence !== orderHeadline.sentence &&
+    !statusSentenceIsTheBlocks
       ? statusView.sentence
       : null;
   // What the buyer is still owed, and the only sentence that says so. When money has already come
