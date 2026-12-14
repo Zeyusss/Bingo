@@ -30,6 +30,13 @@ jest.mock("@packages/middleware/isAuthenticated", () => ({
     next();
   },
 }));
+// The write routes carry the double-submit CSRF check, which is not what this file is about:
+// it needs a header and a signed refresh cookie, and a 403 from it would keep every write from
+// reaching the limiter this file measures. Reads do not carry it, which is why only the write
+// cases below needed this.
+jest.mock("@packages/middleware/csrf", () => ({
+  requireCsrf: () => (_req: any, _res: any, next: any) => next(),
+}));
 jest.mock("@packages/middleware/authorizeRoles", () => ({
   isAdmin: (_req: any, _res: any, next: any) => next(),
   isSeller: (_req: any, _res: any, next: any) => next(),
@@ -43,12 +50,17 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
 import express from "express";
 import { once } from "events";
 import redis from "@packages/libs/redis";
-import { CASE_ADMIN_READ_LIMIT, CASE_BUYER_LIMIT } from "../../apps/order-service/src/middleware/rateLimiter";
+import {
+  CASE_ADMIN_READ_LIMIT,
+  CASE_BUYER_LIMIT,
+  CASE_BUYER_READ_LIMIT,
+} from "../../apps/order-service/src/middleware/rateLimiter";
 import router from "../../apps/order-service/src/routes/order.routes";
 
 const r = redis as any;
 
 const BUYER_BUCKET = "ratelimit:order-case-buyer:user-buyer-1";
+const BUYER_READ_BUCKET = "ratelimit:order-case-buyer-read:user-buyer-1";
 const ADMIN_BUCKET = "ratelimit:order-case-admin-read:user-admin-1";
 const ADMIN_ALLOWANCE = 600;
 
@@ -79,11 +91,76 @@ beforeEach(() => {
 
 const readCase = () => fetch(`${base}/order/cases/507f1f77bcf86cd799439011`);
 
-it("counts a buyer's read on the buyer's bucket, unchanged", async () => {
+it("counts a buyer's read on the buyer's read bucket, not the write one", async () => {
   const res = await readCase();
 
   expect(res.status).toBe(200);
+  expect(r.incr).toHaveBeenCalledWith(BUYER_READ_BUCKET);
+  // One bucket for both would mean the screen a buyer reloads while it is failing spends the
+  // allowance that stops a loop of case creations - the reload is the safe thing to do and it
+  // was the expensive one.
+  expect(r.incr).not.toHaveBeenCalledWith(BUYER_BUCKET);
+});
+
+it("counts a buyer's case creation on the write bucket, not the read one", async () => {
+  const res = await fetch(`${base}/order/cases`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ orderId: "507f1f77bcf86cd799439011", reason: "not delivered" }),
+  });
+
+  expect(res.status).toBe(200);
+  const keys = r.incr.mock.calls.map((call: any[]) => call[0]);
+  expect(keys).toEqual([BUYER_BUCKET]);
+});
+
+it("does not lock out a buyer reloading a failing screen: forty reads still answer", async () => {
+  // Forty reloads of a case screen, counted as the limiter counts them. Before the split the
+  // thirty-first was a 429 and the buyer spent the rest of the hour unable to look at the case
+  // they had just opened about the screen being broken.
+  let count = 0;
+  r.incr.mockImplementation(async () => (count += 1));
+
+  for (let i = 0; i < 40; i += 1) {
+    const res = await readCase();
+    expect(res.status).toBe(200);
+  }
+  expect(count).toBe(40);
+  expect(CASE_BUYER_READ_LIMIT.max).toBeGreaterThan(40);
+});
+
+it("still stops a loop of case creations, on the write bucket and its own words", async () => {
+  r.incr.mockResolvedValue(CASE_BUYER_LIMIT.max + 1);
+
+  const res = await fetch(`${base}/order/cases`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ orderId: "507f1f77bcf86cd799439011", reason: "not delivered" }),
+  });
+
+  expect(res.status).toBe(429);
+  const body = await res.json();
+  expect(body.message).toMatch(/Too many case requests/);
   expect(r.incr).toHaveBeenCalledWith(BUYER_BUCKET);
+});
+
+it("spends the two allowances independently: a buyer at the write ceiling can still read", async () => {
+  // The write bucket is exhausted and the read bucket is not. The limiter is one call per
+  // request, so this is driven by which bucket the route chose: a write at the ceiling answers
+  // 429 while the read that follows answers 200 on its own count.
+  r.incr.mockImplementation(async (key: string) =>
+    key === BUYER_BUCKET ? CASE_BUYER_LIMIT.max + 1 : 1,
+  );
+
+  const write = await fetch(`${base}/order/cases`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ orderId: "507f1f77bcf86cd799439011", reason: "not delivered" }),
+  });
+  expect(write.status).toBe(429);
+
+  const read = await readCase();
+  expect(read.status).toBe(200);
 });
 
 it("counts an admin's read on the admin read bucket, and never the buyer's", async () => {
@@ -146,4 +223,15 @@ it("keeps the buyer's allowance where it was and the admin's far above a triage 
   // Two buckets, two prefixes: one prefix would mean the admin's reads spend the buyer's
   // allowance whatever the route says.
   expect(CASE_ADMIN_READ_LIMIT.prefix).not.toBe(CASE_BUYER_LIMIT.prefix);
+  // The read allowance is its own bucket with its own number: two a minute sustained, which is
+  // far above what reading produces and still bounded, so a page looping on a failing read is
+  // stopped rather than left to spend the gateway's budget.
+  expect(CASE_BUYER_READ_LIMIT.max).toBe(120);
+  expect(CASE_BUYER_READ_LIMIT.windowMs).toBe(60 * 60 * 1000);
+  expect(CASE_BUYER_READ_LIMIT.prefix).not.toBe(CASE_BUYER_LIMIT.prefix);
+  // The refusal has to be true about the window it is refusing on: a message that says a few
+  // minutes while the window is an hour sends the buyer into a loop and teaches them the limit
+  // is broken. Both buckets wait an hour, so both messages say an hour.
+  expect(CASE_BUYER_READ_LIMIT.message).toMatch(/an hour/);
+  expect(CASE_BUYER_LIMIT.message).toMatch(/an hour/);
 });

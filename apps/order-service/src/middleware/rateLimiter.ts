@@ -195,6 +195,21 @@ export const CASE_BUYER_LIMIT = {
   message: 'Too many case requests. Please wait an hour before trying again.',
 };
 
+// The buyer's case READS: opening a case screen and re-opening it. A read is cheap and frequent,
+// and the buyer most likely to reload is the one whose screen is failing - so sharing one bucket
+// with the writes meant the person with a problem locked themselves out of the case they had just
+// opened for the rest of the hour. Measured on the live counter: a case-screen visit costs three or
+// four requests in dev and about two in a production build, and a reload counts again.
+//
+// 120 an hour is two a minute sustained: far above what reading produces, and still bounded, so a
+// page that loops on a failing read is stopped rather than left to spend the gateway's budget.
+export const CASE_BUYER_READ_LIMIT = {
+  prefix: 'order-case-buyer-read',
+  windowMs: 60 * 60 * 1000,
+  max: 120,
+  message: 'Too many case page loads. Please wait an hour before trying again.',
+};
+
 // The seller's side of a help request: the list they answer from and the answer
 // itself. Per seller account, and as generous as the buyer's - a seller working
 // through a morning's requests is nowhere near sixty an hour, and a loop has to
