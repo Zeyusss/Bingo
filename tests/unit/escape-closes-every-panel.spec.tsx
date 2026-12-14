@@ -74,19 +74,20 @@ const shopProps = {
   setPage: noop,
 };
 
-// What each panel is, and how to find a node inside it to press the key on. The selector is the
-// panel's own root, so a case cannot pass by pressing the key on the document alone.
+// What each panel is, and how to find its own root. The key is pressed on that root, not on the
+// document and not on the backdrop, so a case cannot pass by pressing the key somewhere the panel
+// merely shares a parent with.
 const panels: Array<[string, (onClose: () => void) => React.ReactElement, string]> = [
-  ["the catalogue filter sidebar", (onClose) => <FilterSidebar {...(catalogueProps as any)} onClose={onClose} />, "div"],
-  ["the shop filter sidebar", (onClose) => <ShopFilterSidebar {...(shopProps as any)} onClose={onClose} />, "div"],
-  ["the mobile drawer", (onClose) => <SidebarMobile isOpen onClose={onClose} />, "div"],
+  ["the catalogue filter sidebar", (onClose) => <FilterSidebar {...(catalogueProps as any)} onClose={onClose} />, "catalogue-filter-panel"],
+  ["the shop filter sidebar", (onClose) => <ShopFilterSidebar {...(shopProps as any)} onClose={onClose} />, "shop-filter-panel"],
+  ["the mobile drawer", (onClose) => <SidebarMobile isOpen onClose={onClose} />, "mobile-drawer-panel"],
 ];
 
-describe.each(panels)("%s", (_name, build, selector) => {
+describe.each(panels)("%s", (_name, build, testId) => {
   it("closes on Escape pressed inside it, exactly once", () => {
     const onClose = jest.fn();
     const { container } = render(build(onClose));
-    const inside = container.querySelector(selector) as HTMLElement;
+    const inside = container.querySelector(`[data-testid="${testId}"]`) as HTMLElement;
     expect(inside).not.toBeNull();
 
     fireEvent.keyDown(inside, { key: "Escape" });
@@ -97,7 +98,7 @@ describe.each(panels)("%s", (_name, build, selector) => {
   it("ignores every other key", () => {
     const onClose = jest.fn();
     const { container } = render(build(onClose));
-    const inside = container.querySelector(selector) as HTMLElement;
+    const inside = container.querySelector(`[data-testid="${testId}"]`) as HTMLElement;
 
     fireEvent.keyDown(inside, { key: "Enter" });
     fireEvent.keyDown(inside, { key: "a" });
@@ -108,7 +109,7 @@ describe.each(panels)("%s", (_name, build, selector) => {
   it("stops listening once it is unmounted", () => {
     const onClose = jest.fn();
     const { container, unmount } = render(build(onClose));
-    const inside = container.querySelector(selector) as HTMLElement;
+    const inside = container.querySelector(`[data-testid="${testId}"]`) as HTMLElement;
     fireEvent.keyDown(inside, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
 
