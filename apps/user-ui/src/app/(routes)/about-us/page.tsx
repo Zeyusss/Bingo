@@ -4,66 +4,8 @@ import { FaFacebookF, FaLinkedinIn, FaInstagram, FaTwitter } from 'react-icons/f
 // import { HeartIcon } from '@heroicons/react/24/outline'; // Commented out - not used and missing dependency
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
 
-type TeamMember = {
-  id: number;
-  name: string;
-  role: string;
-  photo: string;
-  bio: string;
-  facebook?: string;
-  linkedin?: string;
-  instagram?: string;
-  twitter?: string;
-};
+import { hasSocialLinks, teamMembers } from "apps/user-ui/src/shared/team-members";
 
-const teamMembers: TeamMember[] = [
-    {
-    id: 1,
-    name: "Zeyad Mohamed",
-    role: "Front-end Developer",
-    photo: "/assets/zeyad.jpg",
-    bio: " 3+ years of experience in Web Development",
-    facebook: "https://www.facebook.com/zeyad",
-    linkedin: "https://www.linkedin.com/in/zeyad",
-    instagram: "https://www.instagram.com/zeyad",
-    twitter: "https://twitter.com/zeyad",
-  },
-
-  {
-    id: 2,
-    name: "Mostafa Amin",
-    role: "Front-end Developer",
-    photo: "/assets/zeyad.jpg",
-    bio: "3+ years of experience in Web Development.",
-    facebook: "https://www.facebook.com/zeyad",
-    linkedin: "https://www.linkedin.com/in/zeyad",
-    instagram: "https://www.instagram.com/zeyad",
-    twitter: "https://twitter.com/zeyad",
-  },
-  {
-    id: 3,
-    name: "Sohila Abdelkhalik",
-    role: "Front-end Developer",
-    photo: "/assets/zeyad.jpg",
-    bio: "3+ years of experience in Web Development.",
-    facebook: "https://www.facebook.com/zeyad",
-    linkedin: "https://www.linkedin.com/in/zeyad",
-    instagram: "https://www.instagram.com/zeyad",
-    twitter: "https://twitter.com/zeyad",
-  },
-  {
-    id: 4,
-    name: "Mahmoud Mohamed",
-    role: "Flutter Developer",
-    photo: "/assets/zeyad.jpg",
-    bio: "3+ years of experience in Mobile Development.",
-    facebook: "https://www.facebook.com/zeyad",
-    linkedin: "https://www.linkedin.com/in/zeyad",
-    instagram: "https://www.instagram.com/zeyad",
-    twitter: "https://twitter.com/zeyad",
-  },
- 
-];
 
 const About: React.FC = () => {
   return (
@@ -107,7 +49,7 @@ const About: React.FC = () => {
               >
                 <img
                   src={member.photo}
-                  alt={member.name}
+                  alt=""
                   className="w-[200px] h-[300px] border-4 border-gray-400 mb-4 object-cover rounded"
                 />
                 <h3 className="text-lg font-semibold text-gray-900 text-center">{member.name}</h3>
@@ -115,6 +57,7 @@ const About: React.FC = () => {
                 <p className="text-gray-500 text-xs text-center">{member.bio}</p>
 
 
+                {hasSocialLinks(member) ? (
                 <div className="absolute inset-0 bg-black bg-opacity-50 flex items-center justify-center space-x-4 opacity-0 invisible group-hover:visible group-hover:opacity-100 transition-opacity rounded-lg p-4 pointer-events-none group-hover:pointer-events-auto">
                   {member.facebook && (
                     <a
@@ -164,6 +107,7 @@ const About: React.FC = () => {
                     </a>
                   )}
                 </div>
+                ) : null}
               </div>
             ))}
           </div>
