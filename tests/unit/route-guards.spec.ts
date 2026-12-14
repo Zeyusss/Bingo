@@ -1251,14 +1251,16 @@ describe("the handler reader finds a declaration at any indentation", () => {
   // any leading whitespace is read, and a name that is not declared at the top level
   // still fails closed - plus the shadowing property the column-0 anchor was there for.
   const mine = (name: string) =>
-    checkRouteGuards(fixture(name), [], []).violations.filter((v) => (v.route?.path ?? "").startsWith("/order/api/mine"));
+    checkRouteGuards(fixture(name), [], []).violations.filter((v: { route?: { path?: string } }) =>
+      (v.route?.path ?? "").startsWith("/order/api/mine"),
+    );
 
   it("reads a handler declared one space in, and one declared with a tab", () => {
     // Both routes read the database and carry no limiter, so which rule fires is what
     // says whether the body was read: missing-read-limiter means it was, and
     // unreadable-read-handler means the declaration was not found.
     const violations = mine("indented-handler-declaration");
-    expect(violations.map((v) => `${v.route.path} ${v.rule}`)).toEqual([
+    expect(violations.map((v: { route: { path: string }; rule: string }) => `${v.route.path} ${v.rule}`)).toEqual([
       "/order/api/mine missing-read-limiter",
       "/order/api/mine-tab missing-read-limiter",
     ]);
@@ -1267,7 +1269,7 @@ describe("the handler reader finds a declaration at any indentation", () => {
 
   it("fails closed, and says what it looked for, when the handler is not declared at the top level", () => {
     const violations = mine("handler-not-declared");
-    expect(violations.map((v) => v.rule)).toEqual(["unreadable-read-handler"]);
+    expect(violations.map((v: { rule: string }) => v.rule)).toEqual(["unreadable-read-handler"]);
     expect(violations[0].message).toContain(
       "listOrdersMissing is not declared at the top level of apps/order-service/src/routes/order.routes.ts (no line starts a declaration of it, at any indentation, outside a block)",
     );
@@ -1279,7 +1281,7 @@ describe("the handler reader finds a declaration at any indentation", () => {
     // must not bring that back: this name exists only inside a function, so the route is
     // still refused.
     const violations = mine("nested-handler-shadow");
-    expect(violations.map((v) => v.rule)).toEqual(["unreadable-read-handler"]);
+    expect(violations.map((v: { rule: string }) => v.rule)).toEqual(["unreadable-read-handler"]);
     expect(violations[0].message).toContain("listOrders is not declared at the top level");
   });
 });
