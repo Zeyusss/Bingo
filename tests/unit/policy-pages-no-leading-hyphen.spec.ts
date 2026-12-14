@@ -45,7 +45,6 @@ describe("policy pages do not open a text node with a hyphen", () => {
       "intellectual",
       "off-platform",
       "prohibites",
-      "purchies",
       "seller-policy",
     ]);
   });

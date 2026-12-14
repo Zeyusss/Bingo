@@ -13,7 +13,7 @@ const dir = join(__dirname, "../../apps/user-ui/src/app/(routes)/policies");
 const page = (name: string) => readFileSync(join(dir, name, "page.tsx"), "utf8");
 const buyer = page("buyer-policy");
 const cases = page("cases");
-const sellers = page("purchies");
+const sellers = page("seller-policy");
 
 describe("policy pages match what the code does", () => {
   it("does not promise coverage with no protection state behind it", () => {
