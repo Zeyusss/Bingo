@@ -218,6 +218,10 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
        node scripts/check-objectid-columns.mjs      # must exit 0; otherwise it names each column and the rows in it
 
+   After any hand-seed or restore, run it before the next deploy - that is the moment a row arrives that no writer in this app produced.
+
+   When it does name rows, `migrate-string-objectids.mjs` makes them agree with the schema: it reports first, converts on `--apply` with each original value recorded in `objectid_migration_backups`, puts them back on `--revert`, and leaves alone any row whose referenced document does not exist - a dangling string made well-typed is worse than one that is obviously wrong.
+
    It covers `order_events.orderId`, `order_cases.orderId`, `orders.userId` and `orders.shopId`. Each offending row is printed with the value a person recognises it by - an order id stored as a plain string prints as the string, such as `orderId ORD-1113` - so a reader can tell scratch data to delete from a write path this app does not have. It reads only, and it takes its connection from `DATABASE_URL` in the environment like the other checks here.
 
 ## 2a. Backfill legacy defaults
