@@ -25,7 +25,7 @@
 // defect in the fold.
 //
 // What it can and cannot see: it compares the three columns the projection owns
-// today (`status`, `deliveryStatus`, `refundedMinor`). `refundStatus` is still
+// today (`status`, `deliveryStatus`, `refundSettledMinor`). `refundStatus` is still
 // written by paths that record no event yet, so a disagreement there would be a
 // finding about the missing event rather than about a drifted column, and cut 1
 // does not claim it. The structural checks below cover the log itself - a hole in `seq`, a
@@ -68,8 +68,8 @@ import { deriveOrderStateWithDetermined, readOrderStateProjection } from "@packa
 /**
  * The one line the nightly logs about a page of findings, and the counts in it.
  *
- * A contradiction is the log and the column disagreeing about what happened. `refundedMinor`
- * is one of the columns the projection owns now, and it used to fall through both named kinds
+ * A contradiction is the log and the column disagreeing about what happened. The settled refund
+ * column is one of the columns the projection owns now, and it used to fall through both named kinds
  * into "structural" - which in this file means a hole in `seq` or a `seq` past `stateVersion`.
  * So one drifted refund figure told an operator to go and repair a log that was fine.
  *
@@ -81,7 +81,7 @@ export const summariseReplayFindings = (
   findings: ProjectionDrift[],
   namedLimit = 10,
 ): { contradicting: number; silent: number; structural: number; summary: string } => {
-  const contradictingKinds = new Set(["status", "deliveryStatus", "refundedMinor"]);
+  const contradictingKinds = new Set(["status", "deliveryStatus", "refundSettledMinor"]);
   const contradicting = findings.filter((finding) => contradictingKinds.has(finding.kind)).length;
   const silent = findings.filter((finding) => finding.kind === "log-silent").length;
   const structural = findings.length - contradicting - silent;
@@ -97,7 +97,7 @@ export type ProjectionDrift = {
   kind:
     | "status"
     | "deliveryStatus"
-    | "refundedMinor"
+    | "refundSettledMinor"
     | "log-silent"
     | "seq-gap"
     | "seq-past-version"
@@ -133,12 +133,10 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
       stateVersion: true,
       lastEventAt: true,
       stateProjection: true,
-      // The committed refund figure. It is the reservation a refund writes before any money
-      // moves, and it was the one projection column this check never read: `refundedMinor`
-      // appears below only as a field of the cached SNAPSHOT compared against the fold, so a
-      // writer that moved the column without an event, or an event whose fold disagrees with
-      // the column, was invisible to the nightly. Every screen that prices a refund reads it.
-      refundedMinor: true,
+      // The settled refund figure: money that actually went back, which is the only refund
+      // column the fold's `refundedMinor` can be compared against (see the note on the
+      // comparison below for why the column of that name is not this one).
+      refundSettledMinor: true,
     },
     orderBy: { id: "asc" },
     ...(options.limit ? { take: options.limit } : {}),
@@ -222,57 +220,67 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
         });
       }
 
-      // The committed refund figure, compared on its own rather than as a third name in the
-      // loop above, because the two sides do not start from the same place: `refundedMinor`
-      // starts at 0 in EMPTY_ORDER_STATE while the two state columns start null, so an order
-      // with no refunds reads null in the column and 0 in the fold - agreement, not drift.
-      // Both sides are read as numbers for that reason. It was never compared at all before
-      // this: `refundedMinor` appeared below only as a field of the cached SNAPSHOT, so the
-      // column every refund path prices from was the one column the nightly did not read.
-      // A figure the log never named is log-silent, not a contradiction - the same rule the
-      // two state columns use.
-      const refundedColumnRaw = order.refundedMinor ?? null;
-      const refundedWritten = refundedColumnRaw !== null;
-      const refundedColumn = Number(refundedColumnRaw ?? 0);
-      const refundedFold = Number((derived as any).refundedMinor ?? 0);
-      const refundedNamed = folded?.determined.refundedMinor === true;
-      // The row's own words for the column. `String(null)` renders an absent field as "0", so
-      // an operator would read "orders.refundedMinor is 0 and the log says 5000", open the row,
-      // find nothing there, and spend the next ten minutes on the difference - on the one line
-      // whose job is to be believed. A null says it is not written, because that is what the row
-      // holds.
-      const columnWords = refundedWritten ? `is ${refundedColumn}` : "is not written on this order";
-      if (refundedColumn !== refundedFold) {
-        if (refundedWritten && !refundedNamed) {
+      // The settled refund figure, compared against the fold - and it is the SETTLED column,
+      // not the one called `refundedMinor`, which is the whole point of this block.
+      //
+      // `orders.refundedMinor` carries two facts under one name. On the provider paths it is
+      // money that went back; on every manual path it is the amount a commitment reserved, and
+      // the codebase says so where it writes it (order-status.ts:242-250: "refundRecord writes
+      // the WHOLE order total into refundedMinor the moment a refund is committed... because
+      // the column is also the reservation a later case decision is capped against"; and
+      // :362-368, "a case decision records its reservation, not money that went back"). The
+      // fold's `refundedMinor` is the first kind only - it sums `refund_settled` amounts - so
+      // comparing the column against the fold compared committed against settled and reported
+      // the reservation model as drift. Measured on the cancel path (orders.ts:7718-7760), a
+      // buyer cancelling a paid cash order writes the whole total there as a commitment with
+      // `refundOwedMinor` carrying the debt, and its log says nothing about a refund.
+      //
+      // `orders.refundSettledMinor` is the column that means one thing - money that moved - so
+      // it is the pair that can be compared: settled against the fold's settled sum. Nothing
+      // watches `refundedMinor` in this check and nothing should: a reservation's authority is
+      // the writer that made it, not the log. What does watch it is `refundOwedMinor` (the cap
+      // a person still has to send), `caseHandRefundPrice` and the screens that price a payout
+      // - all of which read the status beside it rather than the figure alone.
+      //
+      // Both sides are read as numbers, and a null on either side is 0: an order with no refunds
+      // reads null in the column and 0 in the fold, which is agreement. A figure the log never
+      // named is log-silent, not a contradiction - the same rule the two state columns use - and
+      // the mirror is closed too: a log that decided a settled figure with no column behind it.
+      const settledColumnRaw = order.refundSettledMinor ?? null;
+      const settledWritten = settledColumnRaw !== null;
+      const settledColumn = Number(settledColumnRaw ?? 0);
+      const settledFold = Number((derived as any).refundedMinor ?? 0);
+      const settledNamed = folded?.determined.refundedMinor === true;
+      // The row's own words for the column. `String(null)` renders an absent field as "0", so an
+      // operator would read "is 0" about a row that holds nothing.
+      const settledWords = settledWritten ? `is ${settledColumn}` : "is not written on this order";
+      if (settledColumn !== settledFold) {
+        if (settledWritten && !settledNamed) {
           findings.push({
             orderId: order.id,
             kind: "log-silent",
-            column: String(refundedColumn),
+            column: String(settledColumn),
             derived: null,
-            detail: `orders.refundedMinor ${columnWords} and no event in this order's log has ever named its refundedMinor`,
+            detail: `orders.refundSettledMinor ${settledWords} and no event in this order's log has ever named a settled refund`,
             lastEvent,
           });
         } else {
           findings.push({
             orderId: order.id,
-            kind: "refundedMinor",
-            column: refundedWritten ? String(refundedColumn) : null,
-            derived: String(refundedFold),
-            detail: `orders.refundedMinor ${columnWords} and the log says ${refundedFold}`,
+            kind: "refundSettledMinor",
+            column: settledWritten ? String(settledColumn) : null,
+            derived: String(settledFold),
+            detail: `orders.refundSettledMinor ${settledWords} and the log says ${settledFold} settled`,
             lastEvent,
           });
         }
-      } else if (refundedNamed && !refundedWritten) {
-        // The mirror of log-silent, and it closes the pair: an event that decided the figure
-        // with no projection write behind it. The two sides agree numerically - the log says 0
-        // and the column says nothing - so nothing above fires, and the missing write is
-        // exactly what a comparison of values cannot see on its own.
+      } else if (settledNamed && !settledWritten) {
         findings.push({
           orderId: order.id,
-          kind: "refundedMinor",
+          kind: "refundSettledMinor",
           column: null,
-          derived: String(refundedFold),
-          detail: `orders.refundedMinor is not written on this order and the log names ${refundedFold}, so the projection never wrote the field the log decided`,
+          derived: String(settledFold),
+          detail: `orders.refundSettledMinor is not written on this order and the log names ${settledFold} settled, so the projection never wrote the field the log decided`,
           lastEvent,
         });
       }

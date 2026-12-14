@@ -312,16 +312,16 @@ const settledLog = (amountMinor: number) => [
   event(ORDER, 4, "refund_settled", { amountMinor }),
 ];
 
-describe("the committed refund figure", () => {
+describe("the settled refund figure", () => {
 
   it("reports a column that disagrees with the log", async () => {
     const result = await findProjectionDrift(
-      db([row({ refundedMinor: 25000, stateVersion: 4 })], settledLog(20000)),
+      db([row({ refundSettledMinor: 25000, stateVersion: 4 })], settledLog(20000)),
     );
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]).toMatchObject({
       orderId: ORDER,
-      kind: "refundedMinor",
+      kind: "refundSettledMinor",
       column: "25000",
       derived: "20000",
     });
@@ -329,9 +329,36 @@ describe("the committed refund figure", () => {
 
   it("is quiet when the column is the fold's own figure", async () => {
     const result = await findProjectionDrift(
-      db([row({ refundedMinor: 20000, stateVersion: 4 })], settledLog(20000)),
+      db([row({ refundSettledMinor: 20000, stateVersion: 4 })], settledLog(20000)),
     );
     expect(result.findings).toEqual([]);
+  });
+
+  it("says nothing about a reservation on a row that settled nothing", async () => {
+    // The shape ORD-9301985 has: a buyer cancelled a paid cash order, so the cancel path wrote
+    // the whole total into `orders.refundedMinor` as a COMMITMENT (orders.ts:7718-7760, with
+    // `refundOwedMinor` carrying the debt), the log carries only the cancellation, and no money
+    // moved. Comparing that column against the fold reported the reservation model as drift;
+    // the settled column is absent, both sides are 0, and there is nothing to report.
+    const result = await findProjectionDrift(
+      db(
+        // The columns agree with the log so the only question under test is the refund pair:
+        // a cancelled order's status and delivery columns are the fold's own words.
+        [row({ status: "Cancelled", deliveryStatus: "Ordered", refundedMinor: 50000, stateVersion: 2 })],
+        [event(ORDER, 1, "order_placed"), event(ORDER, 2, "cancelled")],
+      ),
+    );
+    expect(result.findings).toEqual([]);
+  });
+
+  it("reports a settled figure above what the log says settled", async () => {
+    // The other direction, so the pair is not one-sided: money recorded as settled that the log
+    // never added up.
+    const result = await findProjectionDrift(
+      db([row({ refundSettledMinor: 40000, stateVersion: 4 })], settledLog(15000)),
+    );
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ kind: "refundSettledMinor", column: "40000", derived: "15000" });
   });
 
   it("reports a row whose column was never written and whose log named the money", async () => {
@@ -340,7 +367,7 @@ describe("the committed refund figure", () => {
     // green while the one arm that catches the drift this cut was written for went dark.
     const result = await findProjectionDrift(db([row({ stateVersion: 4 })], settledLog(25000)));
     expect(result.findings).toHaveLength(1);
-    expect(result.findings[0]).toMatchObject({ orderId: ORDER, kind: "refundedMinor", column: null, derived: "25000" });
+    expect(result.findings[0]).toMatchObject({ orderId: ORDER, kind: "refundSettledMinor", column: null, derived: "25000" });
     // The row holds null, not 0. A detail saying "refundedMinor is 0" sends an operator to
     // look for a zero that is not there, on the line whose job is to be believed.
     expect(result.findings[0].detail).toMatch(/is not written on this order/);
@@ -352,7 +379,7 @@ describe("the committed refund figure", () => {
     // written, so the two sides agree numerically and only the missing write is left to see.
     const result = await findProjectionDrift(db([row({ stateVersion: 4 })], settledLog(0)));
     expect(result.findings).toHaveLength(1);
-    expect(result.findings[0]).toMatchObject({ orderId: ORDER, kind: "refundedMinor", column: null, derived: "0" });
+    expect(result.findings[0]).toMatchObject({ orderId: ORDER, kind: "refundSettledMinor", column: null, derived: "0" });
     expect(result.findings[0].detail).toMatch(/never wrote the field the log decided/);
   });
 
@@ -361,11 +388,11 @@ describe("the committed refund figure", () => {
     // write that recorded no event, which is its own finding and not a contradiction of a
     // log that said nothing.
     const result = await findProjectionDrift(
-      db([row({ refundedMinor: 25000, stateVersion: 3 })], PAID_AND_SHIPPED),
+      db([row({ refundSettledMinor: 25000, stateVersion: 3 })], PAID_AND_SHIPPED),
     );
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]).toMatchObject({ orderId: ORDER, kind: "log-silent", column: "25000", derived: null });
-    expect(result.findings[0].detail).toMatch(/refundedMinor/);
+    expect(result.findings[0].detail).toMatch(/refundSettledMinor/);
   });
 });
 
@@ -376,9 +403,9 @@ describe("the committed refund figure", () => {
 // told an operator to repair a log that was fine. The rule moved into the util so this can be
 // driven: the job file starts a scheduler on import and the drift spec does not import it.
 describe("the nightly summary", () => {
-  it("counts a refundedMinor finding as a contradiction, not as structural", async () => {
+  it("counts a settled-refund finding as a contradiction, not as structural", async () => {
     const { findings } = await findProjectionDrift(
-      db([row({ refundedMinor: 25000, stateVersion: 4 })], settledLog(20000)),
+      db([row({ refundSettledMinor: 25000, stateVersion: 4 })], settledLog(20000)),
     );
     const { contradicting, silent, structural, summary } = summariseReplayFindings(findings);
     expect(contradicting).toBe(1);
