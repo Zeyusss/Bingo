@@ -764,7 +764,7 @@ const readRefusalOf = (
   // 27 three seconds later and then 30 again after an unmount and remount with the same cached
   // error, because the deadline was re-derived from the clock on each mount.
   failedAt: number,
-): { message: string; retryDeadline: number | null } | null => {
+): { message: string; retryDeadline: number | null; code: string | null; deadEnd: boolean } | null => {
   if (!error) return null;
   const response = (error as any)?.response;
   const body = response?.data ?? {};
@@ -772,12 +772,23 @@ const readRefusalOf = (
     typeof body?.message === "string" && body.message.trim()
       ? body.message.trim()
       : "We could not load your withdrawals just now.";
+  const code = typeof body?.code === "string" && body.code.trim() ? body.code.trim() : null;
   const headers = response?.headers;
   const header =
     headers?.["retry-after"] ??
     headers?.["Retry-After"] ??
     (typeof headers?.get === "function" ? headers.get("retry-after") : null);
-  return { message, retryDeadline: retryDeadlineOf(header, failedAt) };
+  return {
+    message,
+    retryDeadline: retryDeadlineOf(header, failedAt),
+    code,
+    // A refusal a retry cannot clear. `WALLET_FIGURES_UNREADABLE` says the rows behind the figures
+    // could not be read, so the same read fails the same way until the data is repaired: telling
+    // the seller to try again in a moment asks for the one action that cannot work, and the panel
+    // is shared with genuinely transient failures, so this is decided per code rather than for the
+    // screen.
+    deadEnd: code === "WALLET_FIGURES_UNREADABLE",
+  };
 };
 
 const WithdrawalsPage = () => {
@@ -1147,7 +1158,12 @@ const WithdrawalsPage = () => {
 
   if (readRefusal || anyReadFailed) {
     const refusal =
-      readRefusal ?? { message: "We could not load your withdrawals just now.", retryDeadline: null };
+      readRefusal ?? {
+        message: "We could not load your withdrawals just now.",
+        retryDeadline: null,
+        code: null,
+        deadEnd: false,
+      };
     return (
       <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
         <div>
@@ -1164,7 +1180,17 @@ const WithdrawalsPage = () => {
             Your withdrawals could not be loaded
           </div>
           <p className="mt-2 text-sm leading-relaxed text-rose-800">{refusal.message}</p>
-          {waitSeconds !== null && waitSeconds > 0 ? (
+          {refusal.deadEnd ? (
+            // Not a wait, because waiting does not fix it: the figures behind the balance could not
+            // be read, so the same read fails the same way until the data is repaired. Asking for a
+            // retry would be the one action that cannot work, and leaving the seller with nothing
+            // would be honest and useless - so the panel names the dead end and offers the only
+            // route out of it.
+            <p className="mt-1 text-sm leading-relaxed text-rose-800">
+              Waiting will not clear this. Contact support and tell them your balance could not be
+              priced.
+            </p>
+          ) : waitSeconds !== null && waitSeconds > 0 ? (
             <p className="mt-1 text-sm leading-relaxed text-rose-800">
               Try again in {waitSeconds} second{waitSeconds === 1 ? "" : "s"}.
             </p>
@@ -1182,18 +1208,27 @@ const WithdrawalsPage = () => {
           {/* Disabled while the wait it just named is running: a live button here refetches all
               three reads into the same limiter, which can push the window out further than the
               sentence beside it says. */}
-          <button
-            type="button"
-            disabled={waiting}
-            onClick={() => {
-              void wallet.refetch();
-              void destinations.refetch();
-              void requests.refetch();
-            }}
-            className="mt-3 rounded-xl border border-rose-300 bg-white px-3 py-2 text-sm font-medium text-rose-800 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            Try again
-          </button>
+          {refusal.deadEnd ? (
+            // No control here, deliberately. seller-ui has no support route - its pages are the
+            // dashboard, orders, settings, auth and setup flows - and `/contact` belongs to
+            // user-ui, so a link would be a 404 dressed as a way out. The panel says what to do in
+            // words, which is what the two other seller screens that ask for support already do
+            // (ClientRestrictionWrapper, VerificationStatusCard).
+            null
+          ) : (
+            <button
+              type="button"
+              disabled={waiting}
+              onClick={() => {
+                void wallet.refetch();
+                void destinations.refetch();
+                void requests.refetch();
+              }}
+              className="mt-3 rounded-xl border border-rose-300 bg-white px-3 py-2 text-sm font-medium text-rose-800 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Try again
+            </button>
+          )}
         </div>
       </div>
     );
