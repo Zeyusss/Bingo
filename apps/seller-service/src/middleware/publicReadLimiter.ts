@@ -87,6 +87,10 @@ const readCeiling = (raw: string | undefined, fallback: number): number => {
 export const SELLER_PUBLIC_READ_MAX = readCeiling(process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX, 120);
 export const SELLER_SHOP_READ_MAX = readCeiling(process.env.RATE_LIMIT_SELLER_SHOP_READS_MAX, 600);
 export const SELLER_SHOP_BACKSTOP_MAX = readCeiling(process.env.RATE_LIMIT_SELLER_SHOP_BACKSTOP_MAX, 6000);
+// A write ceiling, not a read one: sixty a minute is what the other write buckets in this
+// repo already carry (admin writes 60, the auth account writes 60), and a seller reports a
+// review a handful of times a week, so this bounds a loop and never a person.
+export const SELLER_REPORT_REVIEW_MAX = readCeiling(process.env.RATE_LIMIT_SELLER_REPORT_REVIEW_MAX, 60);
 
 /** The two shapes the route accepts as a shop segment: a Mongo id, or a slug. */
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
@@ -111,6 +115,37 @@ const tooMany = (message: string) => ({
   success: false,
   message,
   retryAfter: 60,
+});
+
+/** The bucket for the one authenticated write CodeQL flagged: POST /report-review. */
+export const SELLER_REPORT_REVIEW_STORE = "seller-report-review";
+
+/**
+ * POST /report-review is the only authenticated write in this service with no limit on
+ * it, and CodeQL reports it as js/missing-rate-limiting against the route's own chain.
+ *
+ * Same window, store and response shape as the review reads beside it, so a seller sees one
+ * kind of refusal on this router rather than two; the ceiling is the repo's write ceiling
+ * (sixty a minute, as the admin and auth write buckets carry) rather than the reads' 120,
+ * because this route writes a row and a report a minute is already far past a person. The
+ * key is the seller,
+ * not the address: the reads can key on the address because their caller is a browser,
+ * but every seller here sits behind the same proxy, and an address-keyed bucket would
+ * refuse one seller for a neighbour's traffic. The address is only the fallback for a
+ * request that reached this far with no seller identity, which isAuthenticated refuses with
+ * a 401 and isSeller with a 403 before this runs - so the fallback is unreachable today and
+ * must stay that way: it exists so the limiter cannot throw, not so it can bucket an
+ * anonymous caller.
+ */
+export const sellerReportReviewOptions = (max: number = SELLER_REPORT_REVIEW_MAX) => ({
+  windowMs: 60 * 1000,
+  max,
+  store: new RedisRateLimitStore(SELLER_REPORT_REVIEW_STORE),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.seller?.id ? `seller:${req.seller.id}` : ipKeyGenerator(String(req.ip ?? ""), 56),
+  message: tooMany("Too many review reports. Please wait a minute and try again."),
 });
 
 /** The bucket for the three reads the shopper's browser issues. */
