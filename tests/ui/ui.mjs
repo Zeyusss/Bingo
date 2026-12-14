@@ -673,7 +673,7 @@ async function main() {
   await step(browser, "user-ui mobile /policies/*", { ctx: anonContext, page: anonPage }, async (p) => {
     const routes = [
       "buyer-policy", "cases", "commuinty", "content-policy", "discrimination", "handmade",
-      "intellectual", "off-platform", "prohibites", "purchies", "seller-policy",
+      "intellectual", "off-platform", "prohibites", "seller-policy",
     ];
     for (const route of routes) {
       // go() swallows the response, and a route that moved answers 404 with a not-found page

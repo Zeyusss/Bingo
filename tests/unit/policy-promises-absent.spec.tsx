@@ -26,7 +26,7 @@ import { join } from "path";
 import React from "react";
 import { render } from "@testing-library/react";
 
-import PurchiesPage from "../../apps/user-ui/src/app/(routes)/policies/purchies/page";
+import SellerPolicyPage from "../../apps/user-ui/src/app/(routes)/policies/seller-policy/page";
 
 const POLICIES = join(__dirname, "../..", "apps/user-ui/src/app/(routes)/policies");
 
@@ -112,23 +112,24 @@ describe("the policy pages promise nothing the product does not do", () => {
 
   it("says instead who pays for a refund, on every page that used to promise otherwise", () => {
     const byFile = new Map(all.map((page) => [page.file, page.text]));
-    // The seller page and the cases page both state the rule the ledger keeps.
-    expect(byFile.get("purchies/page.tsx")).toMatch(/comes off the\s+seller|taken off the\s+seller/i);
+    // The seller policy and the cases page both state the rule the ledger keeps. The rule used to
+    // have a page of its own, "Sellers and Refunds", which said nothing the seller policy does not
+    // say: it is a section of that policy now, so the assertion reads it there.
+    expect(byFile.get("seller-policy/page.tsx")).toMatch(/recoup the amount from your balance/i);
+    expect(byFile.get("seller-policy/page.tsx")).toMatch(/does not run a seller protection programme/i);
     expect(byFile.get("cases/page.tsx")).toMatch(/taken off the seller/i);
     // The buyer page keeps the true half of the credit sentence.
     expect(byFile.get("buyer-policy/page.tsx")).toMatch(/go back to your original form of payment/i);
   });
 });
 
-describe("the rewritten seller page", () => {
-  it("mounts, and its heading says what it is about", () => {
-    const { container } = render(React.createElement(PurchiesPage));
-    const heading = container.querySelector("h1");
-    expect(heading?.textContent).toBe("Sellers and refunds");
-    // The rail is drawn from the page's own sections, so a rewrite that forgot them would show an
-    // empty contents panel rather than fail.
+describe("the seller policy carries the merged rule", () => {
+  it("mounts, and its refund section says who pays", () => {
+    const { container } = render(React.createElement(SellerPolicyPage));
     expect(container.textContent).toContain("Who pays for a refund");
-    expect(container.textContent).toContain("What Bingo expects of sellers");
+    expect(container.textContent).toContain("Bingo does not run a seller protection programme");
+    // The section that named the programme in its label is gone with the programme.
+    expect(container.textContent).not.toContain("Purchase Protection Program for Sellers");
   });
 });
 
@@ -176,5 +177,25 @@ describe("the stripper the guard reads the pages with", () => {
   it("leaves an apostrophe in prose alone, so the comment after it is still removed", () => {
     const src = "<p>Bingo's rules</p>\n{/* Purchase Protection */}\n";
     expect(stripComments(src)).not.toContain("Purchase Protection");
+  });
+});
+
+describe("the policies index", () => {
+  it("links only to pages that exist", () => {
+    // A card whose page was deleted is a 404 behind a promise, which is the same defect as a
+    // sentence with no code behind it. The merged "Sellers and Refunds" page left one behind for
+    // exactly as long as it took to write this.
+    const index = readFileSync(join(POLICIES, "page.tsx"), "utf8");
+    const hrefs = Array.from(index.matchAll(/href:\s*"(\/policies\/[a-z-]+)"/g)).map((m) => m[1]);
+    expect(hrefs.length).toBeGreaterThan(5);
+    const missing = hrefs.filter((href) => {
+      const slug = href.replace("/policies/", "");
+      try {
+        return !statSync(join(POLICIES, slug, "page.tsx")).isFile();
+      } catch {
+        return true;
+      }
+    });
+    expect(missing).toEqual([]);
   });
 });

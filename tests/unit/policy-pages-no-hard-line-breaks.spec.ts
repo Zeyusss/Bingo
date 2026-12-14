@@ -99,8 +99,7 @@ describe("policy pages wrap on their container instead of breaking by hand", () 
       intellectual: { section: 8 },
       "off-platform": {},
       prohibites: { section: 20, ul: 2, li: 1 },
-      purchies: { section: 3 },
-      "seller-policy": { section: 3, li: 38 },
+      "seller-policy": { section: 3, li: 40 },
     });
   });
 
