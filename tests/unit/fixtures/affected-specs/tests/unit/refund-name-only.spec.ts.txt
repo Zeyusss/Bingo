@@ -1,0 +1,4 @@
+// Selected by the filename area, not by the graph: this spec imports nothing from the tree.
+it("is named for the area", () => {
+  expect(1).toBe(1);
+});

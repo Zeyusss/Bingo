@@ -1,0 +1,4 @@
+// Neither imported by the change nor named for the area.
+it("is unrelated", () => {
+  expect(1).toBe(1);
+});
