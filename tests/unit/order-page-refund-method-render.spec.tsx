@@ -66,14 +66,20 @@ it("says the money was handed back in cash, and promises no statement", async ()
   expect(screen.queryByText(new RegExp("5 to 10 business days"))).toBeNull();
 });
 
-it("keeps the card sentence for a card refund", async () => {
+// Re-pinned 14 Dec, ruled: a refunded column with no figure behind it is the shape the third
+// arm exists for - the money has moved and the row does not know how much - so the sentence says
+// that instead of promising a window on a refund the record says is already done. This case used
+// to expect /5 to 10 business days/, the processing sentence, which contradicted the column.
+it("says the refund was issued and the amount is not recorded, for a card refund with no figure", async () => {
   getMock.mockResolvedValue({
     data: { order: order({ refundStatus: "refunded", refundMethod: "card" }) },
   });
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(new RegExp("5 to 10 business days"))).toBeTruthy());
+  await waitFor(() =>
+    expect(screen.getByText(new RegExp("does not record the amount, so check your bank or wallet"))).toBeTruthy(),
+  );
   expect(screen.queryByText(new RegExp(CASH_LINE.slice(0, 30)))).toBeNull();
 });
 

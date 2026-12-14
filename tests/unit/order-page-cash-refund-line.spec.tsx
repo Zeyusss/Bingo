@@ -153,13 +153,17 @@ it("keeps the case row's sentence when the order row also says manual", async ()
   expect(screen.queryByText(/You will still be refunded/)).toBeNull();
 });
 
-it("still prints the card sentence for a card order's own refund status", async () => {
+// Re-pinned 14 Dec, ruled: a card order whose stored status says refunded and which records no
+// settled figure gets the third sentence, because the label is the record's word and the line is
+// a claim about money. This case used to expect /is being processed/, which was never right for a
+// row that says refunded.
+it("prints the unrecorded-amount sentence for a card order's own refund status", async () => {
   route({ ...cashOrder, paymentMethod: "Credit Card", refundStatus: "refunded" }, "missing");
 
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
-  expect(screen.getByText(/is being processed/)).toBeTruthy();
+  expect(screen.getByText(/does not record the amount, so check your bank or wallet/)).toBeTruthy();
 });
 
 // An open, undecided case carries no refund state, and a cash order can be cancelled
