@@ -36,11 +36,16 @@ describe("the about page", () => {
     }
   });
 
-  it("keeps what this page owns: the heading, the line about who built it, and the team", () => {
+  it("keeps what this page owns: the heading, the line about who built it, and the founder", () => {
     const { container } = render(<AboutUs />);
-    expect(screen.getByRole("heading", { name: "About Us", level: 1 })).toBeTruthy();
+    // The banner names the product, not a team: with one person on the page "About Us" is the
+    // claim the removed cards were making. The case still asserts a level-1 heading exists, which is
+    // what it was written for.
+    expect(screen.getByRole("heading", { name: "About Bingo", level: 1 })).toBeTruthy();
     expect(container.textContent).toContain("Developed by");
-    expect(container.textContent).toContain("Our Team");
+    // This section said "Our Team" over four cards. There is one person, and the owner chose this
+    // wording for both surfaces, so the case names the words the page now carries.
+    expect(container.textContent).toContain("About the founder");
   });
 });
 
@@ -77,7 +82,9 @@ describe("the team cards", () => {
 describe("the team page", () => {
   it("has a heading, which it did not have at all before", () => {
     render(<OurTeam />);
-    expect(screen.getByRole("heading", { name: "Our team", level: 1 })).toBeTruthy();
+    // The heading it gained then said "Our team", which was true of four cards; with one person the
+    // owner renamed the page, and the case follows the page rather than the wording it replaced.
+    expect(screen.getByRole("heading", { name: "About the founder", level: 1 })).toBeTruthy();
   });
 
   it("says none of the theme's sentences and loads none of its pictures", () => {

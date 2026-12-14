@@ -113,7 +113,7 @@ describe("no Bingo page plays somebody else's video as its own", () => {
 
   it("about page: keeps its own copy and carries no embed", () => {
     const { container } = render(<About />);
-    expect(screen.getByRole("heading", { name: "About Us" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "About Bingo" })).toBeTruthy();
     expect(embedsOn(container)).toEqual([]);
     expect(screen.queryByRole("heading", { name: /Bingo HandMade collection/i })).toBeNull();
     expect(container.textContent).not.toContain("How we start our business");

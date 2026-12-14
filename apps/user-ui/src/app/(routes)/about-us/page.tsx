@@ -21,11 +21,14 @@ const About: React.FC = () => {
     the words "About Us". The heading and the breadcrumb stay, because they are this page's. */}
 <div className="bg-gray-900 w-[100%] rounded-lg shadow-lg mb-8 py-16">
   <div className="flex flex-col items-center justify-center text-white text-center px-4">
-    <h1 className="text-5xl font-bold mb-4">About Us</h1>
+    {/* The page carries what Bingo is as well as who is behind it, so the banner names the
+        product. It said "About Us" while there were four cards; with one person "us" is the same
+        claim the cards were making, quieter. */}
+    <h1 className="text-5xl font-bold mb-4">About Bingo</h1>
     <nav className="text-sm">
       <span className="hover:underline opacity-80">Home</span>
       <span className="mx-2 opacity-60">/</span>
-      <span className="font-medium">About Us</span>
+      <span className="font-medium">About Bingo</span>
     </nav>
   </div>
 </div>
@@ -40,7 +43,9 @@ const About: React.FC = () => {
 
         <section className="  mt-20 w-[90%] mx-auto">
           
-          <h2 className="text-4xl font-semibold text-gray-700 mb-8 text-center"> <strong className="text-red-500">O</strong>ur Team</h2>
+          {/* One card, so the heading is about one person. It said "Our Team" over four cards,
+              three of which were placeholders. The owner chose this wording for both surfaces. */}
+          <h2 className="text-4xl font-semibold text-gray-700 mb-8 text-center">About the founder</h2>
           <div className="flex flex-wrap justify-center gap-20 ">
             {teamMembers.map((member) => (
               <div
@@ -116,7 +121,7 @@ const About: React.FC = () => {
 
         {/* "Why choose handmade" and its four bullets went with the rest of the theme: they
             describe a handmade store's products, and this is a marketplace. No block replaces
-            them. What the page says now is the heading, who built it, and who they are. */}
+            them. What the page says now is the heading, who built it, and who he is. */}
 
 
 
