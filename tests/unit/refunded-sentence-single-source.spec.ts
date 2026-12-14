@@ -98,6 +98,26 @@ describe("the refunded title", () => {
     expect(refundedCardTitle()).not.toMatch(/issued|refunded|sent/i);
   });
 
+  it("is pinned by its words, not only by the wiring", () => {
+    // The gap the money review measured: every other assertion here compares the rendered title
+    // against `refundedCashTitle()`, which proves the screen calls the module and says nothing
+    // about what the module returns. Replacing the cash title with "Your money is back in your
+    // hands" - a completion claim with no "issued" in it - left 603 of 603 green. The cash title
+    // is the least guarded sentence on a money screen, so it gets the card title's two guards:
+    // the words asserted here, and the single-source scan below.
+    expect(refundedCashTitle()).toBe("Your refund was handed back");
+  });
+
+  it("is written once in the tree, like the card title", () => {
+    // Bare, not quoted: a pattern carrying quotes only catches the copy written with them, so a
+    // second copy in single quotes or in a template literal would pass. The reach of a guard must
+    // not depend on how the next author types the string - which is the defect this cut exists to
+    // prevent, one level up. The card title's scan is bare for the same reason.
+    expect(filesMatching(/Your refund was handed back/, tsTree())).toEqual([
+      "packages/utils/refund-copy.ts",
+    ]);
+  });
+
   it("does not put a provider claim over the cash message", () => {
     // The card title said "Your refund was issued" for cash too, over a sentence saying there
     // is nothing to wait for on a statement: two lines contradicting each other.
