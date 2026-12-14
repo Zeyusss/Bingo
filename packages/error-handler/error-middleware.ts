@@ -20,6 +20,16 @@ const anyErr = err as any;
 // `@packages/utils/seller-ledger` stays free of this package - it is arithmetic, and every spec
 // that stubs this module would otherwise have to know about it.
 if (anyErr?.code === "WALLET_FIGURES_UNREADABLE" && typeof err?.message === "string") {
+  // The seller reads the message; the log keeps which figure was unread and where, so the sentence
+  // on the wire can be written for a person without losing the thing that made it debuggable.
+  // The request id is what pairs this line with the structured record the logging middleware writes
+  // (user, stack, error name), and the code is what the panel received - without both, two sellers
+  // hitting the wallet at once produce lines with nothing to join them and a search for the code
+  // the client saw finds nothing.
+  console.error(
+    `Error: ${req.method} ${req.url} [${(req as any).requestId ?? "no-request-id"}] ` +
+      `WALLET_FIGURES_UNREADABLE - ${anyErr?.detail ?? err.message} `,
+  );
   return res.status(409).json({
     status: "error",
     message: err.message,

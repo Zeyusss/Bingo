@@ -722,8 +722,23 @@ export class WalletFiguresUnreadable extends Error {
   readonly code = "WALLET_FIGURES_UNREADABLE";
 
   constructor(readonly figure: string) {
-    super(`walletBalanceOf: ${figure} was not read, so the balance cannot be priced`);
+    // The message is what a seller reads, because `errorMiddleware` echoes it. It used to name the
+    // function, the field and an internal verb - "walletBalanceOf: heldMinor was not read, so the
+    // balance cannot be priced" - which the verifier saw printed verbatim between three humane
+    // sentences on the withdrawals panel. The diagnostic moved to `detail`, which the middleware
+    // logs, so the 2am reader still gets the field name and the seller does not.
+    //
+    // The figures that can appear here are the ones `figureRead` is called with: heldMinor,
+    // pendingRequestMinor and refundReservedMinor. `pendingReleaseMinor` is computed from the rows
+    // and is not an option on this function, so it can never be the argument - an earlier comment
+    // here said it could, which was wrong.
+    super("Part of your balance could not be read, so we cannot price a withdrawal.");
     this.name = "WalletFiguresUnreadable";
+  }
+
+  /** For the server log, never for the wire: which figure was missing, and where it was read. */
+  get detail(): string {
+    return `walletBalanceOf: ${this.figure} was not read, so the balance cannot be priced`;
   }
 }
 
