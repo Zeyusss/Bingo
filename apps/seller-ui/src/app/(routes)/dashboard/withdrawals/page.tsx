@@ -19,6 +19,7 @@ import {
 import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import {
+  coolingRefusal,
   coolingSentence,
   destinationCapability,
   destinationVerificationWait,
@@ -381,6 +382,30 @@ export const destinationNameOf = (type?: string | null): string => {
 
 export const cannotBePaidYet = (row: { capability?: Destination["capability"] }): boolean =>
   row?.capability?.payable === false;
+
+/**
+ * Whether this page would refuse a payout to the destination today, by any of the three reasons it
+ * prints a sentence for.
+ *
+ * `cannotBePaidYet` reads the rail alone, which is one of the three: a destination inside its
+ * 24-hour cooling window keeps `payable: true` and is refused by the request route, and an account
+ * whose name check is not recorded is refused too. A count of the rail alone said "1 of 3 cannot be
+ * paid yet" over a list where two could not, and stayed silent on a list whose only blocked rows
+ * were cooling or unchecked - which is a list mixed in exactly the way a seller cares about.
+ *
+ * The verification arm is gated on a live rail for the page's own reason: a rail we hold no
+ * account on is not holding the money for a name check, and its capability reason is the sentence
+ * that belongs there.
+ */
+export const cannotBePaidNow = (
+  row: { capability?: Destination["capability"]; payableAfter?: string | null; verifiedStatus?: string | null },
+  now: Date = new Date(),
+): boolean => {
+  if (cannotBePaidYet(row)) return true;
+  if (coolingRefusal({ payableAfter: row?.payableAfter ?? null, now }) !== null) return true;
+  const railIsLive = (row?.capability?.state ?? "live") === "live";
+  return railIsLive && destinationVerificationWait(row?.verifiedStatus ?? null) !== null;
+};
 
 /** The second line under a movement: what it was, or when the money lands. */
 export const statementNoteOf = (
@@ -854,6 +879,25 @@ const WithdrawalsPage = () => {
   // the other says there is nothing to point at, which is a different thing to be told.
   const selectedCannotBePaid = selectedDestination ? cannotBePaidYet(selectedDestination) : false;
   const anotherCanBePaid = liveDestinations.some((row) => !cannotBePaidYet(row));
+  // The fact about the list, on the field's own line. With more than one saved destination the
+  // picker lists rows of identical shape, so which of them can take money is otherwise visible
+  // only one at a time, by selecting each and reading the lines under it. Counted from
+  // `liveDestinations`, the same list the options are drawn from, so an address the picker does
+  // not offer is not in the denominator.
+  //
+  // It speaks only when the list is mixed. All payable makes a count noise on a field label, and
+  // none payable is already said by the amber line under the field, which names the reason and
+  // the way out; a count there would be the same fact said twice.
+  //
+  // It counts what cannot be paid yet rather than what can, because the two are not complements: a
+  // destination inside its cooling window is refused by the request route while its own row still
+  // reads as payable, so a count of what can be paid would print "3 of 3 can be paid now" directly
+  // above "this account opens for payouts at <time>". Mirroring the refusal's word keeps the label
+  // and the sentence under it agreeing. Which states count as a refusal is `cannotBePaidNow`'s
+  // business, documented where that predicate is defined.
+  const cannotBePaidDestinations = liveDestinations.filter((row) => cannotBePaidNow(row)).length;
+  const listIsMixed =
+    cannotBePaidDestinations > 0 && cannotBePaidDestinations < liveDestinations.length;
   // The wait, in the same words the request route answers with: one sentence, from the module
   // that owns the rule, so the screen and the response cannot say two different things.
   const destinationWait = destinationVerificationWait(
@@ -1261,7 +1305,14 @@ const WithdrawalsPage = () => {
               takes a cell of its own and pushes the links and the amount one place along. */}
           <div className="block lg:col-span-2">
             <label className="block">
-              <span className="text-sm font-medium text-gray-700">Where to send it</span>
+              <span className="text-sm font-medium text-gray-700">
+              Where to send it
+              {listIsMixed ? (
+                <span className="font-normal text-gray-500">
+                  {" "}· {cannotBePaidDestinations} of {liveDestinations.length} cannot be paid yet
+                </span>
+              ) : null}
+            </span>
             <select
               className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 shadow-sm focus:border-gray-900 focus:outline-none"
               value={selected}
