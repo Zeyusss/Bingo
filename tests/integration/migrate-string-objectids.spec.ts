@@ -9,7 +9,7 @@
 // It runs the script as its own process against the same test database, the way a deploy runs it.
 import { spawnSync } from "child_process";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
-import type { Prisma } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 
 // The shared guard every integration suite gets reads this before any hook runs; the real server's
 // URL replaces it in beforeAll, before the client is loaded.
@@ -22,20 +22,56 @@ process.env.DATABASE_URL = process.env.DATABASE_URL ?? PLACEHOLDER_URL;
 // update pipeline need a real server, and a suite that only runs in CI is a suite that has run
 // nowhere until CI happens to agree with you.
 let mongod: MongoMemoryReplSet | undefined;
-let prisma: typeof import("@packages/libs/prisma").default;
+let serverUrl: string | undefined;
+
+// The database this describe is driving, and the client bound to it. Both are reassigned by each
+// describe's beforeAll rather than shared: one database for the whole file is what made a case
+// depend on the case before it - a row one describe needed was created by an earlier describe and
+// deleted by its afterAll, so the later describes seeded rows pointing at nothing and passed for
+// reasons unrelated to what they name.
+let prisma: PrismaClient;
+let databaseUrl: string;
 
 const { assertTestDatabase } = require("../support/test-database");
 
 jest.setTimeout(120000);
 
+/** The replica set's URL with this database name on it. Only the name changes, so CI's own replica
+ * set is reused and the isolation is still real: a row in one database is invisible to another. */
+const databaseFor = (name: string) => {
+  const url = new URL(String(serverUrl));
+  url.pathname = `/${name}`;
+  return url.toString();
+};
+
+const connect = (name: string) => {
+  databaseUrl = databaseFor(name);
+  // The shared guard ran before the first hook and saw the placeholder; each real URL is checked the
+  // way it wants - a database whose name carries the marker - before anything is written.
+  assertTestDatabase(databaseUrl, `objectid migration ${name}`);
+  prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+};
+
+/** Drop this describe's database and close its client. Nothing is left for the next describe to
+ * inherit, and nothing is left on the server for the next run either. */
+const disconnect = async () => {
+  if (!prisma) return;
+  await prisma.$runCommandRaw({ dropDatabase: 1 });
+  await prisma.$disconnect();
+};
+
 const ORDER_ID = "0123456789abcdef0123456a";
 const CONVERTIBLE_CASE_ID = "0123456789abcdef0123456b";
 const ORPHAN_CASE_ID = "0123456789abcdef0123456c";
 const ORPHAN_ORDER_ID = "0123456789abcdef0123456d";
+// The pair of cases below use this id to prove the isolation rather than assume it: one describe
+// writes it, the next asserts it is not there.
+const LEAK_PROBE_CASE_ID = "0123456789abcdef0123457a";
 
 const runMigration = (...args: string[]) =>
   spawnSync(process.execPath, ["scripts/migrate-string-objectids.mjs", ...args], {
-    env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL },
+    // The script is a separate process, so it is told which database this describe owns.
+    env: { ...process.env, DATABASE_URL: databaseUrl },
     encoding: "utf8",
   });
 
@@ -107,25 +143,29 @@ const clean = async () => {
   });
 };
 
+beforeAll(async () => {
+  // The environment wins when it names a server. CI's e2e flows job starts its own replica set and
+  // exports MONGO_TEST_URL, and starting a second one on top of it is what that job failed on:
+  // MongoMemoryReplSet never came up, the client sat in server selection for the full 120 seconds,
+  // and five cases failed with a topology error that reads as a broken database rather than as a
+  // harness that did not need to start a server. Locally there is nothing to reuse, so this starts
+  // one. Either way it is one server for the file, and one database per describe.
+  const provided = process.env.MONGO_TEST_URL ?? (process.env.DATABASE_URL !== PLACEHOLDER_URL ? process.env.DATABASE_URL : undefined);
+  if (provided) {
+    serverUrl = provided;
+  } else {
+    mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    serverUrl = mongod.getUri();
+  }
+}, 180000);
+
+afterAll(async () => {
+  await mongod?.stop();
+});
+
 describe("the string-ObjectId migration", () => {
   beforeAll(async () => {
-    // The environment wins when it names a database. CI's e2e flows job starts its own replica set
-    // and exports MONGO_TEST_URL, and starting a second one on top of it is what that job failed
-    // on: MongoMemoryReplSet never came up, the client sat in server selection for the full 120
-    // seconds, and five cases failed with a topology error that reads as a broken database rather
-    // than as a harness that did not need to start a server. Locally there is nothing to reuse, so
-    // this starts one.
-    const provided = process.env.MONGO_TEST_URL ?? (process.env.DATABASE_URL !== PLACEHOLDER_URL ? process.env.DATABASE_URL : undefined);
-    if (provided) {
-      process.env.DATABASE_URL = provided;
-    } else {
-      mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-      process.env.DATABASE_URL = mongod.getUri("bingo_test");
-    }
-    // The shared guard ran before this hook and saw the placeholder; the real URL is checked the
-    // way it wants - a database whose name carries the marker - before anything is written.
-    assertTestDatabase(process.env.DATABASE_URL, "objectid migration test");
-    prisma = require("@packages/libs/prisma").default;
+    connect("bingo_test_migration_report");
     await clean();
     await insertOrder();
     await insertCase(CONVERTIBLE_CASE_ID, ORDER_ID);
@@ -134,10 +174,8 @@ describe("the string-ObjectId migration", () => {
   }, 180000);
 
   afterAll(async () => {
-    if (!prisma) return;
     await clean();
-    await prisma.$disconnect();
-    await mongod?.stop();
+    await disconnect();
   });
 
   it("reports what it would do and writes nothing without --apply", async () => {
@@ -184,6 +222,7 @@ describe("the string-ObjectId migration", () => {
 // while doing something else: a re-run that writes a second backup, a revert that overwrites a
 // column somebody re-pointed, and a row whose own _id cannot be addressed at all.
 describe("the migration's own bookkeeping", () => {
+  const DATABASE = "bingo_test_migration_bookkeeping";
   const RERUN_CASE_ID = "0123456789abcdef0123456e";
   const REPOINTED_CASE_ID = "0123456789abcdef0123456f";
   const UNHEXED_CASE_ID = "not-a-hex-row-id";
@@ -217,6 +256,7 @@ describe("the migration's own bookkeeping", () => {
   };
 
   beforeAll(async () => {
+    connect(DATABASE);
     await raw({
       delete: "order_cases",
       deletes: [
@@ -273,6 +313,26 @@ describe("the migration's own bookkeeping", () => {
     expect(typeof row.orderId).toBe("string");
   });
 
+  it("writes a row that belongs to this describe's database only", async () => {
+    await raw({
+      insert: "order_cases",
+      documents: [
+        {
+          _id: { $oid: LEAK_PROBE_CASE_ID },
+          orderId: ORDER_ID,
+          helpRequestId: { $oid: LEAK_PROBE_CASE_ID },
+          userId: { $oid: ORDER_ID },
+          shopId: { $oid: ORDER_ID },
+          status: "open",
+          type: "other",
+          openedAt: { $date: "2026-12-14T00:00:00.000Z" },
+          updatedAt: { $date: "2026-12-14T00:00:00.000Z" },
+        },
+      ],
+    });
+    expect(await caseRow(LEAK_PROBE_CASE_ID)).not.toBeNull();
+  });
+
   afterAll(async () => {
     await raw({
       delete: "order_cases",
@@ -289,6 +349,7 @@ describe("the migration's own bookkeeping", () => {
         { q: { rowId: { $in: [{ $oid: RERUN_CASE_ID }, { $oid: REPOINTED_CASE_ID }] } }, limit: 0 },
       ],
     });
+    await disconnect();
   });
 });
 
@@ -297,6 +358,7 @@ describe("the migration's own bookkeeping", () => {
 // the existing record, was treated as already recorded, and never cleared the revertedAt the
 // revert had stamped - so the second revert found nothing to do and the row stayed converted.
 describe("apply, revert, apply, revert", () => {
+  const DATABASE = "bingo_test_migration_cycle";
   const CYCLE_CASE_ID = "0123456789abcdef01234578";
   const NO_USER_ORDER_ID = "0123456789abcdef01234579";
 
@@ -313,6 +375,7 @@ describe("apply, revert, apply, revert", () => {
   };
 
   beforeAll(async () => {
+    connect(DATABASE);
     await cleanup();
     await insertOrder();
     await raw({
@@ -337,6 +400,14 @@ describe("apply, revert, apply, revert", () => {
       insert: "orders",
       documents: [{ _id: { $oid: NO_USER_ORDER_ID }, orderNumber: "ORD-NOUSER", isDeleted: false }],
     });
+  });
+
+  it("cannot see a row the previous describe wrote", async () => {
+    // The pair with the case at the end of the bookkeeping describe: the same id, a different
+    // database. If two describes shared one database this row would be here - and that is the
+    // class of failure this file was fixed for twice, where a case fails because of what ran
+    // before it rather than because of what it names.
+    expect(await caseRow(LEAK_PROBE_CASE_ID)).toBeNull();
   });
 
   it("keeps the undo alive across a second cycle", async () => {
@@ -370,5 +441,8 @@ describe("apply, revert, apply, revert", () => {
     expect(run.stdout).toMatch(/^1 row\(s\) hold a string/m);
   });
 
-  afterAll(cleanup);
+  afterAll(async () => {
+    await cleanup();
+    await disconnect();
+  });
 });
