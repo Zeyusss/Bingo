@@ -119,7 +119,7 @@ it("shows the figure once the provider writes it, instead of resting on Unprovab
   // state this panel already knows how to render. Before the fix the cell read
   // "Unprovable" here and stayed there.
   await waitFor(() => expect(moneyCell()?.textContent).toBe("No hand payout"), { timeout: 4000 });
-  expect(moneyCell()?.textContent).not.toBe("Unprovable");
+  expect(moneyCell()?.textContent).not.toBe("Not on record");
   expect(reads).toBe(3);
 });
 
@@ -135,7 +135,7 @@ it("says the figure is not in yet when the bound runs out, not Unprovable", asyn
   await recordFullRefund();
 
   await waitFor(() => expect(moneyCell()?.textContent).toBe("Not in yet"), { timeout: 4000 });
-  expect(moneyCell()?.textContent).not.toBe("Unprovable");
+  expect(moneyCell()?.textContent).not.toBe("Not on record");
   // Bounded: one read on mount, then the panel's fixed number of attempts, and it stops.
   expect(reads).toBe(6);
 });
@@ -157,7 +157,7 @@ const decidedRefundedNoMarker = () => ({
   orderRefundStatus: "refunded",
 });
 
-it("keeps Unprovable for a row no later read can price, and stops asking at once", async () => {
+it("keeps the no-record cell for a row no later read can price, and stops asking at once", async () => {
   let reads = 0;
   getMock.mockImplementation(() => {
     reads += 1;
@@ -168,7 +168,7 @@ it("keeps Unprovable for a row no later read can price, and stops asking at once
 
   await recordFullRefund();
 
-  await waitFor(() => expect(moneyCell()?.textContent).toBe("Unprovable"), { timeout: 4000 });
+  await waitFor(() => expect(moneyCell()?.textContent).toBe("Not on record"), { timeout: 4000 });
   // Mount, the re-read that answers "this cannot be priced", and no more: asking again
   // cannot change this row, and the sentence about a provider confirmation would be false.
   expect(reads).toBe(2);
@@ -230,7 +230,7 @@ it("stops at once on a hand-payout case whose order reads refunded with no marke
 
   await recordFullRefund();
 
-  await waitFor(() => expect(moneyCell()?.textContent).toBe("Unprovable"), { timeout: 4000 });
+  await waitFor(() => expect(moneyCell()?.textContent).toBe("Not on record"), { timeout: 4000 });
   await new Promise((resolve) => setTimeout(resolve, 500));
   expect(reads).toBe(2);
   expect(screen.queryByText(/has not confirmed the figure/)).toBeNull();

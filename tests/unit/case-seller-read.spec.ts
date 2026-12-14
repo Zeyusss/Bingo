@@ -225,15 +225,43 @@ describe("what the hand payout panel is told", () => {
     const { body } = await read({ user: { id: "admin-1", role: "admin" } });
 
     expect(body).toHaveProperty("refundSettledMinor");
-    expect(body.refundSettledMinor).toBeNull();
+    // A resolved number, not null: `caseHandRefundPrice` is what decides whether a figure may
+    // be named, and it needs the marker to answer. A row with no settled money sends 0, which
+    // is "nothing has settled", and the status beside it is what turns a refunded row into the
+    // unprovable arm.
+    expect(body.refundSettledMinor).toBe(0);
     expect(body).toHaveProperty("refundSettledBaseMinor");
     expect(body.refundSettledBaseMinor).toBeNull();
+  });
+
+  it("sends a number on every shape of the order, so the panel never has to read an absent field", async () => {
+    // The panel keeps a shim for a response that does not carry `refundSettledMinor` (an
+    // older server, `priceOfPayload`'s undefined bail-out). This case is what stops the shim
+    // from quietly becoming a state again: whatever the order's row holds - no field at all,
+    // an explicit null, or a real marker - the route answers a number, because the panel
+    // cannot tell "nothing has settled" from "this build cannot say" once the field is gone.
+    // The bug that started this was the route sending null and the panel reading it as a fact.
+    const shapes: Array<[string, any, number]> = [
+      ["no field at all", {}, 0],
+      ["an explicit null", { refundSettledMinor: null }, 0],
+      ["a real marker", { refundSettledMinor: 50000 }, 50000],
+    ];
+    for (const [shape, row, expected] of shapes) {
+      db.orders.findUnique.mockResolvedValue({ ...NO_DISPUTE, ...row });
+      const { body } = await read({ user: { id: "admin-1", role: "admin" } });
+      expect([shape, typeof body.refundSettledMinor]).toEqual([shape, "number"]);
+      expect([shape, body.refundSettledMinor]).toEqual([shape, expected]);
+      db.orders.findUnique.mockClear();
+    }
   });
 
   it("does not answer a buyer with the order's money", async () => {
     const { body } = await read({ user: { id: "buyer-1", role: "buyer" } });
 
-    expect(body.refundSettledMinor).toBeNull();
+    // The non-admin arm reaches the same default as the no-record arm, so it now sends the
+    // resolved 0 rather than null. What must not happen is the order read: a buyer's request
+    // never reaches the order's money at all.
+    expect(body.refundSettledMinor).toBe(0);
     expect(body.refundSettledBaseMinor).toBeNull();
     expect(db.orders.findUnique).not.toHaveBeenCalled();
   });

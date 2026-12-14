@@ -358,7 +358,7 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.queryByText("300.00 EGP")).toBeNull();
     expect(screen.queryByText("50.00 EGP")).toBeNull();
     expect(screen.queryByText("I paid this by hand")).toBeNull();
-    expect(screen.getByText(/cannot say how much of the decision is still owed by hand/)).toBeTruthy();
+    expect(screen.getByText(/does not record what has already been returned on this case/)).toBeTruthy();
     expect(screen.getByText("cannot be priced")).toBeTruthy();
   });
 
@@ -370,21 +370,26 @@ describe("the amount this screen tells a person to hand over", () => {
       ...extra,
     });
 
-  it("unprovable and marker-absent read as different amounts and different states", async () => {
+  it("renders a row whose money cannot be priced the same way as a payload that never carried it", async () => {
+    // Two ways to reach one gap. Either the order's money went back and the row cannot be
+    // priced from it, or the response did not carry the field at all - an older server,
+    // which the route's resolved number has since closed, so that arm is a shim and not a
+    // state. An admin cannot act on the difference: both mean "check before you pay". So
+    // they read the same, in the amount cell and in the case state, and the contract
+    // violation the second one is gets caught by a spec on the response shape
+    // (case-seller-read) rather than by a word or a colour on a money screen.
     getMock.mockResolvedValue(unprovableBody());
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
-    expect(screen.getByText("Unprovable")).toBeTruthy();
-    expect(screen.queryByText("Could not be read")).toBeNull();
+    expect(screen.getByText("Not on record")).toBeTruthy();
     expect(screen.getByText("cannot be priced")).toBeTruthy();
     cleanup();
 
     getMock.mockResolvedValue({ data: { case: handCase() } });
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
-    expect(screen.getByText("Could not be read")).toBeTruthy();
-    expect(screen.queryByText("Unprovable")).toBeNull();
-    expect(screen.getByText("cannot be read")).toBeTruthy();
+    expect(screen.getByText("Not on record")).toBeTruthy();
+    expect(screen.getByText("cannot be priced")).toBeTruthy();
   });
 
   it("unprovable on an order that reads refunded with no marker behind it offers a close without a figure, and posts it", async () => {
@@ -403,7 +408,14 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.queryByText("300.00 EGP")).toBeNull();
     expect(screen.queryByText("50.00 EGP")).toBeNull();
     expect(screen.queryByText("I paid this by hand")).toBeNull();
-    expect(screen.getByText(/the order now reads as refunded/)).toBeTruthy();
+    // The paragraph states what the order reads and what the exit does, and never claims
+    // where the money is: a zero marker cannot prove the buyer has it.
+    expect(screen.getByText(/The order reads as refunded, so this case can be closed from here without a hand payout/)).toBeTruthy();
+    expect(screen.queryByText(/the money is already back with the buyer/)).toBeNull();
+    // The label over that cell must not name a payout the paragraph rules out: the only
+    // exit here is the close that pays nobody, so the label names the exit.
+    expect(screen.getByText("Settlement")).toBeTruthy();
+    expect(screen.queryByText("Hand payout")).toBeNull();
     // Nothing was transferred, so the field must not ask for a transfer reference. The
     // route keeps whatever is typed as a note on the case (case-decision.ts, refunded branch).
     expect(screen.queryByText(/Transfer or receipt reference/)).toBeNull();
@@ -483,22 +495,28 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.queryByText("Yes, record the payout")).toBeNull();
   });
 
-  it("reads differently from a response that does not say what went back", async () => {
-    // Two states name no figure and they are not the same state: one is "the
-    // provider already returned it", the other is "this screen cannot tell". At a
-    // glance they used to look identical.
+  it("names no figure on a response that does not carry the field, and never calls it covered", async () => {
+    // A payload with no `refundSettledMinor` at all: an older server, which the route's
+    // resolved number has since closed. It reads like the row that cannot be priced, and
+    // what it must never do is borrow the state of a row the provider has already covered -
+    // "already returned the whole of this decision" over a payload that said nothing would
+    // tell a person the money is back when nothing on the response says so.
     getMock.mockResolvedValue({ data: { case: handCase() } });
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
 
     expect(screen.queryByText("1,250.00 EGP")).toBeNull();
-    expect(screen.getByText("Could not be read")).toBeTruthy();
-    expect(screen.queryByText("Unprovable")).toBeNull();
-    expect(screen.getByText(/could not read what the payment provider has already returned/)).toBeTruthy();
+    expect(screen.getByText("Not on record")).toBeTruthy();
+    // The sentence is about the screen, not the order: the order may record the figure
+    // perfectly and the server simply did not send it, so claiming the order does not record
+    // it would be a claim about the row made from a gap in a response. The row that really
+    // cannot be priced keeps the sentence about the order (see the legacy-row case above).
+    expect(screen.getByText(/This screen was not given what has already been returned on this case/)).toBeTruthy();
+    expect(screen.queryByText(/This order does not record what has already been returned/)).toBeNull();
     expect(screen.queryByText(/already returned the whole of this decision/)).toBeNull();
     // A case state that says "waiting to be paid by hand" beside a refusal to name an amount
     // invites the transfer the sentence beside it forbids.
-    expect(screen.getByText("cannot be read")).toBeTruthy();
+    expect(screen.getByText("cannot be priced")).toBeTruthy();
     expect(screen.queryByText("waiting to be paid by hand")).toBeNull();
     expect(screen.queryByText("I paid this by hand")).toBeNull();
   });
@@ -536,14 +554,14 @@ describe("a completed refund on a hand-payout case", () => {
 
   it("prices the 100.00 still owed on a 200-on-300 row instead of calling it unprovable", async () => {
     // The figure carries the money: 100.00 EGP is owed by hand, and this row used to read
-    // "Unprovable" under a sentence saying the money was already back with the buyer.
+    // "Not on record" under a sentence saying the money was already back with the buyer.
     getMock.mockResolvedValue(completedRefund(20000, 30000));
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
 
     expect(screen.getByText("Amount to pay the buyer")).toBeTruthy();
     expect(screen.getByText("100.00 EGP")).toBeTruthy();
-    expect(screen.queryByText("Unprovable")).toBeNull();
+    expect(screen.queryByText("Not on record")).toBeNull();
     expect(screen.queryByText("cannot be priced")).toBeNull();
     expect(screen.queryByText(/money is already back with the buyer/)).toBeNull();
   });
@@ -624,7 +642,7 @@ describe("a completed refund on a hand-payout case", () => {
 // What the money cell says once the money has moved. The pricer answers `covered` on a
 // settled payout - the marker is at the decision and no base was kept - so the cell read
 // "No hand payout" under a label that said "Refund amount", on the row where a person had
-// just recorded paying. On a legacy row it read "Unprovable". Both refuse a figure for
+// just recorded paying. On a legacy row it read "Not on record". Both refuse a figure for
 // money the screen itself has recorded.
 describe("the figure once the money has moved", () => {
   it("prints the amount the payout recorded, not the pricer's no-hand-payout", async () => {
@@ -711,7 +729,7 @@ describe("the figure once the money has moved", () => {
     // The taken arm, reached through the close that pays nobody: on this row there is no
     // figure to pay, so the only control that posts is the close, and another admin can
     // have settled the case between the read and the click. This screen never re-reads on a
-    // 409, so the cell kept whatever it had - "Unprovable" - while the sentence above it
+    // 409, so the cell kept whatever it had - "Not on record" - while the sentence above it
     // said the case was settled.
     getMock.mockResolvedValue(
       panelBody(handCase(), {
@@ -726,7 +744,7 @@ describe("the figure once the money has moved", () => {
     });
 
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByText("Unprovable")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Not on record")).toBeTruthy());
     fireEvent.click(screen.getByText("Close without a hand payout"));
     fireEvent.click(screen.getByText("Yes, close the case"));
 
@@ -734,7 +752,7 @@ describe("the figure once the money has moved", () => {
       expect(screen.getByText(/Someone else settled this case while this page was open/)).toBeTruthy(),
     );
     expect(screen.getByText("1,250.00 EGP")).toBeTruthy();
-    expect(screen.queryByText("Unprovable")).toBeNull();
+    expect(screen.queryByText("Not on record")).toBeNull();
   });
 });
 
@@ -765,24 +783,32 @@ it("keeps the detailed settlement note without repeating its reason code", async
 it("shows missing refund money as a note rather than a figure on a settled case", async () => {
   getMock.mockResolvedValue({ data: { case: handCase({ status: "decided", refundStatus: "manual_settled" }) } });
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  const fallback = await screen.findByText("Could not be read");
+  const fallback = await screen.findByText("Not on record");
   expect(screen.getByText("Refund amount").nextElementSibling).toBe(fallback);
   expect(fallback.classList.contains("text-amber-300")).toBe(false);
   expect(screen.queryByText("0.00 EGP")).toBeNull();
 });
 
-it("keeps the amber figure style on a row this screen could not price", async () => {
-  // The grey small style belongs to the row that has no figure to show. A row this screen
-  // could not price does name a state in the cell, so it keeps the figure style: the
-  // condition has to say which of the two no-figure states it is about.
-  getMock.mockResolvedValue(panelBody(handCase({ decisionAmountMinor: 30000, decidedAt: "2026-12-09T06:00:00.000Z" }), {
+it("styles both no-record arms the same, in the muted slot rather than the figure slot", async () => {
+  // The amber cell is the slot for a figure. Both arms that name no record print the same
+  // words now, so neither may sit in it: two rows with identical text differing in colour
+  // would be the distinction the words just stopped naming. Measured on both payloads in
+  // one run, so a change that only fixes one arm cannot pass this.
+  const unprovable = panelBody(handCase({ decisionAmountMinor: 30000, decidedAt: "2026-12-09T06:00:00.000Z" }), {
     refundSettledMinor: 25000,
     refundSettledBaseMinor: null,
     refundSettledAt: "2026-12-09T07:00:00.000Z",
-  }));
-  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  const cell = await screen.findByText("Unprovable");
-  expect(cell.previousElementSibling?.textContent).toBe("Hand payout");
-  expect(cell.classList.contains("text-amber-300")).toBe(true);
-  expect(cell.classList.contains("text-gray-300")).toBe(false);
+  });
+  for (const body of [unprovable, { data: { case: handCase() } }]) {
+    getMock.mockResolvedValue(body);
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    const cell = await screen.findByText("Not on record");
+    // Neither of these is close-only, so both keep "Hand payout": their paragraph sends the
+    // person to check the provider before paying anything by hand, which is a payout. The
+    // close-only row is the one whose label has to change, and its own case pins that.
+    expect(cell.previousElementSibling?.textContent).toBe("Hand payout");
+    expect(cell.classList.contains("text-gray-300")).toBe(true);
+    expect(cell.classList.contains("text-amber-300")).toBe(false);
+    cleanup();
+  }
 });

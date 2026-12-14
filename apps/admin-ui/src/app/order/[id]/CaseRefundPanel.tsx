@@ -99,7 +99,7 @@ const stateWords = (status?: string | null): string => {
 // refuses that row, and the person reading it had no way to tell why.
 //
 // The unreadable state gets its own ending. It cannot say the order holds no evidence that
-// the money came back, because the first sentence has just said this screen could not read
+// the money came back, because the first sentence has just said the order does not record
 // what came back: the honest second half is that the order does not read as refunded and
 // the screen cannot tell.
 const closeExit = (closeOnly: boolean, cannotRead = false): string =>
@@ -249,7 +249,7 @@ export default function CaseRefundPanel({
   const [refundReason, setRefundReason] = useState<string | null>(null);
   const [refundNote, setRefundNote] = useState<string | null>(null);
   // The re-ask after a refund decision: asking, and the bound having run out with no
-  // figure. They are two different words on the money cell, and neither is "Unprovable",
+  // figure. They are two different words on the money cell, and neither is "Not on record",
   // which is a row this screen cannot ever price rather than one it has not priced yet.
   const [figurePending, setFigurePending] = useState(false);
   const [figureExpired, setFigureExpired] = useState(false);
@@ -442,7 +442,11 @@ export default function CaseRefundPanel({
             ? "unprovable"
             : "covered";
   const amount = payableMinor === null ? null : formatEgp(payableMinor / 100);
-  const amountNotRecorded = !undecided && !recorded && !taken && noFigure === "unreadable";
+  // Both arms that name no record print the same words, so they take the same style: a
+  // big amber cell is the slot for a figure, and two rows with identical text must not
+  // differ in colour, which would be the distinction this screen just stopped naming.
+  const amountNotRecorded =
+    !undecided && !recorded && !taken && (noFigure === "unprovable" || noFigure === "unreadable");
   // What the provider returned on a row it has already covered. The covered sentence said
   // "the whole of this decision", which is true of a 450 marker against a 300 decision and
   // hides the 150 that went back beyond it: a person reading the panel cannot see that the
@@ -827,8 +831,14 @@ export default function CaseRefundPanel({
     if (!waiting) return stateWords(row.refundStatus);
     if (noFigure === "covered") return "returned by the payment provider";
     if (noFigure === "no_decision") return "no refund agreed";
-    if (noFigure === "unprovable") return "cannot be priced";
-    if (noFigure === "unreadable") return "cannot be read";
+    // One word for one gap, whichever way the row reached it: money that went back and
+    // cannot be priced from the row, or a payload that never carried the field (an older
+    // server - the route sends a number now, so this arm is a shim and not a state). A
+    // person cannot act on the difference: in both cases the action is to check before
+    // paying anything. A second word for the same gap teaches a distinction they cannot
+    // use, and a payload that omits the field is a contract violation - the fix for that
+    // is a spec on the response shape, not a label on a money screen.
+    if (noFigure === "unprovable" || noFigure === "unreadable") return "cannot be priced";
     return stateWords(row.refundStatus);
   };
 
@@ -849,7 +859,12 @@ export default function CaseRefundPanel({
         ) : waiting ? (
           <p className="text-sm text-gray-400 mb-4">
             {noFigure === "unreadable"
-              ? "This screen could not read what the payment provider has already returned on this order, so it will not name an amount to pay. Check the refund at the provider before paying anything. " +
+              // About the screen, not the order. This arm is a payload that did not carry the
+              // field, and on that payload the order may well record the figure - the server
+              // simply did not send it. Saying the order does not record it would be a claim
+              // about the row made from a gap in a response. The real unprovable row below
+              // keeps the sentence about the order, because there it is true.
+              ? "This screen was not given what has already been returned on this case. Check the provider before paying anything by hand. " +
                 closeExit(closeOnly, true)
               : noFigure === "covered"
                 ? coveredSentence(coveredMinor, decisionMinor) + closeExit(closeOnly)
@@ -858,8 +873,12 @@ export default function CaseRefundPanel({
                     closeExit(closeOnly)
                   : noFigure === "unprovable"
                     ? closeOnly
-                      ? "This case was decided before this build recorded what the order had already returned, and the order now reads as refunded, so the money is already back with the buyer. Nothing is paid by hand: recording this closes the case as settled without a figure."
-                      : "This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since, so this screen cannot say how much of the decision is still owed by hand, and the route refuses this row too. Pay nothing. " +
+                      // Not "the money is already back with the buyer": a zero marker
+                      // cannot prove that, and this screen does not get to infer it from
+                      // the status. Say what the order reads and what the exit does, the
+                      // same shape closeExit uses.
+                      ? "This case was decided before this build recorded what the order had already returned, so this screen cannot name a figure. The order reads as refunded, so this case can be closed from here without a hand payout: recording it closes the case as settled, and it pays nobody."
+                      : "This order does not record what has already been returned on this case. Check the provider before paying anything by hand. " +
                         (reopen === null
                           ? "This screen could not read whether the case can be reopened."
                           : reopen.available
@@ -908,12 +927,22 @@ export default function CaseRefundPanel({
                 of that: a waiting row this screen could not price kept the
                 label "Refund amount" over a cell with no figure, which
                 promises a figure on the one row where the paragraph above has
-                just said there is none. Three states, three labels. */}
+                just said there is none. Three states, three labels.
+
+                The close-only arm gets a fourth, because "Hand payout" is a
+                contradiction there: its paragraph says nothing is paid by hand and its
+                only control is the close that pays nobody. That row is not about a
+                payout at all - the exit is to close the case as settled - so the label
+                names the exit and "Not on record" answers it. The arms that are not
+                close-only keep "Hand payout", because their paragraph sends the person
+                to check the provider before paying anything by hand, which is a payout. */}
             <dt className="text-xs uppercase tracking-wide text-gray-400">
               {waiting
                 ? payableMinor !== null
                   ? "Amount to pay the buyer"
-                  : "Hand payout"
+                  : closeOnly
+                    ? "Settlement"
+                    : "Hand payout"
                 : "Refund amount"}
             </dt>
             <dd className={amountNotRecorded ? "font-semibold text-gray-300" : "text-2xl font-bold text-amber-300"}>
@@ -947,8 +976,8 @@ export default function CaseRefundPanel({
                           ? "Checking"
                           : figureExpired
                             ? "Not in yet"
-                            : "Unprovable"
-                        : "Could not be read")}
+                            : "Not on record"
+                        : "Not on record")}
             </dd>
           </div>
           <div>

@@ -202,7 +202,10 @@ const Page = () => {
         total: order.total,
         refundedMinor: order.refundedMinor ?? null,
         refundStatus: order.refundStatus ?? null,
-        refundSettledMinor: order.refundSettledMinor ?? null,
+        // Passed through, not collapsed: `?? null` and `?? 0` both turn "the payload did not
+        // carry this" into a figure the panel will price from. The route sends a number when
+        // it has one, and the panel's own reader decides what a missing one means.
+        refundSettledMinor: order.refundSettledMinor,
       }) < Number(order.total ?? 0)
     : false;
   const paid = order?.status === 'Paid' && !moneyCameBack && !refundOnRecord && !refundCaseWord;

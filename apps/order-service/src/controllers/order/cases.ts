@@ -1291,9 +1291,28 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // amount a person still has to hand over is the decision less what settled since
     // the decision was made, and without these the screen can only repeat the decision
     // (row 1300). Admin only, like the block above: the buyer and the shop read the
-    // case, not the order's money. Null rather than absent when there is nothing to
-    // report, because the panel prices the whole decision for null and names no amount
-    // for a field it never got.
+    // case, not the order's money.
+    //
+    // Sent as a resolved number, not as null, and the status goes with it: whether a figure
+    // may be named is `caseHandRefundPrice`'s question, and it answers it from the two
+    // together. A refunded row with no marker is `unprovable` there, which is the arm that
+    // needs a person; a row with any other status prices, with a markerless row pricing as 0
+    // settled - so the whole decision is owed, which is true of a row whose refund never
+    // completed (a completed refund writes the status in the same statement as the money).
+    //
+    // A real 0 is a fact about money, not a missing value: the marker is lowered to exactly 0
+    // when a provider refund fails and takes the whole settled figure back off it
+    // (order-refund-record.ts, lowerSettledMarkerForFailedRefund). It means nothing has
+    // settled, and for any status but "refunded" the panel's arithmetic is decision minus
+    // settled either way. The one combination where the arithmetic does not run is a
+    // "refunded" row with a settled figure of 0: `caseHandRefundPrice` answers `unprovable`
+    // there rather than pricing the whole decision as owed, because a row that says the
+    // money is back and records none of it back is the shape that needs a person. That
+    // refusal is the safe direction, and it is the pricer's rule, not this read's.
+    //
+    // Three arms reach the default below and all three now read the same way to the pricing
+    // function: the column is absent, the reader is not an admin, and the order read failed.
+    // The non-admin arm prices nothing it should not see, because the panel is not shown.
     let refundSettledMinor: number | null = null;
     let refundSettledBaseMinor: number | null = null;
     // When the money last moved. A row written before the base existed can only be
@@ -1374,7 +1393,12 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       photos,
       events,
       handPayoutBlocked,
-      refundSettledMinor,
+      // Always a number: `caseHandRefundPrice` is what decides whether a figure may be named,
+      // and it needs the marker to answer - 0 for a column that holds nothing, so a refunded
+      // row with no marker comes back unprovable rather than absent. Omitting the key here
+      // would let a markerless refunded row price the whole decision as owed, which is the
+      // double pay that function exists to stop.
+      refundSettledMinor: refundSettledMinor ?? 0,
       refundSettledBaseMinor,
       refundSettledAt,
       orderRefundStatus,
