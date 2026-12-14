@@ -48,6 +48,8 @@ import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 import { auditRoute } from "@packages/libs/audit/audit-log";
 import { requireCsrf } from "@packages/middleware/csrf";
 import { rateLimit } from "express-rate-limit";
+// Probe cell 2 only: the same package through its default export.
+import defaultRateLimit from "express-rate-limit";
 import { sellerPublicReadOptions, sellerShopBackstopOptions, sellerShopReadOptions } from "../middleware/publicReadLimiter";
 
 const router: Router = express.Router();
@@ -70,9 +72,9 @@ const sellerCsrf = requireCsrf(["seller"]);
 
 // debug endpoint removed in cleanup
 
-router.delete("/delete", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.delete", "shop"), deleteShop);
-router.put("/restore", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.restore", "shop"), restoreShop);
-router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, uploadImage);
+router.delete("/delete", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.delete", "shop"), rateLimit({ ...sellerWriteOptions() }), deleteShop);
+router.put("/restore", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.restore", "shop"), defaultRateLimit(sellerWriteOptions()), restoreShop);
+router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, rateLimit({ windowMs: 60 * 1000, limit: 100 }), uploadImage);
 router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.image_update", "shop"), updateProfilePictures);
 router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), editSellerProfile);
 router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), updateShopSlug);
