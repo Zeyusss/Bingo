@@ -76,7 +76,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => {
   };
 });
 
-import { refundedCardTitle, refundedCashTitle, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
+import { refundedCashTitle, refundedSettledTitle } from "../../packages/utils/refund-copy";
 import prisma from "@packages/libs/prisma";
 import { netRevenueOf, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";

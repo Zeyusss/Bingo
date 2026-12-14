@@ -70,7 +70,7 @@ import {
   refundAtProvider,
 } from "../../apps/order-service/src/utils/processRefund";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
-import { refundedCardTitle, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
+import { refundedSettledTitle } from "../../packages/utils/refund-copy";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_refund_state";
 

@@ -10,10 +10,10 @@
 // arm, because the failure it fixes was a fact the code held and the copy did not.
 import {
   refundLineFor,
+  refundedAmountUnrecordedSentence,
   refundedCardSentence,
   refundedSettledSentence,
   refundLabelFor,
-  refundProcessingLabel,
 } from "../../packages/utils/refund-copy";
 import { refundViewOf } from "../../apps/user-ui/src/shared/refund-status";
 import { buyerRefundCopy } from "../../apps/order-service/src/utils/buyer-refund-copy";
@@ -33,19 +33,25 @@ describe("the refunded sentence follows the fact, not the state", () => {
     // (with the column also saying "refunded" the row reaches the same words through the status
     // arm, which is the other half of this branch).
     const view = refundViewOf(order({ refundStatus: null, refundSettledMinor: 50000 }));
-    expect(view.kind).toBe("settled");
+    // The throw is the narrowing: RefundView is a union, and toBe() does not narrow it for the
+    // compiler.
+    if (view.kind !== "settled") throw new Error(`expected a settled view, got ${view.kind}`);
     expect(view.label).toBe(refundLabelFor("refunded"));
     expect(view.line).toBe(refundedSettledSentence());
     expect(view.line).not.toBe(refundedCardSentence());
   });
 
-  it("arm 2: the column alone, with nothing proving settlement, gets the processing pair", () => {
-    // The label has to move with the sentence, or the page reads "Refund issued" over "the refund
-    // is being processed" - the pair this cut exists to remove.
+  it("arm 2: the column alone keeps the record's label and says only what the record can size", () => {
+    // Label and sentence answer different questions. The label is the column's word - the provider
+    // paid it out - and stays "Refund issued". The sentence is a claim about money, and with no
+    // figure on the order it can say neither that the refund is complete nor that it is still
+    // being processed, because the column beside it says it was issued.
     const view = refundViewOf(order());
-    expect(view.kind).toBe("status");
-    expect(view.label).toBe(refundProcessingLabel);
-    expect(view.line).toBe(refundedCardSentence());
+    if (view.kind !== "status") throw new Error(`expected a status view, got ${view.kind}`);
+    expect(view.label).toBe(refundLabelFor("refunded"));
+    expect(view.line).toBe(refundedAmountUnrecordedSentence());
+    expect(view.line).not.toBe(refundedCardSentence());
+    expect(view.line).not.toBe(refundedSettledSentence());
   });
 
   it("arm 3: a settled cash refund keeps the cash line and promises no statement window", () => {

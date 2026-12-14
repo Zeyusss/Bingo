@@ -143,6 +143,20 @@ export const refundedSettledSentence = (scope?: "agreed" | null): string =>
 export const refundedCardTitle = (): string => "Your refund is being processed";
 
 /**
+ * What a buyer is told when the record says the refund was issued and does not record how much.
+ *
+ * The label above this line is "Refund issued", because that is what the column says: the provider
+ * paid the refund out. The line cannot say the same thing in money terms, because this order holds
+ * no figure for it - not the amount and not that all of it came back - so "the refund is complete"
+ * would claim a completion nobody can size, and "the refund is being processed" would contradict
+ * the column beside it. The label and the line answer different questions: the label is the
+ * record's status word, the line is a claim about money. This sentence keeps both true and gives
+ * the buyer the one thing they can act on.
+ */
+export const refundedAmountUnrecordedSentence = (): string =>
+  "The refund was issued to your payment method, and this order does not record the amount, so check your bank or wallet.";
+
+/**
  * The headline over the completion sentence.
  *
  * Same rule as the sentence: the title carries the strongest claim the caller's record supports,
@@ -280,17 +294,6 @@ export const refundLabelFor = (state: RefundState): string => {
   return "Refund needs review";
 };
 
-/**
- * The label for a refund the buyer's page cannot see completed.
- *
- * The state's own label is "Refund issued", which is a completion claim, and it is the right
- * word on the arms whose record holds one. On the arm where the column says "refunded" and
- * nothing proves it settled, the label and the line under it have to say the same thing, and
- * this is the label that agrees with the processing sentence. Kept apart from `refundLabelFor`
- * so the admin table, which reads the column rather than the buyer's view, keeps the state's
- * own word.
- */
-export const refundProcessingLabel = "Refund processing";
 
 // The buyer's refund words that more than one app has to print.
 //

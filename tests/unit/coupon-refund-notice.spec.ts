@@ -99,7 +99,7 @@ it("refunds under the coupon's own key, tells the buyer why, and gives the use b
       // caller leaves every spec green while the template renders an empty string
       // and the buyer's email loses the promise entirely: a guard that cannot fail
       // closed is decoration. Pinned here because this is the production caller.
-      refundSentence: refundLineFor("refunded"),
+      refundSentence: refundLineFor("refunded", "card", { moneyBack: true }),
     }),
   );
   expect(db.notifications.create).toHaveBeenCalledWith({

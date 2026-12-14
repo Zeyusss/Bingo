@@ -1,10 +1,5 @@
 // A cancelled order whose refund is still "pending" used to be confirmed once
-import {
-  refundedCardSentence,
-  refundedCardTitle,
-  refundedSettledSentence,
-  refundedSettledTitle,
-} from "../../packages/utils/refund-copy";
+import { refundedCardSentence, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
 // and then left: the buyer was told it "will be settled shortly" while nothing
 // retried. These tests pin the settle step: retry only when the provider
 // definitely has no refund, never when the state is unknown, and tell the buyer

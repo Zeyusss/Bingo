@@ -152,7 +152,9 @@ const ROWS: Row[] = [
   {
     moneyState: "refunded",
     refundedMinor: 50000,
-    status: ["Cancelled", CANCELLED, refundLineFor("refunded")],
+    // The fold holds the whole refund, so the record can size it: the completion sentence, not
+    // the amount-unrecorded one, which is for the column with no figure behind it.
+    status: ["Cancelled", CANCELLED, refundLineFor("refunded", "card", { moneyBack: true })],
     money: ["Order total 500 EGP", "Refunded 500 EGP"],
   },
   {

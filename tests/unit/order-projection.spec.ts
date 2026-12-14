@@ -50,7 +50,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { refundedCardSentence, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
+import { refundedSettledSentence } from "../../packages/utils/refund-copy";
 import {
   deriveOrderState,
   deriveOrderStateFromProjection,

@@ -47,7 +47,12 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { partialRefundNote, partialRefundSentence, refundLineFor } from "../../packages/utils/refund-copy";
+import {
+  partialRefundNote,
+  partialRefundSentence,
+  refundLineFor,
+  refundedAmountUnrecordedSentence,
+} from "../../packages/utils/refund-copy";
 import { formatDay } from "../../packages/utils/date";
 import { PAYMENT_LINE, paymentFiguresOf, paymentLineOf } from "../../packages/utils/payment-copy";
 import { refundViewOf } from "../../apps/user-ui/src/shared/refund-status";
@@ -266,9 +271,11 @@ it("says whole when the status does, even with no settled figure sent", async ()
 
   expect(paragraphs("money-block")).toEqual([
     "Order total 500 EGP",
-    // The processing sentence, not the completion one: the status says refunded, but no settled
-    // figure came with it, so this page cannot see the money move and says only what it sees.
-    `Refund: ${refundLineFor("refunded", "card")}`,
+    // The third sentence: the column says the refund was issued, and no figure sizes it, so the
+    // page says exactly that and points the buyer at their own bank. Not the completion sentence,
+    // which would claim a whole nobody can measure, and not the processing one, which would
+    // contradict the status word beside it.
+    `Refund: ${refundedAmountUnrecordedSentence()}`,
     DATE_LINE,
   ]);
 });

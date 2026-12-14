@@ -1,4 +1,4 @@
-import { refundedCardSentence, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
+import { refundedSettledSentence } from "../../packages/utils/refund-copy";
 // The words a buyer reads for an order's state, pinned whole.
 //
 // The fold spec proves a sequence of events produces a headline. This one proves

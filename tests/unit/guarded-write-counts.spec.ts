@@ -140,7 +140,7 @@ import { sendEmail } from "@packages/mail";
 import { stripe, logger as sharedLogger } from "../../apps/order-service/src/controllers/order/shared";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { runOrderNotifications } from "../../apps/order-service/src/jobs/order-notifications.job";
-import { refundedCardTitle, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
+import { refundedSettledTitle } from "../../packages/utils/refund-copy";
 import {
   cancelOrder,
   createOrder,
