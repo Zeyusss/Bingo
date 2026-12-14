@@ -440,7 +440,7 @@ it("says the cash was not recorded as collected when the parcel has already arri
   await screen.findByTestId("money-block");
 
   expect(paragraphs("money-block")).toContain(
-    "The 437.25 EGP cash payment has not been recorded as collected.",
+    "You still owe the courier 437.25 EGP in cash: the payment has not been recorded as collected.",
   );
 });
 
@@ -457,7 +457,7 @@ it("says the cash was not collected on a delivered cash order that has a log", a
 
   // The arm with a state prints it as the payment line, so the paragraph carries the label.
   expect(paragraphs("money-block")).toContain(
-    "Payment The 437.25 EGP cash payment has not been recorded as collected.",
+    "Payment You still owe the courier 437.25 EGP in cash: the payment has not been recorded as collected.",
   );
 });
 
@@ -472,7 +472,37 @@ it("says the cash is owed on a delivered cash order whose status word is not Pen
   await screen.findByTestId("money-block");
 
   expect(paragraphs("money-block")).toContain(
-    "The 437.25 EGP cash payment has not been recorded as collected.",
+    "You still owe the courier 437.25 EGP in cash: the payment has not been recorded as collected.",
+  );
+});
+
+it("puts the same figure on both lines and says which way each one points", async () => {
+  // The state this row exists for: a partly settled cash order, where the block says what the
+  // buyer still has to hand the courier and the refund line under it says what is still coming
+  // back, and both are the total less what settled - the same figure twice, in opposite
+  // directions. It read "437.25 EGP has not been recorded as collected" above "437.25 EGP has not
+  // come back yet" with nothing saying whose money each one is. The direction words are the fix,
+  // so they are what this case holds: reverting either sentence reds it.
+  // A cash order whose refund is partly settled while its payment record still reads unpaid -
+  // the fold never saw the refund, which is the whole reason the two lines can appear together.
+  route({
+    ...cashOrderWithState("Delivered"),
+    refundStatus: "refunded",
+    refundedMinor: 20000,
+    refundSettledMinor: 10000,
+  });
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  expect(paragraphs("money-block").join(" ")).toContain(
+    "You still owe the courier 337.25 EGP in cash",
+  );
+  const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  expect(finishing).toBe(
+    "We are finishing the rest of the refund: 337.25 EGP is still to be refunded to you.",
   );
 });
 

@@ -771,7 +771,7 @@ const page = () => {
       totalMinor: order?.total == null ? null : Math.round(Number(order.total) * 100),
       refundedMinor: order?.refundedMinor,
     })
-      ? `We are finishing the rest of the refund for you: ${formatEgp(refundRemainderMinor / 100)} of this order has not come back yet.`
+      ? `We are finishing the rest of the refund: ${formatEgp(refundRemainderMinor / 100)} is still to be refunded to you.`
       : null;
   const partialRefundLine = refundView.kind === "partial"
     ? refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))

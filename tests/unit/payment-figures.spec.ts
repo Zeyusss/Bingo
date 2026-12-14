@@ -330,7 +330,7 @@ describe("what a cash-on-delivery buyer still has to hand over", () => {
     // Not "you pay when it arrives": on a delivered order that sentence is false, and what is
     // true is a fact about the record rather than an accusation about the buyer.
     expect(cashOwedLineFor({ totalMajor: 250, delivery: "arrived" })).toBe(
-      "The 250.00 EGP cash payment has not been recorded as collected.",
+      "You still owe the courier 250.00 EGP in cash: the payment has not been recorded as collected.",
     );
   });
 
@@ -371,7 +371,7 @@ describe("the block's cash sentence comes from the selector, not from a constant
 
   it("says the cash was not recorded as collected on a delivered order", () => {
     expect(paymentLineOf(codState({ delivery: "arrived" as const }), { totalMajor: 250 })).toBe(
-      "The 250.00 EGP cash payment has not been recorded as collected.",
+      "You still owe the courier 250.00 EGP in cash: the payment has not been recorded as collected.",
     );
   });
 
@@ -385,7 +385,7 @@ describe("the block's cash sentence comes from the selector, not from a constant
     // The folded arm is the one that carries the money on a cash order with a log, and nothing
     // rendered it with a settled figure: passing zero there left every suite green.
     expect(paymentLineOf(codState({ delivery: "arrived" as const }), { totalMajor: 250, settledMinor: 10000 })).toBe(
-      "The 150.00 EGP cash payment has not been recorded as collected.",
+      "You still owe the courier 150.00 EGP in cash: the payment has not been recorded as collected.",
     );
   });
 
@@ -422,7 +422,7 @@ describe("what the courier collects is the net of a settled refund", () => {
       "You'll pay the courier 313.80 EGP when it arrives.",
     );
     expect(cashOwedLineFor({ totalMajor: 437.25, refundSettledMinor: 12345, delivery: "arrived" })).toBe(
-      "The 313.80 EGP cash payment has not been recorded as collected.",
+      "You still owe the courier 313.80 EGP in cash: the payment has not been recorded as collected.",
     );
   });
 
