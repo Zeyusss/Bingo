@@ -1,0 +1,212 @@
+/**
+ * @jest-environment jsdom
+ */
+// A refused read was rendered as a fact about the seller's money.
+//
+// Measured on the live stack with the gateway refusing all three reads this page makes
+// (RATE_LIMIT_API_MAX=4, real 429s with Retry-After): the page printed "Available balance
+// 0.00 EGP", "Nothing of yours is waiting on us.", "Nothing has moved yet...", and a picker
+// saying "Add a payout destination first". The server's own sentence appeared nowhere. So a
+// seller whose reads were refused was told their wallet is empty - the same lie the em dash
+// told more quietly before #1733.
+//
+// This case pins the two halves of the answer: the page says it could not read, and it prints
+// no figure and no empty-state sentence while that is true.
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(""),
+  usePathname: () => "/dashboard/withdrawals",
+}));
+
+jest.mock("react-hot-toast", () => ({
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+
+const http = axiosInstance as any;
+
+const refused = () =>
+  Object.assign(new Error("Request failed with status code 429"), {
+    response: {
+      status: 429,
+      data: { status: "error", message: "API rate limit exceeded. Try again shortly.", code: "rate_limited" },
+      headers: { "retry-after": "42" },
+    },
+  });
+
+const serve = () => {
+  http.get.mockImplementation(() => Promise.reject(refused()));
+};
+
+const renderPage = () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <WithdrawalsPage />
+    </QueryClientProvider>,
+  );
+};
+
+afterEach(() => {
+  cleanup();
+  http.get.mockReset();
+});
+
+it("says the figures could not be loaded, in the server's words, and prints no balance", async () => {
+  serve();
+  renderPage();
+
+  // The state exists and names what happened, with the server's own sentence and its wait.
+  await waitFor(() => expect(screen.getByText(/Your withdrawals could not be loaded/)).toBeTruthy());
+  expect(screen.getByText(/API rate limit exceeded/)).toBeTruthy();
+  expect(screen.getByText(/Try again in 42 seconds/)).toBeTruthy();
+
+  // And nothing on the screen states the seller's money as fact: no zero balance, no empty
+  // state, no picker telling them to add a destination they may well have.
+  expect(screen.queryByText(/Available balance/)).toBeNull();
+  expect(screen.queryByText(/0\.00/)).toBeNull();
+  expect(screen.queryByText(/Nothing of yours is waiting on us/)).toBeNull();
+  expect(screen.queryByText(/Add a payout destination first/)).toBeNull();
+});
+
+it("does not print a zero even when the failure carries no message of its own", async () => {
+  http.get.mockImplementation(() => Promise.reject(Object.assign(new Error("Network Error"), { response: undefined })));
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Your withdrawals could not be loaded/)).toBeTruthy());
+  expect(screen.getByText(/We could not load your withdrawals just now\./)).toBeTruthy();
+  expect(screen.queryByText(/Available balance/)).toBeNull();
+});
+
+// The wait is a deadline, not a snapshot. Measured on the head before this fix: with
+// Retry-After: 2 the page still printed "Try again in 2 seconds" three and a half seconds
+// later, naming a wait that had passed, beside a Try again button that was live the whole
+// time and refetched all three reads into the same limiter.
+const refusalWithHeader = (headers: Record<string, string> | undefined) =>
+  Object.assign(new Error("Request failed with status code 429"), {
+    response: {
+      status: 429,
+      data: { status: "error", message: "API rate limit exceeded. Try again shortly.", code: "rate_limited" },
+      headers,
+    },
+  });
+
+it("counts the wait down instead of printing the number it read once", async () => {
+  http.get.mockImplementation(() => Promise.reject(refusalWithHeader({ "retry-after": "2" })));
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Try again in 2 seconds/)).toBeTruthy());
+  // The button cannot extend the window the sentence is asking the seller to wait out.
+  expect((screen.getByText("Try again") as HTMLButtonElement).disabled).toBe(true);
+
+  // A second of real time later the sentence has moved, because it is derived from the
+  // deadline rather than stored.
+  await waitFor(() => expect(screen.getByText(/Try again in 1 second\./)).toBeTruthy(), { timeout: 2500 });
+});
+
+it("reads an HTTP-date Retry-After as a deadline rather than losing the wait line", async () => {
+  // A proxy is as likely to send a date as a count, and Number() of that date is NaN - which
+  // used to make the whole wait line disappear.
+  http.get.mockImplementation(() =>
+    Promise.reject(refusalWithHeader({ "retry-after": new Date(Date.now() + 9000).toUTCString() })),
+  );
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Your withdrawals could not be loaded/)).toBeTruthy());
+  const line = screen.getByText(/Try again in \d+ seconds?\./).textContent ?? "";
+  const named = Number(/\d+/.exec(line)?.[0]);
+  expect(named).toBeGreaterThan(0);
+  expect(named).toBeLessThanOrEqual(9);
+  expect((screen.getByText("Try again") as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("prints no number and leaves the control live when the header is missing", async () => {
+  http.get.mockImplementation(() => Promise.reject(refusalWithHeader(undefined)));
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Try again in a moment\./)).toBeTruthy());
+  expect(screen.queryByText(/Try again in \d+ second/)).toBeNull();
+  expect((screen.getByText("Try again") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("prints no number when the header cannot be read as a wait at all", async () => {
+  http.get.mockImplementation(() => Promise.reject(refusalWithHeader({ "retry-after": "soon-ish" })));
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Try again in a moment\./)).toBeTruthy());
+  expect((screen.getByText("Try again") as HTMLButtonElement).disabled).toBe(false);
+});
+
+// The deadline is a property of the failure, not of the render or of the mount.
+// Measured at da7e3de7: "Try again in 30 seconds" became "27 seconds" three seconds later, and
+// after an unmount and remount with the same cached error it read "30 seconds" again, because the
+// deadline was re-derived from the clock inside the memo.
+const renderWith = (client: QueryClient) =>
+  render(
+    <QueryClientProvider client={client}>
+      <WithdrawalsPage />
+    </QueryClientProvider>,
+  );
+
+it("continues the wait across a remount with the same cached error instead of restarting it", async () => {
+  http.get.mockImplementation(() => Promise.reject(refusalWithHeader({ "retry-after": "30" })));
+  // One client for both mounts, and a cached error the remount reuses rather than refetching: a
+  // refetch would be a new failure with a new wait, which is not what this case is about.
+  // retryOnMount false is what keeps the cached error instead of asking again: without it a
+  // remount retries a query that is holding an error, which is a new failure with a new wait.
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, retryOnMount: false, staleTime: Infinity, refetchOnMount: false },
+    },
+  });
+
+  const first = renderWith(client);
+  await waitFor(() => expect(screen.getByText(/Try again in 30 seconds\./)).toBeTruthy());
+  first.unmount();
+
+  // A second and a half of real time later, the same failure is on screen with less of its wait
+  // left. Without the anchor this prints 30 again.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  renderWith(client);
+  await waitFor(() => expect(screen.getByText(/Try again in \d+ seconds?\./)).toBeTruthy());
+  const shown = Number(/\d+/.exec(screen.getByText(/Try again in \d+ seconds?\./).textContent ?? "")?.[0]);
+  expect(shown).toBeLessThanOrEqual(29);
+  expect(shown).toBeGreaterThan(0);
+});
+
+it("says \"in a moment\" when the deadline has already passed, rather than rendering nothing", async () => {
+  // Date.parse accepts far more than an HTTP-date, and several of the shapes it accepts land in
+  // the past. The arm used to render null for those, which is the vanished line again.
+  http.get.mockImplementation(() =>
+    Promise.reject(refusalWithHeader({ "retry-after": new Date(Date.now() - 60_000).toUTCString() })),
+  );
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Try again in a moment\./)).toBeTruthy());
+  expect(screen.queryByText(/Try again in -?\d+/)).toBeNull();
+  expect((screen.getByText("Try again") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("clamps a wait no person would sit through instead of disabling the control for years", async () => {
+  // Measured: "Mon, 01 Jan 2035 00:00:00 GMT" rendered "Try again in 253987990 seconds" with the
+  // button disabled until 2035.
+  http.get.mockImplementation(() =>
+    Promise.reject(refusalWithHeader({ "retry-after": "Mon, 01 Jan 2035 00:00:00 GMT" })),
+  );
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Try again in \d+ seconds?\./)).toBeTruthy());
+  const shown = Number(/\d+/.exec(screen.getByText(/Try again in \d+ seconds?\./).textContent ?? "")?.[0]);
+  expect(shown).toBeGreaterThan(0);
+  expect(shown).toBeLessThanOrEqual(600);
+  expect((screen.getByText("Try again") as HTMLButtonElement).disabled).toBe(true);
+});

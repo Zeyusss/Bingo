@@ -1,5 +1,5 @@
 "use client";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { errorToastText } from "apps/seller-ui/src/utils/error-toast";
@@ -660,6 +660,67 @@ const fetchSellerWallet = async () => {
 // row the endpoint sent no stamp for, which is a missing value rather than a day.
 const when = (value?: string) => pageDayOf(value) || "—";
 
+/**
+ * What a refused or failed read says, so the page can say it instead of printing zeroes.
+ *
+ * A money screen that turns a refused read into "0.00 EGP" and "Nothing of yours is waiting on
+ * us" is not showing an empty wallet, it is stating a fact it does not have. Measured on the
+ * live stack with the gateway refusing all three of this page's reads: every figure read zero,
+ * every empty-state sentence printed, and the server's own sentence appeared nowhere.
+ */
+/**
+ * When the wait ends, read from the response's Retry-After.
+ *
+ * Both forms are legal: delta-seconds, and an HTTP-date that a proxy is as likely to send. A
+ * count read off the error at fetch time is a snapshot - the page went on printing "Try again in
+ * 2 seconds" three and a half seconds later, naming a wait that had already passed, and `Number()`
+ * of a date string is NaN, which made the wait line vanish rather than fall back. So the header is
+ * turned into an instant here, once, and every sentence about the wait is derived from it.
+ */
+// A wait longer than this is shown as this. One bad header must not hold a control for longer
+// than a person would sit there: measured, a date-form "Mon, 01 Jan 2035" rendered "Try again in
+// 253987990 seconds" with the button disabled for eight years, and reloading the page was the only
+// way out. Ten minutes is longer than any limiter window this gateway sets, and a click after it
+// is answered with a fresh refusal rather than with the thing the seller wanted.
+const MAX_RETRY_WAIT_SECONDS = 600;
+
+const retryDeadlineOf = (header: unknown, at: number): number | null => {
+  const raw = typeof header === "number" ? String(header) : typeof header === "string" ? header.trim() : "";
+  if (!raw) return null;
+  // Delta-seconds: the whole string has to be the number. "2" is two seconds; "2, 3" is not.
+  if (/^\d+$/.test(raw)) {
+    const seconds = Number(raw);
+    if (seconds <= 0) return null;
+    return at + Math.min(seconds, MAX_RETRY_WAIT_SECONDS) * 1000;
+  }
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.min(parsed, at + MAX_RETRY_WAIT_SECONDS * 1000);
+};
+
+const readRefusalOf = (
+  error: unknown,
+  // When the failure happened, from the query that holds it. The deadline is a property of the
+  // failure, not of the render: measured, a page that printed "Try again in 30 seconds" printed
+  // 27 three seconds later and then 30 again after an unmount and remount with the same cached
+  // error, because the deadline was re-derived from the clock on each mount.
+  failedAt: number,
+): { message: string; retryDeadline: number | null } | null => {
+  if (!error) return null;
+  const response = (error as any)?.response;
+  const body = response?.data ?? {};
+  const message =
+    typeof body?.message === "string" && body.message.trim()
+      ? body.message.trim()
+      : "We could not load your withdrawals just now.";
+  const headers = response?.headers;
+  const header =
+    headers?.["retry-after"] ??
+    headers?.["Retry-After"] ??
+    (typeof headers?.get === "function" ? headers.get("retry-after") : null);
+  return { message, retryDeadline: retryDeadlineOf(header, failedAt) };
+};
+
 const WithdrawalsPage = () => {
   const queryClient = useQueryClient();
   const [amount, setAmount] = useState("");
@@ -935,6 +996,102 @@ const WithdrawalsPage = () => {
       }
     },
   });
+
+  // The three reads this page is made of. If any of them was refused or failed, the page does
+  // not know the seller's balance, their destinations or their requests - so it says that, and
+  // prints none of the figures and none of the empty-state sentences.
+  // Memoised on the errors themselves: the deadline is an instant worked out once per failure,
+  // and re-deriving it on every render would move it forward with the clock, which is the same
+  // never-counting-down snapshot in a new place.
+  const readRefusal = useMemo(
+    () =>
+      readRefusalOf(wallet.error, wallet.errorUpdatedAt) ??
+      readRefusalOf(destinations.error, destinations.errorUpdatedAt) ??
+      readRefusalOf(requests.error, requests.errorUpdatedAt),
+    [
+      wallet.error,
+      wallet.errorUpdatedAt,
+      destinations.error,
+      destinations.errorUpdatedAt,
+      requests.error,
+      requests.errorUpdatedAt,
+    ],
+  );
+  const anyReadFailed = wallet.isError || destinations.isError || requests.isError;
+
+  // The wait is derived from the deadline on every tick, so the sentence counts down and never
+  // names a wait that has passed. A deadline that is absent or unparseable is not a zero: the
+  // page says "in a moment" and leaves the control live, because a wrong number is worse than
+  // no number.
+  const retryDeadline = readRefusal?.retryDeadline ?? null;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (retryDeadline === null) return;
+    setNow(Date.now());
+    const tick = setInterval(() => {
+      const at = Date.now();
+      setNow(at);
+      if (at >= retryDeadline) clearInterval(tick);
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [retryDeadline]);
+  const waitSeconds =
+    retryDeadline === null ? null : Math.max(0, Math.ceil((retryDeadline - now) / 1000));
+  const waiting = waitSeconds !== null && waitSeconds > 0;
+
+  if (readRefusal || anyReadFailed) {
+    const refusal =
+      readRefusal ?? { message: "We could not load your withdrawals just now.", retryDeadline: null };
+    return (
+      <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-900">Withdrawals</h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Ask for the money you have earned, and follow every request until it lands.
+          </p>
+        </div>
+        {/* The figures are not known, so none of them is printed. A zero here would be a fact
+            about the seller's money that this page has not been told. */}
+        <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 sm:p-5">
+          <div className="flex items-center gap-2 text-sm font-medium text-rose-800">
+            <Info className="h-4 w-4 flex-none" />
+            Your withdrawals could not be loaded
+          </div>
+          <p className="mt-2 text-sm leading-relaxed text-rose-800">{refusal.message}</p>
+          {waitSeconds !== null && waitSeconds > 0 ? (
+            <p className="mt-1 text-sm leading-relaxed text-rose-800">
+              Try again in {waitSeconds} second{waitSeconds === 1 ? "" : "s"}.
+            </p>
+          ) : (
+            // No header, a header that is not a wait, or a deadline that has already passed. The
+            // last one used to render nothing, which is the vanished line by another route: the
+            // Date.parse this accepts is wider than an HTTP-date, so "1.5", "-5" and "Dec 15" all
+            // land in the past.
+            <p className="mt-1 text-sm leading-relaxed text-rose-800">Try again in a moment.</p>
+          )}
+          <p className="mt-2 text-sm leading-relaxed text-rose-800">
+            Nothing has changed on your account: this screen could not read it, which is not the same
+            as there being nothing in it.
+          </p>
+          {/* Disabled while the wait it just named is running: a live button here refetches all
+              three reads into the same limiter, which can push the window out further than the
+              sentence beside it says. */}
+          <button
+            type="button"
+            disabled={waiting}
+            onClick={() => {
+              void wallet.refetch();
+              void destinations.refetch();
+              void requests.refetch();
+            }}
+            className="mt-3 rounded-xl border border-rose-300 bg-white px-3 py-2 text-sm font-medium text-rose-800 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
