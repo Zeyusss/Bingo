@@ -1,5 +1,13 @@
 import express from "express";
 const router = express.Router();
+// Handlers with bodies this checker can read, so the base-guard rule is the only
+// thing this fixture measures: an unreadable handler is its own violation now.
+const getEarly = async (_req: any, res: any) => {
+  res.json({ ok: true });
+};
+const getLate = async (_req: any, res: any) => {
+  res.json({ ok: true });
+};
 // Registered before the base guard below, so Express runs it with no role check.
 router.get("/early", isAuthenticated, getEarly);
 router.use(isAdmin);

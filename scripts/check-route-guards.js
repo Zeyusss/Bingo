@@ -189,6 +189,17 @@ const carriesLimiter = (route) =>
 const WRITES_ON_A_READ =
   /\b(?:prisma\.(?:[A-Za-z_$][\w$]*\.)?(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(|prisma\.\$transaction\s*\(|redis\.(?:set|setex|psetex|setnx|mset|del|unlink|incr|decr|incrby|decrby|expire|pexpire|hset|hmset|hsetnx|hdel|hincrby|lpush|rpush|lpop|rpop|sadd|srem|zadd|zrem|zincrby)\s*\(|auditAdminAction\s*\()/;
 
+// What a read that has to be bounded looks like: a handler that reaches the
+// database or the cache for a row it is about to return. Selects only - the writes
+// are WRITES_ON_A_READ's business above. This is a tripwire over the shapes the
+// repository uses (`prisma.<model>.<read>`, `$queryRaw`, `redis.get`), not a proof
+// that a handler does no work: a read that goes through a service helper the reader
+// cannot follow simply does not match here, which is the same limit the write
+// tripwire has and the reason the baseline exists.
+const READS_THE_DATABASE =
+  /\b(?:prisma\.(?:[A-Za-z_$][\w$]*\.)?(?:findUnique|findUniqueOrThrow|findFirst|findFirstOrThrow|findMany|count|aggregate|groupBy)\s*\(|prisma\.\$queryRaw|prisma\.\$queryRawUnsafe|redis\.(?:get|mget|hget|hgetall|lrange|smembers|zrange)\s*\()/;
+
+
 // Routes a client may reach with no session at all, each with the reason it is
 // safe. A route here still has to answer for itself: this list is the register of
 // decisions, not an exemption from review.
@@ -615,6 +626,63 @@ const LIMITER_BASELINE = [
   { method: "POST", path: "/seller/api/verification/accept-terms", basis: "edge-limiter", reason: "a seller accepts the verification terms" },
   { method: "POST", path: "/seller/api/verification/submit", basis: "edge-limiter", reason: "a seller submits verification for review" },
   { method: "POST", path: "/seller/api/verification/upload-document", basis: "edge-limiter", reason: "a seller stores one verification document" },
+
+  // The read side. Rule 7 above asks an authenticated read that reaches the
+  // database to carry its own limiter; these are the ones that do not, with what
+  // bounds them instead. Same basis and same proof as the writes: the mount the
+  // path lives under carries a limiter in apps/api-gateway/src/main.ts, checked by
+  // limiterProblems, so the request is counted per client address before any
+  // service sees it - one service-wide bucket, not a ceiling chosen for the route
+  // and nothing at all to a caller already inside the network. The point of the
+  // rule is that a new read cannot join this list without a line here.
+  { method: "GET", path: "/admin/api/get-all-products", basis: "edge-limiter", reason: "reads the admin product list, one paged read per call" },
+  { method: "GET", path: "/admin/api/reviews/reported", basis: "edge-limiter", reason: "reads the queue of reported reviews" },
+  { method: "GET", path: "/admin/api/chats", basis: "edge-limiter", reason: "reads the admin chat list" },
+  { method: "GET", path: "/admin/api/audit-logs", basis: "edge-limiter", reason: "reads the audit log page" },
+  { method: "GET", path: "/admin/api/reviews/hidden", basis: "edge-limiter", reason: "reads the queue of hidden reviews" },
+  { method: "GET", path: "/admin/api/get-all-events", basis: "edge-limiter", reason: "reads the admin event list" },
+  { method: "GET", path: "/admin/api/get-all-admins", basis: "edge-limiter", reason: "reads the admin account list" },
+  { method: "GET", path: "/admin/api/get-all-users", basis: "edge-limiter", reason: "reads the user list page" },
+  { method: "GET", path: "/admin/api/get-all-sellers", basis: "edge-limiter", reason: "reads the seller list page" },
+  { method: "GET", path: "/admin/api/get-all-notifications", basis: "edge-limiter", reason: "reads the platform notification list" },
+  { method: "GET", path: "/admin/api/get-user-notifications", basis: "edge-limiter", reason: "reads one user's notifications, read by an operator" },
+  { method: "GET", path: "/admin/api/users/:userId/details", basis: "edge-limiter", reason: "reads one user's detail page" },
+  { method: "GET", path: "/admin/api/sellers/:sellerId/details", basis: "edge-limiter", reason: "reads one seller's detail page" },
+  { method: "GET", path: "/admin/api/config", basis: "edge-limiter", reason: "reads the platform configuration read" },
+  { method: "GET", path: "/admin/api/verifications/pending", basis: "edge-limiter", reason: "reads the pending verification queue" },
+  { method: "GET", path: "/admin/api/verifications/stats", basis: "edge-limiter", reason: "reads the verification counts" },
+  { method: "GET", path: "/admin/api/verifications/history", basis: "edge-limiter", reason: "reads the verification history page" },
+  { method: "GET", path: "/admin/api/verifications/:sellerId", basis: "edge-limiter", reason: "reads one seller's verification record" },
+  { method: "GET", path: "/admin/api/sliders", basis: "edge-limiter", reason: "reads the storefront slider list" },
+  { method: "GET", path: "/api/logged-in-user", basis: "edge-limiter", reason: "reads the caller's own account row" },
+  { method: "GET", path: "/api/stripe-connect-status", basis: "edge-limiter", reason: "reads the caller's own Stripe connect status" },
+  { method: "GET", path: "/api/logged-in-seller", basis: "edge-limiter", reason: "reads the caller's own seller row" },
+  { method: "GET", path: "/api/shipping-addresses", basis: "edge-limiter", reason: "reads the caller's own address list" },
+  { method: "GET", path: "/api/profile-picture-eligibility", basis: "edge-limiter", reason: "reads the caller's own avatar eligibility check" },
+  { method: "GET", path: "/api/user-followed-shops", basis: "edge-limiter", reason: "reads the shops the caller follows" },
+  { method: "GET", path: "/chatting/api/get-user-conversations", basis: "edge-limiter", reason: "reads the caller's own conversation list" },
+  { method: "GET", path: "/chatting/api/get-seller-conversations", basis: "edge-limiter", reason: "reads the seller's own conversation list" },
+  { method: "GET", path: "/chatting/api/get-messages/:conversationId", basis: "edge-limiter", reason: "reads the messages of one conversation the caller is in" },
+  { method: "GET", path: "/chatting/api/get-seller-messages/:conversationId", basis: "edge-limiter", reason: "reads the seller's messages in one conversation" },
+  { method: "GET", path: "/order/api/get-seller-orders", basis: "edge-limiter", reason: "reads the seller's own order list, paged" },
+  { method: "GET", path: "/order/api/whatsapp-link/:orderId", basis: "edge-limiter", reason: "reads the WhatsApp link for one of the caller's orders" },
+  { method: "GET", path: "/order/api/get-recent-orders", basis: "edge-limiter", reason: "reads the caller's recent orders" },
+  { method: "GET", path: "/order/api/get-admin-orders", basis: "edge-limiter", reason: "reads the admin order list, paged" },
+  { method: "GET", path: "/order/api/analytics/seller-abandonment", basis: "edge-limiter", reason: "reads one seller's abandonment figures" },
+  { method: "GET", path: "/order/api/analytics/admin-abandonment", basis: "edge-limiter", reason: "reads the platform abandonment figures" },
+  { method: "GET", path: "/product/api/cart/", basis: "edge-limiter", reason: "reads the caller's own cart" },
+  { method: "GET", path: "/product/api/get-seller-categories", basis: "edge-limiter", reason: "reads the seller's category list" },
+  { method: "GET", path: "/product/api/get-discount-codes", basis: "edge-limiter", reason: "reads the seller's own discount codes" },
+  { method: "GET", path: "/product/api/get-shop-products", basis: "edge-limiter", reason: "reads one shop's product list" },
+  { method: "GET", path: "/product/api/get-user-review/:id", basis: "edge-limiter", reason: "reads one review the caller wrote" },
+  { method: "GET", path: "/product/api/wishlist/", basis: "edge-limiter", reason: "reads the caller's own wishlist" },
+  { method: "GET", path: "/product/api/wishlist/check/:productId", basis: "edge-limiter", reason: "returns whether one product is in the caller's wishlist" },
+  { method: "GET", path: "/seller/api/seller-notifications", basis: "edge-limiter", reason: "reads the seller's own notification list, paged" },
+  { method: "GET", path: "/seller/api/get-seller-notifications", basis: "edge-limiter", reason: "reads the seller's own notifications" },
+  { method: "GET", path: "/seller/api/is-following/:id", basis: "edge-limiter", reason: "returns whether the caller follows one shop" },
+  { method: "GET", path: "/seller/api/get-user-review/:id", basis: "edge-limiter", reason: "reads one review the caller wrote" },
+  { method: "GET", path: "/seller/api/analytics", basis: "edge-limiter", reason: "reads the seller's own shop analytics" },
+  { method: "GET", path: "/seller/api/verification/status", basis: "edge-limiter", reason: "reads the seller's own verification status" },
 ];
 
 const LIMITER_BASES = new Set(["edge-limiter"]);
@@ -1075,8 +1143,20 @@ function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService =
   if (!LIMITER_BASES.has(entry.basis)) {
     add("limiter-exemption-basis", `${where} has basis ${JSON.stringify(entry.basis)}, which this check cannot prove; the only basis it proves is edge-limiter`);
   }
+  const isRead = entry.method === "GET" || entry.method === "HEAD";
   if (!entry.reason || entry.reason.trim().length < 12) {
-    add("limiter-exemption-basis", `${where} needs a reason naming what the route writes`);
+    add(
+      "limiter-exemption-basis",
+      `${where} needs a reason naming what the route ${isRead ? "reads" : "writes"}`,
+    );
+  } else if (isRead && !/\b(?:reads|lists|returns|serves)\b/.test(entry.reason)) {
+    // A length check alone accepted "the edge limiter bounds it", which names
+    // nothing. A read entry has to say what it reads, so the next person can tell
+    // whether the reason still describes the handler.
+    add(
+      "limiter-exemption-basis",
+      `${where} needs a reason saying what the route reads - start it with "reads", or use lists/returns/serves - because a reason that only says what bounds it cannot be checked against the handler later`,
+    );
   }
   // The mount Express actually reaches is the FIRST one whose path matches, in
   // file order. Longest-prefix would credit a mount registered below one that
@@ -1612,12 +1692,31 @@ function resolveImport(root, fromRel, spec) {
 
 // The body of the function `name` declares, found from the file that registers
 // the route: its own declaration, its import, a re-export, up to five hops.
-function handlerBody(root, fromRel, name) {
+function escapeForRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function handlerBody(root, fromRel, name, aliasHops = 0) {
+  // A handler written inline on the registration is not a name at all. Building a
+  // pattern out of it threw "Invalid regular expression" and lost the route name
+  // in a stack trace, which is worse than reporting that it cannot be read.
+  if (!/^[A-Za-z_$][\w$]*$/.test(String(name || ""))) {
+    return { error: `${String(name || "").slice(0, 40)} is not a plain identifier, so this reader cannot look it up` };
+  }
+  const safe = escapeForRegExp(name);
   let rel = fromRel;
   for (let hop = 0; hop < 6; hop++) {
     const src = readStripped(root, rel);
     if (src === null) return { error: `${rel} cannot be read` };
-    const decl = new RegExp(`(?:export\\s+)?(?:const|let|function|async\\s+function)\\s+${name}\\b`).exec(src);
+    // Anchored to the start of a line. Unanchored, this matched the first
+    // declaration of that name anywhere in the file - including one nested inside a
+    // function - so a shadowed name above the real handler was credited instead of
+    // it, and an unguarded read passed quietly. Every top-level declaration in this
+    // repository is unindented, and a declaration this cannot find fails closed.
+    const decl = new RegExp(
+      `^(?:export\\s+)?(?:const|let|function|async\\s+function)\\s+${safe}\\b`,
+      "m",
+    ).exec(src);
     if (decl) {
       let open = -1;
       if (/function/.test(decl[0])) {
@@ -1629,10 +1728,25 @@ function handlerBody(root, fromRel, name) {
         if (arrow >= 0 && /^\s*\{/.test(src.slice(arrow + 2))) open = src.indexOf("{", arrow);
       }
       const body = open < 0 ? null : balanced(src, open);
-      return body === null ? { error: `${name} is declared in ${rel} but its body cannot be read` } : { body, rel };
+      if (body !== null) return { body, rel };
+      // `const X = Y` where Y is the real handler. One hop, because that is the
+      // style the repository uses to re-export a controller under a second name;
+      // more than one is a chain nobody can follow by reading either.
+      const alias = new RegExp(
+        `(?:export\\s+)?(?:const|let)\\s+${safe}\\s*(?::[^=]+)?=\\s*([A-Za-z_$][\\w$]*)\\s*;`,
+      ).exec(src);
+      if (alias && aliasHops < 1) return handlerBody(root, rel, alias[1], aliasHops + 1);
+      return { error: `${name} is declared in ${rel} but its body cannot be read` };
     }
-    const named = new RegExp(`(?:import|export)\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`).exec(src);
-    const next = named && resolveImport(root, rel, named[1]);
+    const named = new RegExp(`(?:import|export)\\s*\\{[^}]*\\b${safe}\\b[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`).exec(src);
+    const barrel = named
+      ? null
+      : new RegExp(`export\\s*\\*\\s*from\\s*['"]([^'"]+)['"]`).exec(src);
+    const next = named
+      ? resolveImport(root, rel, named[1])
+      : barrel
+        ? resolveImport(root, rel, barrel[1])
+        : null;
     if (!next) return { error: `${name} is not declared in ${rel} and no relative import or re-export of it leads to a declaration` };
     rel = next;
   }
@@ -1992,6 +2106,53 @@ function checkRouteGuards(
     });
   }
 
+  // 7. An authenticated read that reaches the database carries a limiter, or sits
+  //    in LIMITER_BASELINE saying what bounds it instead. Rule 6 covers writes and
+  //    stops there on purpose; this is the read side, and it exists because the
+  //    CodeQL rule that used to carry it (js/missing-rate-limiting, excluded in
+  //    .github/codeql/codeql-config.yml) credited a limiter only when it came before
+  //    every other middleware - which a limiter keyed on the authenticated account
+  //    cannot do. This rule reads the whole chain, so position does not matter.
+  const usedReadExemption = new Set();
+  for (const route of routes) {
+    if (route.method !== "GET" && route.method !== "HEAD") continue;
+    if (route.guards.length === 0) continue; // public reads are rule 3's business
+    const at = limiterBaseline.findIndex(
+      (entry) => entry.method === route.method && entry.path === route.path,
+    );
+    if (carriesLimiter(route)) {
+      if (at >= 0) {
+        violations.push({
+          rule: "stale-read-limiter-exemption",
+          route,
+          message: `${route.method} ${route.path} carries a limiter now, so its LIMITER_BASELINE entry would hide that limiter being removed again; delete the entry`,
+        });
+      }
+      continue;
+    }
+    const found = handlerBody(root, route.file, route.handler);
+    const unreadable = !found || !found.body;
+    const body = unreadable ? "" : stripForFile(found.rel, found.body);
+    // Fail closed. A handler this cannot read is the one case where "no database
+    // call found" and "a database call this reader cannot see" look identical, and
+    // staying quiet on it is how a new unguarded read ships: the two shapes that
+    // pass silently are an inline arrow and a handler re-exported through a barrel.
+    if (!unreadable && !READS_THE_DATABASE.test(body)) continue;
+    if (at >= 0) {
+      usedReadExemption.add(at);
+      continue;
+    }
+    const inline = /=>/.test(route.handler || "");
+    violations.push({
+      rule: unreadable ? "unreadable-read-handler" : "missing-read-limiter",
+      route,
+      message: unreadable
+        ? `${route.method} ${route.path} is an authenticated read whose handler this check cannot read (${inline ? "the handler is written inline on the registration, which this reader does not follow" : found && found.error ? found.error : "no body"}), so it cannot tell whether the route reaches the database; put a limiter on the registration, or add it to LIMITER_BASELINE with the reason what bounds it and why the handler is out of reach`
+        : `${route.method} ${route.path} is an authenticated read that reaches the database and carries no rate limiter; put one on the registration, or add it to LIMITER_BASELINE with the reason what bounds it instead`,
+    });
+  }
+  for (const i of usedReadExemption) usedLimiterExemption.add(i);
+
   // A route's owning service comes from the file it is registered in, so an entry
   // can be checked against the service its mount actually proxies to.
   const serviceOf = (file) => {
@@ -2014,7 +2175,7 @@ function checkRouteGuards(
       violations.push({
         rule: "dead-limiter-exemption",
         route: { method: entry.method, path: entry.path, file: "LIMITER_BASELINE", line: 0 },
-        message: `${entry.method} ${entry.path} is in LIMITER_BASELINE but no route matches it; delete the entry`,
+        message: `${entry.method} ${entry.path} is in LIMITER_BASELINE but no rule needs this exemption any more; either the route is gone, or it no longer reaches the database on a read, or it carries a limiter of its own now - check which, then delete the entry`,
       });
     }
   });
@@ -2150,7 +2311,7 @@ if (require.main === module) {
   const notFound = checkNotFoundHandlers();
   const all = [...violations.map((v) => `${v.route.file}:${v.route.line} ${v.message}`), ...notFound.map((v) => `${v.file} ${v.message}`)];
   console.log(`route guards: ${routes.length} handlers read, ${ALLOWED.length} public entries`);
-  console.log(`limiter register: ${LIMITER_BASELINE.length} state-changing routes with no limiter of their own, ${gatewayLimiterMounts().length} limited mounts at the edge`);
+  console.log(`limiter register: ${LIMITER_BASELINE.length} routes with no limiter of their own, ${gatewayLimiterMounts().length} limited mounts at the edge`);
   console.log(`not-found contract: ${SERVICES.length} services checked`);
   if (all.length) {
     console.error(`\n${all.length} violation(s):`);
