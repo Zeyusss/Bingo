@@ -159,6 +159,16 @@ const cutPatchId = () => {
       maxBuffer: 256 * 1024 * 1024,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
+  if (base === head) {
+    // A rebase merge leaves the branch tip and the pull request head as the same commit, and a
+    // gate that reads the base from the branch tip then asks what changed between a commit and
+    // itself. The answer is nothing, and the verdict it refuses was correct: #1765's body parsed
+    // on both lines and the gate still refused it at 13:43, because there was nothing to
+    // recompute. Naming the cause here is what makes the next reader look at the base rather
+    // than at the verdict.
+    patchIdProblem = `the base and the head are the same commit (${head.slice(0, 8)}), so the diff from the merge base is empty by construction - this is what the branch tip looks like after a rebase merge, so the base has to be the one the pull request was based on, not the branch tip`;
+    return "";
+  }
   let mergeBase;
   try {
     mergeBase = gitOut(["merge-base", base, head]).trim();

@@ -355,6 +355,19 @@ try {
     prefix.status === 1 && /whole/.test(prefix.output),
     `exit ${prefix.status}: ${prefix.output.trim().slice(0, 400)}`
   );
+  const baseIsHead = run({
+    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    base: CUT_HEAD,
+    cwd: repo,
+  });
+  check(
+    "a base that is the head itself is refused by name, because that is what a rebase merge leaves",
+    baseIsHead.status === 1 && /same commit/.test(baseIsHead.output) && /rebase merge/.test(baseIsHead.output),
+    `exit ${baseIsHead.status}: ${baseIsHead.output.trim().slice(0, 400)}`
+  );
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
