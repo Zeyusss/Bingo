@@ -112,6 +112,24 @@ describe("recording what the order still owes, on the same clear", () => {
     expect(data).not.toHaveProperty("refundOwedMinor");
   });
 
+  it("records the figure in metadata as the set direction, so a reader can tell a set from a clear", async () => {
+    // The clear route writes { from: <figure>, to: null } and this one writes the other
+    // direction, and from #1742 onward that pair is the only thing that tells the two apart in
+    // the log: the amount field is not a discriminator, because a record can legitimately write
+    // amountMinor: 0 while recording a figure ("Use 0 if none of it did"). A reader querying
+    // who changed what an order owes depends on this half, and until this case existed a later
+    // edit could drop the spread with every test still green.
+    tx.case_events.create.mockResolvedValue({ id: "evt-meta" });
+
+    await run({ amountMinor: 0, refundOwedMinor: 30_00 });
+
+    expect(tx.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        metadata: { refundOwedMinor: { from: null, to: 30_00 } },
+      }),
+    });
+  });
+
   it("writes the figure in the same operation that clears the mark", async () => {
     tx.case_events.create.mockResolvedValue({ id: "evt-3" });
     const res = await run({ amountMinor: 20_00, refundOwedMinor: 30_00 });
