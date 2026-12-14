@@ -1,4 +1,4 @@
-import { canRetryMethod, isRetryableRequest } from "@packages/utils/http/retry-policy";
+import { isRetryableRequest } from "@packages/utils/http/retry-policy";
 
 export interface RequestOptions {
   priority?: 'high' | 'medium' | 'low';
@@ -282,17 +282,12 @@ class RequestManager {
       this.recordRequestResult(false);
       
       if (error.response?.status === 429) {
+        // A refusal is not a failure worth repeating: the bucket is a fixed window, so a
+        // re-queued request inside it is refused again and spends another of the
+        // allowance the window was holding. retry-policy.ts carries the reasoning, and
+        // nothing below re-queues a 429 either - the shared rule stopped calling it
+        // retryable.
         this.handleRateLimit(error.response);
-        
-        if (canRetryMethod(config) && request.retryCount < (options.retries || this.MAX_RETRIES)) {
-          request.retryCount++;
-          const delay = this.calculateBackoffDelay(request.retryCount);
-          setTimeout(() => {
-            this.queue.unshift(request);
-            this.processQueue();
-          }, delay);
-          return;
-        }
       }
       
       if (this.isRetryableError(error, config) && request.retryCount < (options.retries || this.MAX_RETRIES)) {

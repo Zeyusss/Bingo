@@ -1,4 +1,5 @@
 import { QueryClient, DefaultOptions } from '@tanstack/react-query';
+import { mayRetryQuery } from '@packages/utils/http/retry-policy';
 
 export interface QueryOptions {
   staleTime?: number;
@@ -23,7 +24,7 @@ export const queryConfigs = {
       if (error?.response?.status === 401 || error?.response?.status === 403) {
         return false;
       }
-      return failureCount < 2;
+      return mayRetryQuery(failureCount, error, 2);
     },
     retryDelay: (attemptIndex: number) => Math.min(1000 * 2 ** attemptIndex, 30000),
   } as QueryOptions,
@@ -34,7 +35,7 @@ export const queryConfigs = {
     refetchOnWindowFocus: false,
     refetchOnMount: false,
     refetchOnReconnect: false,
-    retry: 1,
+    retry: (failureCount: number, error: any) => mayRetryQuery(failureCount, error, 1),
     retryDelay: 2000,
     refetchInterval: 1000 * 60 * 10, 
   } as QueryOptions,
@@ -46,7 +47,7 @@ export const queryConfigs = {
     refetchOnWindowFocus: false,
     refetchOnMount: false,
     refetchOnReconnect: false,
-    retry: 1,
+    retry: (failureCount: number, error: any) => mayRetryQuery(failureCount, error, 1),
     retryDelay: 1500,
   } as QueryOptions,
 
@@ -67,7 +68,7 @@ export const queryConfigs = {
     refetchOnWindowFocus: true,
     refetchOnMount: true,
     refetchOnReconnect: 'always',
-    retry: 2,
+    retry: (failureCount: number, error: any) => mayRetryQuery(failureCount, error, 2),
     retryDelay: 500,
     refetchInterval: 1000 * 60 * 2,
   } as QueryOptions,
@@ -91,13 +92,11 @@ const defaultOptions: DefaultOptions = {
     
     
     retry: (failureCount: number, error: any) => {
-      
-      if (error?.response?.status >= 400 && error?.response?.status < 500 && error?.response?.status !== 429) {
-        return false;
-      }
-      
-      
-      return failureCount < 3;
+      const status = error?.response?.status;
+
+      if (status >= 400 && status < 500) return false;
+
+      return mayRetryQuery(failureCount, error, 3);
     },
     
     

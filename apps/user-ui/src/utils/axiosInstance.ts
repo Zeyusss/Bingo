@@ -62,7 +62,7 @@ const processQueue = async (): Promise<void> => {
     resolve(response);
   } catch (error: any) {
     if (error.response?.status === 429) {
-      handle429Error(error, config, resolve, reject);
+      handle429Error(error, config, reject);
     } else {
       rateLimitState.consecutiveErrors++;
       rateLimitState.lastErrorTime = Date.now();
@@ -75,12 +75,30 @@ const processQueue = async (): Promise<void> => {
   }
 };
 
+// What the reader is told about a refusal. A 429 proves the request reached nothing that
+// writes, so nothing was carried out - and it was also sent, and the limiter counted it, so
+// "this was not sent" is false. What is true, and what the reader wants, is that the server
+// refused it and how long that lasts: the header carries the number in seconds (both
+// Retry-After and the standard RateLimit-Reset are a delta), so it is printed rather than
+// rounded down to "in a moment" whatever the window is.
+const refusedSentence = (headers: any): string => {
+  const named = Number(headers?.["retry-after"] ?? headers?.["ratelimit-reset"]);
+  if (Number.isFinite(named) && named > 0) {
+    const minutes = Math.max(1, Math.ceil(named / 60));
+    return `The server refused it; try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+  }
+  return "The server refused it; try again in a moment.";
+};
+
 const handle429Error = (
   error: any,
   config: any,
-  resolve: any,
   reject: any,
 ): void => {
+  // A refused request is not put back on the queue. This is the path behind smart() and
+  // priority(), which nothing in the tree calls today, but it is the same rule as the
+  // interceptor's: a retry inside the window is refused again and spends another of the
+  // allowance, so the request fails here and the caller decides what to say.
   const retryAfter = error.response?.headers["retry-after"];
   const backoffDelay = retryAfter
     ? parseInt(retryAfter) * 1000
@@ -90,17 +108,14 @@ const handle429Error = (
   rateLimitState.backoffUntil = Date.now() + backoffDelay;
   rateLimitState.consecutiveErrors++;
 
-  if (rateLimitState.consecutiveErrors === 1) {
-    toast.loading("High traffic detected. Optimizing your experience...", {
+  if (!config?.quiet) {
+    toast.error(refusedSentence(error.response?.headers), {
       id: "rate-limit-toast",
-      duration: Math.min(backoffDelay, 5000),
+      duration: 8000,
     });
   }
 
-  setTimeout(() => {
-    requestQueue.unshift({ config, resolve, reject });
-    processQueue();
-  }, backoffDelay);
+  reject(error);
 };
 
 const makeSmartRequest = (config: any): Promise<any> => {
@@ -119,7 +134,7 @@ const makeSmartRequest = (config: any): Promise<any> => {
         })
         .catch((error) => {
           if (error.response?.status === 429) {
-            handle429Error(error, config, resolve, reject);
+            handle429Error(error, config, reject);
           } else {
             rateLimitState.consecutiveErrors++;
             reject(error);
@@ -310,60 +325,24 @@ axiosInstance.interceptors.response.use(
       rateLimitState.backoffUntil = Date.now() + backoffDelay;
       rateLimitState.consecutiveErrors++;
 
-      // A 429 is a rejection, not a lost answer, so a read may be sent again.
-      // A write is not retried here at all: the shared rule in
-      // @packages/utils/http/retry-policy is that only reads may be repeated,
-      // and a buyer's write gets confirmed rather than quietly re-sent. The
-      // toasts below say what will actually happen, so a write is never told it
-      // is "retrying automatically" when nothing will retry it.
-      // A caller that owns its own retries says so: the settle poll counts refusals
-      // and honours the wait the server named, so a second send behind one of its
-      // looks would spend another refusal against the buyer's allowance while the
-      // page counted one.
-      const mayRetry = canRetryMethod(originalRequest) && !originalRequest?.noRateLimitRetry;
-
-      // None of these say anything for a quiet request: a background check the
-      // buyer did not make gets no "this was not sent" and no "retrying
-      // automatically", because neither is theirs to read.
+      // Nothing here is sent again. A 429 is the server refusing the request, not
+      // losing its answer, and the bucket behind it is a fixed window keyed by this
+      // caller and this route: a second send inside the window is refused again, and
+      // every refusal is a request the limiter counted, so the retry spends the
+      // allowance the window was holding for the page it just refused. Measured on the
+      // case route's thirty-an-hour buyer bucket, one page load cost four of the thirty,
+      // so the eighth load in the hour was the last one answered. The wait is the
+      // server's to name (Retry-After, or RateLimit-Reset where the route sends only the
+      // standard headers) and the page says what happened instead of retrying behind the
+      // reader. A caller that owns its own retries - the payment page's settle poll -
+      // waits that number itself and counts the refusals.
+      //
+      // A quiet request says nothing: a background check the buyer did not make gets no
+      // sentence, because the outcome is not theirs to read.
       if (!originalRequest?.quiet) {
-        if (!mayRetry) {
-          toast.error("The server is busy, so this was not sent. Try again in a moment.", {
-            id: "rate-limit-toast",
-            duration: 8000,
-          });
-        } else if (rateLimitState.consecutiveErrors === 1) {
-          toast.loading("Optimizing your experience...", {
-            id: "rate-limit-toast",
-            duration: 3000,
-          });
-        } else if (rateLimitState.consecutiveErrors === 3) {
-          toast.loading("High traffic detected. Please wait a moment...", {
-            id: "rate-limit-toast",
-            duration: 5000,
-          });
-        } else if (rateLimitState.consecutiveErrors >= 5) {
-          toast.error("Server is busy. Retrying automatically...", {
-            id: "rate-limit-toast",
-            duration: 8000,
-          });
-        }
-      }
-
-      if (
-        mayRetry &&
-        !originalRequest._rateLimitRetry &&
-        (originalRequest.metadata?.retryCount || 0) < 3
-      ) {
-        originalRequest._rateLimitRetry = true;
-        originalRequest.metadata = {
-          ...originalRequest.metadata,
-          retryCount: (originalRequest.metadata?.retryCount || 0) + 1,
-        };
-
-        return new Promise((resolve, reject) => {
-          setTimeout(() => {
-            axiosInstance(originalRequest).then(resolve).catch(reject);
-          }, backoffDelay);
+        toast.error(refusedSentence(error.response?.headers), {
+          id: "rate-limit-toast",
+          duration: 8000,
         });
       }
     }

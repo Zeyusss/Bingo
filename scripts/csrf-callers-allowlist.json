@@ -25,7 +25,7 @@
   },
   {
     "file": "apps/user-ui/src/utils/axiosInstance.ts",
-    "line": 115,
+    "line": 130,
     "call": "config",
     "reason": "the same client's concurrency-limited replay of a config that already passed its request interceptor"
   }
