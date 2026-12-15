@@ -6,6 +6,7 @@ import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { formatEgp } from "@/utils/format-currency";
 import { toMinorUnits } from "@packages/utils/currency";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
+import { caseRefusalCopy, splitRefusalText } from "./case-refusal-copy";
 import { caseHandRefundPrice, type CaseHandRefundPrice } from "@packages/utils/order-status";
 import {
   actorWords,
@@ -18,6 +19,24 @@ import {
   sellerAnsweredCell,
   sellerClockCell,
 } from "../../../utils/case-words";
+
+
+// A refusal's code is the thing an operator reads out and support finds the repair by, so it is drawn
+// as a token rather than as one more word inside the paragraph: monospace, its own background, no copy
+// button - the operator selects it the way they select anything else, and a control here would be one
+// more thing on a line that is already bad news.
+const RefusalText = ({ text }: { text: string }) => {
+  // The dividing lives in `splitRefusalText`, which is cased; this only draws the three parts.
+  const parts = splitRefusalText(text);
+  if (!parts) return <>{text}</>;
+  return (
+    <>
+      {parts.before}
+      <code className="rounded bg-gray-700 px-1 py-0.5 font-mono text-[0.85em] text-gray-100">{parts.code}</code>
+      {parts.after}
+    </>
+  );
+};
 
 /**
  * The screen a hand refund was missing.
@@ -710,6 +729,10 @@ export default function CaseRefundPanel({
       );
       setClosing(null);
     } catch (err: any) {
+      // No refusal sentence here: the close path does not read the shop's balance, so
+      // WALLET_FIGURES_UNREADABLE cannot arrive on it. A guard that cannot fire but would explain the
+      // wrong screen if it did reads in a diff as coverage; it goes back in with the case that
+      // proves close can reach it.
       setFailure(
         err?.response?.data?.message ||
           "The case was not closed. Nothing was decided; the reason is above if the server gave one."
@@ -746,8 +769,12 @@ export default function CaseRefundPanel({
       setReopening(false);
     } catch (err: any) {
       setFailure(
-        err?.response?.data?.message ||
-          "The case was not reopened. Nothing was changed; reload the page and try again."
+        caseRefusalCopy(
+          err?.response?.data?.message ||
+            "The case was not reopened. Nothing was changed; reload the page and try again.",
+          err?.response?.data?.code,
+          "reopen"
+        )
       );
     } finally {
       setPosting(false);
@@ -1750,7 +1777,11 @@ export default function CaseRefundPanel({
             Someone else settled this case while this page was open. Nothing was changed here.
           </p>
         )}
-        {failure && <p className="text-sm text-red-400 mt-3" role="alert">{failure}</p>}
+        {failure && (
+          <p className="text-sm text-red-400 mt-3" role="alert">
+            <RefusalText text={failure} />
+          </p>
+        )}
       </div>
     </section>
   );
