@@ -85,12 +85,12 @@ const App = () => {
     );
   }
 
+  // A failed read is not the buyer's news. The section said "Failed to fetch blogs. Please try again
+  // later." in red, so a blog service having a bad minute turned the shop's front page into
+  // something that looked broken over a strip of content nobody came for. Nothing is rendered
+  // instead, and the reason stays where it is useful: the console (the catch above already logs it).
   if (error) {
-    return (
-      <div className="flex justify-center items-center h-64 font-worksans">
-        <p className="text-red-500">{error}</p>
-      </div>
-    );
+    return null;
   }
 
   return (
