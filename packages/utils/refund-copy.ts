@@ -252,10 +252,6 @@ export const HAND_REFUND_SETTLED_SENTENCE =
 export const HAND_REFUND_OWED_SENTENCE =
   "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
 
-/** The same fact on a refund the provider refused and a person has to settle. */
-export const HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE =
-  "The automatic refund did not go through. It is still owed, and our team pays these back by hand.";
-
 /** A refund the provider refused and a person has to settle with the buyer directly. */
 export const HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE =
   "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.";
@@ -270,7 +266,6 @@ export const HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE =
  */
 export const HAND_PAYOUT_SENTENCES: readonly string[] = [
   HAND_REFUND_OWED_SENTENCE,
-  HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE,
   HAND_REFUND_SETTLED_SENTENCE,
   HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE,
 ];
@@ -349,7 +344,13 @@ export const refundLineFor = (
     return REFUND_UNVERIFIED_SENTENCE;
   }
   if (state === "manual") {
-    return HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE;
+    // `manual` means a person owes the money, and it is written by paths where nothing automatic was
+    // ever attempted: a cash-on-delivery dispute, where there is no card payment to reverse, and a row
+    // the sweep cannot watch, whether or not an attempt failed. So this arm may not open with "the
+    // automatic refund did not go through" - that clause is false on both, and it was false the first
+    // time it was removed (row 1376). The money is owed and a person pays it; whether anyone has
+    // started is what `manual_pending` adds.
+    return HAND_REFUND_OWED_SENTENCE;
   }
   if (state === "manual_pending") {
     // The case recorded the amount as owed, and the refund queue exists to pay it

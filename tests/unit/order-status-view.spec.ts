@@ -523,7 +523,7 @@ describe("the sentence under the status line", () => {
     );
     expect(view.label).toBe("Shipped");
     expect(view.lines).toEqual([
-      "The automatic refund did not go through. It is still owed, and our team pays these back by hand.",
+      "The money is still owed to you. Our team pays these back by hand rather than through your payment method.",
     ]);
   });
 

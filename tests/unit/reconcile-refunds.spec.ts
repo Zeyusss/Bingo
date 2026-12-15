@@ -1,5 +1,11 @@
 // A cancelled order whose refund is still "pending" used to be confirmed once
-import { refundedCardSentence, refundedSettledSentence, refundedSettledTitle } from "../../packages/utils/refund-copy";
+import {
+  HAND_REFUND_OWED_SENTENCE,
+  refundedCardSentence,
+  refundedSettledSentence,
+  refundedSettledTitle,
+} from "../../packages/utils/refund-copy";
+import { refundLine } from "../../apps/user-ui/src/shared/refund-status";
 // and then left: the buyer was told it "will be settled shortly" while nothing
 // retried. These tests pin the settle step: retry only when the provider
 // definitely has no refund, never when the state is unknown, and tell the buyer
@@ -502,6 +508,12 @@ describe("settlePendingRefund", () => {
     );
 
     expect(result.state).toBe("manual");
+    // The buyer sentence this status selects. The row is unwatched rather than refused - the sweep
+    // could not watch it, and nothing automatic was attempted - so the line may not claim an attempt
+    // failed, which is the sentence this state used to select.
+    const buyerLine = refundLine("manual");
+    expect(buyerLine).toBe(HAND_REFUND_OWED_SENTENCE);
+    expect(buyerLine).not.toMatch(/did not go through/i);
     expect(deps.processRefund).not.toHaveBeenCalled();
     // The queue row carries its reason: the write that says a person is needed
     // is the same write that says why.
