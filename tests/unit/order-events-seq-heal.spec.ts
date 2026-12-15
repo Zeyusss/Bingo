@@ -12,7 +12,9 @@
 // log's number it moves `stateVersion` to it in the same update: the version, the snapshot's
 // stamp and the appended row are one number. The heal records its own row first, so the log
 // stays continuous and the nightly read can count the heals.
-import { recordOrderEvent, SEQ_HEALED_KIND } from "../../apps/order-service/src/utils/order-events";
+// "Lane note 1" is this lane's own label, not a register row: it is the heal pin on an absent
+// lastEventAt. The register has no row for it yet, and a bare "row N" here would read as one.
+import { recordOrderEvent, recordOrderEventOnly, SEQ_HEALED_KIND } from "../../apps/order-service/src/utils/order-events";
 import { summariseReplayFindings } from "../../apps/order-service/src/utils/order-events-replay";
 
 const writer = (log: { seq: number }[], version: number | null, lastEventAt: Date | null = null) => {
@@ -20,7 +22,17 @@ const writer = (log: { seq: number }[], version: number | null, lastEventAt: Dat
   const updates: any[] = [];
   const db: any = {
     orders: {
-      findUnique: async () => ({ stateVersion: version, stateProjection: null, lastEventAt }),
+      // The select is honoured, because it is the thing being measured: a double that returned
+      // every field whatever was asked for kept this case green with the select reverted, which
+      // is exactly the shape a reader would delete the word on.
+      findUnique: async (args: any) => {
+        const row: Record<string, any> = { stateVersion: version, stateProjection: null, lastEventAt };
+        const select = args?.select;
+        if (!select) return row;
+        const out: Record<string, any> = {};
+        for (const [key, wanted] of Object.entries(select)) if (wanted) out[key] = row[key];
+        return out;
+      },
       updateMany: async (args: any) => {
         updates.push(args);
         return { count: 1 };
@@ -62,10 +74,17 @@ it("takes the log's next number and moves the version to it when the log runs pa
     { seq: 5, kind: "packed" },
   ]);
   expect(created[0].data).toEqual({ from: 1, logHighest: 3 });
-  // The claim carries the caller's terms plus the write's own timestamp, which is nullable and
-  // therefore expressible: a pin on `stateVersion` would be sent as `0` against a row holding
-  // null, match nothing, and drop the write silently.
-  expect(updates[0].where).toEqual({ id: "o1", deliveryStatus: "Ordered", lastEventAt: null });
+  // The claim carries the caller's terms plus the write's own timestamp, pinned in both the
+  // shapes that field can hold: a value, or absent. `stateVersion` cannot carry this pin - it
+  // would be sent as `0` against a row holding null and match nothing - and `lastEventAt: null`
+  // alone was the same defect one field over, because an absent field is not a null one (lane
+  // note 1). The double here answers every update, so the shape is what this case asserts; the
+  // matching itself is pinned below, against a double that models absent and null apart.
+  expect(updates[0].where).toEqual({
+    id: "o1",
+    deliveryStatus: "Ordered",
+    AND: [{ OR: [{ lastEventAt: null }, { lastEventAt: { isSet: false } }] }],
+  });
 });
 
 it("keeps the ordinary append exactly as it was: the increment's own number, no heal row", async () => {
@@ -108,10 +127,14 @@ it("lands the write on a row that carries no version at all, with no version cla
 
   const out = await append(db);
 
-  // The write lands, pinned on the timestamp the row carries - null, which a nullable field can
-  // express - rather than on the version, which the client would send as `0` and which matches
-  // no document holding null.
-  expect(updates[0].where).toEqual({ id: "o1", deliveryStatus: "Ordered", lastEventAt: null });
+  // The write lands, pinned on the timestamp rather than on the version, which the client would
+  // send as `0` and which matches no document holding null. The timestamp is pinned in both the
+  // shapes the field can hold: a value, or absent (lane note 1).
+  expect(updates[0].where).toEqual({
+    id: "o1",
+    deliveryStatus: "Ordered",
+    AND: [{ OR: [{ lastEventAt: null }, { lastEventAt: { isSet: false } }] }],
+  });
   // The numbering still heals: the log keeps its one event and gains the marker and the fact.
   expect(out).toEqual({ count: 1, seq: 3 });
   expect(updates[0].data.stateVersion).toEqual({ set: 3 });
@@ -129,10 +152,19 @@ it("lands the write on a row that carries no version at all, with no version cla
 it("writes through a claim that is actually applied to the row it will match", async () => {
   const row: Record<string, any> = { id: "o1", deliveryStatus: "Ordered" }; // no stateVersion at all
   const created: any[] = [];
-  const matches = (where: Record<string, any>) =>
-    Object.entries(where).every(([key, want]) =>
-      want === null ? row[key] === null || row[key] === undefined : row[key] === want,
-    );
+  // Mongo's rules, including the two the heal's pin now uses: `AND`/`OR` lists, and `isSet`
+  // for a field that may never have been written. A double that skipped them would answer
+  // "matched" for a clause it never read, which is the failure this case exists to refuse.
+  const matches = (where: Record<string, any>): boolean =>
+    Object.entries(where).every(([key, want]: [string, any]) => {
+      if (key === "AND") return (want as any[]).every(matches);
+      if (key === "OR") return (want as any[]).some(matches);
+      if (want === null) return row[key] === null || row[key] === undefined;
+      if (want && typeof want === "object" && "isSet" in want) {
+        return want.isSet ? key in row : !(key in row);
+      }
+      return row[key] === want;
+    });
   const db: any = {
     orders: {
       findUnique: async () => ({ stateVersion: row.stateVersion ?? null, stateProjection: null }),
@@ -192,8 +224,13 @@ it("lands the win's write on a row whose stored version is null, seen by the cli
   const out = await append(db);
 
   expect(out).toEqual({ count: 1, seq: 3 });
-  // The pin is the timestamp, not the version: `0` would match no document holding null.
-  expect(updates[0].where).toEqual({ id: "o1", deliveryStatus: "Ordered", lastEventAt: null });
+  // The pin is the timestamp, not the version: `0` would match no document holding null. And it
+  // is pinned in both shapes the field can hold, so a row that never carried one still matches.
+  expect(updates[0].where).toEqual({
+    id: "o1",
+    deliveryStatus: "Ordered",
+    AND: [{ OR: [{ lastEventAt: null }, { lastEventAt: { isSet: false } }] }],
+  });
   expect(updates[0].data.stateVersion).toEqual({ set: 3 });
   expect(created.map((row) => ({ seq: row.seq, kind: row.kind }))).toEqual([
     { seq: 2, kind: SEQ_HEALED_KIND },
@@ -241,4 +278,223 @@ it("misses rather than overwrites when the row's lastEventAt moved between the r
   expect(updated).toBe(0);
   expect(created).toHaveLength(0);
   expect(row.lastEventAt).toBe(movedTo);
+});
+
+// ---------------------------------------------------------------------------
+// Lane note 1: the heal's pin, measured against a double that keeps absent and null apart.
+//
+// The database distinguishes a field that was never written from one written as null, and the
+// six-shape defect this repository keeps meeting is a filter that treats them as one. Prisma
+// sends `null` as a match on the BSON null, so a pin of `lastEventAt: null` matched nothing on a
+// row whose field was absent - the update returned 0, sent no update at all, and the caller's
+// write was dropped while it recorded that it had happened.
+// ---------------------------------------------------------------------------
+
+/** A stored order row: `lastEventAt` a date, null, or absent, with Mongo's matching rules. */
+const stored = (row: { id: string; deliveryStatus?: string; lastEventAt?: Date | null }) => {
+  const doc: Record<string, any> = { ...row };
+  const matches = (where: any): boolean => {
+    for (const [key, cond] of Object.entries(where)) {
+      if (key === "AND") {
+        if (!(cond as any[]).every(matches)) return false;
+        continue;
+      }
+      if (key === "OR") {
+        if (!(cond as any[]).some(matches)) return false;
+        continue;
+      }
+      if (key === "lastEventAt") {
+        const present = "lastEventAt" in doc;
+        if (cond === null) {
+          // A null filter matches the BSON null only. Absent is not null.
+          if (!present || doc.lastEventAt !== null) return false;
+          continue;
+        }
+        if (cond && typeof cond === "object" && "isSet" in cond) {
+          if ((cond as any).isSet ? !present : present) return false;
+          continue;
+        }
+        if (!(doc.lastEventAt instanceof Date)) return false;
+        if (doc.lastEventAt.getTime() !== new Date(cond as any).getTime()) return false;
+        continue;
+      }
+      if (doc[key] !== cond) return false;
+    }
+    return true;
+  };
+  const updates: any[] = [];
+  const created: any[] = [];
+  const db: any = {
+    orders: {
+      findUnique: async () => ({
+        stateVersion: 1,
+        stateProjection: null,
+        // What the writer reads: absent reads as undefined, null as null.
+        lastEventAt: "lastEventAt" in doc ? doc.lastEventAt : undefined,
+      }),
+      updateMany: async (args: any) => {
+        updates.push(args);
+        return { count: matches(args.where) ? 1 : 0 };
+      },
+    },
+    order_events: {
+      findMany: async () => [{ seq: 3 }],
+      findUnique: async () => null,
+      create: async (args: any) => {
+        created.push(args.data);
+        return args.data;
+      },
+    },
+  };
+  db.orders.__row = doc;
+  return { db, updates, created };
+};
+
+it("appends on a row whose lastEventAt was never written (lane note 1)", async () => {
+  // The shape the verifier measured: a log ahead of the version and no lastEventAt at all. The
+  // old pin was `lastEventAt: null`, which matches nothing on this row, so the update returned 0
+  // and the event was never appended - the caller recorded a write that did not happen.
+  const { db, created } = stored({ id: "o1", deliveryStatus: "Ordered" });
+
+  const out = await append(db);
+
+  expect(out).toEqual({ count: 1, seq: 5 });
+  expect(created.map((row) => ({ seq: row.seq, kind: row.kind }))).toEqual([
+    { seq: 4, kind: SEQ_HEALED_KIND },
+    { seq: 5, kind: "packed" },
+  ]);
+});
+
+it("still appends on a row that does carry a lastEventAt, and pins it to the value it read", async () => {
+  // The control: the pin is unchanged where the field holds a value, so a row written by this
+  // module behaves exactly as it did.
+  const at = new Date("2026-12-10T09:00:00Z");
+  const { db, updates, created } = stored({ id: "o1", deliveryStatus: "Ordered", lastEventAt: at });
+
+  const out = await append(db);
+
+  expect(updates[0].where).toEqual({ id: "o1", deliveryStatus: "Ordered", lastEventAt: at });
+  expect(out).toEqual({ count: 1, seq: 5 });
+  expect(created).toHaveLength(2);
+});
+
+it("still refuses a genuine concurrent write: the row moves and the matcher decides (lane note 1)", async () => {
+  // The same half the fix must not lose, asked the way the case above cannot be: the row moves
+  // inside the double, between the read and the write, and the double's own matcher decides. So
+  // this fails for the pin's reason - drop the pin and it appends - rather than because a stubbed
+  // `updateMany` answered 0 whatever it was sent.
+  const at = new Date("2026-12-10T09:00:00Z");
+  const movedTo = new Date("2026-12-10T09:00:01Z");
+  const { db, created } = stored({ id: "o1", deliveryStatus: "Ordered", lastEventAt: at });
+  const apply = db.orders.updateMany;
+  db.orders.updateMany = async (args: any) => {
+    // Another writer lands between the read and this write.
+    db.orders.__row.lastEventAt = movedTo;
+    return apply(args);
+  };
+
+  const out = await append(db);
+
+  expect(out).toEqual({ count: 0, seq: null });
+  expect(created).toEqual([]);
+});
+
+it("the double itself refuses a pin the row does not satisfy (its own fidelity)", async () => {
+  // Without this, the absent-row case above proves nothing: a double that answered a constant
+  // count 1 keeps all eleven green while the pin it is meant to measure could be anything. So
+  // the double is asked directly for the answer that must be 0, and for the one that must be 1.
+  const at = new Date("2026-12-10T09:00:00Z");
+  const { db } = stored({ id: "o1", deliveryStatus: "Ordered", lastEventAt: at });
+
+  // A pin on a value the row does not hold misses.
+  expect(await db.orders.updateMany({ where: { id: "o1", lastEventAt: new Date("2026-12-10T09:00:01Z") } })).toEqual({ count: 0 });
+  // The unset clause on a row that does hold one misses too: this is the arm the absent-row case
+  // depends on being false here.
+  expect(
+    await db.orders.updateMany({
+      where: { id: "o1", AND: [{ OR: [{ lastEventAt: null }, { lastEventAt: { isSet: false } }] }] },
+    }),
+  ).toEqual({ count: 0 });
+  // And the pin the row does satisfy matches.
+  expect(await db.orders.updateMany({ where: { id: "o1", lastEventAt: at } })).toEqual({ count: 1 });
+});
+
+// ---------------------------------------------------------------------------
+// Lane note 1, the creation writer: the select it needs and the pin it takes.
+//
+// `recordOrderEventOnly` reads the row before it writes. Its select was two fields, so
+// `lastEventAt` came back undefined on every row and the heal's pin always took the "absent"
+// branch - a heal on a row that does carry a timestamp would have pinned a shape the row does
+// not have, matched nothing, and dropped the write. The word in that select is the whole fix,
+// and without the two cases below reverting it keeps every test green.
+// ---------------------------------------------------------------------------
+
+const creationWriter = (log: { seq: number }[], version: number | null, lastEventAt: Date | null | undefined) => {
+  const created: any[] = [];
+  const updates: any[] = [];
+  const db: any = {
+    orders: {
+      // The select is honoured, because it is the thing being measured: a double that returned
+      // every field whatever was asked for kept this case green with the select reverted, which
+      // is exactly the shape a reader would delete the word on.
+      findUnique: async (args: any) => {
+        const row: Record<string, any> = { stateVersion: version, stateProjection: null, lastEventAt };
+        const select = args?.select;
+        if (!select) return row;
+        const out: Record<string, any> = {};
+        for (const [key, wanted] of Object.entries(select)) if (wanted) out[key] = row[key];
+        return out;
+      },
+      updateMany: async (args: any) => {
+        updates.push(args);
+        return { count: 1 };
+      },
+    },
+    order_events: {
+      findMany: async () => log,
+      findUnique: async () => null,
+      create: async (args: any) => {
+        created.push(args.data);
+        return args.data;
+      },
+    },
+  };
+  return { db, created, updates };
+};
+
+const place = (db: any) =>
+  recordOrderEventOnly(db, {
+    orderId: "o1",
+    kind: "order_placed",
+    actorType: "buyer",
+    discriminator: "placed-1",
+  } as any);
+
+it("the creation writer's heal pins the timestamp the row actually carries (lane note 1)", async () => {
+  // The select's word, measured: with `lastEventAt` read, the pin is the exact value. Revert the
+  // select to two fields and this case reds, because the pin becomes the absent clause instead.
+  const at = new Date("2026-12-10T09:00:00Z");
+  const { db, created, updates } = creationWriter([{ seq: 3 }], 1, at);
+
+  const out = await place(db);
+
+  expect(updates[0].where).toEqual({ id: "o1", lastEventAt: at });
+  expect(out).toEqual({ count: 1, seq: 5 });
+  expect(created.map((row) => ({ seq: row.seq, kind: row.kind }))).toEqual([
+    { seq: 4, kind: SEQ_HEALED_KIND },
+    { seq: 5, kind: "order_placed" },
+  ]);
+});
+
+it("the creation writer's heal pins absent when the row has no timestamp, and still lands (lane note 1)", async () => {
+  const { db, created, updates } = creationWriter([{ seq: 3 }], 1, undefined);
+
+  const out = await place(db);
+
+  expect(updates[0].where).toEqual({
+    id: "o1",
+    AND: [{ OR: [{ lastEventAt: null }, { lastEventAt: { isSet: false } }] }],
+  });
+  expect(out).toEqual({ count: 1, seq: 5 });
+  expect(created).toHaveLength(2);
 });
