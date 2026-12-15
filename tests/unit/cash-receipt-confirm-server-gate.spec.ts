@@ -6,6 +6,11 @@
 // the row the control is for - and the endpoint still required it, so the buyer saw the button and
 // the POST answered 400 "This order does not need a receipt confirmation." The page's spec could
 // not see it: it mocks axios.post, so nothing ever asks the server what it thinks.
+//
+// The client is the shared double now (tests/helpers/prisma-double.ts), so the cases assert the row
+// the handler left behind rather than what a mock was told to answer. Two cases keep a narrow stub
+// and each says why where it stands: the concurrency race the store cannot produce, and the store
+// semantics that case is about.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -14,39 +19,31 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), error: jest.fn(), warning: jest.fn(), debug: jest.fn() }),
 }));
-// The raw commands this client was asked to run. The version write is one `findAndModify` with a
-// `$ifNull` pipeline, which is the only way to make a row with no `stateVersion` come out holding
-// one; a client that does not answer it makes the writer throw inside the transaction and the
-// caller turn that into a refusal, so every case below would pass on the missing method rather than
-// on the code under test.
-const mockRawCommands: any[] = [];
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
-    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
-    $runCommandRaw: jest.fn(async (command: any) => {
-      mockRawCommands.push(command);
-      // A row carrying the version the write lands on, not an empty object: the empty one is a row
-      // with no version, which is the state the write exists to remove.
-      if (command?.findAndModify === "orders") return { value: { stateVersion: 1 } };
-      throw new Error(`the double does not model the raw command ${JSON.stringify(command)}`);
-    }),
-    order_events: {
-      findMany: jest.fn(async () => []),
-      findUnique: jest.fn(async () => null),
-      create: jest.fn(async (args: any) => args?.data ?? {}),
-    },
-    $transaction: jest.fn(),
-  },
-}));
+// The double is built in beforeEach and assigned onto this object: a factory cannot reference an
+// import, and the handler holds the module's default export, so the keys are replaced in place.
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 
 import prisma from "@packages/libs/prisma";
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { confirmDeliveryReceived } from "../../apps/order-service/src/controllers/order/orders";
 import { receiptConfirmClaimWhere } from "../../apps/order-service/src/utils/order-claim-filters";
+import { prismaDouble } from "../helpers/prisma-double";
 
-const db = prisma as any;
+/** The fields this handler names. The double throws on a field it was not told about, which is how
+ * a select or a where that reaches for something the schema does not declare shows up here. */
+const SCHEMA = {
+  orders: [
+    "id", "userId", "shopId", "status", "paymentMethod", "deliveryStatus", "deliveryConfirmedAt",
+    "deliveryDisputedAt", "stateVersion", "lastEventAt", "stateProjection", "isDeleted", "deletedAt",
+    "createdAt", "updatedAt", "total", "sessionId", "paymentIntentId", "refundStatus",
+    "refundedMinor", "refundSettledMinor",
+  ],
+  order_events: ["id", "orderId", "seq", "at", "kind", "actorType", "actorId", "idempotencyKey", "data", "discriminator"],
+};
+
 const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+let double: ReturnType<typeof prismaDouble>;
+const db = prisma as any;
 
 const makeRes = () => {
   const res: any = {};
@@ -55,29 +52,40 @@ const makeRes = () => {
   return res;
 };
 
-// A delivered cash order, in whatever status the lifecycle has moved it to.
+// A delivered cash order, in whatever status the lifecycle has moved it to. No `deliveryConfirmedAt`
+// and no `deliveryDisputedAt` key at all: that is how checkout writes one, and the claim's
+// absent-or-null clause is what the store case below is about.
 const order = (over: Record<string, any> = {}) => ({
   id: ORDER_ID,
   userId: "buyer-1",
   status: "Confirmed",
   paymentMethod: "Cash on Delivery",
   deliveryStatus: "Delivered",
-  deliveryConfirmedAt: null,
-  deliveryDisputedAt: null,
+  isDeleted: false,
+  stateVersion: 0,
   ...over,
 });
 
-const confirm = async (row: any) => {
+const confirm = async (row: Record<string, any> = order()) => {
+  double.setRows("orders", [row]);
   const res = makeRes();
   const next = jest.fn();
-  db.orders.findUnique.mockResolvedValue(row);
-  await confirmDeliveryReceived({ params: { orderId: ORDER_ID }, user: { id: "buyer-1" } } as any, res, next);
+  await confirmDeliveryReceived(
+    { params: { orderId: ORDER_ID }, user: { id: "buyer-1" } } as any,
+    res,
+    next,
+  );
   return { res, next };
 };
 
+/** The row the handler left, read from the store rather than from a mock's answer. */
+const storedOrder = () => double.rows.orders[0] as any;
+
 beforeEach(() => {
+  double = prismaDouble(SCHEMA, { orders: [], order_events: [] });
+  for (const key of Object.keys(db)) delete db[key];
+  Object.assign(db, double.client);
   jest.clearAllMocks();
-  db.orders.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("the receipt confirmation accepts the state the page offers it for", () => {
@@ -87,6 +95,8 @@ describe("the receipt confirmation accepts the state the page offers it for", ()
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
+    expect(storedOrder().status).toBe("Paid");
+    expect(storedOrder().deliveryConfirmedAt).toBeInstanceOf(Date);
   });
 
   it("still confirms the Pending row it always did", async () => {
@@ -94,27 +104,28 @@ describe("the receipt confirmation accepts the state the page offers it for", ()
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
+    expect(storedOrder().status).toBe("Paid");
   });
 
-  it("moves the version through the raw command, so the write is not the double's silence", async () => {
-    mockRawCommands.length = 0;
-    const { res, next } = await confirm(order({ status: "Confirmed" }));
+  it("stamps the commitment with the version the write moved, and the row lands on that number", async () => {
+    // The property, and it is about the number the write carries rather than about the row's final
+    // state: the row arrived with no version, the version write moves it to 1, and the event this
+    // call appends is stamped with that same number. A writer that stamped a number it did not read
+    // - the version it expected, or a hardcoded one - reds the seq assertion here.
+    const { res } = await confirm(order({ stateVersion: 0 }));
 
-    expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
-    // The command itself, not the absence of a throw: this case reds when the client stops
-    // answering (nothing is recorded, the writer throws, the buyer gets a refusal) and when the
-    // reply carries no row (the command is recorded and the writer still throws).
-    const writes = mockRawCommands.filter((command) => command?.findAndModify === "orders");
-    expect(writes).toHaveLength(1);
-    expect(JSON.stringify(writes[0].update)).toContain("$ifNull");
-    expect(writes[0].query).toEqual({ _id: { $oid: ORDER_ID } });
+    const event = double.rows.order_events?.[0] as any;
+    expect(event?.seq).toBe(1);
+    expect(storedOrder().stateVersion).toBe(1);
+    // And the two are the same number: the commitment is stamped with the version the row holds.
+    expect(event?.seq).toBe(storedOrder().stateVersion);
   });
 
   it("claims the row on the absence of a receipt, not on the status word", async () => {
     await confirm(order({ status: "Confirmed" }));
 
-    const where = db.orders.updateMany.mock.calls[0][0].where;
+    const where = double.lastCall("orders")?.args?.where;
     // Through `unset`, not a plain null: see the shape case and the store case below.
     expect(where.deliveryConfirmedAt).toBeUndefined();
     expect(JSON.stringify(where.AND)).toContain("deliveryConfirmedAt");
@@ -137,7 +148,11 @@ describe("the receipt confirmation accepts the state the page offers it for", ()
 
     expect(res.status).not.toHaveBeenCalledWith(200);
     expect(next).toHaveBeenCalledTimes(1);
-    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    // No write reached the row: the store is the witness, not a mock's call count, so the row is
+    // exactly as it was seeded - including the receipt-recorded case, whose row already carries one.
+    expect(double.journal.filter((entry) => entry.startsWith("orders.updateMany"))).toEqual([]);
+    expect(storedOrder().status).toBe((over as any).status ?? "Confirmed");
+    expect(storedOrder().deliveryConfirmedAt).toEqual((over as any).deliveryConfirmedAt);
   });
 });
 
@@ -168,7 +183,7 @@ describe("the claim's own shape", () => {
   it("is the where the handler actually sends", async () => {
     await confirm(order({ status: "Confirmed" }));
 
-    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual(receiptConfirmClaimWhere(ORDER_ID));
+    expect(double.lastCall("orders")?.args?.where).toEqual(receiptConfirmClaimWhere(ORDER_ID));
   });
 });
 
@@ -180,21 +195,58 @@ describe("the two things the buyer can still meet at the claim", () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
+    expect(storedOrder().status).toBe("Paid");
   });
 
   it("answers 409 and stamps nothing when the claim loses the row", async () => {
     // The claim is the concurrency guard: another writer (the auto-confirm job, a second tap) can
     // stamp the row between the read and the write, and the count comes back 0. The buyer is told
     // the order changed rather than being shown a success for a write that did not happen.
-    db.orders.updateMany.mockResolvedValue({ count: 0 });
+    //
+    // This is the one shape the row store cannot produce, and it is here rather than dropped: the
+    // store only moves when this code moves it, so a row cannot vanish between the read and the
+    // claim. The stub is the answer to that one call and nothing else; the store-backed case above
+    // is what pins that the claim matches a real row at all.
+    double.setRows("orders", [order({ status: "Confirmed" })]);
+    // The claim is the write whose where names this order; anything else the handler writes keeps
+    // its answer. This is the single place in the file that tells a write what to return, and it is
+    // the race the store cannot produce: a row that changes between the read and the claim. The
+    // claim runs inside the transaction, so the stub is installed on the client the transaction
+    // hands the code rather than on the root one.
+    // What the stub was asked, recorded by the stub itself: a call answered here never reaches the
+    // double's journal, so a journal assertion would prove nothing about this client.
+    const answered: any[] = [];
+    const runTransaction = db.$transaction;
+    jest.spyOn(db, "$transaction").mockImplementation(async (fn: any) =>
+      runTransaction(async (tx: any) => {
+        jest.spyOn(tx.orders, "updateMany").mockImplementation(async (args: any) => {
+          answered.push(args);
+          return args?.where?.id === ORDER_ID ? { count: 0 } : { count: 1 };
+        });
+        return fn(tx);
+      }),
+    );
 
-    const { res, next } = await confirm(order({ status: "Confirmed" }));
+    const res = makeRes();
+    const next = jest.fn();
+    await confirmDeliveryReceived(
+      { params: { orderId: ORDER_ID }, user: { id: "buyer-1" } } as any,
+      res,
+      next,
+    );
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(409);
     // One claim, not a retry loop: a second write against a row this one lost would be a second
-    // confirmation attempt on a row somebody else already owns.
-    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+    // confirmation attempt on a row somebody else already owns. Asserted on the stub's own record,
+    // because every call through this client is answered by the stub and never reaches the journal.
+    expect(answered).toHaveLength(1);
+    expect(answered[0]?.where).toEqual(receiptConfirmClaimWhere(ORDER_ID));
+    // And nothing was written outside that client: a second write through the root one would not be
+    // answered by the stub, so it is the double's journal that has to say so.
+    expect(double.journal.filter((entry) => entry === "orders.updateMany@root")).toEqual([]);
+    // And nothing was stamped, because the write that would have stamped it is the one that lost.
+    expect((double.rows.orders[0] as any).deliveryConfirmedAt).toBeUndefined();
   });
 });
 
@@ -236,32 +288,14 @@ const storeMatches = (where: any, row: any): boolean => {
 describe("the claim against a row the app actually writes", () => {
   it("matches a row inserted without the optional keys, and stamps it", async () => {
     // Inserted the way checkout inserts one: no deliveryConfirmedAt key, no deliveryDisputedAt key,
-    // absent rather than null. This is the case the mocked cases could not be - they answer whatever
-    // they are told, so the shipped shape passed 13 of them while matching no real row at all.
-    const rows: any[] = [
-      {
-        id: ORDER_ID,
-        userId: "buyer-1",
-        status: "Confirmed",
-        paymentMethod: "Cash on Delivery",
-        deliveryStatus: "Delivered",
-      },
-    ];
-    db.orders.findUnique.mockImplementation(async ({ where }: any) => rows.find((r) => r.id === where.id) ?? null);
-    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
-      const hit = rows.filter((row) => storeMatches(where, row));
-      hit.forEach((row) => Object.assign(row, data));
-      return { count: hit.length };
-    });
-
-    const res = makeRes();
-    const next = jest.fn();
-    await confirmDeliveryReceived({ params: { orderId: ORDER_ID }, user: { id: "buyer-1" } } as any, res, next);
+    // absent rather than null. The shared double evaluates the claim's where against that row, so
+    // this case is now the store's answer rather than a second store written beside it.
+    const { res, next } = await confirm(order({ status: "Confirmed" }));
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(rows[0].status).toBe("Paid");
-    expect(rows[0].deliveryConfirmedAt).toBeInstanceOf(Date);
+    expect(storedOrder().status).toBe("Paid");
+    expect(storedOrder().deliveryConfirmedAt).toBeInstanceOf(Date);
   });
 
   it("shows the shape the old claim had matching nothing, which is why this case exists", async () => {
