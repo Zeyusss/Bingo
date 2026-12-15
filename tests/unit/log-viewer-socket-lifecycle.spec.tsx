@@ -163,3 +163,50 @@ it("stops reading the stream while paused, and reads it again after", () => {
   });
   expect(screen.getByText("after resume")).toBeTruthy();
 });
+
+// Row 2434: a build with no socket address at all.
+//
+// The page used to build its socket from `process.env.NEXT_PUBLIC_SOCKET_URI!`,
+// so with the name unset the constructor received the string "undefined", the
+// catch logged "Failed to connect", and another attempt was scheduled in five
+// seconds for as long as the page was open: a configuration error wearing the
+// costume of an outage. The two states below are kept apart on purpose - nothing
+// to connect to is not a connection that failed - and the first case is what a
+// string scan cannot show, because a scan cannot see a guard that has lost its
+// early return.
+it("opens no socket and schedules no retry when there is no address to connect to", () => {
+  delete process.env.NEXT_PUBLIC_SOCKET_URI;
+
+  render(<LogViewer />);
+  expect(FakeSocket.instances).toHaveLength(0);
+
+  act(() => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(FakeSocket.instances).toHaveLength(0);
+  const pill = screen.getByText("Not configured");
+  expect(pill).toBeTruthy();
+  // A build with no address is not a fault, and an operator scanning the header
+  // reads colour before words: the pill must not wear the disconnected pill's red.
+  expect(pill.className).toContain("amber");
+  expect(pill.className).not.toContain("red");
+  // Nothing has been captured in this state, so the page must not promise to wait.
+  expect(screen.getByText(/no lines can arrive/i)).toBeTruthy();
+});
+
+it("still reconnects when an address exists and the stream closes", () => {
+  render(<LogViewer />);
+  expect(FakeSocket.instances).toHaveLength(1);
+
+  act(() => {
+    FakeSocket.instances[0].refuse(1006);
+  });
+  act(() => {
+    jest.advanceTimersByTime(3_000);
+  });
+
+  // The other half of the pair: a dropped socket comes back, so "no socket" and
+  // "socket that closed" cannot be the same state on the page.
+  expect(FakeSocket.instances).toHaveLength(2);
+  expect(screen.queryByText("Not configured")).toBeNull();
+});

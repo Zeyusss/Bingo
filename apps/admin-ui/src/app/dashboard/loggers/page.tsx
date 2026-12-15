@@ -5,6 +5,7 @@ import { Button } from "packages/ui";
 
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
+import { socketUrl } from "packages/utils/socket-retry";
 
 // The newest lines this view keeps in the browser. The socket streams live and
 // nothing behind this screen pages the log, so a line pushed off the top is
@@ -44,6 +45,11 @@ const LOG_LEVEL_CONFIG = {
 const LogViewer = () => {
   const [logs, setLogs] = useState<LogMessage[]>([]);
   const [isConnected, setIsConnected] = useState(false);
+  // True when the build has no log socket to connect to at all. A state of its own
+  // rather than another shade of "disconnected", because the two need different
+  // things from whoever reads the page: a dropped socket comes back, a missing URL
+  // never does until the app is rebuilt.
+  const [socketUnavailable, setSocketUnavailable] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
@@ -209,10 +215,22 @@ const LogViewer = () => {
     let closed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
+    // Nothing to connect to is a configuration error, not a dropped connection.
+    // `new WebSocket(undefined)` threw inside the try below, which logged "Failed to
+    // connect" and then scheduled another attempt in five seconds for as long as the
+    // page was open: a missing NEXT_PUBLIC_SOCKET_URI looked exactly like a logger
+    // that would not come back. The guard says so once and stops; the buffer the page
+    // already holds stays readable.
+    const url = socketUrl(process.env.NEXT_PUBLIC_SOCKET_URI);
+    if (!url) {
+      setSocketUnavailable(true);
+      return;
+    }
+
     const connectWebSocket = () => {
       if (closed) return;
       try {
-        const socket = new WebSocket(process.env.NEXT_PUBLIC_SOCKET_URI!);
+        const socket = new WebSocket(url);
         socketRef.current = socket;
 
         socket.onopen = () => {
@@ -390,13 +408,24 @@ const LogViewer = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-4">
             <h1 className="whitespace-nowrap text-2xl font-semibold text-gray-900">Application Logs</h1>
-            <div className={`flex items-center gap-2 px-3 py-1 rounded-full text-sm ${
-              isConnected ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+            <div className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-3 py-1 rounded-full text-sm ${
+              socketUnavailable
+                ? 'bg-amber-100 text-amber-800'
+                : isConnected
+                  ? 'bg-green-100 text-green-800'
+                  : 'bg-red-100 text-red-800'
             }`}>
               <div className={`w-2 h-2 rounded-full ${
-                isConnected ? 'bg-green-500' : 'bg-red-500'
+                socketUnavailable ? 'bg-amber-500' : isConnected ? 'bg-green-500' : 'bg-red-500'
               }`} />
-              {isConnected ? 'Connected' : 'Disconnected'}
+              {/* Two words, not three, and it does not shrink or wrap: a label that
+                  wraps inside the capsule makes the pill 48px tall beside a 32px page
+                  title, which is what pushed the toolbar onto its own row. */}
+              {socketUnavailable
+                ? 'Not configured'
+                : isConnected
+                  ? 'Connected'
+                  : 'Disconnected'}
             </div>
           </div>
           
@@ -434,6 +463,19 @@ const LogViewer = () => {
             />
           </div>
         </div>
+
+        {/* Its own line rather than a flex item beside the pill. At 1280 the space
+            left over beside the title is about 50px, so a note squeezed into it is a
+            narrow column of words that makes the header taller than the page; at 1024
+            there is no space at all and it took the pill's width with it. On its own
+            line it gets the width it needs and the title, the pill and the controls
+            keep the row they hold in every other state. */}
+        {socketUnavailable && (
+          <p className="mt-2 text-xs text-gray-600">
+            No log socket address is set for this build (NEXT_PUBLIC_SOCKET_URI), so nothing has been
+            captured and live lines cannot arrive until it is.
+          </p>
+        )}
       </div>
 
       {/* Filters */}
@@ -557,7 +599,11 @@ const LogViewer = () => {
                 <div className="text-4xl mb-4">📋</div>
                 <p className="text-lg mb-2">No logs found</p>
                 <p className="text-sm">
-                  {logs.length === 0 ? 'Waiting for logs...' : 'Try adjusting your filters'}
+                  {socketUnavailable
+                    ? 'No log socket address is configured, so no lines can arrive.'
+                    : logs.length === 0
+                      ? 'Waiting for logs...'
+                      : 'Try adjusting your filters'}
                 </p>
               </div>
             </div>
