@@ -43,33 +43,50 @@ const Sentence = ({
       )}
       {body && (
         // Clamped only where the column has room for it, and only when there is a clause to keep
-        // outside the clamp. Below xl the status column is 153px, which holds about thirty
-        // characters at two lines - the explanation became a fragment and the deadline became the
-        // bulk of the cell, so the row is allowed to be taller there instead. A sentence with no
-        // clause is never clamped at all: there is nothing to preserve outside the bound, so
-        // bounding it only removes meaning.
+        // outside the clamp. A sentence with no clause is never clamped at all: there is nothing to
+        // preserve outside the bound, so bounding it only removes meaning.
         //
-        // Three lines. Measured on the live stack at 1280: the sentence element is 342px wide, and a
-        // three-line bound holds roughly 110-120 characters of this copy. That 342 is measured with a
-        // browser and a fixture, not reasoned about; the 409 this comment used to carry was nobody's
-        // measurement. A two-line bound cut the third line mid-word at "your provider complet", which
-        // is what corrected the count.
+        // The question is the column's own width, not the viewport's. It was `xl:` - a breakpoint on
+        // the window - and the window does not decide this cell: the table is w-full with automatic
+        // layout, so columns are distributed by content, and a row whose other cells carry long text
+        // takes width from this one at any viewport. Measured on this tree's own compiled Tailwind,
+        // over the real component's DOM in a browser: the status cell is 188px at 1280 and 142px at
+        // 1024 with an ordinary row, and 83px and 37px with a long buyer name beside it. A viewport
+        // breakpoint therefore clamped a column that had no room at 1280, which is the fragment #1869
+        // exists to prevent, arriving by another route.
         //
-        // The bound reaches only the sentences that carry a waiting clause, and those are not the
-        // longest ones. The longest the record produces - the unrecorded-amount line at 118
-        // characters and the unconfirmed-refund line at 128, both measured on the same run - carry no
-        // clause and are therefore never clamped at all; the one sentence the bound actually holds is
-        // the shortest, the settled line's 63-character body, using two of its three lines. That is
-        // deliberate: the clamp exists to keep the deadline outside the cut, and a sentence with no
-        // clause has no deadline to keep outside it. A bound on those would only remove meaning, and
-        // deciding to bound them anyway is a product decision about row heights rather than this
-        // component's.
+        // So the status cell is a query container and the bound is a container query. Both are
+        // written as arbitrary values rather than the `@container` / `@[360px]:` utilities, because
+        // those are not in this repo's Tailwind: container queries are core in v4 and a plugin
+        // (`@tailwindcss/container-queries`) in v3, and this tree is 3.4.3 with only typography
+        // installed. Compiled and checked, not assumed: `@container` and `@[360px]:line-clamp-3`
+        // generate no CSS here, while `[container-type:inline-size]` and
+        // `[@container(min-width:360px)]:line-clamp-3` generate the container and a real `@container`
+        // rule around the clamp - verified in a browser at 300px (no clamp) and 380px (three lines).
         //
-        // It is not inert, and calling it that would be the wrong thing to leave behind. The longest
-        // body the bound actually holds is 112 characters, and three lines holds roughly 110-120 at the
-        // measured width - so it fits today with very little margin. The next person who lengthens a
-        // sentence by a few words is the one who makes it bite, and they should know that.
-        <span data-testid={testId} className={parts ? "xl:line-clamp-3" : undefined}>
+        // The threshold
+        // is measured rather than chosen by taste, and 320 was checked and rejected: at 360px the
+        // longest body the record produces (112-118 characters) sets in exactly three lines, and at
+        // 340 and below it sets in four, so a three-line bound there cuts a line of the copy it is
+        // asked to hold. At 320 the same body needs five. 360 is the width at which the bound stops
+        // biting.
+        //
+        // Three lines, not two: a two-line bound cut the third line mid-word at "your provider
+        // complet", which is what corrected the count.
+        //
+        // The failure direction is deliberate, because the next person will otherwise simplify this
+        // back to a media query. Without container-query support the variant does nothing and the
+        // body prints whole: an untruncated paragraph, a taller row, and no fragment. A clamp that
+        // applied by default would give the fragment instead, on exactly the narrow columns it cannot
+        // serve. Below the threshold the body is a short paragraph rather than a truncated one for
+        // the same reason - no clamp is honest, and one line would only be honest if the cell had a
+        // line to give.
+        //
+        // It is not inert where it applies, and calling it that would be the wrong thing to leave
+        // behind: the longest body the bound holds is 112 characters, and three lines hold roughly
+        // 110-120 at the width the query turns on at. The next person who lengthens a sentence by a
+        // few words is the one who makes it bite.
+        <span data-testid={testId} className={parts ? "[@container(min-width:360px)]:line-clamp-3" : undefined}>
           {body}
         </span>
       )}

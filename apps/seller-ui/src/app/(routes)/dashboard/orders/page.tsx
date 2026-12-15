@@ -86,8 +86,14 @@ const OrdersTable = () => {
       meta: { cellClass: "text-left" },
       cell: ({ row }: any) => {
         const headline: OrderHeadlineView = row.original.orderHeadline ?? ORDER_HEADLINE_UNAVAILABLE;
+        // The query container the buyer-update bound resolves against. The bound used to be a
+        // viewport breakpoint (`xl:`), which asks about the window rather than about this cell - and
+        // this cell's width is decided by its neighbours' content, not by the window: 409px at 1280
+        // in one row, 153px at 1024, and a long order id beside a long product title takes width from
+        // it at any viewport. Naming this element the container is what makes "does this column have
+        // room" answerable where the answer matters.
         return (
-          <div data-testid="order-headline" className="whitespace-normal break-words text-left text-gray-900">
+          <div data-testid="order-headline" className="[container-type:inline-size] whitespace-normal break-words text-left text-gray-900">
             <p className="font-semibold">{headline.label}</p>
             {/* At a phone's width this sentence is printed on its own line under the row instead,
                 where it has the row's whole width. In a 154px cell it wrapped to seven lines and

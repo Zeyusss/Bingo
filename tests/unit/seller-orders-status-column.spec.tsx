@@ -67,6 +67,7 @@ jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
   default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
 }));
 
+import { refundedSettledSentence } from "@packages/utils/refund-copy";
 import OrdersTable from "../../apps/seller-ui/src/app/(routes)/dashboard/orders/page";
 
 afterEach(() => {
@@ -121,4 +122,27 @@ describe("seller order list reads one answer per order", () => {
     expect(within(table).queryByText("abandoned")).toBeNull();
     expect(within(table).queryByText("pending_payment")).toBeNull();
   });
+});
+
+it("makes the status cell the container the buyer-update bound asks about", () => {
+  // The bound on the buyer update is a container query now, so it resolves against the nearest
+  // container ancestor. Without `@container` on the cell it resolves against nothing and the class
+  // never fires anywhere - inert, silently, which is the failure direction this cut chose on purpose
+  // but not one a green suite should be able to hide. The cell and the span are asserted together
+  // because either one alone passes while the pair does nothing.
+  withRows([
+    {
+      ...row("aaaaaa111111222233334444", "Paid", "Shipped"),
+      orderHeadline: { label: "Refunded", sentence: refundedSettledSentence(), buyerUpdate: true },
+    },
+  ]);
+  render(<OrdersTable />);
+
+  const cell = within(screen.getByRole("table")).getByTestId("order-headline");
+  expect(cell.className.split(/\s+/)).toContain("[container-type:inline-size]");
+
+  // Scoped to the cell, because the list prints the same sentence twice: here for md up, and on the
+  // row's own line below md, where there is no container and the bound must stay inert.
+  const bounded = within(cell).getByTestId("order-headline-sentence");
+  expect(bounded.className.split(/\s+/)).toContain("[@container(min-width:360px)]:line-clamp-3");
 });

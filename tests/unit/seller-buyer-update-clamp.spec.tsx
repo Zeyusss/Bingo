@@ -74,18 +74,19 @@ it("bounds the buyer update's free text and keeps the deadline outside the bound
   const waiting = screen.getByTestId("order-headline-sentence-waiting");
   const parts = splitRefundSentence(sentence)!;
 
-  // From xl only, where the status column has room: below it the column is 153px and a two-line
-  // clamp holds about thirty characters, which turned the explanation into a fragment. A bare
-  // `line-clamp-2` here fails, and that is the point - it is the rule the render disproved.
-  // Three lines, because a two-line bound cut the third line mid-word at "your provider complet".
-  // Measured on the live stack at 1280, with a browser and a fixture: the sentence element is 342px and
-  // three lines hold roughly 110-120 characters of this copy. The bound reaches only the sentences that
-  // carry a waiting clause, and those are not the longest ones - the 118- and 128-character sentences
-  // carry no clause and are never clamped, and the one this case holds is the settled line's
-  // 63-character body. Deliberate: a sentence with no deadline has no deadline to keep outside the cut.
-  // The longest body it does hold is 112, against roughly 110-120 that three lines hold at that width,
-  // so the margin is thin rather than comfortable.
-  expect(tokens(bounded)).toContain("xl:line-clamp-3");
+  // A container query on the status cell, not a viewport breakpoint. The window does not decide this
+  // column's width - the table is w-full with automatic layout, so a long order id or product title
+  // beside it takes width away at any viewport (measured with this tree's compiled Tailwind: 188px at
+  // 1280 and 142px at 1024 on an ordinary row, 83px and 37px with a long buyer name beside it) - and a
+  // breakpoint on the window clamped columns with no room,
+  // which is the fragment #1869 exists to prevent. 360 is measured, not chosen: the longest body the
+  // record produces sets in exactly three lines at 360 and in four at 340, so the bound stops biting
+  // there. 320 was checked and rejected for the same measurement.
+  //
+  // The base state carries no clamp, deliberately: without container-query support the variant does
+  // nothing and the body prints whole - a taller row, never a fragment. A bare `line-clamp-3` in the
+  // base would be the always-on clamp this is written to avoid.
+  expect(tokens(bounded)).toContain("[@container(min-width:360px)]:line-clamp-3");
   expect(tokens(bounded)).not.toContain("line-clamp-3");
   expect(tokens(bounded)).not.toContain("line-clamp-2");
   expect(bounded.textContent).toBe(parts.body);
@@ -110,6 +111,8 @@ it("leaves a sentence with no window exactly as it is, and grows no second line"
   expect(screen.queryByTestId("order-headline-sentence-waiting")).toBeNull();
   // And no clamp at all: a sentence with no clause has nothing to keep outside a bound, so bounding
   // it only removes meaning. The cash row's reassurance lives at the end of its sentence.
+  expect(tokens(bounded)).not.toContain("[@container(min-width:360px)]:line-clamp-3");
+  // And nothing that clamps without asking the container: the base state is the whole paragraph.
   expect(tokens(bounded)).not.toContain("xl:line-clamp-3");
   expect(tokens(bounded)).not.toContain("line-clamp-2");
 });
