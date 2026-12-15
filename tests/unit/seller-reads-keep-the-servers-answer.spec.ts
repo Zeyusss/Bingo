@@ -42,7 +42,7 @@ const routeAnswer = () => ({
     data: {
       status: "error",
       message:
-        "Something on our side could not be read, so this could not be completed. Nothing has changed on your account.",
+        "Something on our side could not be read, so this could not be completed. We cannot confirm what changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.",
       code: "RECORD_UNREADABLE",
     },
   },

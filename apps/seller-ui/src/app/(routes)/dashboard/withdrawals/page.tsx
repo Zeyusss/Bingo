@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
+import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
 import {
   coolingRefusal,
   coolingSentence,
@@ -781,14 +782,26 @@ const readRefusalOf = (
   // 27 three seconds later and then 30 again after an unmount and remount with the same cached
   // error, because the deadline was re-derived from the clock on each mount.
   failedAt: number,
-): { message: string; retryDeadline: number | null; code: string | null; deadEnd: boolean } | null => {
+): {
+  message: string;
+  retryDeadline: number | null;
+  code: string | null;
+  deadEnd: boolean;
+  // Whether the refusal carried a sentence of its own, which decides who writes the sentence the
+  // panel prints: the server, or the package for a dead end that arrived without one.
+  hasOwnMessage: boolean;
+} | null => {
   if (!error) return null;
   const response = (error as any)?.response;
   const body = response?.data ?? {};
-  const message =
-    typeof body?.message === "string" && body.message.trim()
-      ? body.message.trim()
-      : "We could not load your withdrawals just now.";
+  // Kept apart from the sentence this file falls back to, because the two are different facts: a
+  // refusal that named its own fault, and one that said nothing at all. The panel prints the
+  // package's sentence for a dead-end code in the second case, so testing a defaulted string would
+  // be testing this file's own fallback rather than the server's silence - the branch could never
+  // fire, and a dead end that arrives without a sentence would print the generic line instead.
+  const ownMessage =
+    typeof body?.message === "string" && body.message.trim() ? body.message.trim() : null;
+  const message = ownMessage ?? "We could not load your withdrawals just now.";
   const code = typeof body?.code === "string" && body.code.trim() ? body.code.trim() : null;
   const headers = response?.headers;
   const header =
@@ -807,6 +820,7 @@ const readRefusalOf = (
     // `WALLET_FIGURES_UNREADABLE` comes from the balance's own guard; `RECORD_UNREADABLE` comes from
     // the shared error middleware's Prisma P2023 branch, which is what a corrupt ledger row raises.
     deadEnd: code !== null && DEAD_END_CODES.has(code),
+    hasOwnMessage: ownMessage !== null,
   };
 };
 
@@ -1176,12 +1190,21 @@ const WithdrawalsPage = () => {
   const waiting = waitSeconds !== null && waitSeconds > 0;
 
   if (readRefusal || anyReadFailed) {
+    // A read failed and no refusal could be read out of it, which is a different state from a server
+    // that answered in words: this is the absence of any answer. `hasOwnMessage` is false for it for
+    // the same reason it is false for a code with no message - the field asks whether the server sent
+    // a sentence, and here nothing came back at all, so the sentence below is this file's own. That
+    // makes the panel print the figures paragraph, which is true of this state too: the figures were
+    // never sent, and a reader who sees none of them must not read that as there being nothing in
+    // them. It is deliberately not `true` to quiet that paragraph - that would be a lie about where
+    // the sentence came from, and it would be told to the reader as a fact about the server.
     const refusal =
       readRefusal ?? {
         message: "We could not load your withdrawals just now.",
         retryDeadline: null,
         code: null,
         deadEnd: false,
+        hasOwnMessage: false,
       };
     return (
       <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
@@ -1198,7 +1221,11 @@ const WithdrawalsPage = () => {
             <Info className="h-4 w-4 flex-none" />
             Your withdrawals could not be loaded
           </div>
-          <p className="mt-2 text-sm leading-relaxed text-rose-800">{refusal.message}</p>
+          {/* The server's own sentence, and the package's constant when a dead-end refusal arrived
+              without one: the two cannot drift, because there is only one string. */}
+          <p className="mt-2 text-sm leading-relaxed text-rose-800">
+            {refusal.deadEnd && !refusal.hasOwnMessage ? RECORD_UNREADABLE_MESSAGE : refusal.message}
+          </p>
           {refusal.deadEnd ? (
             // Not a wait, because waiting does not fix it: the figures behind the balance could not
             // be read, so the same read fails the same way until the data is repaired. Asking for a
@@ -1220,10 +1247,18 @@ const WithdrawalsPage = () => {
             // land in the past.
             <p className="mt-1 text-sm leading-relaxed text-rose-800">Try again in a moment.</p>
           )}
-          <p className="mt-2 text-sm leading-relaxed text-rose-800">
-            Nothing has changed on your account: this screen could not read it, which is not the same
-            as there being nothing in it.
-          </p>
+          {/* Only where the refusal carries no sentence of its own, which is the same fact the
+              sentence above is chosen by: one rule, because these are two halves of one failure.
+              A refusal that spoke is already described by what it said - a second sentence here
+              would be two sentences about one failure, differing in wording, which is what this
+              panel used to print. Not `code === null`: a body that carries a message and no code
+              is a server that answered, and this paragraph is about a server that did not. */}
+          {!refusal.hasOwnMessage ? (
+            <p className="mt-2 text-sm leading-relaxed text-rose-800">
+              These are the figures the server could not send, which is not the same as there being
+              nothing in them.
+            </p>
+          ) : null}
           {/* Disabled while the wait it just named is running: a live button here refetches all
               three reads into the same limiter, which can push the window out further than the
               sentence beside it says. */}

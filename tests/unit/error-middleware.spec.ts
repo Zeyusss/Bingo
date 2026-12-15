@@ -75,7 +75,7 @@ describe("a row the client could not deserialize", () => {
     const body = res.json.mock.calls[0][0];
     expect(body.code).toBe("RECORD_UNREADABLE");
     expect(body.message).toBe(
-      "Something on our side could not be read, so this could not be completed. Nothing has changed on your account.",
+      "Something on our side could not be read, so this could not be completed. We cannot confirm what changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.",
     );
   });
 });

@@ -108,7 +108,7 @@ it("treats a corrupt row the same way, because retrying it cannot work either", 
   refuse(500, {
     status: "error",
     message:
-      "Something on our side could not be read, so this could not be completed. Nothing has changed on your account.",
+      "Something on our side could not be read, so this could not be completed. We cannot confirm what changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.",
     code: "RECORD_UNREADABLE",
   });
 
@@ -127,4 +127,102 @@ it("treats a corrupt row the same way, because retrying it cannot work either", 
     ),
   ).toBeTruthy();
   expect(screen.queryByText(/your balance could not be priced/)).toBeNull();
+});
+it("prints the package's sentence when a dead end arrives with no sentence of its own", async () => {
+  // The two dead-end codes both send a message today, so this is the arm that would go quiet if one
+  // ever stopped: the panel substitutes a default for a missing message, and gating on that default
+  // would print "We could not load your withdrawals just now." beside "Waiting will not clear this",
+  // which tells the seller the failure was a load rather than a row we cannot read. The gate is the
+  // server's silence, not an empty string.
+  refuse(500, { status: "error", code: "RECORD_UNREADABLE" });
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getByText(/Something on our side could not be read/)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/We could not load your withdrawals just now\./)).toBeNull();
+  expect(
+    screen.getByText(
+      /Waiting will not clear this\. Contact support and tell them something on our side could not be read\./,
+    ),
+  ).toBeTruthy();
+});
+
+it("keeps a dead end's own sentence rather than replacing it with the package's", async () => {
+  // The other arm: a code that does have something to say keeps saying it. A constant that printed
+  // for every dead end would be the two-sentences mistake pointing the other way.
+  refuse(409, {
+    status: "error",
+    message: "Part of your balance could not be read, so we cannot price a withdrawal.",
+    code: "WALLET_FIGURES_UNREADABLE",
+  });
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getByText(/Part of your balance could not be read/)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/We cannot confirm what changed on your account/)).toBeNull();
+  // A refusal that spoke is not also told what the panel could not send: the paragraph is for a
+  // failure the server did not describe, and this one it did.
+  expect(screen.queryByText(/These are the figures the server could not send/)).toBeNull();
+});
+it("prints the figures paragraph only for a refusal that carried no sentence of the server's own", async () => {
+  // No code and no message: the server did not describe this failure, so the panel says what it can
+  // and no more - the figures it could not send, which is not the same as there being nothing in
+  // them. This is the arm the old `code === null` gate also reached, and the arm a gate on "no code"
+  // would wrongly extend to a body that did answer in words.
+  refuse(500, { status: "error" });
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getByText(/We could not load your withdrawals just now\./)).toBeTruthy(),
+  );
+  expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
+});
+it("does not claim the figures were never sent when a server answered in words with no code", async () => {
+  // The distinction the paragraph is gated on: this body carries a sentence and no code. A server
+  // answered, so the paragraph - which says these are the figures the server could not send - would
+  // be false. `code === null` let it through; the server's own silence does not. The sentence is
+  // deliberately the same wording as this file's default, because the point is where it came from.
+  refuse(500, { status: "error", message: "We could not load your withdrawals just now." });
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getByText(/We could not load your withdrawals just now\./)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/These are the figures the server could not send/)).toBeNull();
+});
+it("prints the figures paragraph for a read that failed with no answer to read at all", async () => {
+  // The third state, and the one the panel builds itself: a read is in error and nothing came back
+  // from it, so `readRefusalOf` has no error to read and the page's own refusal object is used. That
+  // object's `hasOwnMessage` is the question this case pins - it decides whether a read that never
+  // reached a server prints "These are the figures the server could not send".
+  //
+  // False, deliberately. The field asks whether the server sent a sentence of its own, and in this
+  // state nothing came back at all, so it did not: the sentence printed is this file's default. The
+  // paragraph then prints, and it is true of this state for the same reason it is true of a body
+  // with no words - no figures were sent, and a reader who sees none must not read that as there
+  // being nothing in them. Setting it true would quiet the paragraph by claiming the server spoke.
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/seller/wallet")) return Promise.reject(undefined);
+    return Promise.resolve({ data: { destinations: [], withdrawals: [] } });
+  });
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getByText(/We could not load your withdrawals just now\./)).toBeTruthy(),
+  );
+  expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
+  // Not a dead end: nothing here says the failure cannot be retried, because nothing was read that
+  // would say so. The control stays live and the sentence beside it is the retry, not the dead end.
+  expect(screen.queryByText(/Waiting will not clear this/)).toBeNull();
+  expect(screen.getByText(/^Try again$/)).toBeTruthy();
+  // And the package's sentence is not printed for it: that sentence is for a row we could not read,
+  // and this state does not establish that anything was read at all.
+  expect(screen.queryByText(/We cannot confirm what changed on your account/)).toBeNull();
 });

@@ -1,5 +1,6 @@
 import { AppError } from "./index";
 import { INTERNAL_SERVER_ERROR_MESSAGE } from "./generic-messages";
+import { RECORD_UNREADABLE_MESSAGE } from "./unreadable-record";
 import { NextFunction, Request, Response } from "express";
 
 export const errorMiddleware = (err:Error , req:Request,res:Response,_next:NextFunction) => {
@@ -51,15 +52,15 @@ if (anyErr?.code === "P2023") {
     //
     // It is also the branch a poisoned chat row arrives through (a `content` that is not text makes
     // `message.findMany` throw P2023), so the sentence has to be true of any row rather than of a
-    // withdrawal: something on our side could not be read, and nothing on the account changed.
+    // withdrawal: something on our side could not be read. It does not say the account is unchanged -
+    // see RECORD_UNREADABLE_MESSAGE for why that claim is false on the write arm.
     // 500, not 400: the request was well formed and its id was valid - the row was broken before
     // the request arrived - so a 4xx would be the sentence and the status disagreeing about who is
     // at fault. Not 503 either: that says the service is temporarily unavailable and invites a
     // retry, and a row that cannot be converted will fail the same way until the data is repaired.
     return res.status(500).json({
       status: 'error',
-      message:
-        'Something on our side could not be read, so this could not be completed. Nothing has changed on your account.',
+      message: RECORD_UNREADABLE_MESSAGE,
       code: 'RECORD_UNREADABLE',
     });
 }
@@ -77,8 +78,7 @@ if (anyErr?.code === "P2032") {
     // the row was broken before it arrived.
     return res.status(500).json({
         status: 'error',
-        message:
-            'Something on our side could not be read, so this could not be completed. Nothing has changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.',
+        message: RECORD_UNREADABLE_MESSAGE,
         code: 'RECORD_UNREADABLE',
     });
 }

@@ -53,11 +53,17 @@ it("does not blame the request for a row it could not read", async () => {
   expect(body.message).not.toMatch(/invalid|malformed|bad request/i);
 });
 
-it("says something on our side could not be read, and that the account is unchanged", async () => {
+it("says something on our side could not be read, and does not promise the account is unchanged", async () => {
   const { body } = await readCorrupt();
 
   expect(body.message).toContain("could not be read");
-  expect(body.message).toContain("Nothing has changed on your account");
+  // The claim this used to make - "Nothing has changed on your account" - is false on the write arm:
+  // measured on a replica set, an `update` that throws leaves the change unpersisted but a delete
+  // whose returning read fails has already happened, and the middleware cannot tell which operation
+  // it is answering. The honest sentence states the limit and the way out instead.
+  expect(body.message).not.toContain("Nothing has changed");
+  expect(body.message).toContain("We cannot confirm what changed");
+  expect(body.message).toContain("please contact support");
   // No library prose and no column name: the seller gets a sentence, the log keeps the detail.
   expect(body.message).not.toContain("Inconsistent column data");
   expect(body.message).not.toMatch(/availableAt|P2023/);
