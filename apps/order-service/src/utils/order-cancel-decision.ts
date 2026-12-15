@@ -39,6 +39,13 @@ type Readable = Pick<Prisma.TransactionClient, "order_cases" | "ledger_entries">
 // The pair this route asks, and the outcomes it may never overrule, are both read from
 // case-rules.ts: `caseStanding` is the one place a case row is read, so the drain in
 // refund-obligations.ts and this route cannot come apart on what a decided case means (row 726).
+//
+// Two of its fields are asked here, and both in the refusing direction. `decided` selects the
+// rows this route has anything to say about, and `unclassified` refuses: a row whose status
+// nobody has classified is not decided, so it would never reach the loop below and this route
+// would allow the cancel while the drain - which asks `owns` - held the same row. A payout proves
+// something was recorded, never that such a row kept nothing, so the refusal does not go through
+// `payoutProved` at all.
 
 /**
  * The decision's own key, the one its payout is recorded under.
@@ -133,7 +140,10 @@ export const standingDecisionRefusal = async (
     // predicate is here and the match is not.
     // The rows carry these fields; the reader hands back the row as the database returned it,
     // so the shape is asserted here rather than narrowed field by field in the reader.
-    cases = (await readDecidedCases(client, orderId, (row) => caseStanding(row).decided)) as Array<{
+    cases = (await readDecidedCases(client, orderId, (row) => {
+      const standing = caseStanding(row);
+      return standing.decided || standing.unclassified;
+    })) as Array<{
       id: string;
       status: string;
       decisionOutcome?: string | null;
@@ -149,10 +159,18 @@ export const standingDecisionRefusal = async (
     return { message: cancelRefusedUnverifiedSentence(), caseId: "" };
   }
   for (const orderCase of cases) {
+    const standing = caseStanding(orderCase);
+    // A row nothing can read decides nothing: `keepsMoney` is false for it by construction, so
+    // asked any other way this row would fall through to the payout check and allow the cancel.
+    // The sentence is the unverified one, because that is the true statement - this route could
+    // not establish what the case says, and it is not going to guess in the direction that pays.
+    if (standing.unclassified) {
+      return { message: cancelRefusedUnverifiedSentence(), caseId: String(orderCase.id) };
+    }
     // `no_refund` kept the order's money and `replacement` owes goods instead of money: a debit
     // proves something was recorded, never that a full refund is permitted now. So these block on
     // the outcome alone, and no payout can talk them out of it.
-    const protectedOutcome = caseStanding(orderCase).keepsMoney;
+    const protectedOutcome = standing.keepsMoney;
     if (protectedOutcome) {
       return { message: cancelRefusedByDecisionSentence(orderCase.decisionOutcome), caseId: String(orderCase.id) };
     }

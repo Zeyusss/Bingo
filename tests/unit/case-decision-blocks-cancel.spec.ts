@@ -12,7 +12,10 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
-import { cancelRefusedByDecisionSentence } from "../../apps/order-service/src/utils/case-rules";
+import {
+  cancelRefusedByDecisionSentence,
+  cancelRefusedUnverifiedSentence,
+} from "../../apps/order-service/src/utils/case-rules";
 import { standingDecisionRefusal } from "../../apps/order-service/src/utils/order-cancel-decision";
 import { caseRowsAggregateRaw, encodeCaseRow } from "./helpers/order-case-rows-double";
 
@@ -67,6 +70,28 @@ it("refuses while no payout of ours is proven against the decision's key", async
   expect(reopened.asked[0].args.where.OR[0].idempotencyKey).toBe(
     `case-refund-case-1-${new Date("2026-12-11T09:00:00Z").getTime()}`,
   );
+});
+
+it("refuses a row nothing can classify, though a payout is recorded against it", async () => {
+  // The reader pair this defect needed. The drain asks caseStanding(row).owns and holds this row;
+  // this route filtered on `decided`, which an unclassified status is not, so the row never
+  // reached the loop and the cancel was allowed - one row, opposite conclusions, and the cancel's
+  // side is the one that pays money out. The payout is recorded here on purpose: it is the arm
+  // that would have allowed it.
+  const unreadableStatus = client(
+    [decided({ status: "archived", decisionOutcome: "full_refund" })],
+    [payout("case-refund-case-1")],
+  );
+  expect(await standingDecisionRefusal(unreadableStatus, ORDER_ID)).toEqual({
+    caseId: "case-1",
+    message: cancelRefusedUnverifiedSentence(),
+  });
+  // The same shape one field over: a decided row whose outcome is not one of DECISION_OUTCOMES.
+  const unreadableOutcome = client(
+    [decided({ decisionOutcome: "some_future_outcome" })],
+    [payout("case-refund-case-1")],
+  );
+  expect(await standingDecisionRefusal(unreadableOutcome, ORDER_ID)).not.toBeNull();
 });
 
 it("never lets a payout overrule an outcome that kept the money or owes goods", async () => {

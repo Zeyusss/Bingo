@@ -250,7 +250,9 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
   expect(result.outcome).toBe("nothing_owed");
 });
 
-it("reads one case row the same way for every money reader (row 726)", () => {
+it("caseStanding's table (row 726)", () => {
+  // The table only. What the readers do with it is pinned where each reader lives: the cancel
+  // path in case-decision-blocks-cancel.spec.ts, and the drain in this file below.
   // "closed" is a decided status here, so a closed case with a kept-money outcome stands on its
   // order exactly as a "decided" one does. The drain once asked only `status === "decided"` while
   // the cancel path asked both, and the difference was a refund queued against a decision.
