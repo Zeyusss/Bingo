@@ -9,6 +9,7 @@ import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { sellerPaymentWordOf } from "@packages/utils/refund-status";
+import { releaseDelayDaysForShop } from "../../utils/seller-ledger-write";
 
 // The seller's payments page: the orders the platform has collected money for,
 // with the totals the page reports.
@@ -251,6 +252,13 @@ export const getSellerPayments = async (
     // disagree about which rows were in scope.
     const earnings = earningsTotalsOf(matching);
 
+    // This shop's release delay, read through the helper the ledger itself uses, so the sentence
+    // the page prints about when money becomes withdrawable names this shop's term and not the
+    // platform default. A shop can be given a longer hold without a deploy
+    // (sellers.releaseDelayDays) and the ledger honours it; a page printing 7 regardless would
+    // describe someone else's term on the screen that answers "when can I withdraw this".
+    const releaseDelayDays = await releaseDelayDaysForShop(shop.id);
+
     const total = matching.length;
     const totalPages = Math.ceil(total / limit);
 
@@ -313,6 +321,8 @@ export const getSellerPayments = async (
         lossesDeductedTotal: round2(earnings.deductedLossMinor / 100),
         lossesExceedingEarningTotal: round2(earnings.excessLossMinor / 100),
         totalPayments: total,
+        // The shop's own release delay, so the page names the term that applies to it.
+        releaseDelayDays,
         // How many of the rows above are left out of the fee and earning totals
         // because their fee was never recorded. The page prints it beside the
         // figures so a partial total cannot be read as a whole one.

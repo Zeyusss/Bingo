@@ -40,7 +40,7 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-const paymentsBody = (earnings: number) => ({
+const paymentsBody = (earnings: number, releaseDelayDays?: number | null) => ({
   payments: [],
   pagination: { page: 1, limit: 10, total: 0, totalPages: 1, hasNext: false, hasPrev: false },
   summary: {
@@ -54,6 +54,7 @@ const paymentsBody = (earnings: number) => ({
     lossesDeductedTotal: 0,
     lossesExceedingEarningTotal: 0,
     unrecordedFeePayments: 0,
+    ...(releaseDelayDays === undefined ? {} : { releaseDelayDays }),
   },
 });
 
@@ -62,14 +63,20 @@ const walletBody = (availableMinor: number) => ({
   statement: [],
 });
 
-const serve = (options: { earnings: number; availableMinor?: number; walletFails?: boolean }) => {
+const serve = (options: { earnings: number; availableMinor?: number; walletFails?: boolean; releaseDelayDays?: number | null }) => {
   http.get.mockImplementation((url: string) => {
     if (String(url).includes("/seller/wallet")) {
       return options.walletFails
         ? Promise.reject(new Error("the wallet could not be read"))
         : Promise.resolve({ data: walletBody(options.availableMinor ?? 0) });
     }
-    return Promise.resolve({ data: paymentsBody(options.earnings) });
+    return Promise.resolve({ data: paymentsBody(options.earnings, options.releaseDelayDays) });
+  });
+};
+
+const awaitPaymentsLoaded = async (earnings = "2,700.00") => {
+  await waitFor(() => {
+    expect(document.body.textContent || "").toContain(`Your earnings: ${earnings}`);
   });
 };
 
@@ -135,6 +142,93 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
       expect(text).toContain("Available to withdraw: could not be read just now");
       expect(text).not.toContain("Available to withdraw: 0.00 EGP");
     });
+  });
+
+  it("names the shop's own release delay, not the platform default", async () => {
+    // The ledger holds a shop's money for sellers.releaseDelayDays when that is set, so a sentence
+    // naming 7 for a shop on 14 describes someone else's term on the page that answers "when can I
+    // withdraw this". This case fails on the hardcoded default.
+    serve({ earnings: 2700, availableMinor: 150000, releaseDelayDays: 14 });
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("releases it 14 days later");
+      expect(text).not.toContain("releases it 7 days later");
+    });
+  });
+
+  it("says a zero-day hold releases on delivery, rather than 0 days later", async () => {
+    serve({ earnings: 2700, availableMinor: 150000, releaseDelayDays: 0 });
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("credits an order on delivery and releases it straight away");
+      expect(text).not.toContain("0 days later");
+    });
+  });
+
+  it("reads a one-day hold as a day, not as 1 days", async () => {
+    serve({ earnings: 2700, availableMinor: 150000, releaseDelayDays: 1 });
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("releases it a day later");
+      expect(text).not.toContain("1 days later");
+    });
+  });
+
+  it("treats a null delay as no answer rather than as a zero-day hold", async () => {
+    // Number(null) is 0 and finite, so a guard built on Number() alone promises a shop on a longer
+    // hold that its money is released straight away. Null is a response with no answer in it.
+    serve({ earnings: 2700, availableMinor: 150000, releaseDelayDays: null });
+
+    renderPage();
+    // The default sentence renders before the response arrives, so the case has to wait for the
+    // payload before it can say anything about what the payload did.
+    await awaitPaymentsLoaded();
+
+    const text = document.body.textContent || "";
+    expect(text).toContain("releases it 7 days later");
+    expect(text).not.toContain("straight away");
+  });
+
+  it("keeps the platform default when the response carries no delay", async () => {
+    serve({ earnings: 2700, availableMinor: 150000 });
+
+    renderPage();
+    await awaitPaymentsLoaded();
+
+    expect(document.body.textContent || "").toContain("releases it 7 days later");
+  });
+
+  it("lets the pill wrap at a phone width instead of clipping its own sentence", async () => {
+    // Measured on a 390px render of the shipped page: the pill was 428px wide at x=24, right edge
+    // 452, page scrollWidth still 390 - so "could not be read just now" was cut mid-word with
+    // nothing to scroll. jsdom has no layout engine, so this pins the two properties that produced
+    // the clip: the pill may no longer refuse to shrink or refuse to wrap, and the whole sentence
+    // is in the DOM for the phone to wrap onto a second line.
+    serve({ earnings: 2700, walletFails: true });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(document.body.textContent || "").toContain("Available to withdraw: could not be read just now");
+    });
+
+    const pill = Array.from(document.querySelectorAll("div")).find((element) =>
+      (element.textContent || "").startsWith("Available to withdraw"),
+    ) as HTMLElement;
+    expect(pill).toBeTruthy();
+    expect(pill.className).toContain("min-w-0");
+    expect(pill.className).toContain("max-w-full");
+    expect(pill.className).not.toContain("whitespace-nowrap");
+    expect(pill.className).not.toContain("shrink-0");
   });
 
   it("names the release rule and says the balance ignores the filters", async () => {

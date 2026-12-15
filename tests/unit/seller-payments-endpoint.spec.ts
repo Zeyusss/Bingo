@@ -652,3 +652,28 @@ describe("the same row before and after it is priced", () => {
     expect(after.owedUnknownCount).toBe(0);
   });
 });
+
+describe("the release delay the page names", () => {
+  it("reports the shop's own delay, not the platform default", async () => {
+    // sellers.releaseDelayDays is a per-shop hold the ledger honours (releaseDelayDaysForShop), so a
+    // page that printed 7 regardless would describe the default as this shop's term on the one
+    // screen that answers "when can I withdraw this".
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellers: { releaseDelayDays: 14 } });
+    db.orders.findMany.mockResolvedValue([]);
+
+    const res = makeRes();
+    await getSellerPayments({ seller: { _id: "seller-1" } } as any, res, { query: {} } as any);
+
+    expect(res.json.mock.calls[0][0].summary.releaseDelayDays).toBe(14);
+  });
+
+  it("falls back to the platform default when the shop has none set", async () => {
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellers: { releaseDelayDays: null } });
+    db.orders.findMany.mockResolvedValue([]);
+
+    const res = makeRes();
+    await getSellerPayments({ seller: { _id: "seller-1" } } as any, res, { query: {} } as any);
+
+    expect(res.json.mock.calls[0][0].summary.releaseDelayDays).toBe(7);
+  });
+});

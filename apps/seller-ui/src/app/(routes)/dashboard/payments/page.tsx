@@ -78,6 +78,23 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
+  // The shop's own release delay, from the server, with the platform default only for a response
+  // that carries no figure at all. The sentence under the pills names it: a shop given a longer
+  // hold reads its own term rather than the default.
+  // A number, not something that converts to one: `Number(null)` is 0 and finite, so a response
+  // carrying null would take the zero arm below and promise a shop on a longer hold that its money
+  // is released straight away. The wallet figure fifteen lines down is guarded the same way.
+  const sentDelay = data?.summary?.releaseDelayDays;
+  const releaseDelayDays =
+    typeof sentDelay === "number" && Number.isFinite(sentDelay) ? sentDelay : DEFAULT_RELEASE_DELAY_DAYS;
+  // The hold, said once and in the seller's words: a zero-day shop is paid straight away, a one-day
+  // shop a day later, and nobody reads "1 days" or hears "delivered" twice in one clause.
+  const releaseClause =
+    releaseDelayDays === 0
+      ? "straight away"
+      : releaseDelayDays === 1
+        ? "a day later"
+        : `${releaseDelayDays} days later`;
   const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, earningsAfterLossesTotal: 0, lossesDeductedTotal: 0, lossesExceedingEarningTotal: 0, unrecordedFeePayments: 0, atRiskTotal: 0, owedTotal: 0, owedUnknownCount: 0, owedVerifyingCount: 0 }
 
   // The wallet, for the one figure on this page that is money in hand. Same key and same fetch
@@ -285,7 +302,16 @@ const SellerPayments = () => {
               totals below are sums over the payments the filter matched, and the wallet holds
               what has been delivered and released. It is shop-wide, so the filters below do
               not move it, and the sentence under these badges says so. */}
-          <div className="bg-emerald-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-emerald-200 shadow-sm">
+          {/* This pill carries a sentence, not only a figure: "Available to withdraw: could not be
+              read just now" is the state a seller most needs to read, and as `shrink-0
+              whitespace-nowrap` in a wrapping row it measured 428px wide at x=24 in a 390px
+              viewport - right edge 452, page scrollWidth still 390, so the phone showed
+              "Available to withdraw: could not be read jus" and the rest was cut with nothing to
+              scroll. The loading pill overran by 5px and lost its right border the same way. It
+              may now wrap inside itself and give width back, like the owed sentence above it
+              (row 1776); the radius goes to rounded-2xl because a two-line capsule clips its own
+              words at rounded-full. */}
+          <div className="bg-emerald-50 min-w-0 max-w-full px-4 py-2 rounded-2xl border border-emerald-200 shadow-sm">
             <span className="text-sm text-emerald-800 font-semibold font-[Work Sans]">
               {availableText}
             </span>
@@ -396,7 +422,7 @@ const SellerPayments = () => {
             different populations and different moments, so the page says which is which rather
             than leaving a seller to subtract one from the other and call the gap a mistake. */}
         <p className="text-sm text-gray-500 mt-1 font-[Work Sans]">
-          Available to withdraw is your wallet&apos;s figure across all your orders, and the filters below do not change it. Your earnings here count every paid order the filter matches: the wallet credits an order when it is delivered and releases it {DEFAULT_RELEASE_DELAY_DAYS} days later, so a payment can appear in this list before any of it is withdrawable. Your withdrawals page shows what is still to be released, what a case is holding, and what you have already asked for.
+          Available to withdraw is your wallet&apos;s figure across all your orders, and the filters below do not change it. Your earnings here count every paid order the filter matches: the wallet credits an order on delivery and releases it {releaseClause}, so a payment can appear in this list before any of it is withdrawable. Your withdrawals page shows what is still to be released, what a case is holding, and what you have already asked for.
         </p>
       </div>
 
