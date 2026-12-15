@@ -59,6 +59,7 @@ import {
   refundSettlementOf,
 } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
+import { receiptConfirmClaimWhere } from "../../utils/order-claim-filters";
 import { closeSupersededExpiryWorkItem } from "../../utils/order-expiry-escalation";
 import {
   CHARGEBACK_LOSS_NO_REFUND_NOTE,
@@ -5091,12 +5092,35 @@ export const confirmDeliveryReceived = async (
     if (order.deliveryDisputedAt) {
       return next(new ValidationError("This order has a delivery problem reported, so it cannot be confirmed as received."));
     }
-    if (order.status !== "Pending" || order.paymentMethod !== "Cash on Delivery") {
+    // The same fact the buyer's page reads before it offers the control: no receipt recorded, not
+    // cancelled, not already paid, and a cash order. This used to ask for the status word
+    // "Pending" while the page had stopped asking for it, so on a delivered cash order whose
+    // status column had moved past Pending the page offered the button and this answered 400 -
+    // the one row the control exists for could not be confirmed at all. A client gate and a
+    // server gate that answer different questions is the defect; they answer one now.
+    // The method through the shared predicate, not by string equality: the page asks
+    // `isCashOnDelivery(order.paymentMethod)`, and a row from an older build or a hand edit can say
+    // "COD" or "Cash-on-Delivery". Asking the question a second way here is how a cash order ends up
+    // answering 400 for the buyer's own control - and every other cash decision in this file,
+    // including resolveDeliveryDispute directly below, already uses this predicate.
+    if (
+      !isCashOnDeliveryOrder(order.paymentMethod) ||
+      order.deliveryConfirmedAt ||
+      order.status === "Cancelled" ||
+      order.status === "Paid"
+    ) {
       return next(new ValidationError("This order does not need a receipt confirmation."));
     }
 
-    // Claim only while still Pending, so the auto-confirm job or a second tap
-    // cannot run the same transition twice.
+    // Claim only while no receipt is recorded, so the auto-confirm job or a second tap cannot run
+    // the same transition twice. The predicate is the absence of the stamp rather than the status
+    // word "Pending": the row this confirmation is for can carry any status the lifecycle has
+    // moved it to, and a claim on "Pending" refused exactly those rows. It is still a claim and not
+    // a plain update - the guarded write fails (count 0) the moment another writer stamps the
+    // order, which is what the two racing confirmations need. What it excludes: a row already
+    // stamped, and any row the gate above has already refused for its status - the two guards are
+    // repeated here rather than assumed from the read, because the read and the claim are two
+    // statements and another writer can land between them.
     const claimed = await withOrderEvent(
       prisma,
       {
@@ -5108,7 +5132,7 @@ export const confirmDeliveryReceived = async (
         data: { by: "buyer" },
       },
       {
-        where: { id: orderId, status: "Pending", deliveryStatus: "Delivered" },
+        where: receiptConfirmClaimWhere(orderId),
         data: { status: "Paid", deliveryConfirmedAt: new Date(), updatedAt: new Date() },
       },
     );

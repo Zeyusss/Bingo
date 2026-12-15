@@ -54,7 +54,7 @@ import {
 } from "../../apps/order-service/src/utils/order-notify-filters";
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
 import { sellerDeliveryWhere, stampedOrderWhere } from "../../apps/order-service/src/utils/order-list-filters";
-import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-claim-filters";
+import { claimableOrderWhere, receiptConfirmClaimWhere } from "../../apps/order-service/src/utils/order-claim-filters";
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
@@ -969,5 +969,29 @@ describe("the filter a drift reader puts on clearedAt", () => {
     const where = unclearedDriftWhere();
     expect(where).toEqual(unset("clearedAt"));
     expect(bareNullArms({ OR: [where] })).toEqual([]);
+  });
+});
+
+// The buyer's receipt confirmation. This where shipped matching zero rows: it asked for
+// `deliveryConfirmedAt: null` at the top level, and checkout never writes that field at all, so on
+// every order the app creates the claim matched nothing and the confirmation answered 409. It is
+// the example unset.ts documents, and the reason this file exists.
+describe("the claim the buyer's receipt confirmation makes", () => {
+  it("asks for both optional columns in the absent-or-null form", () => {
+    const where: any = receiptConfirmClaimWhere("order-1");
+
+    expect(where.AND).toEqual([unset("deliveryConfirmedAt"), unset("deliveryDisputedAt")]);
+    // No bare null on an optional column anywhere in it: that is the shape that matched nothing.
+    expect(bareNullArms(where)).toEqual([]);
+    expect(where.deliveryConfirmedAt).toBeUndefined();
+    expect(where.deliveryDisputedAt).toBeUndefined();
+  });
+
+  it("keeps the guards that are not about an optional column plain", () => {
+    const where: any = receiptConfirmClaimWhere("order-1");
+
+    expect(where.id).toBe("order-1");
+    expect(where.deliveryStatus).toBe("Delivered");
+    expect(where.status).toEqual({ notIn: ["Cancelled", "Paid"] });
   });
 });

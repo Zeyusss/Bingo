@@ -489,9 +489,24 @@ export const cashOwedLineFor = ({
   // reaches a cash order, or a provider payment ever exists on one, this needs the payout's kind
   // and becomes a subtraction over a filtered subset. The floor below is what keeps the over-total
   // shapes that cannot reach a cash order from printing a negative if they ever do.
-  const totalMinor = toMinorUnits(Number(totalMajor));
-  if (totalMinor === null || !Number.isFinite(totalMinor)) return null;
+  // Whether the payload can price the order is asked of the raw value, before the conversion.
+  // `Number(null)` is 0 and finite, so coercing first turned an unpriceable total into a
+  // zero-priced order and the arm below could never fire: every null total was answered as "owes
+  // nothing" by the zero-total branch further down, which is the same answer for two different
+  // facts.
+  const priceable = totalMajor != null && Number.isFinite(Number(totalMajor));
+  const totalMinor = priceable ? toMinorUnits(Number(totalMajor)) : null;
   const settledMinor = Number.isFinite(Number(refundSettledMinor)) ? Math.max(0, Number(refundSettledMinor)) : 0;
+  if (totalMinor === null || !Number.isFinite(totalMinor)) {
+    // The order cannot be priced, but money has already gone back against it. This used to answer
+    // null, and on a cash row null is not silence: the page suppresses the fold's "You pay when it
+    // arrives." only when this selector returns a sentence, so a buyer on a partly settled cash
+    // order with an unpriceable total was told to hand over cash for an order that had already
+    // returned some of it. No figure, because there is no priceable one to name; the fact that
+    // does not depend on the price is that some of this order came back.
+    if (settledMinor > 0) return "Some of this order has already come back to you in cash.";
+    return null;
+  }
   // Floored at zero: a settled figure above the total leaves nothing to collect, and a negative
   // sentence would ask the buyer for money the shop owes them.
   const owedMinor = Math.max(0, totalMinor - settledMinor);

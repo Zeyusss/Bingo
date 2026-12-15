@@ -346,8 +346,22 @@ const page = () => {
   // reads, so the reason list and the button cannot disagree about the state.
   const goodsInHand =
     (order?.state?.deliveryStatus ?? order?.deliveryStatus) === "Delivered";
+  // The button and the sentence under it have to answer one question. This read `isPendingCod`,
+  // which is a status word plus the payment method, while the cash sentence is gated on
+  // `deliveryConfirmedAt` - so a delivered cash order whose status column had moved past "Pending"
+  // printed "You still owe the courier 500.00 EGP in cash: the payment has not been recorded as
+  // collected." with no way to record it. `deliveryConfirmedAt` is the fact that says the cash was
+  // accounted for (both receipt writers set it with `status: Paid`), so it is the fact this gate
+  // reads now, with the same two status guards the sentence uses: "Cancelled" because confirming
+  // collection of a cancelled order is meaningless, and "Paid" because the column itself says the
+  // money was accounted for under both models it has had.
   const awaitingReceiptConfirm =
-    isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
+    cashOrder &&
+    !order?.deliveryConfirmedAt &&
+    order?.status !== "Cancelled" &&
+    order?.status !== "Paid" &&
+    order?.deliveryStatus === "Delivered" &&
+    !order?.deliveryDisputedAt;
 
   const handleConfirmReceived = async () => {
     try {

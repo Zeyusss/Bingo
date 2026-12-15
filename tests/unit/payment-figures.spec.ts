@@ -349,6 +349,28 @@ describe("what a cash-on-delivery buyer still has to hand over", () => {
     expect(cashOwedLineFor({ totalMajor: 0, delivery: "arrived" })).toBeNull();
     expect(cashOwedLineFor({ totalMajor: undefined, delivery: "not_arrived" })).toBeNull();
   });
+
+  it("says money came back when the order cannot be priced but some of it settled", () => {
+    // The state that used to print the pay-on-delivery instruction over money that had already come
+    // back: an unpriceable total meant no sentence here, and no sentence is not silence on this page
+    // - the fold's "You pay when it arrives." is suppressed only when this selector answers. No
+    // figure, because there is no priceable one, and the same sentence before and after the parcel.
+    expect(cashOwedLineFor({ totalMajor: null, refundSettledMinor: 400000, delivery: "arrived" })).toBe(
+      "Some of this order has already come back to you in cash.",
+    );
+    expect(cashOwedLineFor({ totalMajor: null, refundSettledMinor: 400000, delivery: "not_arrived" })).toBe(
+      "Some of this order has already come back to you in cash.",
+    );
+  });
+
+  it("still prints no sentence for an unpriceable total with nothing settled", () => {
+    // The other side of that arm, and the one that keeps it honest: with nothing settled the buyer
+    // may still owe the lot, so the pay-on-delivery instruction is not wrong there and this selector
+    // must not suppress it. A settled figure of zero is not a figure that came back.
+    expect(cashOwedLineFor({ totalMajor: null, refundSettledMinor: 0, delivery: "arrived" })).toBeNull();
+    expect(cashOwedLineFor({ totalMajor: null, delivery: "arrived" })).toBeNull();
+    expect(cashOwedLineFor({ totalMajor: undefined, refundSettledMinor: 0, delivery: "not_arrived" })).toBeNull();
+  });
 });
 
 describe("the block's cash sentence comes from the selector, not from a constant", () => {

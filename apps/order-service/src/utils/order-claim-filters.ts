@@ -33,3 +33,37 @@ export const claimableOrderWhere = (
   }
   return where;
 };
+
+/**
+ * The claim the buyer's receipt confirmation makes, as a where that can be read and asserted.
+ *
+ * Every guard the handler's gate reads that another writer can move is repeated here, because the
+ * read and the claim are two statements and a writer can land between them: the absence of the
+ * stamp, the parcel, the two terminal statuses, and the absence of a delivery dispute. The cash
+ * predicate and the ownership check are not repeated because neither can move - `paymentMethod` is
+ * fixed at creation and `userId` has no writer at all. `disputeDelivery` writes
+ * `deliveryDisputedAt` and moves neither the status nor the stamp, so a dispute committed after the
+ * read leaves a where without that clause matching - and stamps a disputed row Paid. The
+ * auto-confirm job claims the same transition with the same absent-field form, for the same reason.
+ *
+ * The status clause admits every status except those two. `ORDER_STATUSES` is five values -
+ * pending_payment, Pending, Paid, Cancelled, abandoned - so it also admits pending_payment and
+ * abandoned, which the old `status: "Pending"` refused. Neither is reachable for a delivered cash
+ * order in the lifecycle, and the negative form is kept because it is the form the page's gate is
+ * written in: two readers of one rule, and a status added later is admitted by both rather than
+ * silently refused by one.
+ *
+ * Exported and pure so its shape can be asserted directly: a filter on an optional column has to go
+ * through `unset`, and a wrong shape does not throw - it matches no rows and the feature silently
+ * does nothing.
+ */
+export const receiptConfirmClaimWhere = (orderId: string) => ({
+  id: orderId,
+  deliveryStatus: "Delivered",
+  status: { notIn: ["Cancelled", "Paid"] },
+  // Both optional columns go through `unset`. A plain `deliveryConfirmedAt: null` does not match a
+  // row that was never written with the field - and checkout never writes it - so the claim matched
+  // zero rows on every order the app creates and the buyer's confirmation answered 409 every time.
+  // That is the failure `unset.ts` documents in its own words, and this where was the example of it.
+  AND: [unset("deliveryConfirmedAt"), unset("deliveryDisputedAt")],
+});
