@@ -192,6 +192,42 @@ describe("the withdrawal freeze read guard", () => {
     expect(calls[0].filtersStatus).toBe(false);
   });
 
+  // The limit money reviewer 2 found while attesting #1444 at tree 79c54f91, pinned so the shape is
+  // visible before someone writes it rather than after.
+  //
+  // The classifier answers "does this read filter on status" by looking for the literal word
+  // `status` in the where text. A where that is an identifier carries no such word, so a read
+  // written as `where: openWhere` - or as a spread of one - classifies as a read by id and the run
+  // stays green at 9 exempt against 9 declared. Both shapes below are the ones the reviewer ran
+  // against the guard; the third read is the inline question they are equivalent to, and it is in
+  // this case so the difference reads as the classifier's, not the fixture's.
+  //
+  // This case is meant to go red when the guard learns to follow the variable: closing it means
+  // resolving the identifier to its declaration, which is a different kind of check rather than a
+  // wider regex, and whoever writes it should replace this case with the one that then holds. The
+  // day it reds is the day the limit is gone.
+  it("classifies a status filter passed as a variable as a read by id, which is the limit it cannot see past", () => {
+    // The script is plain JS, so the shape is named here rather than inferred: the three fields this
+    // case reads, and no `any` to get them.
+    const calls = findCalls(
+      "x.ts",
+      [
+        "prisma.withdrawal_requests.findMany({ where: openWhere })",
+        "prisma.withdrawal_requests.findMany({ where: { ...openWhere } })",
+        'prisma.withdrawal_requests.findMany({ where: { shopId, status: { in: ["pending", "approved"] } } })',
+      ].join("\n"),
+    ) as Array<{ filtersStatus: boolean; usesBuilder: boolean; status: string }>;
+
+    expect(calls.map((call) => call.filtersStatus)).toEqual([false, false, true]);
+    expect(calls.map((call) => call.usesBuilder)).toEqual([false, false, false]);
+    // No status clause is extracted either, which is why the shape cannot be declared in an entry
+    // even by hand: the key's status part is empty, so an entry written for it would match every
+    // other variable where in the file.
+    expect(calls[0].status).toBe("");
+    expect(calls[1].status).toBe("");
+    expect(calls[2].status).toBe('status: { in: ["pending", "approved"] } }');
+  });
+
   it("reports a file under the scope the walk cannot read, because a read there would be invisible", () => {
     // The coverage claim, driven: the walk reads .ts product files only, so a read of
     // withdrawal_requests in another extension is a place the guard cannot see into. It is

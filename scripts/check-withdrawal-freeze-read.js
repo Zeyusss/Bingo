@@ -14,6 +14,19 @@
 // deferred. A read by id is out of scope: it asks "what is this row", not "which rows are
 // open", so it has no status set to get wrong.
 //
+// Two things a green run does not mean, said here so it is not read as more than it is. The walk
+// reads apps/order-service/src and nothing else. That covers the table as it stands - no product
+// source outside order-service reads withdrawal_requests, only three integration specs, and those
+// are fixture setup rather than a path a request takes - but it is a boundary, not a property of
+// the table: a payout or admin path added to another app would sit outside this walk and outside
+// this guard. And the question "does this read filter on status" is answered by looking for the
+// literal word `status` in the where text, so a where handed over as a variable -
+// `where: openWhere`, `where: { ...openWhere }` - classifies as a read by id and stays green.
+// All 24 reads in the service build their where inline today, so that is a limit rather than a live
+// hole; the shape is pinned in tests/unit/withdrawal-freeze-read.spec.ts, which reds when someone
+// closes it. Closing it means resolving the identifier to its declaration, which is a different
+// kind of check rather than a wider regex.
+//
 // Exemptions are declared and counted, not blanket. Each entry names the read it exempts -
 // the file, the enclosing function, the operation and the status clause - and how many reads
 // it covers, and the run fails when an entry covers more than it declares or fewer. The key
