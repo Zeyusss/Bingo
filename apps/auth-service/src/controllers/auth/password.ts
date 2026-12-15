@@ -16,6 +16,8 @@ import {
 } from "@packages/libs/auth/recent-reauth";
 
 // user forget password
+import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
+
 export const userForgetPassword = async (
   req: Request,
   res: Response,
@@ -41,6 +43,9 @@ export const userResetPassword = async (
 ) => {
   try {
     const { email, newPassword } = req.body;
+    // The address is an identifier here too: the reset grant key, the lookup and the write that
+    // follows all have to name the same row, in the one normalised form the login now reads.
+    const address = normaliseEmail(email);
     if (!email || !newPassword) {
       return next(new ValidationError("Email and new password are required"));
     }
@@ -49,19 +54,40 @@ export const userResetPassword = async (
     }
     validatePasswordStrength(newPassword);
 
-    if (!(await isPasswordResetAllowed("user", email))) {
+    if (!(await isPasswordResetAllowed("user", address))) {
       return res.status(403).json({
         success: false,
         message: "Password reset not authorized. Please verify your OTP first.",
       });
     }
 
-    const user = await prisma.users.findUnique({
-      where: { email },
-    });
-    if (!user) {
+    // Case-insensitive, so a row stored with a capital is reset-able by someone who types the
+    // address the ordinary way. A person who gets the code and then cannot finish the reset is a
+    // worse dead end than never getting the code.
+    const match = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.users.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.users.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (match.kind === "many") {
+      console.error(
+        `resetUserPassword: ${match.rows.length} user rows match one address (ids: ${collisionIds(match.rows)}); refusing the reset`,
+      );
+      return next(
+        new ValidationError("This address matches more than one account. Please contact support."),
+      );
+    }
+    if (match.kind === "none") {
       return next(new ValidationError("User not found"));
     }
+    const user = match.row;
     const isSamePassword = await bcrypt.compare(newPassword, user.password!);
     if (isSamePassword) {
       return next(
@@ -76,9 +102,11 @@ export const userResetPassword = async (
     // it before the write, so a revoke that fails leaves the password unchanged
     // instead of changed with the sessions still able to refresh
     await endAllSessionsOrFail("user", user.id);
-    await consumePasswordResetGrant("user", email);
+    await consumePasswordResetGrant("user", address);
+    // Keyed on the row this handler resolved, not on the address it matched: the two can differ
+    // in case, and a write by address is the one that can miss.
     await prisma.users.update({
-      where: { email },
+      where: { id: user.id },
       data: { password: hashedPassword, tokenVersion: tokenVersionBump(user) },
     });
     // a login that landed between the revoke and this write has issued a refresh
@@ -121,6 +149,7 @@ export const sellerResetPassword = async (
 ) => {
   try {
     const { email, newPassword } = req.body;
+    const address = normaliseEmail(email);
     if (!email || !newPassword) {
       return next(new ValidationError("Email and new password are required"));
     }
@@ -129,19 +158,38 @@ export const sellerResetPassword = async (
     }
     validatePasswordStrength(newPassword);
 
-    if (!(await isPasswordResetAllowed("seller", email))) {
+    if (!(await isPasswordResetAllowed("seller", address))) {
       return res.status(403).json({
         success: false,
         message: "Password reset not authorized. Please verify your OTP first.",
       });
     }
 
-    const seller = await prisma.sellers.findUnique({
-      where: { email },
-    });
-    if (!seller) {
+    // Case-insensitive, for the same reason as the buyer handler above.
+    const match = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.sellers.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.sellers.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (match.kind === "many") {
+      console.error(
+        `resetSellerPassword: ${match.rows.length} seller rows match one address (ids: ${collisionIds(match.rows)}); refusing the reset`,
+      );
+      return next(
+        new ValidationError("This address matches more than one account. Please contact support."),
+      );
+    }
+    if (match.kind === "none") {
       return next(new ValidationError("Seller not found"));
     }
+    const seller = match.row;
     const isSamePassword = await bcrypt.compare(newPassword, seller.password!);
     if (isSamePassword) {
       return next(
@@ -155,9 +203,10 @@ export const sellerResetPassword = async (
     // it before the write, so a revoke that fails leaves the password unchanged
     // instead of changed with the sessions still able to refresh
     await endAllSessionsOrFail("seller", seller.id);
-    await consumePasswordResetGrant("seller", email);
+    await consumePasswordResetGrant("seller", address);
+    // Keyed on the row, not the address it matched.
     await prisma.sellers.update({
-      where: { email },
+      where: { id: seller.id },
       data: { password: hashedPassword, tokenVersion: tokenVersionBump(seller) },
     });
     // a login that landed between the revoke and this write has issued a refresh

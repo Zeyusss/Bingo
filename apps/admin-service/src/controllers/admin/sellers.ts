@@ -1,6 +1,7 @@
 import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
 import { retireSeller } from "./seller-retirement";
 import { ConflictError, ValidationError } from "@packages/error-handler";
 import { auditAdminAction } from "../../utils/admin-audit";
@@ -296,10 +297,30 @@ export const demoteSellerToUser = async (
         .status(404)
         .json({ success: false, message: "Seller not found" });
     }
-    const existingUser = await prisma.users.findUnique({
-      where: { email: seller.email },
-    });
-    if (existingUser) {
+    // The row this creates is an account, so its address has to be the compared form or the
+    // person an admin just demoted cannot sign in to the account the admin just made: the
+    // equality lookup would never find a row with no normalised value, and the probe asks for
+    // the exact stored string.
+    const address = normaliseEmail(seller.email);
+    const existing = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.users.findMany({ where: { emailNormalised: value }, take: 2 }),
+        byStoredEmail: (forms) =>
+          prisma.users.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      seller.email,
+    );
+    if (existing.kind === "many") {
+      console.error(
+        `demoteSellerToUser: ${existing.rows.length} user rows match one address (ids: ${collisionIds(existing.rows)}); refusing the demotion`,
+      );
+      return res.status(400).json({
+        success: false,
+        message: "This address matches more than one account. Please contact support.",
+      });
+    }
+    if (existing.kind === "one") {
       return res.status(400).json({
         success: false,
         message: "User with this email already exists",
@@ -309,7 +330,8 @@ export const demoteSellerToUser = async (
       select: userView("adminMutation"),
       data: {
         name: seller.name,
-        email: seller.email,
+        email: address,
+        emailNormalised: address,
         password: seller.password,
         role: "user",
       },

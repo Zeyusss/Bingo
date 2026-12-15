@@ -330,9 +330,9 @@ const ALLOW = [
     stmt:
       "prisma.users.updateMany({ where: { id: user.id, password: storedHash }, data: { password: hashed }, })",
     reason:
-      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between, and writing the old hash back would undo it.",
-    fnHash: "6416679343a031cd",
-    claimHash: "d8362be336a7c96b",
+      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between, and writing the old hash back would undo it. The hash moved on 2026-12-15, and this entry was re-read on that move: the login now resolves the address with one case-insensitive read, refuses an address that matches two rows, and rewrites a row stored in another form to the normalised one with its own updateMany above this write - conditional on the row still holding the form that matched, and best effort, so a P2002 there cannot refuse a person whose password was right. Neither reaches this write - the where here is still the id and the hash this login verified, the data is still the hash - so a miss still means the password changed in between.",
+    fnHash: "affff034e0fb71f5",
+    claimHash: "8496a1d34b0f824c",
   },
   {
     rule: "A",
@@ -341,9 +341,9 @@ const ALLOW = [
     stmt:
       "prisma.sellers.updateMany({ where: { id: seller.id, password: storedHash }, data: { password: hashed }, })",
     reason:
-      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between.",
-    fnHash: "a2abd5694a108926",
-    claimHash: "7d21008702c4262f",
+      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between. The hash moved on 2026-12-15, and this entry was re-read on that move: the login now resolves the address with one case-insensitive read, refuses an address that matches two rows, and rewrites a row stored in another form to the normalised one with its own updateMany above this write - conditional on the row still holding the form that matched, and best effort, so a P2002 there cannot refuse a person whose password was right. Neither reaches this write - the where here is still the id and the hash this login verified, the data is still the hash - so a miss still means the password changed in between.",
+    fnHash: "5f401a3ce677c173",
+    claimHash: "810b6e6af9b9f7d1",
   },
   {
     rule: "A",
@@ -352,9 +352,9 @@ const ALLOW = [
     stmt:
       "prisma.users.updateMany({ where: { id: user.id, password: storedHash }, data: { password: hashed }, })",
     reason:
-      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between.",
-    fnHash: "625e7c900f76e3ae",
-    claimHash: "7d21008702c4262f",
+      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between. The hash moved on 2026-12-15, and this entry was re-read on that move: the login now resolves the address with one case-insensitive read, refuses an address that matches two rows, and rewrites a row stored in another form to the normalised one with its own updateMany above this write - conditional on the row still holding the form that matched, and best effort, so a P2002 there cannot refuse a person whose password was right. Neither reaches this write - the where here is still the id and the hash this login verified, the data is still the hash - so a miss still means the password changed in between.",
+    fnHash: "5ea690d93433bc18",
+    claimHash: "810b6e6af9b9f7d1",
   },
   {
     rule: "A",

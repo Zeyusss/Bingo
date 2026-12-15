@@ -64,8 +64,8 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 
 const db = {
-  users: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
-  sellers: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
+  users: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn() },
+  sellers: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn() },
 };
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: db }));
 
@@ -141,6 +141,8 @@ beforeEach(() => {
   expiresAt.clear();
   nowMs = Date.now();
   jest.clearAllMocks();
+  db.users.findMany.mockResolvedValue([]);
+  db.sellers.findMany.mockResolvedValue([]);
   db.users.findUnique.mockResolvedValue(null);
   db.sellers.findUnique.mockResolvedValue(null);
   db.sellers.findFirst.mockResolvedValue(null);

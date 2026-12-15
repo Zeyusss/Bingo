@@ -110,6 +110,9 @@ export const createAdmin = async ({ prisma, email, password, name, hashPassword 
     data: {
       name: name ? String(name) : nameFromEmail(address),
       email: address,
+      // The value every lookup asks for, written with the address itself. The script has its own
+      // copy of the one-liner (this file is plain JS), and a spec holds the two together.
+      emailNormalised: address,
       password: hashed,
       role: "admin",
     },

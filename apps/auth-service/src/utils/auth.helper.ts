@@ -4,6 +4,7 @@ import { ValidationError } from "@packages/error-handler";
 import redis from "@packages/libs/redis";
 import { sendEmail } from "@packages/mail";
 import prisma from "@packages/libs/prisma";
+import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // 7 to 15 digits, optional leading +. The old pattern accepted a single digit.
@@ -138,15 +139,21 @@ export const OTP_PURPOSE = {
 // that person out of registration AND password reset for an hour - a cheap
 // targeted lockout. With the scope and client ip in the key, an attacker's
 // requests only ever throttle themselves, and the lock lasts minutes.
+// Every builder here normalises the address, for the reason otpCodeKey's own comment gives about
+// one spelling: a slot written under one spelling and read under another is a slot that does not
+// exist. The cooldown in particular was silently not applying - a registration with a capital and
+// a registration with lowercase wrote and read different keys - so the throttle that is supposed
+// to stop a second mail went past. Normalising here rather than at the call sites is what closes
+// the whole family: every write and every read of every OTP slot goes through these builders.
 const otpKey = (name: string, scope: string, email: string, ip: string) =>
-  `otp_${name}:${scope}:${email}:${ip || "unknown"}`;
+  `otp_${name}:${scope}:${normaliseEmail(email)}:${ip || "unknown"}`;
 
 // The slot one live code lives in: one per purpose, per address. The write, the read
 // and the failed-send delete all go through this builder. The template used to be
 // spelled out at each of those three places, and a slot written under one spelling and
 // cleared under another is a slot that outlives its code.
 export const otpCodeKey = (scope: string, email: string) =>
-  `otp:${scope}:${email}`;
+  `otp:${scope}:${normaliseEmail(email)}`;
 
 // Taking the slot back is only safe for the code this call wrote. The send used to delete
 // whatever was in the slot, and by the time its mail came back the slot could hold a code
@@ -174,7 +181,7 @@ const releaseSlotIfOurs = async (
 // describe a code other than the one it was written for. Its life is the code's own
 // remaining life, taken from the slot when the mail is accepted.
 const otpMailedKey = (scope: string, email: string, generation: string) =>
-  `otp_mailed:${scope}:${email}:${generation}`;
+  `otp_mailed:${scope}:${normaliseEmail(email)}:${generation}`;
 
 // The thirty-minute lock an address carries after it spends a code's allowance. Named for
 // what it gates - guessing - because it used to be read only on the send path, where it
@@ -182,7 +189,7 @@ const otpMailedKey = (scope: string, email: string, generation: string) =>
 const OTP_GUESS_LOCK_SECONDS = 1800;
 
 const otpGuessLockKey = (scope: string, email: string, ip: string) =>
-  `otp_guess_lock:${scope}:${email}:${ip || "unknown"}`;
+  `otp_guess_lock:${scope}:${normaliseEmail(email)}:${ip || "unknown"}`;
 
 // How long a code stays usable, and therefore how long its slot is held.
 const OTP_TTL_SECONDS = 300;
@@ -278,7 +285,7 @@ const otpFailedAttemptsKey = (
   scope: string,
   email: string,
   generation: string,
-) => `otp_failed_attempts:${scope}:${email}:${generation}`;
+) => `otp_failed_attempts:${scope}:${normaliseEmail(email)}:${generation}`;
 
 // This one deliberately does NOT carry the generation, and its window is longer than a
 // code's life. SP 800-63B, Sec. 3.1.3.2: "Generating a new authentication secret SHALL
@@ -286,7 +293,7 @@ const otpFailedAttemptsKey = (
 // by forcing a resend would get a fresh allowance per code, and the send routes are
 // unauthenticated, so forcing one costs it a send from its own bucket and nothing else.
 const otpCallerAttemptsKey = (scope: string, email: string, ip: string) =>
-  `otp_caller_attempts:${scope}:${email}:${ip || "unknown"}`;
+  `otp_caller_attempts:${scope}:${normaliseEmail(email)}:${ip || "unknown"}`;
 
 // Every guess one code answers, from everywhere, and the addresses that made them. Both
 // hang off the code's generation and expire with the slot, so the ceiling below is per
@@ -539,7 +546,7 @@ export const sendOtp = async (
   }
   let sent = false;
   try {
-    sent = await sendEmail(email, "Your OTP Code", template, { otp, name });
+    sent = await sendEmail(normaliseEmail(email), "Your OTP Code", template, { otp, name });
   } finally {
     // The slot is written before the send, so a send that does not go through has
     // to take it back: a slot holding a code nobody received refuses its owner a
@@ -602,10 +609,35 @@ export const handleForgetPassword = async (
     if (!email) {
       throw new ValidationError("Email is required");
     }
-    const user =
-      userType === "user"
-        ? await prisma.users.findUnique({ where: { email } })
-        : await prisma.sellers.findUnique({ where: { email } });
+    // Case-insensitive, or a stranded row is told "if an account exists" and never gets a code -
+    // and the spelling that misses it is the ordinary lowercase one.
+    const match = await findByAddress<any>(
+      {
+        byNormalised: async (value) =>
+          userType === "user"
+            ? await prisma.users.findMany({ where: { emailNormalised: value }, take: 2 })
+            : await prisma.sellers.findMany({ where: { emailNormalised: value }, take: 2 }),
+        byStoredEmail: async (forms) =>
+          userType === "user"
+            ? await prisma.users.findMany({ where: { email: { in: forms } }, take: 2 })
+            : await prisma.sellers.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (match.kind === "many") {
+      // Two rows for one address: a code would open whichever of them this code chose to write
+      // for, so none is sent. The person hears the same sentence as everyone else, and the ids
+      // go to the log.
+      console.error(
+        `handleForgetPassword(${userType}): ${match.rows.length} rows match one address (ids: ${collisionIds(match.rows)}); no code sent`,
+      );
+      return res.status(200).json({
+        status: "success",
+        message:
+          "If an account exists for this email, a code has been sent. Please check your inbox.",
+      });
+    }
+    const user = match.kind === "one" ? match.row : null;
     // One answer either way, so the response cannot reveal whether the
     // email has an account.
     const sentMessage = "If an account exists for this email, a code has been sent. Please check your inbox.";
@@ -637,7 +669,7 @@ const RESET_ALLOWED_TTL_SECONDS = 600; // 10 minutes
 export const getResetAllowedKey = (
   userType: "user" | "seller",
   email: string,
-) => `reset_allowed:${userType}:${email.toLowerCase()}`;
+) => `reset_allowed:${userType}:${normaliseEmail(email)}`;
 
 export const grantPasswordReset = async (
   userType: "user" | "seller",

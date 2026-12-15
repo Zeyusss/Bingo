@@ -24,8 +24,8 @@ jest.mock("../../apps/admin-service/src/utils/admin-audit", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    users: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
-    sellers: { findUnique: jest.fn() },
+    users: { findMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
+    sellers: { findFirst: jest.fn(), findUnique: jest.fn() },
   },
 }));
 
@@ -153,7 +153,7 @@ describe("the view is the response", () => {
   });
 
   it("addNewAdmin's role change returns exactly the mutation columns", async () => {
-    db.users.findUnique.mockResolvedValue(fullUser({ role: "user" }));
+    db.users.findMany.mockResolvedValue([fullUser({ role: "user" })]);
     db.users.update.mockResolvedValue(fullUser());
     const res = makeRes();
     await addNewAdmin(
@@ -168,7 +168,7 @@ describe("the view is the response", () => {
 
   it("promoteSellerToAdmin returns exactly the mutation columns for the new user", async () => {
     db.sellers.findUnique.mockResolvedValue(fullSeller());
-    db.users.findUnique.mockResolvedValue(null);
+    db.users.findMany.mockResolvedValue([]);
     db.users.create.mockResolvedValue(fullUser());
     const res = makeRes();
     await promoteSellerToAdmin(
@@ -183,7 +183,7 @@ describe("the view is the response", () => {
 
   it("no secret reaches any of those responses", async () => {
     db.users.findMany.mockResolvedValue([fullUser()]);
-    db.users.findUnique.mockResolvedValue(fullUser({ role: "user" }));
+    db.users.findMany.mockResolvedValue([fullUser({ role: "user" })]);
     db.users.update.mockResolvedValue(fullUser());
     db.sellers.findUnique.mockResolvedValue(fullSeller());
     db.users.create.mockResolvedValue(fullUser());
@@ -193,7 +193,7 @@ describe("the view is the response", () => {
     const change = makeRes();
     await addNewAdmin({ body: { email: "ada@example.com", role: "admin" } } as any, change, jest.fn());
     // The promotion refuses when a user with the seller's email exists.
-    db.users.findUnique.mockResolvedValue(null);
+    db.users.findMany.mockResolvedValue([]);
     const promote = makeRes();
     await promoteSellerToAdmin(
       { params: { sellerId: "64b000000000000000000002" } } as any,

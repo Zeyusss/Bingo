@@ -5,6 +5,7 @@ import { NextFunction, Request, Response } from "express";
 import { signAccessToken } from "../../utils/access-token";
 import { OTP_PURPOSE, checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
+import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { hashPassword, rehashPasswordOnLogin } from "../../utils/password-hash";
@@ -51,10 +52,35 @@ export const userRegistration = async (
 
     validateRegistrationData(req.body, "user");
 
+    // The address this account will hold, in the one form every identifier comparison uses: the
+    // existence check below, the OTP throttle keys, and the row this route writes. A registration
+    // stored with a capital is a login that only works with that capital.
+    const address = normaliseEmail(email);
     const startTime = Date.now();
-    const existingUser = await prisma.users.findUnique({
-      where: { email },
-    });
+    // Tolerant on purpose, and this is the worse half of the defect: a row stranded by the read
+    // flip is invisible to a normalised existence check, so a fresh registration with the same
+    // address would create a SECOND account and strand the first one's orders with it. A lockout
+    // is loud; a duplicate account is silent.
+    const existing = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.users.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.users.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (existing.kind === "many") {
+      console.error(
+        `userRegistration: ${existing.rows.length} user rows match one address (ids: ${collisionIds(existing.rows)}); refusing a second registration`,
+      );
+    }
+    // A collision and a hit take the same path: two rows for one address is not a reason to
+    // create a third account.
+    const existingUser = existing.kind !== "none";
     const dbQueryTime = Date.now() - startTime;
 
     await requestLogger.dbQuery(
@@ -68,8 +94,8 @@ export const userRegistration = async (
     // Throttle first, and answer the same way whether or not the email is
     // already registered: a different answer here is an account-enumeration
     // oracle. When the email exists we just skip sending the OTP.
-    await checkOtpRestrictions(email, OTP_PURPOSE.registerUser, req.ip);
-    await trackOtpRequests(email, OTP_PURPOSE.registerUser, req.ip);
+    await checkOtpRestrictions(address, OTP_PURPOSE.registerUser, req.ip);
+    await trackOtpRequests(address, OTP_PURPOSE.registerUser, req.ip);
 
     if (existingUser) {
       await requestLogger.warning(
@@ -151,13 +177,35 @@ export const verifyUserRegistrationOtp = async (
       );
     }
     validateRegistrationData(req.body, "user");
+    // The row this handler writes carries the normalised address, so the account it creates is
+    // the one the login lookup will find.
+    const address = normaliseEmail(email);
     // Prove the inbox first; only someone who read the OTP learns whether the
     // email already has an account.
     await verifyOtp(email, otp, OTP_PURPOSE.registerUser, req.ip);
-    const user = await prisma.users.findUnique({
-      where: { email },
-    });
-    if (user) {
+    // Case-insensitive, like every other existence check: an exact normalised match is exactly
+    // what misses a row written before this landed, and the answer here is a second account.
+    const existing = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.users.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.users.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (existing.kind === "many") {
+      console.error(
+        `verifyUserRegistrationOtp: ${existing.rows.length} user rows match one address (ids: ${collisionIds(existing.rows)}); refusing a second account`,
+      );
+      return next(
+        new ValidationError("This address matches more than one account. Please contact support."),
+      );
+    }
+    if (existing.kind === "one") {
       return next(new ValidationError("User already exists with this email"));
     }
 
@@ -166,7 +214,10 @@ export const verifyUserRegistrationOtp = async (
     const newUser = await prisma.users.create({
       data: {
         name,
-        email,
+        email: address,
+        // The value every lookup asks for, written with the address itself so the two cannot
+        // disagree.
+        emailNormalised: address,
         phone: normalizePhone(phone) ?? phone,
         password: hashedPassword,
       },
@@ -225,9 +276,41 @@ export const userLogin = async (
     }
 
     const dbStartTime = Date.now();
-    const user = await prisma.users.findUnique({
-      where: { email },
-    });
+    // The address is an identifier: one helper, so a capital or a pasted space resolves to the
+    // row it names instead of a second account that does not exist.
+    const address = normaliseEmail(email);
+    // One case-insensitive read: the spelling a locked-out person types is the ordinary lowercase
+    // one, and the row they cannot reach is the one stored with a capital. `take: 2` is what makes
+    // "more than one row holds this address" something this code can see.
+    const match = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.users.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.users.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (match.kind === "many") {
+      // Signing in on either row would put this person inside an account that may not be theirs.
+      // The refusal is the one a wrong password gets, at the same cost and counted the same way:
+      // answering differently because of what the database holds is an oracle, and this branch is
+      // reachable by anyone who knows an address. The ids go to the log only.
+      await requestLogger.authFailure("Address matches more than one account", {
+        metadata: {
+          email,
+          reason: "address_collision",
+          ids: collisionIds(match.rows),
+        },
+      });
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      await recordAccountFailure(address);
+      return next(new AuthError("Invalid email or password"));
+    }
+    const user = match.kind === "one" ? match.row : null;
     const dbQueryTime = Date.now() - dbStartTime;
 
     await requestLogger.dbQuery(
@@ -244,7 +327,7 @@ export const userLogin = async (
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
       // Counted for invented addresses too, so the delay never says which
       // addresses are real.
-      await recordAccountFailure(email);
+      await recordAccountFailure(address);
       await requestLogger.authFailure("User not found", {
         metadata: { email, reason: "user_not_found" },
       });
@@ -262,7 +345,7 @@ export const userLogin = async (
     );
 
     if (!isMatch) {
-      await recordAccountFailure(email);
+      await recordAccountFailure(address);
       await requestLogger.authFailure("Invalid password", {
         userId: user.id,
         metadata: { email, reason: "invalid_password" },
@@ -272,7 +355,26 @@ export const userLogin = async (
 
     // The password was right: this is not a guessing run, whatever the account
     // is or is not allowed to do next.
-    await clearAccountFailures(email);
+    await clearAccountFailures(address);
+    // Converge a row written before normalisation to the form every lookup now asks for. The
+    // filter carries the address that matched, so a concurrent change loses the race rather than
+    // being overwritten by this read.
+    if (match.kind === "one" && match.stored !== match.normalised) {
+      try {
+        await prisma.users.updateMany({
+          where: { id: match.row.id, email: match.stored },
+          // Both forms in one write: the address as stored, and the value every lookup asks for.
+          data: { email: match.normalised, emailNormalised: match.normalised },
+        });
+      } catch (error: any) {
+        // Best effort, and it must never fail the login: a second row already holding the
+        // normalised form (P2002) is a collision to report, not a reason to refuse someone whose
+        // password was right.
+        console.error(
+          `userLogin: could not converge user ${match.row.id} to the normalised address (${String(error?.code ?? error)}); the login continues`,
+        );
+      }
+    }
 
     // Only someone who proved the password hears the account is restricted.
     // Answering before the compare let anyone test an address for "exists but

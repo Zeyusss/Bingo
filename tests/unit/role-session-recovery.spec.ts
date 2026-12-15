@@ -11,7 +11,7 @@
 // the refresh secret, `alg: none`, another role's expiry, or a live identity are
 // not classified, so a genuinely wrong-role caller still gets 403 and its client
 // never refreshes.
-jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: { users: { findUnique: jest.fn() }, sellers: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn() } } }));
+jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: { users: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() }, sellers: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), findFirstOrThrow: jest.fn(), create: jest.fn() } } }));
 jest.mock('@packages/libs/redis', () => ({ __esModule: true, default: { set: jest.fn(), get: jest.fn(), ttl: jest.fn() } }));
 jest.mock('@packages/libs/auth/session-revocation', () => ({ markSessionsRevoked: jest.fn() }));
 jest.mock('../../apps/auth-service/src/controllers/auth/shared', () => ({ logger: { forRequest: () => ({ info: jest.fn(), debug: jest.fn(), error: jest.fn(), authSuccess: jest.fn(), performanceMetric: jest.fn() }) }, stripe: {} }));
@@ -90,6 +90,13 @@ beforeEach(() => {
   (redis.ttl as jest.Mock).mockResolvedValue(3600);
   db.users.findUnique.mockImplementation(async ({ where }: any) => where.id === buyer.id ? buyer : where.id === admin.id ? admin : null);
   db.sellers.findUnique.mockImplementation(async ({ where }: any) => where.id === seller.id ? seller : null);
+  // The address lookups are one case-insensitive read now, so they answer with rows.
+  db.users.findFirst.mockResolvedValue(null);
+  db.sellers.findFirst.mockResolvedValue(null);
+  db.users.findMany.mockImplementation(async ({ where }: any) =>
+    [buyer, admin].filter((row: any) => (where?.email?.in ?? []).includes(row.email)));
+  db.sellers.findMany.mockImplementation(async ({ where }: any) =>
+    [seller].filter((row: any) => (where?.email?.in ?? []).includes(row.email)));
   db.sellers.findFirst.mockResolvedValue(null);
   db.sellers.create.mockResolvedValue(seller);
   (global as any).window = { location: { pathname: '/dashboard' } };

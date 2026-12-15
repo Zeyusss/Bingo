@@ -8,6 +8,7 @@ import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { rehashPasswordOnLogin } from "../../utils/password-hash";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
+import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
 import {
   clearAuthCookies,
   setAccessCookie,
@@ -26,7 +27,42 @@ export const loginAdmin = async (
       return next(new ValidationError("Email and password are required"));
     }
 
-    const user = await prisma.users.findUnique({ where: { email } });
+    // The row is written lowercased (scripts/lib/create-admin.js normalises before it inserts),
+    // so the lookup has to normalise too or an admin cannot sign in with a capital. Same helper
+    // the registration writes and the attempt counter use, so the counter and the lookup agree
+    // about what one address is.
+    const address = normaliseEmail(email);
+    // One case-insensitive read: the spelling a locked-out person actually types is the ordinary
+    // lowercase one, and the row they cannot reach is the one stored with a capital. `take: 2` is
+    // deliberate - it is what makes "more than one row holds this address" a fact this code can
+    // see, rather than an inference from whichever row a single-result query happened to return.
+    const match = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.users.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.users.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (match.kind === "many") {
+      // Two rows for one address is the state the backfill exists to clear. Signing in on either
+      // would put this person inside an account that may not be theirs, so the answer is a
+      // refusal - and it is the SAME refusal a wrong password gets, at the same cost, because
+      // anything that answers differently because of what the database holds is an oracle: an
+      // unauthenticated caller would learn that an address has duplicate rows, pay no compare and
+      // never move the attempt counter. The ids go to the log, where an operator can act on them.
+      console.error(
+        `loginAdmin: ${match.rows.length} user rows match one address (ids: ${collisionIds(match.rows)}); refusing to sign in`,
+      );
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      await recordAccountFailure(address);
+      return next(new AuthError("Invalid email or password"));
+    }
+    const user = match.kind === "one" ? match.row : null;
 
     // One message for unknown emails, non-admins and wrong passwords: each
     // different answer would reveal which emails belong to admins. The compare
@@ -39,10 +75,28 @@ export const loginAdmin = async (
         : DUMMY_PASSWORD_HASH,
     );
     if (!user || user.role !== "admin" || !isMatch) {
-      await recordAccountFailure(email);
+      await recordAccountFailure(address);
       return next(new AuthError("Invalid email or password"));
     }
-    await clearAccountFailures(email);
+    await clearAccountFailures(address);
+    // The one moment this row is known live: converge it to the normalised form, conditional on
+    // it still holding the address that matched, so a concurrent change is not overwritten.
+    if (match.kind === "one" && match.stored !== match.normalised) {
+      try {
+        await prisma.users.updateMany({
+          where: { id: match.row.id, email: match.stored },
+          // Both forms in one write: the address as stored, and the value every lookup asks for.
+          data: { email: match.normalised, emailNormalised: match.normalised },
+        });
+      } catch (error: any) {
+        // Best effort, and it must never fail the login: a second row already holding the
+        // normalised form (P2002) is a collision to report, not a reason to refuse someone whose
+        // password was right.
+        console.error(
+          `loginAdmin: could not converge user ${match.row.id} to the normalised address (${String(error?.code ?? error)}); the login continues`,
+        );
+      }
+    }
     // Only someone who proved the password hears the account is restricted.
     if (user.isBlocked || user.isDeleted) {
       return res.status(403).json({

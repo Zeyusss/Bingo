@@ -35,6 +35,16 @@ model users {
   tokenVersion Int?
   name        String
   email       String       @unique
+  // The address as the product compares it: trimmed and lowercased. Every path that writes
+  // `email` writes this beside it - and that sentence was wrong when it was first written here:
+  // two admin-service routes created a row with the address and no compared form, so the account
+  // they made could not be signed into. tests/unit/email-normalisation.spec.ts now fails if a
+  // create writes one without the other, across every file in the class. Optional only until the
+  // backfill has filled it for every existing row - a required field on a populated collection is
+  // the same trap as a unique index over missing values. Its unique index is SPARSE and lives in
+  // scripts/create-email-normalised-index.mjs, because Prisma cannot express one; the plain
+  // @@index below is the lookup's index, not the guard.
+  emailNormalised String?
   password    String
   phone       String?
   role        UserRole     @default(user)
@@ -59,6 +69,12 @@ model users {
   blogLikes    BlogLike[]   @relation("UserBlogLikes")
   blogCommentReports BlogCommentReport[] @relation("BlogCommentReporter")
   reviewedBlogCommentReports BlogCommentReport[] @relation("BlogCommentReviewer")
+
+  // The ordinary login lookup is an equality on this field, so it is indexed - not unique, and
+  // that is deliberate: a unique index over a populated collection would treat every row written
+  // before the field as null and refuse to build. The unique index belongs in the cut after the
+  // backfill has filled every row.
+  @@index([emailNormalised])
 }
 
 model shopReviws {
@@ -142,6 +158,9 @@ model sellers {
   tokenVersion Int?
   name         String
   email        String    @unique
+  // See the comment on users.emailNormalised: written by every path that writes `email`,
+  // optional until the backfill, and not unique until then either.
+  emailNormalised String?
   phone_number String   @unique
   country      String
   password     String
@@ -183,6 +202,10 @@ model sellers {
   isBlocked    Boolean   @default(false)
   blockedAt    DateTime?
     blogs        Blog[]    @relation("SellerBlogs")
+
+  // See the comment on users.emailNormalised: indexed for the equality every login asks, and not
+  // unique until the backfill has filled every row.
+  @@index([emailNormalised])
 }
 
 model site_config {

@@ -7,10 +7,10 @@ jest.mock("@packages/libs/imagekit", () => ({
 // sign in as the seller.
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    sellers: { findUnique: jest.fn(), update: jest.fn() },
+    sellers: { findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
     shops: { update: jest.fn() },
     products: { updateMany: jest.fn() },
-    users: { findUnique: jest.fn(), create: jest.fn() },
+    users: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn() },
   };
   // Wired through the shared double: the callback is handed the double's tx client, so a
   // write the product code makes on the root client while that transaction is open is
@@ -45,7 +45,7 @@ beforeEach(() => {
   db.sellers.update.mockResolvedValue({ id: sid });
   db.shops.update.mockResolvedValue({ id: "shop-1" });
   db.products.updateMany.mockResolvedValue({ count: 3 });
-  db.users.findUnique.mockResolvedValue(null);
+  db.users.findMany.mockResolvedValue([]);
   db.users.create.mockResolvedValue({ id: "u1" });
   db.sellers.findUnique.mockResolvedValue({
     id: sid,

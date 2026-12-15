@@ -58,8 +58,8 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 
 const db = {
-  users: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
-  sellers: { findUnique: jest.fn(), findFirst: jest.fn() },
+  users: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn() },
+  sellers: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn() },
 };
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: db }));
 
@@ -109,7 +109,7 @@ beforeEach(() => {
   expiresAt.clear();
   nowMs = Date.now();
   jest.clearAllMocks();
-  db.users.findUnique.mockResolvedValue(null);
+  db.users.findMany.mockResolvedValue([]);
 });
 
 it("records no external call for a send that was refused", async () => {

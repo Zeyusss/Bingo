@@ -228,7 +228,9 @@ describe("users", () => {
 
   it("promoteUserToSeller returns only the seller mutation view", async () => {
     db.users.findUnique.mockResolvedValue(fullUser());
-    db.sellers.findUnique.mockResolvedValue(null);
+    // The address check is the shared one now: an indexed equality and, on a miss, a probe for a
+    // row that predates the field. Neither finds anything here.
+    db.sellers.findMany.mockResolvedValue([]);
     db.sellers.findFirst.mockResolvedValue(null);
     db.sellers.create.mockResolvedValue(fullSeller());
     db.users.update.mockResolvedValue(fullUser({ isDeleted: true }));
@@ -274,7 +276,8 @@ describe("sellers", () => {
 
   it("demoteSellerToUser returns only the user mutation view", async () => {
     db.sellers.findUnique.mockResolvedValue(fullSeller());
-    db.users.findUnique.mockResolvedValue(null);
+    // Same as the promotion above: the address check goes through the shared read.
+    db.users.findMany.mockResolvedValue([]);
     db.users.create.mockResolvedValue(fullUser());
     const res = makeRes();
     await demoteSellerToUser({ params: { sellerId: fullSeller().id } } as any, res, jest.fn());

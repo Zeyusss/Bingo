@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
 import { ValidationError } from "@packages/error-handler";
 import { retireSeller } from "./seller-retirement";
 import { auditAdminAction } from "../../utils/admin-audit";
@@ -46,18 +47,54 @@ export const addNewAdmin = async (
       return next(new ValidationError("Invalid role value"));
     }
 
-    const isUser = await prisma.users.findUnique({ where: { email } });
-    if (!isUser) {
+    // The address is an identifier here too: one case-insensitive read reaches a row stored with
+    // a capital, and `take: 2` lets this code see an address that matches two rows instead of
+    // silently changing the role of whichever one a single-result query returned.
+    const match = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.users.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.users.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (match.kind === "many") {
+      console.error(
+        `addNewAdmin: ${match.rows.length} user rows match one address (ids: ${collisionIds(match.rows)}); refusing the role change`,
+      );
+      return next(
+        new ValidationError("This address matches more than one account. Please contact support."),
+      );
+    }
+    if (match.kind === "none") {
       return next(new ValidationError("Something went wrong!"));
     }
 
+    // Keyed on the row's id, never on the address it matched: the two can differ in case.
     const updateRole: any = await prisma.users.update({
       select: userView("adminMutation"),
-      where: { email },
-      data: {
-        role,
-      },
+      where: { id: match.row.id },
+      data: { role },
     });
+    // Convergence is best effort and runs after the role change, so an address another row
+    // already holds (P2002) cannot fail an operator's action.
+    if (match.stored !== match.normalised) {
+      try {
+        await prisma.users.updateMany({
+          where: { id: match.row.id, email: match.stored },
+          // Both forms in one write: the address as stored, and the value every lookup asks for.
+          data: { email: match.normalised, emailNormalised: match.normalised },
+        });
+      } catch (error: any) {
+        console.error(
+          `addNewAdmin: could not converge user ${match.row.id} to the normalised address (${String(error?.code ?? error)}); the role change stands`,
+        );
+      }
+    }
 
     await auditAdminAction(req, "admin.role_change", {
       type: "admin",
@@ -93,10 +130,33 @@ export const promoteSellerToAdmin = async (
         .status(404)
         .json({ success: false, message: "Seller not found" });
     }
-    const existingUser = await prisma.users.findUnique({
-      where: { email: seller.email },
-    });
-    if (existingUser) {
+    // The seller row's own form is the address, not the spelling of it, and the check has to be
+    // case-insensitive for exactly that reason: an exact normalised match is what misses a user
+    // row written before this landed, and the answer here would be a second account for one
+    // address - silently.
+    const address = normaliseEmail(seller.email);
+    const existing = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.users.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.users.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      seller.email,
+    );
+    if (existing.kind === "many") {
+      console.error(
+        `promoteSellerToAdmin: ${existing.rows.length} user rows match the seller's address (ids: ${collisionIds(existing.rows)}); refusing the promotion`,
+      );
+      return res.status(400).json({
+        success: false,
+        message: "This address matches more than one account. Please contact support.",
+      });
+    }
+    if (existing.kind === "one") {
       return res.status(400).json({
         success: false,
         message: "User with this email already exists",
@@ -106,7 +166,8 @@ export const promoteSellerToAdmin = async (
       select: userView("adminMutation"),
       data: {
         name: seller.name,
-        email: seller.email,
+        email: address,
+        emailNormalised: address,
         password: seller.password,
         role: "admin",
       },

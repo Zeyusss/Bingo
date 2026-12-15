@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { NextFunction, Request, Response } from "express";
 import redis from "@packages/libs/redis";
+import { normaliseEmail } from "@packages/utils/email";
 
 // The per-IP limiters cap one address. They say nothing about an account: a
 // thousand addresses each get their own allowance against the same email, so
@@ -21,7 +22,7 @@ const COUNTER_TTL_SECONDS = 15 * 60;
 // The address never lands in a Redis key: keys show up in MONITOR, in dumps and
 // in anyone's debugging, and a keyed email is a list of who tried to log in.
 const accountKey = (email: string) =>
-  crypto.createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
+  crypto.createHash("sha256").update(normaliseEmail(email)).digest("hex");
 
 const countKey = (key: string) => `login_fail:${key}`;
 const delayKey = (key: string) => `login_delay:${key}`;
