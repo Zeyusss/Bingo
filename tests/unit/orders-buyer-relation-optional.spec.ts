@@ -60,7 +60,7 @@ describe("the buyer relation on an order", () => {
 });
 
 describe("a queue row whose buyer row is absent", () => {
-  it("answers with a null buyer instead of failing the page", async () => {
+  it("skips that row, counts it, and renders the rest of the page", async () => {
     db.orders.findMany.mockResolvedValue([
       {
         id: "order-1",
@@ -79,7 +79,28 @@ describe("a queue row whose buyer row is absent", () => {
         shop: { id: "shop-1", name: "Shop" },
       },
     ]);
-    db.orders.count.mockResolvedValue(1);
+    // A second row that can be worked, so the page has something to render: the defect was that one
+    // unrenderable row failed the whole request, and the fix has to be visible as a page that still
+    // arrives.
+    db.orders.findMany.mockResolvedValue([
+      ...(await db.orders.findMany()),
+      {
+        id: "order-2",
+        status: "Paid",
+        total: 900,
+        paymentMethod: "card",
+        refundStatus: null,
+        refundedMinor: 0,
+        refundSettledMinor: 0,
+        needsReconciliationAt: new Date("2026-12-11T10:00:00Z"),
+        reconciliationReason: "provider_timeout",
+        reconciliationKind: "capture",
+        createdAt: new Date("2026-12-10T10:00:00Z"),
+        user: { id: "buyer-1", name: "Buyer" },
+        shop: { id: "shop-1", name: "Shop" },
+      },
+    ]);
+    db.orders.count.mockResolvedValue(2);
 
     const res: any = {};
     res.status = jest.fn().mockReturnValue(res);
@@ -91,10 +112,11 @@ describe("a queue row whose buyer row is absent", () => {
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
     const body = res.json.mock.calls[0][0];
-    // The row is kept, with the buyer the caller has to handle. Dropping it would hide a paid
-    // order from the queue that exists to decide about it.
-    expect(body.orders).toHaveLength(1);
-    expect(body.orders[0].user).toBeNull();
-    expect(body.total).toBe(1);
+    // The page arrives, with the workable row and without the one nobody can act on.
+    expect(body.orders.map((order: any) => order.id)).toEqual(["order-2"]);
+    // And the skip is counted where the operator can see it, so the page does not look complete.
+    expect(body.skipped).toBe(1);
+    expect(body.skippedOrderIds).toEqual(["order-1"]);
+    expect(body.total).toBe(2);
   });
 });

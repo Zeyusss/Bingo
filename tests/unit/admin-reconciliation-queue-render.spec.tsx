@@ -357,6 +357,57 @@ describe("the reconciliation queue screen", () => {
 // has to stay scannable: at 1280 that cell is about 106px wide and the 139-character
 // dispute sentence already ran to thirteen lines there.
 describe("a lost-claim order", () => {
+  // The count is on the wire, and the operator reads a screen. A route that answers `skipped` and a
+  // page that never prints it is the defect this case exists for: the API stays correct and the
+  // screen goes silent, which is what the route's own comment is written against.
+  it("prints how many rows on the page were skipped, with the ids, beside the list", async () => {
+    http.get.mockResolvedValue({
+      data: {
+        success: true,
+        orders: [row()],
+        total: 3,
+        totalPages: 1,
+        skipped: 2,
+        skippedOrderIds: ["ord_01HZX9AAAAAAA1", "ord_01HZX9AAAAAAA2"],
+      },
+    });
+
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/2 orders on this page were skipped/)).toBeTruthy(),
+    );
+    expect(screen.getByText(/stay out of the list until that is repaired/)).toBeTruthy();
+    // The ids, because the count alone is a number with nothing behind it.
+    expect(screen.getByText(/ord_01HZX9AAAAAAA1, ord_01HZX9AAAAAAA2/)).toBeTruthy();
+    // And the queue is not reported as empty: a row rendered.
+    expect(screen.queryByText(/Nothing is waiting for a decision/)).toBeNull();
+  });
+
+  // A page whose every row was skipped answers orders: [] with the count at the limit. Read as
+  // "Nothing is waiting for a decision" it is a false all-clear: the orders are stamped and waiting.
+  it("says nothing on the page could be shown, rather than that nothing is waiting", async () => {
+    http.get.mockResolvedValue({
+      data: {
+        success: true,
+        orders: [],
+        total: 20,
+        totalPages: 1,
+        skipped: 20,
+        skippedOrderIds: ["ord_01HZX9BBBBBB01"],
+      },
+    });
+
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() =>
+      expect(screen.getByText("Nothing on this page could be shown.")).toBeTruthy(),
+    );
+    expect(screen.getByText(/20 orders on this page are stamped and waiting/)).toBeTruthy();
+    expect(screen.getByText(/Nothing has been decided or cleared/)).toBeTruthy();
+    expect(screen.queryByText("Nothing is waiting for a decision.")).toBeNull();
+  });
+
   it("says the state and the reason in one paragraph, and the button names it instead of repeating it", async () => {
     respondWith([row({ reconciliationReason: LOST_CLAIM_RECONCILIATION_REASON })]);
     render(<ReconciliationQueuePage />);

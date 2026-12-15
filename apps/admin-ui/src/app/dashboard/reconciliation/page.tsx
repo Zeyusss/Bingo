@@ -291,6 +291,11 @@ const ReconciliationQueuePage = () => {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  // How many of this page's stamped orders the route could not render, and which ones. The route
+  // answers both; without them the screen shows a short page and no reason for the gap, which is
+  // the state this queue exists to stop being quiet about.
+  const [skipped, setSkipped] = useState(0);
+  const [skippedIds, setSkippedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -324,6 +329,13 @@ const ReconciliationQueuePage = () => {
       );
       setRows(Array.isArray(res.data?.orders) ? res.data.orders : []);
       setTotal(Number(res.data?.total ?? 0));
+      // A route that does not answer the field prints nothing rather than a made-up zero, so the
+      // count is read as absent unless it is a number.
+      const skippedCount = Number(res.data?.skipped ?? 0);
+      setSkipped(Number.isFinite(skippedCount) && skippedCount > 0 ? skippedCount : 0);
+      setSkippedIds(
+        Array.isArray(res.data?.skippedOrderIds) ? res.data.skippedOrderIds.map(String) : []
+      );
       const pages = Math.max(1, Number(res.data?.totalPages ?? 1));
       setTotalPages(pages);
       clampPage(wantedPage, pages, setPage);
@@ -331,6 +343,8 @@ const ReconciliationQueuePage = () => {
       // A failed read must not read as "nothing needs a decision".
       setRows([]);
       setTotal(0);
+      setSkipped(0);
+      setSkippedIds([]);
       setError(
         err?.response?.data?.message ||
           "The reconciliation queue could not be read. Try again before telling anyone it is clear."
@@ -475,6 +489,40 @@ const ReconciliationQueuePage = () => {
     }
   };
 
+  // The pager and the total, in both shapes of the screen. A page whose every row was skipped used
+  // to render the empty sentence and nothing else, which left an operator on page one of several
+  // with no way to reach the rows behind it - the rows are stamped, the page is short, and the
+  // control that walks to the next one has to stay.
+  const queueFooter = (
+    <div className="mt-4 flex items-center justify-between text-sm text-gray-600 max-[899px]:flex-col max-[899px]:items-start max-[899px]:gap-2">
+      <span>
+        {total} order{total === 1 ? "" : "s"} waiting
+        {skipped > 0 && (
+          <> &middot; {skipped} on this page skipped</>
+        )}
+      </span>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={() => setPage((p) => Math.max(1, p - 1))}
+          disabled={page <= 1}
+          className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
+        >
+          <ChevronLeft size={16} /> Previous
+        </button>
+        <span>
+          Page {page} of {totalPages}
+        </span>
+        <button
+          onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+          disabled={page >= totalPages}
+          className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
+        >
+          Next <ChevronRight size={16} />
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div className="p-6">
       <div className="flex items-start justify-between gap-4 max-[899px]:flex-col max-[899px]:items-start">
@@ -511,12 +559,50 @@ const ReconciliationQueuePage = () => {
         </div>
       )}
 
-      {/* An empty queue is a sentence, not a seven-column table with a pager for
-          its single empty page. */}
-      {!loading && !error && rows.length === 0 ? (
-        <div className="mt-6 rounded-xl border border-gray-200 bg-white px-6 py-12 text-center text-sm text-gray-600">
-          Nothing is waiting for a decision.
+      {/* A page the route could not fully render says so, with the orders it could not show.
+          The count alone would be a number with nothing behind it: the ids are what someone
+          repairs the rows from, and they are only in the log otherwise. */}
+      {!loading && !error && skipped > 0 && rows.length > 0 && (
+        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p>
+            {skipped === 1
+              ? "1 order on this page was skipped: the queue could not read enough of the row to show it."
+              : `${skipped} orders on this page were skipped: the queue could not read enough of each row to show them.`}{" "}
+            {skipped === 1 ? "It stays" : "They stay"} stamped and stay out of the list until that is
+            repaired.
+          </p>
+          {skippedIds.length > 0 && (
+            <p className="mt-1 break-all font-mono text-xs">{skippedIds.join(", ")}</p>
+          )}
         </div>
+      )}
+
+      {/* An empty queue is a sentence, not a seven-column table with a pager for
+          its single empty page. A page where every row was skipped is not an empty queue: the
+          orders are there and stamped, so it says that instead. */}
+      {!loading && !error && rows.length === 0 ? (
+        <>
+        <div className="mt-6 rounded-xl border border-gray-200 bg-white px-6 py-12 text-center text-sm text-gray-600">
+          {skipped > 0 ? (
+            <>
+              <p className="font-medium text-gray-800">Nothing on this page could be shown.</p>
+              <p className="mt-2">
+                {skipped === 1
+                  ? "1 order on this page is stamped and waiting, but the queue could not read enough of the row to show it. Nothing has been decided or cleared."
+                  : `${skipped} orders on this page are stamped and waiting, but the queue could not read enough of each row to show them. Nothing has been decided or cleared.`}
+              </p>
+              {skippedIds.length > 0 && (
+                <p className="mt-2 break-all font-mono text-xs">{skippedIds.join(", ")}</p>
+              )}
+            </>
+          ) : (
+            "Nothing is waiting for a decision."
+          )}
+        </div>
+        {/* The rows behind this page are still stamped and still reachable: a page that is
+            entirely skipped is a short page, not the end of the queue. */}
+        {skipped > 0 && queueFooter}
+        </>
       ) : (
         <>
           {/* Row 1260. Above 1440 this is a table; below it, one card per row.
@@ -864,30 +950,7 @@ const ReconciliationQueuePage = () => {
             </table>
           </div>
 
-          <div className="mt-4 flex items-center justify-between text-sm text-gray-600 max-[899px]:flex-col max-[899px]:items-start max-[899px]:gap-2">
-            <span>
-              {total} order{total === 1 ? "" : "s"} waiting
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                disabled={page <= 1}
-                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
-              >
-                <ChevronLeft size={16} /> Previous
-              </button>
-              <span>
-                Page {page} of {totalPages}
-              </span>
-              <button
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                disabled={page >= totalPages}
-                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
-              >
-                Next <ChevronRight size={16} />
-              </button>
-            </div>
-          </div>
+          {queueFooter}
         </>
       )}
 

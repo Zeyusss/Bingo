@@ -6141,12 +6141,38 @@ export const getReconciliationQueue = async (
       prisma.orders.count({ where }),
     ]);
 
+    // A row whose buyer row is absent cannot be worked from this screen - there is nobody to pay -
+    // and it used to fail the whole page instead: the relation was declared required, Prisma threw
+    // on the row, and every page answered 500. The declaration is optional now, so the row arrives
+    // with `user: null` and this is the seatbelt that keeps it out of the list.
+    //
+    // Skipped, and counted where the operator can see it: the queue prints the count and the ids
+    // beside the list, and a page whose every row was skipped says so instead of drawing an empty
+    // queue. Silent skipping is the same defect in a quieter form: the page would look complete
+    // while rows it exists to decide about were missing from it, and the total would disagree with
+    // what is on screen with nothing to explain the gap. The count is answered here rather than
+    // derived on the screen because this is the only place that knows which rows were dropped.
+    const renderable = orders.filter((order: any) => order?.user?.id);
+    const skippedOrderIds = orders
+      .filter((order: any) => !order?.user?.id)
+      .map((order: any) => String(order.id));
+    if (skippedOrderIds.length > 0) {
+      logger.warning(
+        `[reconciliation-queue] page ${page} skipped ${skippedOrderIds.length} stamped order(s) with no buyer row: ${skippedOrderIds.join(", ")}. They stay stamped and stay out of the list until the buyer row is repaired.`,
+      );
+    }
+
     res.status(200).json({
       success: true,
-      orders,
+      orders: renderable,
+      // Both numbers, because they answer different questions: `total` is how many orders are
+      // stamped and waiting, `skipped` is how many of this page could not be shown. A screen that
+      // prints only the first would look complete.
       currentPage: page,
       totalPages: Math.ceil(total / limit),
       total,
+      skipped: skippedOrderIds.length,
+      skippedOrderIds,
     });
   } catch (error) {
     return next(error);
