@@ -43,6 +43,11 @@ const MAX_ANNOTATIONS = 25;
  * It also prints the command that sets both fields, which is the repair and stays in the log
  * rather than on the run page: an annotation is a sentence about what broke.
  */
+// The shapes jest and the libraries under it print as complaints rather than as case names.
+// Matched only at the start of a header's text, so a case legitimately called "Console output is
+// escaped" or "Error handling keeps the row" is still a case.
+const COMPLAINT_SHAPE = /^(warning:|deprecation warning|unhandled rejection|unhandled error|error:|console error)/i;
+
 function annotationsFor(text, flavour) {
   const lines = String(text).split(/\r?\n/);
   const found = [];
@@ -50,26 +55,90 @@ function annotationsFor(text, flavour) {
 
   if (flavour === "jest") {
     let file = "";
-    for (const line of lines) {
+    const failedFiles = [];
+    // Jest prints a test's captured console output under a `● Console` header, and that body is
+    // text a test printed, not a list of cases. A complaint formatted with a leading bullet
+    // lands there at the same two-space indent a failure header uses, so indentation alone
+    // cannot tell them apart: naming one puts a case on the run page that nobody wrote, and the
+    // next reader goes looking for it. The block is therefore tracked, and what ends it is
+    // looked ahead to - a logged line is followed by jest's own `console.<method>` line or by
+    // text indented under it, while a failure header is followed by a failure body.
+    let inConsole = false;
+    // What a failure body looks like: jest's expectation line, its Expected/Received pair, a
+    // thrown error, or the stack under one. A stack alone is a failure body outside a console
+    // block and console text inside one, which is why the two are told apart below rather than
+    // by indentation.
+    const FAILURE_STRONG = /^\s{4,}(expect\(|expect\b|Expected\b|Received\b|thrown\b|Error\b|\w*Error\b)/;
+    const FAILURE_STACK = /^\s{4,}at\s/;
+    const bodyKind = (index) => {
+      for (let at = index + 1; at < lines.length; at += 1) {
+        const next = lines[at];
+        if (next.trim() === "") continue;
+        if (/^ {2}● /.test(next)) return "none";
+        if (/^\S/.test(next)) return "none";
+        if (FAILURE_STRONG.test(next)) return "strong";
+        if (FAILURE_STACK.test(next)) return "stack";
+        return "none";
+      }
+      return "none";
+    };
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
       const failedFile = /^FAIL\s+(\S+\.spec\.[cm]?tsx?)\s*$/.exec(line.trim());
       if (failedFile) {
         file = failedFile[1];
+        failedFiles.push(file);
+        inConsole = false;
         continue;
       }
-      // A failure header is indented exactly two spaces. Deeper than that is inside a captured
-      // console block, where a logged line that happens to begin with "● " is text a test
-      // printed rather than a case - and naming it would put a case that did not fail on the
-      // run page. The block's own header is `● Console` with nothing after it, so the filter is
-      // equality rather than a prefix: a case legitimately called "Console output is escaped"
-      // still gets named.
+      // A top-level line is jest's next suite result, so nothing under the console block is
+      // still being printed.
+      if (/^\S/.test(line) && line.trim() !== "") inConsole = false;
       const header = /^ {2}● (.+?)\s*$/.exec(line);
       if (!header) continue;
       const name = header[1];
-      if (name === "Console") continue;
+      // The block's own header is `● Console` with nothing after it, so the filter is equality
+      // rather than a prefix: a case legitimately called "Console output is escaped" still gets
+      // named.
+      if (name === "Console") {
+        inConsole = true;
+        continue;
+      }
+      // A word list is a cheap early skip and nothing more: it cannot know the next complaint
+      // the runner invents, so the decision below does not rest on it.
+      if (COMPLAINT_SHAPE.test(name)) continue;
+      const body = bodyKind(index);
+      if (inConsole) {
+        // Inside a console block only an assertion or an error line under the bullet ends the
+        // block. A stack there is the logged text's own indentation, so it stays console text.
+        if (body !== "strong") continue;
+        inConsole = false;
+      }
+      // A bullet with no failure body under it is not a case, whatever it says and whatever its
+      // indentation. That is what keeps jest's teardown, worker-exit and did-not-exit lines out
+      // of the list without a word list having to name them.
+      //
+      // The residual, stated rather than fixed: a complaint followed by a stack is still named.
+      // "Cannot log after tests are done..." with a six-space stack under it comes back as a case,
+      // and so does an ExperimentalWarning with a stack. Jest prints those complaints with a
+      // message or a log line rather than a stack, which is why the body rule skips them; a
+      // library warning printed as a bullet with a stack is the one shape that survives. Refusing
+      // a stack as a body would close that and reopen the opposite failure - a genuine thrown
+      // error prints a stack and sometimes no expectation line, and dropping it is the wrong
+      // answer this rule exists to avoid.
+      if (body === "none") continue;
       const key = `${file}::${name}`;
       if (seen.has(key)) continue;
       seen.add(key);
       found.push({ kind: "case", file, name });
+    }
+    // A spec that failed while its output named nothing this can read is reported as the spec
+    // that failed, not as a case-shaped guess: a wrong name costs a reader a search for a case
+    // nobody wrote, and naming nothing costs them one look at the log.
+    for (const failedFile of failedFiles) {
+      if (!found.some((item) => item.kind === "case" && item.file === failedFile)) {
+        found.push({ kind: "unnamed", file: failedFile });
+      }
     }
     const summary = /^Tests:\s+(.+)$/m.exec(String(text));
     if (summary) {
@@ -129,6 +198,15 @@ function render(found) {
   const lines = [];
   let cases = 0;
   for (const item of found) {
+    if (item.kind === "unnamed") {
+      cases += 1;
+      if (cases <= MAX_ANNOTATIONS) {
+        lines.push(
+          `::error file=${item.file}::this spec failed and its output named no failing case this annotator can read, so read the step log rather than looking for a case with this name`,
+        );
+      }
+      continue;
+    }
     if (item.kind !== "case") continue;
     cases += 1;
     if (cases > MAX_ANNOTATIONS) continue;

@@ -68,6 +68,185 @@ describe("the integration step's output", () => {
   });
 });
 
+// A complaint printed inside a console block sits at the same two-space indent a failure header
+// uses, so indentation alone cannot separate them. Naming one puts a case on the run page that
+// nobody wrote, which is worse than naming nothing: the next reader goes looking for it. The
+// shape below is the one that cost an afternoon - a React warning logged by the test, formatted
+// with a leading bullet, above the failure that was the actual finding.
+const complaintAboveFailure = [
+  "FAIL tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts",
+  "  ● Console",
+  "",
+  "    console.error",
+  "      Warning: Each child in a list should have a unique key prop.",
+  "",
+  "  ● Warning: Each child in a list should have a unique key prop.",
+  "",
+  "      at ProductList (apps/user-ui/src/product-list.tsx:12:9)",
+  "",
+  "  ● the seller ledger › credits the chargeback once, and a second pass writes nothing",
+  "",
+  "    expect(received).toBe(expected)",
+  "",
+  "      at Object.<anonymous> (tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts:40:5)",
+  "",
+  "Tests:       1 failed, 12 passed, 13 total",
+].join("\n");
+
+describe("a complaint is not a case", () => {
+  it("names the real case under a console complaint instead of the complaint", () => {
+    const cases = annotationsFor(complaintAboveFailure, "jest").filter((item: Found) => item.kind === "case");
+    expect(cases.map((item: Found) => item.name)).toEqual([
+      "the seller ledger › credits the chargeback once, and a second pass writes nothing",
+    ]);
+  });
+
+  // The measured shapes: jest's teardown complaint, its worker-exit and did-not-exit lines, a
+  // Node experimental warning, and a React key warning. Each is printed at the header indent with
+  // no console block above it, so indentation cannot reject them and no word list can know the
+  // next one. What rejects them is that no failure body follows: a case header is a header
+  // because jest prints the assertion or the error under it.
+  it("names none of the runner's own complaints as a case", () => {
+    const complaints = [
+      "Cannot log after tests are done. Did you forget to wait for something async in your test?",
+      "A worker process has failed to exit gracefully and has been force exited.",
+      "Jest did not exit one second after the test run has completed.",
+      "ExperimentalWarning: The Fetch API is an experimental feature.",
+      "Each child in a list should have a unique key prop.",
+    ];
+    for (const complaint of complaints) {
+      const log = ["FAIL tests/unit/c.spec.ts", `  ● ${complaint}`, "", "Tests: 1 failed, 0 passed, 1 total"].join("\n");
+      const found = annotationsFor(log, "jest");
+      expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
+      expect(found.some((item: Found) => (item.name ?? "").includes(complaint.slice(0, 20)))).toBe(false);
+    }
+  });
+
+  it("names a repeated case once when the body is there both times", () => {
+    // Jest prints the failing case again in its closing summary. That repeat is bare, and a bare
+    // header is now correctly not a case - so the dedupe path is exercised here with a synthetic
+    // log where the case really does carry a body twice, rather than by bending the fixture that
+    // claims to be a real log.
+    const repeated = [
+      "FAIL tests/unit/g.spec.ts",
+      "  ● the sweep retries a locked row",
+      "",
+      "    expect(received).toBe(expected)",
+      "",
+      "      at Object.<anonymous> (tests/unit/g.spec.ts:42:11)",
+      "",
+      "  ● the sweep retries a locked row",
+      "",
+      "    expect(received).toBe(expected)",
+      "",
+      "Tests: 1 failed, 0 passed, 1 total",
+    ].join("\n");
+    const cases = annotationsFor(repeated, "jest").filter((item: Found) => item.kind === "case");
+    expect(cases.map((item: Found) => item.name)).toEqual(["the sweep retries a locked row"]);
+  });
+
+  it("does not name a bullet that follows a blank line inside a console block", () => {
+    // The shape real logs print: jest's block header, then the logged text as a bullet at the
+    // header indent after a blank line, then the next bullet the same way. Neither has a failure
+    // body, and neither is a case.
+    const loggedBullets = [
+      "FAIL tests/unit/e.spec.ts",
+      "  ● Console",
+      "",
+      "  ● Cannot log after tests are done. Did you forget to wait for something async in your test?",
+      "",
+      "  ● A worker process has failed to exit gracefully and has been force exited.",
+      "",
+      "Tests: 1 failed, 0 passed, 1 total",
+    ].join("\n");
+    const found = annotationsFor(loggedBullets, "jest");
+    expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
+  });
+
+  it("still names a genuine failure whose body is a stack rather than an expectation", () => {
+    // The risk the lookahead creates in the other direction: dropping a real case name. A thrown
+    // error prints its stack, sometimes with no expectation line at all, and that is a case.
+    const thrown = [
+      "FAIL tests/unit/f.spec.ts",
+      "  ● the sweep retries a locked row",
+      "",
+      "      at Object.<anonymous> (tests/unit/f.spec.ts:42:11)",
+      "",
+      "Tests: 1 failed, 0 passed, 1 total",
+    ].join("\n");
+    const cases = annotationsFor(thrown, "jest").filter((item: Found) => item.kind === "case");
+    expect(cases.map((item: Found) => item.name)).toEqual(["the sweep retries a locked row"]);
+  });
+
+  it("does not name a two-space bullet with no failure body under it", () => {
+    // The new rule on its own: the line is at the header indent, matches no complaint shape, and
+    // has nothing under it. Only the failure-body lookahead can reject it.
+    const noBody = [
+      "FAIL tests/unit/d.spec.ts",
+      "  ● the row is still pending after the sweep",
+      "",
+      "  ● a second bullet with no body either",
+      "",
+      "Tests: 1 failed, 0 passed, 1 total",
+    ].join("\n");
+    const found = annotationsFor(noBody, "jest");
+    expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
+  });
+
+  it("keeps a bullet inside a console block out of the case list, whatever its text", () => {
+    // The shape that only the block tracking can reject: the logged line sits at exactly two
+    // spaces, so the header regex matches it, and its text matches none of the complaint shapes,
+    // so the shape rule cannot reject it either. What rejects it is that the line is inside a
+    // console block - the block's body is jest's own `console.<method>` line. Delete the
+    // tracking and this line is named as a case again.
+    const bulletInsideBlock = [
+      "FAIL tests/integration/b.spec.ts",
+      "  ● Console",
+      "",
+      "  ● Each child in a list should have a unique key prop.",
+      "",
+      "      at ProductList (apps/user-ui/src/product-list.tsx:12:9)",
+      "",
+      "Tests:       1 failed, 0 passed, 1 total",
+    ].join("\n");
+    const found = annotationsFor(bulletInsideBlock, "jest");
+    expect(found.filter((item: Found) => item.kind === "case").map((item: Found) => item.name)).toEqual([]);
+    expect(found.some((item: Found) => /unique key prop/.test(item.name))).toBe(false);
+  });
+
+  it("never treats a complaint-shaped line as a header, at either indent", () => {
+    // Two spaces with no console block around it, and four spaces, which is inside a console
+    // body by the old rule. Neither is a case, and the failure the run reported is still named
+    // by the spec rather than by a guess.
+    const complaintsOnly = [
+      "FAIL tests/integration/a.spec.ts",
+      "    ● Warning: four spaces is a console body, never a header",
+      "",
+      "  ● Warning: two spaces is the header indent, and this is still a complaint",
+      "",
+      "Tests:       1 failed, 0 passed, 1 total",
+    ].join("\n");
+    const found = annotationsFor(complaintsOnly, "jest");
+    const cases = found.filter((item: Found) => item.kind === "case");
+    expect(cases.map((item: Found) => item.name)).toEqual([]);
+    expect(found.some((item: Found) => /Warning/.test(item.name))).toBe(false);
+  });
+
+  it("says the spec failed and names no case rather than guessing one", () => {
+    // The honest direction: an output this annotator cannot read costs a reader one look at the
+    // log, and a plausible-looking wrong name costs them a search for a case nobody wrote.
+    const found = annotationsFor(
+      ["FAIL tests/integration/a.spec.ts", "  ● Warning: nothing here is a case", "", "Tests: 1 failed, 0 passed, 1 total"].join("\n"),
+      "jest",
+    );
+    const { lines, cases } = render(found);
+    expect(cases).toBe(1);
+    expect(lines).toContain(
+      "::error file=tests/integration/a.spec.ts::this spec failed and its output named no failing case this annotator can read, so read the step log rather than looking for a case with this name",
+    );
+  });
+});
+
 describe("the flows runner's output", () => {
   it("names each failing flow with the reason it gave", () => {
     const { lines } = render(annotationsFor(flowsLog(), "flows"));
