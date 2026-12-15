@@ -543,3 +543,132 @@ describe("the run status answers whether the sweep did its work", () => {
     expect(last[1]).toMatchObject({ status: "Success", details: { unreadable: 1 } });
   });
 });
+
+describe("a page the sweep could not read", () => {
+  // The row this closes: one `order_cases` document missing a required field makes the typed
+  // read throw, and the sweep's page is ordered and limited, so the throw costs the page and the
+  // same page is at the head next run. The two halves are pinned here - the page survives with
+  // the document named, and the run reports that it covered fewer orders than it asked for.
+  const conversionError = (field: string) =>
+    Object.assign(
+      new Error(
+        `Error converting field "${field}" of expected non-nullable type "String", found incompatible value of "null".`,
+      ),
+      { code: "P2032" },
+    );
+
+  // The collection, behaving the way Prisma does rather than the way a fixture usually does: a
+  // read that maps documents throws on the first it cannot convert, and a read that selects `id`
+  // alone cannot throw on that document at all.
+  const pageDb = (
+    dueDocuments: any[],
+    badFields: Record<string, string>,
+    freezeDocuments: any[] = [],
+    orders: any[] = [],
+  ) => ({
+    order_cases: {
+      findMany: jest.fn(async ({ where, select, take }: any) => {
+        let rows = where?.sellerAnsweredAt
+          ? []
+          : where?.status === "awaiting_seller"
+            ? dueDocuments
+            : freezeDocuments;
+        if (where?.id?.in) rows = rows.filter((row: any) => where.id.in.includes(String(row.id)));
+        if (where?.id?.notIn) rows = rows.filter((row: any) => !where.id.notIn.includes(String(row.id)));
+        if (typeof take === "number") rows = rows.slice(0, take);
+        if (!select) {
+          const bad = rows.find((row: any) => badFields[String(row.id)]);
+          if (bad) throw conversionError(badFields[String(bad.id)]);
+        }
+        return rows.map((row: any) => (select ? { id: row.id } : { ...row }));
+      }),
+      findUnique: jest.fn(async () => null),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+    orders: {
+      findMany: jest.fn(async ({ where }: any) => {
+        if (where?.fundsFrozenAt && where?.openCaseId) return [];
+        if (where?.openCaseId) return [];
+        if (where?.id?.in) return orders.filter((order: any) => where.id.in.includes(order.id));
+        return [];
+      }),
+      findUnique: jest.fn(async ({ where }: any) => orders.find((order: any) => order.id === where.id) ?? null),
+    },
+  });
+
+  it("keeps the readable cases, escalates the one behind the bad document, and names what it could not read", async () => {
+    const escalate = jest.fn(async () => ({ ok: true }));
+    // A full page with the bad document at its head, which is the shape the row is about: the page
+    // is ordered and limited, so the case at the end of it is reached only if the read widens past
+    // what it left out. Asserting the call shape instead would stay green with the page still one
+    // case short - the reviewer's probe measured 26 rows with the widening against 25 without, and
+    // this fixture is that arithmetic at the sweep's own batch size.
+    const documents = [
+      { id: "case-bad" },
+      ...Array.from({ length: AUTO_DECIDE_BATCH + 1 }, (_, index) => ({ id: `case-${index}` })),
+    ];
+    const prisma = pageDb(documents, { "case-bad": "helpRequestId" });
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-unreadable", escalate });
+
+    // The case the un-widened read never reaches, and the count the probe measured: 26 with the
+    // widening, 25 without.
+    expect(result.escalated).toContain(`case-${AUTO_DECIDE_BATCH}`);
+    expect(result.escalated).toHaveLength(AUTO_DECIDE_BATCH + 1);
+    expect(result.escalated).not.toContain("case-bad");
+    expect(result.unreadable).toEqual([{ step: "due", id: "case-bad", field: "helpRequestId" }]);
+    // The line, not only the result: a person reading the log has to be able to find the
+    // document and know what is wrong with it.
+    const logged = log.error.mock.calls.map(([line]: any[]) => String(line)).join("\n");
+    expect(logged).toContain("case-bad");
+    expect(logged).toContain("helpRequestId");
+  });
+
+  it("does the same on the freeze page, so one bad document cannot stop a freeze", async () => {
+    // All three page reads go through the same reader; a cut that guarded only the due page
+    // would leave the freeze repair blind, and that repair is what stops an order sitting
+    // frozen forever behind a closed case.
+    const order = { id: "order-1", fundsFrozenAt: null, openCaseId: null };
+    const prisma = pageDb(
+      [],
+      { "case-bad-freeze": "helpRequestId" },
+      [
+        { id: "case-free", orderId: "order-1", status: "open", decidedAt: null, openedAt: now },
+        { id: "case-bad-freeze" },
+      ],
+      [order],
+    );
+
+    const result = await runCaseSweep({
+      prisma,
+      now,
+      runId: "run-freeze-unreadable",
+      escalate: jest.fn(async () => ({ ok: true })),
+    });
+
+    expect(result.frozen).toEqual(["case-free"]);
+    expect(result.unreadable).toEqual([{ step: "freeze", id: "case-bad-freeze", field: "helpRequestId" }]);
+  });
+
+  // Driven through the registered cron tick, because the status has to come from the result the
+  // sweep returns: a test of the mapping alone would stay green if the wrapper stopped counting
+  // what the page could not read.
+  const jobRuns = require("@packages/libs/job-runs");
+  const prismaModule = require("@packages/libs/prisma");
+  const cronLock = require("@packages/libs/cron-lock");
+  const cronSchedule = require("node-cron").default.schedule.mock.calls;
+  const caseSweepTick = cronSchedule.find(([expression]: any[]) => expression === "*/15 * * * *")?.[1];
+
+  it("records the run as Failed when a page it could not read left a case unlooked-at", async () => {
+    const prisma = pageDb([{ id: "case-bad" }], { "case-bad": "helpRequestId" });
+    Object.assign(prismaModule.default, prisma);
+    cronLock.acquireCronLock.mockResolvedValue(true);
+
+    await caseSweepTick();
+
+    const calls = jobRuns.recordJobRun.mock.calls;
+    const recorded = calls[calls.length - 1]?.[1];
+    expect(recorded).toMatchObject({ status: "Failed" });
+    expect(recorded.details.unreadable).toEqual([{ step: "due", id: "case-bad", field: "helpRequestId" }]);
+  });
+});

@@ -1,5 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { SELLER_LEDGER_ACCOUNT } from "@packages/utils/seller-ledger";
+import { isConversionFailure } from "./conversion-failure";
 
 /**
  * Finding the ledger rows Prisma cannot convert.
@@ -31,8 +32,10 @@ import { SELLER_LEDGER_ACCOUNT } from "@packages/utils/seller-ledger";
  */
 export const MALFORMED_ROW_SAMPLE = 20;
 
-export const isConversionFailure = (error: any): boolean =>
-  error?.code === "P2032" || /Error converting field/i.test(String(error?.message ?? ""));
+// The predicate moved to `conversion-failure.ts` when the case sweep needed the same answer, and
+// it is re-exported here so every wallet caller keeps its one import. Two copies of "is Prisma
+// refusing to convert this" is how a guard comes to disagree with the read it guards.
+export { isConversionFailure };
 
 export type LedgerGap = { count: number; ids: string[] };
 

@@ -31,6 +31,7 @@ import {
 } from "../utils/help-request-notify";
 import { unset } from "@packages/libs/mongo/unset";
 import { caseOrderHeldMessage } from "../utils/case-order-filters";
+import { readCasePage, type UnreadableCaseDocument } from "../utils/case-page-read";
 
 const logger = createLogger("order-service");
 
@@ -183,6 +184,37 @@ export type SweepResult = {
   // One entry per case or order a write could not touch. A failure here is not
   // the run's failure: it is the record of what the next run has to retry.
   failed: Array<{ id: string; step: string; error: string }>;
+  // One entry per case document the read could not convert, with the field that did not match
+  // the schema. Kept apart from `failed` because it is not a write that did not land: the case
+  // behind it was never looked at, and the page it sat on came back short of what was asked
+  // for. A run that recorded only `failed` read as healthy while covering fewer orders than its
+  // own page, which is the failure this field exists to make visible.
+  unreadable: Array<{ step: string; id: string; field: string }>;
+};
+
+/**
+ * Record and log the documents a page could not convert.
+ *
+ * The id and the field are both named, because they answer different questions: the id is what a
+ * person repairs, and the field is what tells them what is wrong with it. A line that said only
+ * "a case could not be read" would send someone to the log to learn nothing.
+ *
+ * It goes to `unreadable` rather than `failed` and the run status reads both, so the difference
+ * between "a write did not land" and "a case was never looked at" survives in the record while
+ * neither of them can record a healthy run.
+ */
+const recordUnreadable = (
+  result: SweepResult,
+  step: "due" | "answered" | "freeze",
+  documents: UnreadableCaseDocument[],
+  runId: string,
+) => {
+  for (const document of documents) {
+    result.unreadable.push({ step, id: document.id, field: document.field });
+    logger.error(
+      `[case-sweep] run ${runId} could not read case ${document.id} on the ${step} page: the stored "${document.field}" does not match the schema (${document.error}). The rest of the page was read and this case was not looked at.`,
+    );
+  }
 };
 
 export const runCaseSweep = async (input: {
@@ -208,14 +240,16 @@ export const runCaseSweep = async (input: {
     released: [],
     frozen: [],
     failed: [],
+    unreadable: [],
   };
 
-  const due = await db.order_cases.findMany({
+  const duePage = await readCasePage(db, {
     where: autoDecideWhere(now),
     orderBy: autoDecideOrder(),
     take: AUTO_DECIDE_BATCH,
   });
-  for (const orderCase of due) {
+  recordUnreadable(result, "due", duePage.unreadable, runId);
+  for (const orderCase of duePage.rows) {
     const attempts = Number(orderCase.sweepAttempts ?? 0);
     // Still inside its own backoff: the page moves on to a case that is due
     // instead of spending the run on this one again.
@@ -276,12 +310,13 @@ export const runCaseSweep = async (input: {
   }
 
   // The second pass: cases a seller answered. Same escalation, different sentence.
-  const answered = await db.order_cases.findMany({
+  const answeredPage = await readCasePage(db, {
     where: answeredCaseWhere(now),
     orderBy: { sellerAnsweredAt: "asc" },
     take: AUTO_DECIDE_BATCH,
   });
-  for (const orderCase of answered) {
+  recordUnreadable(result, "answered", answeredPage.unreadable, runId);
+  for (const orderCase of answeredPage.rows) {
     const escalation = await escalate({ db, orderCase, now, runId, kind: "seller_answered" }).catch(
       (error: any) => ({ ok: false as const, reason: "escalation_threw", message: String(error?.message || error) }),
     );
@@ -330,11 +365,13 @@ export const runCaseSweep = async (input: {
   // fine on a fixture and falls over on a full page.
   const markedOrders = await db.orders.findMany({ where: markedOrderWhere(), select: { id: true } });
   const markedOrderIds: string[] = (markedOrders ?? []).map((order: any) => String(order.id));
-  const missing = await db.order_cases.findMany({
+  const missingPage = await readCasePage(db, {
     where: freezePageWhere(markedOrderIds),
     orderBy: { openedAt: "asc" },
     take: AUTO_DECIDE_BATCH,
   });
+  recordUnreadable(result, "freeze", missingPage.unreadable, runId);
+  const missing = missingPage.rows;
   const pageOrders = new Map<string, any>();
   if (missing.length) {
     const rows = await db.orders.findMany({ where: { id: { in: missing.map((c: any) => c.orderId) } } });
@@ -396,17 +433,24 @@ export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () =
       result.released.length ||
       result.frozen.length ||
       result.refused.length ||
-      result.failed.length
+      result.failed.length ||
+      result.unreadable.length
     ) {
       logger.info(`[case-sweep] ${JSON.stringify(result)} in ${Date.now() - started}ms`);
     }
     // The status answers "did the run do its work", and the run already knows: a case
     // whose step threw is in `failed`, and recording Success for it was a claim the run
     // itself contradicted. The rule is the one job-run-status.ts holds, not a second
-    // answer to the same word. reconciliation_sweep below keeps Success deliberately:
-    // an unreadable record is a fact it escalated, not work it failed to do.
+    // answer to the same word.
+    //
+    // An unreadable document counts through that same rule rather than beside it. The case on it
+    // was never looked at, so the run covered fewer orders than the page it asked for, and a green
+    // run over a page nobody could read is exactly the silence this row was opened about.
+    // reconciliation_sweep below keeps Success for its own unreadable records deliberately: there
+    // the record was escalated, so the run did its work. That difference is the reason this one is
+    // counted rather than the word being reused, and it is held by a case on each side.
     await recordJobRun("case_sweep", {
-      status: jobRunStatusOf({ failed: result.failed.length }),
+      status: jobRunStatusOf({ failed: result.failed.length + result.unreadable.length }),
       startedAt,
       durationMs: Date.now() - started,
       details: result,
