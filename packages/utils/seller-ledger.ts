@@ -768,11 +768,12 @@ export class WalletFiguresUnreadable extends Error {
  * seller may withdraw, so a row contributing nothing overstates the balance.
  *
  * Two differences from `figureRead`, stated because they are deliberate rather than accidental. It
- * accepts a numeric string, where `figureRead` refuses anything that is not a number: ledger rows come
- * back from Mongo and a legacy row can carry its amount as a string, and refusing it would take a
- * whole balance down over a row whose amount is perfectly readable. It does not clamp at zero, where
- * `figureRead` does: those three figures are magnitudes subtracted from a total, while a row's sign is
- * carried by its own `direction`, so a negative amount here is corruption that a clamp would hide.
+ * accepts a numeric string, where `figureRead` refuses anything that is not a number: no read in this
+ * tree can deliver one today - every amount is selected through a typed `findMany` - so this is a belt
+ * for the day a row's amount ever arrives as a string, and refusing it would take a whole balance down
+ * over a row whose amount is perfectly readable. It does not clamp at zero, where `figureRead` does:
+ * those three figures are magnitudes subtracted from a total, while a row's sign is carried by its own
+ * `direction`, so a negative amount here is corruption that a clamp would hide.
  */
 export const rowAmountMinor = (value: unknown, where: string): number => {
   const amount =

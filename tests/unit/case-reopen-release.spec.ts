@@ -378,11 +378,13 @@ describe("reopening a cash case", () => {
   });
 });
 
-describe("the take-back the reopen computes from the order's own rows", () => {
-  // What the re-hold would take back: this order's matured credit less the reversals against it. A
-  // row read as zero makes that take-back smaller than the money there, and the reopen goes through
-  // on a figure nobody read.
-  it("refuses when a ledger row's amount was not read", async () => {
+describe("the order of the reopen's two nets", () => {
+  // The take-back loop below the balance read also refuses an unreadable amount, but the balance read
+  // walks the same rows first and refuses there, so reverting the take-back's guard leaves this case
+  // green. What this case measures is therefore the ORDER: the reopen stops at the balance read and
+  // never reaches the take-back. That ordering is what makes the take-back a second net rather than a
+  // dead one - a later reorder would make it live with nothing watching.
+  it("refuses at the balance read, before the take-back is reached", async () => {
     // The wallet block is entered only for an order that names its shop; without it the reopen
     // never asks the question this case is about.
     prisma.__tx.orders.findUnique.mockResolvedValueOnce({
@@ -412,8 +414,8 @@ describe("the take-back the reopen computes from the order's own rows", () => {
 
     const handed = next.mock.calls[0]?.[0] ?? null;
     expect(handed).toBeInstanceOf(WalletFiguresUnreadable);
-    // The balance read above refuses it first, which is the net that actually fires here; the
-    // take-back loop is the second one, and no case can reach it past this. Asserted as what it is.
+    // The detail names the balance's own reader, which is the net that fires. Asserted as what it is:
+    // a claim about which net refuses first, not about the take-back's guard.
     expect(handed.detail).toContain("walletBalanceOf");
     // Nothing was written: the reopen did not go through on a take-back built from a row nobody read.
     expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
