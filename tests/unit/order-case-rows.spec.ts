@@ -8,8 +8,15 @@
 // passes the client it wants, which is the property under test.
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 
-import { orderIdEitherType, parseMongoValue, readOrderCases, countOrderCasesWhere } from "../../apps/order-service/src/utils/order-case-rows";
-import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
+import {
+  caseIdFromProjectedRow,
+  countOrderCasesWhere,
+  orderIdEitherType,
+  parseMongoValue,
+  readOrderCases,
+  readWaitingCaseIds,
+} from "../../apps/order-service/src/utils/order-case-rows";
+import { caseRowsAggregateRaw, waitingCasesAggregateRaw, type CaseRowFixture } from "./helpers/order-case-rows-double";
 
 const client = (rows: any[]) => ({ order_cases: { aggregateRaw: caseRowsAggregateRaw(rows) } }) as any;
 
@@ -20,18 +27,18 @@ it("asks for the id in both types the column can hold", () => {
 });
 
 it("reads a case whose order id is a plain string, which a typed filter cannot see", async () => {
-  const rows = await readOrderCases(client([{ id: "case-1", orderId: "order-1", status: "open" }]), "order-1");
+  const rows = await readOrderCases(client([{ id: CASE_A, orderId: "order-1", status: "open" }]), "order-1");
 
   expect(rows).toHaveLength(1);
-  expect(rows[0].id).toBe("case-1");
+  expect(rows[0].id).toBe(CASE_A);
   expect(rows[0].status).toBe("open");
 });
 
 it("counts by the caller's own predicate, and only over that order's rows", async () => {
   const store = [
-    { id: "case-1", orderId: "order-1", status: "open" },
-    { id: "case-2", orderId: "order-1", status: "decided", refundStatus: "manual_settled" },
-    { id: "case-3", orderId: "order-2", status: "open" },
+    { id: CASE_A, orderId: "order-1", status: "open" },
+    { id: CASE_B, orderId: "order-1", status: "decided", refundStatus: "manual_settled" },
+    { id: CASE_C, orderId: "order-2", status: "open" },
   ];
 
   expect(await countOrderCasesWhere(client(store), "order-1", (row) => row.status === "open")).toBe(1);
@@ -71,7 +78,7 @@ it("fails the read on a BSON value it cannot decode, rather than passing it to a
 
 it("reads a row's dates as dates, so a comparison against a threshold is about the date", async () => {
   const rows = await readOrderCases(
-    client([{ id: "case-1", orderId: "order-1", status: "decided", decidedAt: "2026-12-05T09:00:00.000Z" }]),
+    client([{ id: CASE_A, orderId: "order-1", status: "decided", decidedAt: "2026-12-05T09:00:00.000Z" }]),
     "order-1"
   );
 
@@ -119,7 +126,7 @@ it("fails closed when the driver would refuse the ObjectId literal", async () =>
   // "order-1" is not a 24-hex string, so the driver refuses `{ $oid: "order-1" }` and the read
   // throws: the case is undecidable rather than decided the wrong way. Fixtures use readable
   // ids, so the double models this only when a case asks for it.
-  const aggregate = caseRowsAggregateRaw([{ id: "case-1", orderId: "order-1", status: "open" }], {
+  const aggregate = caseRowsAggregateRaw([{ id: CASE_A, orderId: "order-1", status: "open" }], {
     strictObjectIdRequest: true,
   });
 
@@ -128,3 +135,128 @@ it("fails closed when the driver would refuse the ObjectId literal", async () =>
   );
 });
 
+
+// The waiting read: the one whose zero is a permission. The seller-answer route records an
+// answer when nothing is waiting, so every case below is about a way that answer could be
+// recorded on a case that was waiting for it - a row the match cannot see, a condition dropped,
+// or a reply shape read as empty.
+const ORDER = "65f1a2b3c4d5e6f7a8b9c0d1";
+const SHOP = "65f1a2b3c4d5e6f7a8b9c0d2";
+const OTHER_SHOP = "65f1a2b3c4d5e6f7a8b9c0d3";
+// Real ObjectId strings: the read hands its ids to a typed `where: { id }`, so a fixture id
+// that is not one would be rejected by the parser this spec is about.
+const CASE_A = "65f1a2b3c4d5e6f7a8b9c0e1";
+const CASE_B = "65f1a2b3c4d5e6f7a8b9c0e2";
+const CASE_C = "65f1a2b3c4d5e6f7a8b9c0e3";
+const CASE_D = "65f1a2b3c4d5e6f7a8b9c0e4";
+
+const waitingFixture = (over: Partial<CaseRowFixture> = {}): CaseRowFixture => ({
+  id: CASE_A,
+  orderId: { $oid: ORDER },
+  shopId: { $oid: SHOP },
+  status: "awaiting_seller",
+  ...over,
+});
+
+const clientOf = (aggregateRaw: unknown) => ({ order_cases: { aggregateRaw } }) as any;
+
+it("asks the waiting question in one bounded pipeline, in both types of both id columns", async () => {
+  const aggregateRaw = waitingCasesAggregateRaw([waitingFixture()]);
+  await readWaitingCaseIds(clientOf(aggregateRaw), ORDER, SHOP);
+
+  expect(aggregateRaw.mock.calls[0][0].pipeline).toEqual([
+    {
+      $match: {
+        orderId: { $in: [{ $oid: ORDER }, ORDER] },
+        shopId: { $in: [{ $oid: SHOP }, SHOP] },
+        status: "awaiting_seller",
+        decidedAt: null,
+      },
+    },
+    { $sort: { _id: -1 } },
+    { $limit: 2 },
+    { $project: { _id: 1 } },
+  ]);
+});
+
+it("finds a waiting case whose order and shop ids are plain strings, which a typed filter cannot see", async () => {
+  const aggregateRaw = waitingCasesAggregateRaw([waitingFixture({ orderId: ORDER, shopId: SHOP })]);
+
+  expect(await readWaitingCaseIds(clientOf(aggregateRaw), ORDER, SHOP)).toEqual([CASE_A]);
+});
+
+it("does not count another shop's case, a case at another status, or one carrying a decision stamp", async () => {
+  const rows = [
+    waitingFixture({ id: CASE_A }),
+    waitingFixture({ id: CASE_B, shopId: { $oid: OTHER_SHOP } }),
+    waitingFixture({ id: CASE_C, status: "open" }),
+    waitingFixture({ id: CASE_D, decidedAt: new Date("2026-12-07T09:00:00.000Z") }),
+  ];
+
+  expect(await readWaitingCaseIds(clientOf(waitingCasesAggregateRaw(rows)), ORDER, SHOP)).toEqual([CASE_A]);
+});
+
+it("keeps both arms of the decision stamp: a null one and an absent one are both undecided", async () => {
+  // `unset("decidedAt")` spelled those two arms for the typed client, and on the raw pipeline
+  // `{decidedAt: null}` is the same pair. Reading only one of them decides a case the other way.
+  const rows = [waitingFixture({ id: CASE_A, decidedAt: null }), waitingFixture({ id: CASE_B })];
+
+  expect(await readWaitingCaseIds(clientOf(waitingCasesAggregateRaw(rows)), ORDER, SHOP)).toEqual([
+    CASE_A,
+    CASE_B,
+  ]);
+});
+
+it("stops at the two candidates a caller can act on", async () => {
+  const rows = [waitingFixture({ id: CASE_A }), waitingFixture({ id: CASE_B }), waitingFixture({ id: CASE_C })];
+
+  expect(await readWaitingCaseIds(clientOf(waitingCasesAggregateRaw(rows)), ORDER, SHOP)).toHaveLength(2);
+});
+
+it("answers an empty list as nothing waiting, which is the one shape that is a zero", async () => {
+  expect(await readWaitingCaseIds(clientOf(waitingCasesAggregateRaw([])), ORDER, SHOP)).toEqual([]);
+});
+
+it("reads an absent or non-list reply as a failed read, not as nothing waiting", async () => {
+  // The shared reader treats a null reply as empty, because its callers read empty as "this
+  // order has no case". Here empty means "record the answer", so the two cannot be the same
+  // shape: a reply nobody can read must not answer the question.
+  for (const reply of [null, undefined, "not a list", { rows: [] }]) {
+    const aggregateRaw = waitingCasesAggregateRaw([], { answer: () => reply });
+    await expect(readWaitingCaseIds(clientOf(aggregateRaw), ORDER, SHOP)).rejects.toThrow(/not a list of rows/);
+  }
+});
+
+it("reads a reply with more rows than the limit as a failed read", async () => {
+  // The pipeline stops at two, so three rows is a reply the read did not ask for - not a longer
+  // list to sort through.
+  const rows = [waitingFixture({ id: CASE_A }), waitingFixture({ id: CASE_B }), waitingFixture({ id: CASE_C })];
+
+  await expect(
+    readWaitingCaseIds(clientOf(waitingCasesAggregateRaw(rows, { ignoreLimit: true })), ORDER, SHOP),
+  ).rejects.toThrow(/answered 3 rows for a read limited to 2/);
+});
+
+describe("the projected id", () => {
+  it("takes both shapes the driver answers with, and only an ObjectId string", () => {
+    expect(caseIdFromProjectedRow({ _id: { $oid: ORDER } }, ORDER)).toBe(ORDER);
+    expect(caseIdFromProjectedRow({ _id: ORDER }, ORDER)).toBe(ORDER);
+    // Hex is case-insensitive to the client, and the value comes back as it arrived.
+    expect(caseIdFromProjectedRow({ _id: { $oid: ORDER.toUpperCase() } }, ORDER)).toBe(ORDER.toUpperCase());
+    // Everything else is a failed read rather than a candidate: `String()` on any of these would
+    // hand the caller's typed `where: { id }` something it either refuses or cannot match.
+    for (const bad of [undefined, null, "", "not-hex", "65f1a2b3c4d5e6f7a8b9c0", "65f1a2b3c4d5e6f7a8b9c0d1ff", 42, true, {}, [], { $oid: 42 }, { $oid: "not-hex" }, { $oid: { $oid: ORDER } }]) {
+      expect(() => caseIdFromProjectedRow(bad, ORDER)).toThrow(/not an ObjectId the typed client can use/);
+      expect(() => caseIdFromProjectedRow({ _id: bad }, ORDER)).toThrow(/not an ObjectId the typed client can use/);
+    }
+  });
+});
+
+it("rejects a row whose id the typed client cannot use, instead of stringifying it", async () => {
+  for (const bad of [42, true, "", "not-hex", { $oid: 42 }, { $oid: "not-hex" }, {}]) {
+    const aggregateRaw = jest.fn(async () => [{ _id: bad }]);
+    await expect(readWaitingCaseIds(clientOf(aggregateRaw), ORDER, SHOP)).rejects.toThrow(
+      /not an ObjectId the typed client can use/,
+    );
+  }
+});

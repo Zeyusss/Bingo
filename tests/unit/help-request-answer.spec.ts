@@ -26,14 +26,27 @@ const prisma: any = {
   notifications: { create: jest.fn() },
   // The answer can move an open case back to a person, so the case tables are
   // part of this transaction too.
-  order_cases: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
+  order_cases: {
+    aggregateRaw: jest.fn(async (args: any) => waitingCasesAggregateRaw(caseRows)(args)),
+    findFirst: jest.fn(),
+    updateMany: jest.fn(),
+  },
   case_events: { create: jest.fn() },
 };
 // Wired through the shared double: the callback is handed the double's tx client, so a
 // write the product code makes on the root client while that transaction is open is
 // recorded and refused instead of landing in the same fake and looking like a write
 // inside the transaction.
-const double = require("../helpers/transaction-double").transactionDouble(prisma);
+//
+// The tx fixture carries its own `aggregateRaw`, and that is the point of it: the gate reads
+// before the transaction opens, on the module client, and the hand-back reads inside it, on
+// `tx`. Two reads at two moments - not one snapshot - so the spec has to be able to tell them
+// apart. A double that answered both from one mock would let a hand-back that read the root
+// client pass, and that read would be outside the transaction its write lands in.
+const txAggregateRaw = jest.fn(async (args: any) => waitingCasesAggregateRaw(caseRows)(args));
+const double = require("../helpers/transaction-double").transactionDouble(prisma, {
+  tx: { ...prisma, order_cases: { ...prisma.order_cases, aggregateRaw: txAggregateRaw } },
+});
 (globalThis as any).__double = double;
 prisma.$transaction = jest.fn(double.$transaction);
 
@@ -73,6 +86,14 @@ import {
   answerHelpRequest,
   listSellerHelpRequests,
 } from "../../apps/order-service/src/controllers/order/cases";
+import { waitingCasesAggregateRaw, type CaseRowFixture } from "./helpers/order-case-rows-double";
+
+// The rows the case reads answer with. The waiting read asks the raw pipeline one bounded
+// question - both id columns in both types, this shop, awaiting_seller, no decision stamp, at
+// most two candidates - so the fake answers that pipeline rather than a `findMany` call: a fake
+// that answered every query would keep these cases green whatever the reader asked, which is
+// the failure order-case-rows-double.ts exists to stop.
+let caseRows: CaseRowFixture[] = [];
 
 const makeRes = () => {
   const res: any = {};
@@ -99,6 +120,22 @@ const helpRequest = {
   caseUnlockedAt: new Date("2026-12-08T10:00:00.000Z"),
 };
 
+// A waiting case, as the row actually is: it carries the order and the shop, and it carries no
+// helpRequestId at all - which is why the gate and the hand-back match on the order rather than
+// on the request. `orderId` is the ObjectId form here, the one a typed filter can see; a case
+// passes the plain-string form when the type is the thing under test.
+// Real ObjectId strings: the read hands its ids to a typed `where: { id }`.
+const CASE_A = "65f1a2b3c4d5e6f7a8b9c0e1";
+const CASE_B = "65f1a2b3c4d5e6f7a8b9c0e2";
+
+const waitingCase = (over: Partial<CaseRowFixture> = {}): CaseRowFixture => ({
+  id: CASE_A,
+  orderId: { $oid: helpRequest.orderId },
+  shopId: "shop-1",
+  status: "awaiting_seller",
+  ...over,
+});
+
 let next: jest.Mock;
 
 beforeEach(() => {
@@ -117,7 +154,7 @@ beforeEach(() => {
   prisma.notifications.create.mockResolvedValue({ id: "note-1" });
   // No case unless a test asks for one.
   prisma.order_cases.findFirst.mockResolvedValue(null);
-  prisma.order_cases.findMany.mockResolvedValue([]);
+  caseRows = [];
   prisma.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.case_events.create.mockResolvedValue({ id: "event-1" });
   prisma.$transaction.mockImplementation((globalThis as any).__double.$transaction);
@@ -212,7 +249,7 @@ it("answers a request whose buyer has opened a case, and hands the case back to 
   // could end the wait the one person who could not answer - and the sweep then
   // called them silent 48 hours later.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
-  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+  caseRows = [waitingCase()];
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
@@ -227,7 +264,7 @@ it("answers a request whose buyer has opened a case, and hands the case back to 
 
   // And the case leaves awaiting_seller, conditioned on the field it sets.
   const move = prisma.order_cases.updateMany.mock.calls[0][0];
-  expect(move.where).toEqual({ id: "case-1", status: "awaiting_seller", AND: [expect.anything()] });
+  expect(move.where).toEqual({ id: CASE_A, status: "awaiting_seller", AND: [expect.anything()] });
   // sellerAnsweredAt is the marker the sweep's second pass reads, and the answer
   // clears the round's escalation stamp as it writes it: a case whose clock ran out
   // was handed to an admin already, and the answer is the case coming back. Without
@@ -241,7 +278,7 @@ it("answers a request whose buyer has opened a case, and hands the case back to 
   });
   const event = prisma.case_events.create.mock.calls[0][0].data;
   expect(event).toMatchObject({
-    caseId: "case-1",
+    caseId: CASE_A,
     kind: "seller_answered",
     actorType: "seller",
     actorId: "seller-1",
@@ -258,48 +295,35 @@ it("hands back the order's case when the seller answers a request the case does 
   // conversation, not to one request.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, id: "req-older", caseOpenedAt: new Date() });
   prisma.order_cases.findFirst.mockResolvedValue(null);
-  // The one waiting case, as the row actually is: it carries the order and the
-  // shop and it carries no helpRequestId at all, which is the whole point of the
-  // match below. A fake that hands the case back regardless of the where would
-  // keep this test green with the hand-back keyed on a helpRequestId nothing
-  // matches, so this fake reads the where it is given and answers it.
-  const waitingCase = { id: "case-1", orderId: helpRequest.orderId, shopId: "shop-1", status: "awaiting_seller" };
-  prisma.order_cases.findMany.mockImplementation(async (args: any) => {
-    const where = args?.where ?? {};
-    const rows = [waitingCase].filter(
-      (row: any) =>
-        (where.id === undefined || row.id === where.id) &&
-        (where.orderId === undefined || row.orderId === where.orderId) &&
-        (where.shopId === undefined || row.shopId === where.shopId) &&
-        (where.helpRequestId === undefined || row.helpRequestId === where.helpRequestId) &&
-        (where.status === undefined || row.status === where.status),
-    );
-    return args?.take ? rows.slice(0, args.take) : rows;
-  });
+  // The one waiting case, and it carries no helpRequestId at all, which is the whole point of
+  // the match below. A fake that handed the case back regardless of the query would keep this
+  // test green with the hand-back keyed on a helpRequestId nothing matches, so the fake answers
+  // the pipeline it is sent.
+  caseRows = [waitingCase()];
 
   const res = makeRes();
   await answerHelpRequest(sellerReq({ params: { id: "req-older" } }), res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
-  expect(prisma.order_cases.findMany.mock.calls[0][0].where).toMatchObject({
-    orderId: helpRequest.orderId,
-    shopId: "shop-1",
-    status: "awaiting_seller",
-  });
-  // The read that finds the case to hand back is the second one, inside the
-  // transaction, and it is the one the write depends on. Asserting only the
-  // pre-check left this unpinned: the hand-back could be keyed on anything and
+  // The gate and the hand-back ask the same bounded question - both id columns in both types,
+  // this shop, awaiting_seller, no decision stamp, at most two candidates, ids only - but on
+  // different clients: the gate on the module client before the transaction opens, the hand-back
+  // on `tx` inside it, and the second is the one the write depends on. Asserting only the gate
+  // left the hand-back unpinned: it could be keyed on anything, or read the root client, and
   // this test still passed.
-  const handBackRead = prisma.order_cases.findMany.mock.calls[1][0];
-  expect(handBackRead.where).toMatchObject({
-    orderId: helpRequest.orderId,
-    shopId: "shop-1",
-    status: "awaiting_seller",
-  });
-  expect(handBackRead.where).not.toHaveProperty("helpRequestId");
-  expect(handBackRead.take).toBe(2);
-  expect(prisma.order_cases.updateMany.mock.calls[0][0].where.id).toBe("case-1");
+  const bothTypes = { $in: [{ $oid: helpRequest.orderId }, helpRequest.orderId] };
+  const bothShopTypes = { $in: [{ $oid: "shop-1" }, "shop-1"] };
+  expect(prisma.order_cases.aggregateRaw).toHaveBeenCalledTimes(1);
+  expect(txAggregateRaw).toHaveBeenCalledTimes(1);
+  for (const call of [...prisma.order_cases.aggregateRaw.mock.calls, ...txAggregateRaw.mock.calls]) {
+    expect(call[0].pipeline[0]).toEqual({
+      $match: { orderId: bothTypes, shopId: bothShopTypes, status: "awaiting_seller", decidedAt: null },
+    });
+    expect(call[0].pipeline[2]).toEqual({ $limit: 2 });
+    expect(call[0].pipeline[3]).toEqual({ $project: { _id: 1 } });
+  }
+  expect(prisma.order_cases.updateMany.mock.calls[0][0].where.id).toBe(CASE_A);
   expect(prisma.order_cases.updateMany.mock.calls[0][0].data).toMatchObject({
     status: "open",
     sellerAnsweredAt: expect.any(Date),
@@ -313,7 +337,7 @@ it("fails closed when the order somehow has more than one waiting case", async (
   // have answered - so nothing is written and the seller is told why.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
   prisma.order_cases.findFirst.mockResolvedValue(null);
-  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }, { id: "case-2" }]);
+  caseRows = [waitingCase({ id: CASE_A }), waitingCase({ id: CASE_B })];
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
@@ -329,7 +353,7 @@ it("refuses an answer on a decided request only when the order has no case waiti
   // The refusal that was there before, kept for the state it was written for. With a
   // case waiting on the order the same answer is allowed, because that answer is what
   // moves it - the two halves below differ only in whether the order has one waiting.
-  prisma.order_cases.findMany.mockResolvedValue([]);
+  caseRows = [];
   prisma.order_cases.findFirst.mockResolvedValue({ id: "case-1", status: "decided" });
 
   const refused = makeRes();
@@ -342,14 +366,14 @@ it("refuses an answer on a decided request only when the order has no case waiti
   prisma.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-1" });
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
   prisma.help_requests.updateMany.mockResolvedValue({ count: 1 });
-  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-2" }]);
+  caseRows = [waitingCase({ id: CASE_B })];
   prisma.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.$transaction.mockImplementation((globalThis as any).__double.$transaction);
 
   const allowed = makeRes();
   await answerHelpRequest(sellerReq(), allowed, next);
   expect(allowed.status).toHaveBeenCalledWith(200);
-  expect(prisma.order_cases.updateMany.mock.calls[0][0].where.id).toBe("case-2");
+  expect(prisma.order_cases.updateMany.mock.calls[0][0].where.id).toBe(CASE_B);
 });
 
 it("writes nothing about a case when the request has none", async () => {
@@ -365,7 +389,7 @@ it("leaves a case alone when another writer decided it first", async () => {
   // The move is conditioned on awaiting_seller and an undecided case, so a case
   // decided between the read and the write is not dragged back to open.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
-  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+  caseRows = [waitingCase()];
   prisma.order_cases.updateMany.mockResolvedValue({ count: 0 });
 
   const res = makeRes();
@@ -373,6 +397,100 @@ it("leaves a case alone when another writer decided it first", async () => {
 
   expect(res.status).toHaveBeenCalledWith(200);
   expect(prisma.case_events.create).not.toHaveBeenCalled();
+});
+
+it("counts a waiting case whose order id is a plain string, which a typed filter cannot see", async () => {
+  // `order_cases.orderId` is declared `@db.ObjectId`, so a typed filter answers "no case" about
+  // a row holding a plain string - and this gate then read nothing waiting, took the branch
+  // below it, and recorded an answer on the case that was waiting for exactly that answer. The
+  // double keeps the two arms apart, so a plain-string row matches only the string arm the
+  // reader asks for: a reader that dropped that arm would count nothing here.
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
+  caseRows = [waitingCase({ orderId: helpRequest.orderId })];
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.order_cases.aggregateRaw.mock.calls[0][0].pipeline[0]).toEqual({
+    $match: {
+      orderId: { $in: [{ $oid: helpRequest.orderId }, helpRequest.orderId] },
+      shopId: { $in: [{ $oid: "shop-1" }, "shop-1"] },
+      status: "awaiting_seller",
+      decidedAt: null,
+    },
+  });
+  expect(prisma.order_cases.updateMany.mock.calls[0][0].where.id).toBe(CASE_A);
+  expect(prisma.order_cases.updateMany.mock.calls[0][0].data).toMatchObject({ status: "open" });
+});
+
+it("does not count a string-keyed case that carries a decision stamp", async () => {
+  // The both-types read returns whole rows, so the conditions the typed query put in the
+  // database are applied to the row here. A decision stamp on a string row has to be honoured
+  // the same way: the case is not waiting, so the answer is refused rather than recorded on a
+  // case somebody already decided.
+  caseRows = [
+    waitingCase({ orderId: helpRequest.orderId, decidedAt: new Date("2026-12-07T09:00:00.000Z") }),
+  ];
+  prisma.order_cases.findFirst.mockResolvedValue({ id: "case-1", status: "decided" });
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(prisma.order_cases.updateMany).not.toHaveBeenCalled();
+  expect(prisma.message.create).not.toHaveBeenCalled();
+});
+
+it("answers an empty result from both reads as nothing waiting, and writes no case", async () => {
+  // The one shape that is a zero: a list with no rows. The gate reads none before the
+  // transaction and the hand-back reads none inside it, and neither is a failure - which is why
+  // the read-error cases above and below have to be separate from this one.
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
+  caseRows = [];
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.order_cases.aggregateRaw).toHaveBeenCalledTimes(1);
+  expect(txAggregateRaw).toHaveBeenCalledTimes(1);
+  expect(prisma.order_cases.updateMany).not.toHaveBeenCalled();
+});
+
+it("answers an error from the transaction reader instead of recording the answer", async () => {
+  // The hand-back read is inside the transaction, so a reply it cannot read has to take the whole
+  // answer with it: an answer recorded while the case could not be found is the state this cut
+  // exists to prevent, and the second read is the one the write depends on.
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
+  caseRows = [waitingCase()];
+  txAggregateRaw.mockImplementationOnce(async () => "not a list of rows");
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(next.mock.calls[0][0]).toBeInstanceOf(Error);
+  expect(res.status).not.toHaveBeenCalledWith(200);
+  expect(prisma.order_cases.updateMany).not.toHaveBeenCalled();
+});
+
+it("treats an unreadable preflight read as a failed read, not as nothing waiting", async () => {
+  // A reply that is not a list used to be read as zero waiting cases, which is the permissive
+  // direction: the route went on and recorded an answer on whatever the order had. The read
+  // throws instead, and the route answers the error rather than an answer it could not check.
+  prisma.order_cases.aggregateRaw.mockImplementationOnce(async () => "not a list of rows");
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(next.mock.calls[0][0]).toBeInstanceOf(Error);
+  expect(res.status).not.toHaveBeenCalledWith(200);
+  expect(prisma.order_cases.updateMany).not.toHaveBeenCalled();
+  expect(prisma.message.create).not.toHaveBeenCalled();
 });
 
 // The row is only written when its transaction commits, so a test can ask what
