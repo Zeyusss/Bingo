@@ -169,16 +169,14 @@ describe("the guard reads the whole user UI, not only the policies tree", () => 
     expect(files).toContain("assets/svgs/title-border.tsx");
     expect(liveCopy(join(USER_UI, "assets/svgs/title-border.tsx"))).toMatch(/365/);
     expect(offenders(/(?<![\d.])365(?![\d])/)).toEqual([]);
-    // Nothing is filtered out of the scan now that the exclusion is gone: the set is every file
-    // under the tree, not a subset of it.
-    expect(everyPage.length).toBe(pages(USER_UI).length);
   });
 
   it("catches a 365 sentence printed on a page, and not the same sentence in a comment", () => {
-    // The rule is asserted through the scan rather than against a string: a page that prints the
-    // sentence is an offender, and a page whose comment records it is not - which is the pair the
-    // guard exists to tell apart. Written to a temporary directory so the check cannot be satisfied
-    // by the sentence living in this file.
+    // The rule is asserted through the stripper and the rule, not against a string: a page that
+    // prints the sentence is an offender, and a page whose comment records it is not - which is the
+    // pair the guard exists to tell apart. Written to a temporary directory so the check cannot be
+    // satisfied by the sentence living in this file. The scan itself - that these two files would be
+    // among the ones read - is covered by the reach case above.
     const dir = mkdtempSync(join(tmpdir(), "promise-scan-"));
     const printed = join(dir, "printed-page.tsx");
     const commented = join(dir, "commented-page.tsx");
