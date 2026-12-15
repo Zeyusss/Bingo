@@ -36,7 +36,6 @@ import {
   cancellationForHeadline,
   HEADLINE_CASE_SELECT,
   HEADLINE_CASH_ENTRY,
-  HEADLINE_EVENT_SELECT,
   readHeadlineForOrder,
   storedHeadlineEvent,
 } from "../../utils/order-headline";
@@ -3943,11 +3942,7 @@ export const getSellerOrders = async (
       })
       .map((order) => order.id);
     const [eventRows, caseRows, handPaidRows] = await Promise.all([
-      historyIds.length ? prisma.order_events.findMany({
-        where: { orderId: { in: historyIds } },
-        orderBy: { seq: "asc" },
-        select: { orderId: true, ...HEADLINE_EVENT_SELECT },
-      }) : [],
+      historyIds.length ? readOrderLog(prisma, historyIds) : [],
       orderIds.length ? prisma.order_cases.findMany({
         where: { orderId: { in: orderIds } },
         orderBy: [{ openedAt: "desc" }, { id: "desc" }],
@@ -4670,11 +4665,8 @@ export const getOrderDetails = async (
         : null,
     }));
 
-    const orderEventRows = await prisma.order_events.findMany({
-      where: { orderId },
-      orderBy: { seq: "asc" },
-      select: HEADLINE_EVENT_SELECT,
-    });
+    // Both id types (see order-log-rows.ts): the screen folds this into the state it shows.
+    const orderEventRows = await readOrderLog(prisma, orderId);
     const events = orderEventRows.map(storedHeadlineEvent);
     const state = orderStateForScreen(order.stateProjection, order.stateVersion, events);
     const { cancelledBy, cancelledRefunded, cancelledCause } = cancellationForHeadline(events);
@@ -5753,11 +5745,7 @@ export const getUserOrders = async (
           })
         : [],
       historyIds.length
-        ? prisma.order_events.findMany({
-            where: { orderId: { in: historyIds } },
-            orderBy: { seq: "asc" },
-            select: { orderId: true, ...HEADLINE_EVENT_SELECT },
-          })
+        ? readOrderLog(prisma, historyIds)
         : [],
       orderIds.length
         ? prisma.ledger_entries.findMany({
@@ -6145,6 +6133,7 @@ export const getReconciliationQueue = async (
 // spelled in two places. Imported and then re-exported rather than `export ... from`, because this
 // module reads the value itself below and a re-export alone leaves no local binding to read.
 import { REFUND_QUEUE_STATUSES } from "../../utils/refund-queue-statuses";
+import { readOrderLog } from "../../utils/order-log-rows";
 export { REFUND_QUEUE_STATUSES };
 
 /**
@@ -7401,11 +7390,7 @@ export const cancelOrder = async (
     // read: the two above refuse from the row alone, and an order they refuse does not pay for a
     // query.
     const cancelLogEvents = (
-      await prisma.order_events.findMany({
-        where: { orderId },
-        orderBy: { seq: "asc" },
-        select: HEADLINE_EVENT_SELECT,
-      })
+      await readOrderLog(prisma, orderId)
     ).map(storedHeadlineEvent);
     if (cancelledInLogRefusesCancel(orderStateForScreen(order.stateProjection, order.stateVersion, cancelLogEvents))) {
       return sendApiError(res, 409, "This order is already cancelled.");

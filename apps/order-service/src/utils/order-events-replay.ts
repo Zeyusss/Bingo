@@ -32,6 +32,7 @@
 // seq past `stateVersion`, a stateVersion with no events behind it - because a
 // fold over a log with a hole in it answers confidently and wrongly.
 import { deriveOrderStateWithDetermined, readOrderStateProjection } from "@packages/utils/order-state";
+import { readOrderLog } from "./order-log-rows";
 
 /**
  * The one historical shape this check tolerates, and the reason it needs no date.
@@ -181,11 +182,9 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
   // One read for the whole page, then grouped in memory: a per-order query turns a
   // replay of a large table into a round trip per row, which is how a nightly check
   // becomes the thing that times out instead of the thing that finds drift.
-  const events: any[] = await db.order_events.findMany({
-    where: { orderId: { in: orders.map((order) => order.id) } },
-    select: { id: true, orderId: true, seq: true, at: true, kind: true, actorType: true, data: true },
-    orderBy: [{ orderId: "asc" }, { seq: "asc" }],
-  });
+  // Both id types in one read (see order-log-rows.ts). The replay compares a row against its
+  // whole log, and a log read from one type reports drift about a row that has none.
+  const events: any[] = await readOrderLog(db, orders.map((order) => order.id));
 
   const byOrder = new Map<string, any[]>();
   for (const event of events) {

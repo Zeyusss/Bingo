@@ -1066,7 +1066,7 @@ describe("an unverified refund", () => {
       refundNote: UNVERIFIED_REFUND_NOTE,
     });
     // The row has been unverified since the pass that marked it, three hours ago.
-    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 3 * HOUR) });
+    deps.prisma.order_events.findMany.mockResolvedValue([{ kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 3 * HOUR) }]);
 
     const result = await settlePendingRefund(order, deps);
 
@@ -1122,7 +1122,7 @@ describe("an unverified refund", () => {
       updatedAt: new Date(),
       refundLastAttemptAt: new Date(),
     });
-    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 3 * HOUR) });
+    deps.prisma.order_events.findMany.mockResolvedValue([{ kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 3 * HOUR) }]);
 
     const result = await settlePendingRefund(order, deps);
 
@@ -1142,7 +1142,7 @@ describe("an unverified refund", () => {
       updatedAt: new Date(),
       refundLastAttemptAt: new Date(Date.now() - 3 * HOUR),
     });
-    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 10 * MINUTE) });
+    deps.prisma.order_events.findMany.mockResolvedValue([{ kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 10 * MINUTE) }]);
 
     const result = await settlePendingRefund(order, deps);
 
@@ -1158,7 +1158,7 @@ describe("an unverified refund", () => {
       refundNote: UNVERIFIED_REFUND_NOTE,
       refundLastAttemptAt: new Date(Date.now() - 30 * MINUTE),
     });
-    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 30 * MINUTE) });
+    deps.prisma.order_events.findMany.mockResolvedValue([{ kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 30 * MINUTE) }]);
 
     await settlePendingRefund(order, deps);
 
@@ -1175,7 +1175,7 @@ describe("an unverified refund", () => {
       refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE,
       updatedAt: new Date(Date.now() - 5 * HOUR),
     });
-    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 5 * HOUR) });
+    deps.prisma.order_events.findMany.mockResolvedValue([{ kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 5 * HOUR) }]);
 
     // The double answers the guard the way the database would: a write that matches
     // on the plain note finds nothing on a row already carrying the marker.

@@ -35,7 +35,8 @@ import {
 } from "@packages/utils/order-state";
 import { outstandingRefundMinor, refundOnRecordRefusesCancel } from "@packages/utils/cancel-refusal";
 import { orderTotalMinor } from "./order-refund-record";
-import { HEADLINE_EVENT_SELECT, storedHeadlineEvent } from "./order-headline";
+import { storedHeadlineEvent } from "./order-headline";
+import { readOrderLog, type OrderLogRowsClient } from "./order-log-rows";
 
 /**
  * What the buyer or the operator is told when money has already gone back on the order.
@@ -78,11 +79,9 @@ export const logMoneyState = async (
   if (snapshot && projectionIsCurrent(snapshot, order.stateVersion)) {
     return deriveOrderStateFromProjection(snapshot).moneyState ?? null;
   }
-  const events = await client.order_events.findMany({
-    where: { orderId: order.id },
-    orderBy: { seq: "asc" },
-    select: HEADLINE_EVENT_SELECT,
-  });
+  // Both id types (see order-log-rows.ts): this fold decides the refund state a cancelled
+  // order reports, and half a log reports the state it had before the refund.
+  const events = await readOrderLog(client as unknown as OrderLogRowsClient, order.id);
   return deriveOrderState(events.map(storedHeadlineEvent))?.moneyState ?? null;
 };
 

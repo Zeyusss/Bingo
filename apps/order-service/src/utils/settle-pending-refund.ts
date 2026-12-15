@@ -10,6 +10,7 @@ import { recordOrderEventIn } from './order-events';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
 import type { RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
+import { readOrderLog } from "./order-log-rows";
 
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // How long to wait after each attempt before the next one, counted from the
@@ -729,14 +730,10 @@ export const settlePendingRefund = async (
       // and a clock read off the row never aged: the band was never reached and no
       // person was ever told. The event is written once, on the transition, and
       // nothing rewrites it - which is the only version of this clock that ages.
+      // Both id types (see order-log-rows.ts): the clock is read off an event, and an event
+      // the typed read cannot see is an escalation that never fires.
       const markedAt = alreadyUnverified
-        ? await db.order_events.findFirst({
-            where: { orderId: order.id, kind: 'refund_unverified' },
-            // The latest, not the first: if a second transition ever exists, the clock
-            // restarts with it rather than inheriting the first one's age.
-            orderBy: { seq: 'desc' },
-            select: { at: true },
-          })
+        ? ((await readOrderLog(db, order.id, { match: { kind: 'refund_unverified' }, direction: 'desc', take: 1 }))[0] ?? null)
         : null;
       // A row already unverified with no event behind it cannot be produced by this
       // code - the status and its event commit together - so there is no clock to

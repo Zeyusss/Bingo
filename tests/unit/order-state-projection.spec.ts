@@ -150,12 +150,12 @@ describe("the state snapshot", () => {
     // of one the log already holds. A row with no events answers 0 and the version stays the
     // one the increment produced.
     expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
-    expect((db.order_events.findMany.mock.calls[0] as any[])[0]).toEqual({
-      where: { orderId: "order-1" },
-      orderBy: { seq: "desc" },
-      take: 1,
-      select: { seq: true },
-    });
+    // Asserted on the number the append took, not on the shape of the read that produced it:
+    // a row with no events answers 0, so the log's next number is the increment's - 1 - and
+    // that is the fact this case is about. Pinning the query's own arguments instead makes
+    // every change to how the log is read a change to this case, which is not what it is for.
+    expect(db.order_events.create).toHaveBeenCalledTimes(1);
+    expect((db.order_events.create.mock.calls[0] as any[])[0].data.seq).toBe(1);
   });
 
   it("is current only when its stamp is the row's own stateVersion", () => {

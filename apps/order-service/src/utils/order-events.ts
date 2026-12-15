@@ -36,6 +36,7 @@ import { applyOrderEvent, EMPTY_ORDER_STATE, projectOrderState, readOrderStatePr
 import type { OrderEventActor, OrderEventKind, OrderStateFields } from "@packages/utils/order-state";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { unset } from "@packages/libs/mongo/unset";
+import { readOrderLog } from "./order-log-rows";
 
 export type OrderEventInput = {
   orderId: string;
@@ -174,12 +175,8 @@ const modelOf = (db: any, name: "orders" | "order_events"): any => {
  * A row with no events has no history to lose, so the identity is the whole log there.
  */
 const foldLogFields = async (db: any, orderId: string): Promise<OrderStateFields | null> => {
-  const events = await modelOf(db, "order_events").findMany({
-    where: { orderId },
-    orderBy: { seq: "asc" },
-    select: { seq: true, kind: true, actorType: true, at: true, data: true },
-  });
-  if (!events || events.length === 0) return null;
+  const events = await readOrderLog(db, orderId);
+  if (events.length === 0) return null;
   // The lambda's parameters are annotated because `db` is `any`, so `events` is too: without
   // the annotations the reducer's arguments are implicitly `any` and the typecheck refuses it.
   return events.reduce(
@@ -206,13 +203,8 @@ const alreadyRecorded = async (db: any, key: string) => {
  * heals the pair rather than reusing a number (see `recordOrderEvent`).
  */
 const highestSeqInLog = async (db: any, orderId: string): Promise<number> => {
-  const newest = await modelOf(db, "order_events").findMany({
-    where: { orderId },
-    orderBy: { seq: "desc" },
-    take: 1,
-    select: { seq: true },
-  });
-  const first = Array.isArray(newest) ? newest[0] : null;
+  const newest = await readOrderLog(db, orderId, { direction: "desc", take: 1 });
+  const first = newest[0] ?? null;
   return Number(first?.seq ?? 0);
 };
 
