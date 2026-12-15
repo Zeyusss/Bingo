@@ -21,6 +21,13 @@ import { recordJobRun } from "@packages/libs/job-runs";
 import { setFundsFrozen } from "../utils/case-decision";
 import { escalateCaseToAdmin, refusalFollowUp } from "../utils/case-escalation";
 import { escalateReconciliation } from "../utils/reconciliation-queue";
+import {
+  emptyIncidentRun,
+  incidentIndexReady,
+  recordIncidentOutcome,
+  reportUnreadableCase,
+  type IncidentRun,
+} from "../utils/case-unreadable-incidents";
 import { jobRunStatusOf } from "./job-run-status";
 import {
   HELP_NOTIFY_RETRY_AFTER_MS,
@@ -190,6 +197,9 @@ export type SweepResult = {
   // for. A run that recorded only `failed` read as healthy while covering fewer orders than its
   // own page, which is the failure this field exists to make visible.
   unreadable: Array<{ step: string; id: string; field: string }>;
+  // The alert path's own outcome, kept apart from `failed`: a document nobody could tell an admin
+  // about is not a write that needs retrying, and the two must not be counted as one thing.
+  incidentAlerts: IncidentRun;
 };
 
 /**
@@ -216,6 +226,69 @@ const recordUnreadable = (
     );
   }
 };
+/**
+ * Tell an admin about each document the page could not read, once per unresolved case.
+ *
+ * Kept out of `failed` on purpose. `failed` is the list of steps this run has to retry; an incident
+ * is a person's work, and folding the two together would make the run's own list mean two things
+ * again. The index is asked for once per run: without it the once-only guarantee does not exist, so
+ * nothing is written and the run says so instead of sending a notice it cannot promise is the only
+ * one.
+ */
+const reportUnreadableDocuments = async (
+  db: any,
+  documents: Array<{ id: string; field: string }>,
+  step: "due" | "answered" | "freeze",
+  // The moment THIS page was read, not the run's start. A repair can land between two pages of one
+  // run, and an observation dated to the run's start would date a later page's break before that
+  // repair - hiding a real recurrence or closing a row it should not.
+  input: { observedAt: Date; runId: string },
+  state: { alerts: IncidentRun; index: { ready: boolean; reason?: string } | null },
+) => {
+  if (documents.length === 0) return;
+  // Nothing new may replace the run's structured details with a generic failure: every call here is
+  // caught, recorded in the alert field, and the sweep carries on with the rest of its work.
+  try {
+    if (state.index === null) state.index = await incidentIndexReady(db);
+  } catch (error: any) {
+    const reason = `the incident index could not be checked: ${error?.message ?? error}`;
+    logger.error(`[case-sweep] run ${input.runId} cannot alert on ${documents.length} unreadable case(s): ${reason}`);
+    for (const document of documents) {
+      recordIncidentOutcome(state.alerts, { caseId: document.id, status: "failed", error: reason });
+    }
+    return;
+  }
+  if (!state.index.ready) {
+    const reason = state.index.reason ?? "the incident collection is not ready";
+    logger.error(
+      `[case-sweep] run ${input.runId} cannot alert on ${documents.length} unreadable case(s): ${reason}. The run stays non-success and the documents are still named in its details.`,
+    );
+    for (const document of documents) {
+      recordIncidentOutcome(state.alerts, { caseId: document.id, status: "failed", error: reason });
+    }
+    return;
+  }
+  for (const document of documents) {
+    let outcome;
+    try {
+      outcome = await reportUnreadableCase({
+        db,
+        now: input.observedAt,
+        runId: input.runId,
+        observation: { caseId: document.id, field: document.field, step },
+      });
+    } catch (error: any) {
+      outcome = { caseId: document.id, status: "failed" as const, error: String(error?.message ?? error) };
+    }
+    recordIncidentOutcome(state.alerts, outcome);
+    if (outcome.status === "failed") {
+      logger.error(
+        `[case-sweep] run ${input.runId} could not open an incident for case ${document.id}: ${outcome.error}`,
+      );
+    }
+  }
+};
+
 
 export const runCaseSweep = async (input: {
   prisma?: any;
@@ -241,14 +314,18 @@ export const runCaseSweep = async (input: {
     frozen: [],
     failed: [],
     unreadable: [],
+    incidentAlerts: emptyIncidentRun(),
   };
+  const incidentState = { alerts: result.incidentAlerts, index: null as { ready: boolean; reason?: string } | null };
 
+  const dueReadAt = new Date();
   const duePage = await readCasePage(db, {
     where: autoDecideWhere(now),
     orderBy: autoDecideOrder(),
     take: AUTO_DECIDE_BATCH,
   });
   recordUnreadable(result, "due", duePage.unreadable, runId);
+  await reportUnreadableDocuments(db, duePage.unreadable, "due", { observedAt: dueReadAt, runId }, incidentState);
   for (const orderCase of duePage.rows) {
     const attempts = Number(orderCase.sweepAttempts ?? 0);
     // Still inside its own backoff: the page moves on to a case that is due
@@ -310,12 +387,14 @@ export const runCaseSweep = async (input: {
   }
 
   // The second pass: cases a seller answered. Same escalation, different sentence.
+  const answeredReadAt = new Date();
   const answeredPage = await readCasePage(db, {
     where: answeredCaseWhere(now),
     orderBy: { sellerAnsweredAt: "asc" },
     take: AUTO_DECIDE_BATCH,
   });
   recordUnreadable(result, "answered", answeredPage.unreadable, runId);
+  await reportUnreadableDocuments(db, answeredPage.unreadable, "answered", { observedAt: answeredReadAt, runId }, incidentState);
   for (const orderCase of answeredPage.rows) {
     const escalation = await escalate({ db, orderCase, now, runId, kind: "seller_answered" }).catch(
       (error: any) => ({ ok: false as const, reason: "escalation_threw", message: String(error?.message || error) }),
@@ -365,12 +444,14 @@ export const runCaseSweep = async (input: {
   // fine on a fixture and falls over on a full page.
   const markedOrders = await db.orders.findMany({ where: markedOrderWhere(), select: { id: true } });
   const markedOrderIds: string[] = (markedOrders ?? []).map((order: any) => String(order.id));
+  const freezeReadAt = new Date();
   const missingPage = await readCasePage(db, {
     where: freezePageWhere(markedOrderIds),
     orderBy: { openedAt: "asc" },
     take: AUTO_DECIDE_BATCH,
   });
   recordUnreadable(result, "freeze", missingPage.unreadable, runId);
+  await reportUnreadableDocuments(db, missingPage.unreadable, "freeze", { observedAt: freezeReadAt, runId }, incidentState);
   const missing = missingPage.rows;
   const pageOrders = new Map<string, any>();
   if (missing.length) {
