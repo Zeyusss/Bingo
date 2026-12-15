@@ -172,6 +172,36 @@ const CASE_REASONS = [
   { value: "other", label: "Something else" },
 ] as const;
 
+/**
+ * Every write that addresses a case, through one function.
+ *
+ * This panel has two ids in scope and they are not interchangeable. The reads take the order id,
+ * because `GET /order/api/cases/:orderId` resolves a case from the order. Every write addresses the
+ * case itself: `clearRefundOwed` looks `:id` up directly in `order_cases` and answers "That case
+ * does not exist." for anything else. The clear posted the order id, and that is the 404 this cut
+ * fixes.
+ *
+ * The fix is not the corrected string. A corrected string is what a later refactor concatenates
+ * (`"/order/api/cases/" + orderId + ...`) or hoists into a `const url`, and both shapes are
+ * invisible to a case that reads call sites - the reviewer proved both pass a regex over the
+ * component.
+ *
+ * What closes it is the row parameter: `Pick<CaseRow, "id">` makes the wrong id unrepresentable as
+ * a bare string, so `caseWrite(orderId, ...)` does not compile, and every call site passes `row`,
+ * which is only ever set from the case read. The type alone is weaker than it looks and should not
+ * be trusted for more: `CaseRow.id` is a plain `string` with no brand, so
+ * `caseWrite({ id: orderId }, "decision")` compiles, and the spec's executed case is what catches
+ * that shape. This is also the only place in the panel that builds a case URL, and a raw
+ * `axiosInstance` write anywhere else in the file is a red case in the spec.
+ */
+const caseWrite = (row: Pick<CaseRow, "id">, action: string, body: any = {}, options?: any) =>
+  // The third argument only when there is one: `post(url, body, undefined)` is a different call
+  // from `post(url, body)` to every `toHaveBeenCalledWith` in the panel's specs, and those
+  // assertions are correct statements about the request rather than things to loosen here.
+  options === undefined
+    ? axiosInstance.post(`/order/api/cases/${row.id}/${action}`, body)
+    : axiosInstance.post(`/order/api/cases/${row.id}/${action}`, body, options);
+
 export default function CaseRefundPanel({
   orderId,
   orderRef,
@@ -505,11 +535,10 @@ export default function CaseRefundPanel({
     setClearOwedFailure(null);
     setClearedOwedNote(null);
     try {
-      const res = await axiosInstance.post(
-        `/order/api/cases/${orderId}/clear-refund-owed`,
-        {},
-        { requestOptions: { quiet: true } },
-      );
+      // Through `caseWrite`, like every other write in this panel: the reads above pass `orderId`
+      // because the read route resolves a case from an order, and every write addresses the case
+      // itself. This one posted the order id and got "That case does not exist." from the route.
+      const res = await caseWrite(row, "clear-refund-owed", {}, { requestOptions: { quiet: true } });
       setClearingOwed(false);
       setOrderRefundOwedMinor(null);
       const cleared = Number(res?.data?.clearedMinor ?? 0);
@@ -535,7 +564,7 @@ export default function CaseRefundPanel({
     setPosting(true);
     setFailure(null);
     try {
-      const res = await axiosInstance.post(`/order/api/cases/${row.id}/settle-refund`, {
+      const res = await caseWrite(row, "settle-refund", {
         reference: reference.trim() ? reference.trim() : null,
       });
       const closed = res?.data?.closedWithoutPayout;
@@ -609,7 +638,7 @@ export default function CaseRefundPanel({
     setFailure(null);
     setCloseNote(null);
     try {
-      await axiosInstance.post(`/order/api/cases/${row.id}/decision`, { outcome });
+      await caseWrite(row, "decision", { outcome });
       const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
       setRow(res?.data?.case ?? row);
       setOrderStamp(res?.data?.orderStamp ?? null);
@@ -638,7 +667,7 @@ export default function CaseRefundPanel({
     setFailure(null);
     setReopenNote(null);
     try {
-      await axiosInstance.post(`/order/api/cases/${row.id}/reopen`, {});
+      await caseWrite(row, "reopen");
       const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
       const next = res?.data?.case ?? row;
       const stamp = res?.data?.orderStamp ?? null;
@@ -764,7 +793,7 @@ export default function CaseRefundPanel({
     // it away, because "this screen cannot tell whether the request reached the server" is
     // true of a failed POST and false of a failed read after a good one.
     try {
-      await axiosInstance.post(`/order/api/cases/${row.id}/decision`, {
+      await caseWrite(row, "decision", {
         outcome: "full_refund",
         reasonCode: refundReason ?? row.type ?? null,
       });
@@ -826,7 +855,7 @@ export default function CaseRefundPanel({
     // Split for the same reason as the full refund above: a failed re-read after a good
     // POST is not a refund that did not happen.
     try {
-      await axiosInstance.post(`/order/api/cases/${row.id}/decision`, {
+      await caseWrite(row, "decision", {
         outcome: "partial_refund",
         amountMinor: partMinor,
         lineIds: pickedLines,
