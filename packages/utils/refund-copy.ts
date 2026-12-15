@@ -120,11 +120,18 @@ type RefundStatesAreComplete = Exclude<RefundState, (typeof REFUND_STATES)[numbe
 export const refundStatesAreComplete: RefundStatesAreComplete extends never ? true : never = true;
 
 /**
- * The sentence for a state, with the refund's route folded in where it changes the
- * words. A card refund lands in a bank account or a wallet and a hand refund is
- * handed over, so the card sentence over cash has the buyer watching a balance for
- * money already in hand. `method` defaults to "card", which is every path where a
- * provider took the money.
+ * The sentence for a state, with the refund's route folded in where it changes the words.
+ *
+ * `method` is not a rail, and this comment used to say it was: it read "a hand refund is handed
+ * over", so the card sentence over cash had the buyer watching a balance for money already in hand.
+ * The record cannot support that. `refundMethod` is not a stored column - it is derived as
+ * `handPaid ? "cash" : "card"` at order-headline.ts, so "cash" is a proxy for "a person paid it" -
+ * and the settle route stores a free-text `reference` and no field for bank, wallet, cash or
+ * receipt. A hand payout is usually a transfer and can be a cash handover, and nothing here says
+ * which. So the arms below name no route, no statement and no card: they say who paid the money
+ * back and that it did not come through the payment method, which is true of every hand payout.
+ * `method` still decides which words apply, because a card refund's route is recorded - a provider
+ * took the money and the provider's refund is what the buyer waits on.
  */
 /**
  * What a buyer is told once a card refund is on its way, as one string.
@@ -234,9 +241,12 @@ export const refundLineFor = (
 ): string => {
   if (state === "refunded") {
     if (method === "cash") {
-      // A hand payout has no provider step to be pending: the handover is the event, and the
-      // state is only written once it happened.
-      return "It was handed back to you in cash, so there is nothing to wait for on a statement.";
+      // A hand payout has no provider step to be pending: a person paying it is the event, and the
+      // state is only written once it happened. It said "handed back to you in cash, so there is
+      // nothing to wait for on a statement", which claims a rail the record does not hold - the
+      // payout is recorded with a free-text reference, and a transfer shows on the statement of the
+      // account it reached. Name who paid it and stop there.
+      return "The money has been paid back to you by our team rather than through your payment method.";
     }
     return facts.moneyBack === true ? refundedSettledSentence() : refundedCardSentence();
   }
@@ -288,7 +298,10 @@ export const refundLineFor = (
     return "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
   }
   if (state === "manual_settled") {
-    return "It has been paid back by our team rather than through your payment method, so there is nothing to wait for on a statement.";
+    // The same reason as the cash arm above: "so there is nothing to wait for on a statement" is
+    // true of a cash handover and false of a transfer, and the record does not say which one this
+    // was. The first clause is the one that holds either way.
+    return "It has been paid back by our team rather than through your payment method.";
   }
   if (state === "failed") {
     return "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.";

@@ -118,11 +118,18 @@ describe("the buyer-facing words", () => {
     }
   });
 
-  it("does not promise a statement for cash handed over", () => {
+  // The case is the absence now, not the wording. "Handed back to you in cash, so there is nothing
+  // to wait for on a statement" claimed a rail the record does not hold: `refundMethod` is derived
+  // as `handPaid ? "cash" : "card"`, so "cash" means a person paid it, and the settle route stores a
+  // free-text reference and no field for cash, bank or wallet. A transfer is a hand payout too, and
+  // a transfer appears on the statement of the account it reached. So no rail word may appear here.
+  it("names no rail for a hand payout, because the record does not hold one", () => {
     const cash = refundLine("refunded", "cash");
     expect(cash).toBe(
-      "It was handed back to you in cash, so there is nothing to wait for on a statement.",
+      "The money has been paid back to you by our team rather than through your payment method.",
     );
+    expect(cash.toLowerCase()).not.toContain("cash");
+    expect(cash.toLowerCase()).not.toContain("statement");
     expect(cash).not.toContain("5 to 10 business days");
     expect(cash).not.toContain("statement, depending on your bank");
   });
@@ -186,11 +193,32 @@ describe("the buyer-facing words", () => {
     expect(line).not.toContain("your card");
   });
 
-  it("says a hand payout was made, rather than leaving the buyer watching a statement", () => {
+  it("says a hand payout was made, and names no rail for it", () => {
     const line = refundLine("manual_settled").toLowerCase();
     expect(line).toContain("paid back by our team");
-    expect(line).toContain("nothing to wait for on a statement");
+    // Same reason as the cash arm above: "so there is nothing to wait for on a statement" is false
+    // for a transfer, which does show on the statement of the account it reached.
+    expect(line).not.toContain("statement");
+    expect(line).not.toContain("cash");
     expect(line).not.toContain("5 to 10 business days");
+  });
+
+  // One case over every sentence this module writes about money a person paid back, so a rail word
+  // coming back in any of them reds here and not only in the arm it was edited into. The record
+  // cannot say whether a hand payout was cash or a transfer, so no sentence about one may name a
+  // statement, a card, or cash.
+  it("names no rail in any sentence about a hand payout", () => {
+    const hand = [
+      refundLine("refunded", "cash"),
+      refundLine("manual"),
+      refundLine("manual_pending"),
+      refundLine("manual_settled"),
+    ]
+      .join(" ")
+      .toLowerCase();
+    expect(hand).not.toContain("statement");
+    expect(hand).not.toContain("in cash");
+    expect(hand).not.toContain("your card");
   });
 
   it("never promises a refund on a chargeback, because the bank is taking the money back", () => {

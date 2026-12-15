@@ -120,8 +120,9 @@ describe("the refunded title", () => {
   });
 
   it("does not put a provider claim over the cash message", () => {
-    // The card title said "Your refund was issued" for cash too, over a sentence saying there
-    // is nothing to wait for on a statement: two lines contradicting each other.
+    // The card title said "Your refund was issued" for cash too, over a sentence claiming the money
+    // came in cash and that nothing would appear on a statement: two lines contradicting each other,
+    // and both of them rail claims the record does not hold.
     const cash = buyerRefundCopy.refunded({ orderId: "o1", orderNumber: "ORD-1042", method: "cash" });
     expect(cash.title).toBe(refundedCashTitle());
     expect(cash.title).not.toMatch(/issued/i);

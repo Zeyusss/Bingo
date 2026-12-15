@@ -1782,11 +1782,13 @@ describe("settleManualOrderRefund", () => {
     // The amount paid, not the order's total.
     expect(notice.message).toMatch(/400\.00 EGP/);
     expect(notice.message).not.toMatch(/500\.00 EGP/);
-    // Cash is handed over: a statement and a bank's timeline are a mechanism this
-    // money never went through.
-    expect(notice.message).toMatch(/handed back to you in cash/);
+    // A person paid it back: no provider timeline, and no rail claim either. "In cash" and "nothing
+    // to wait for on a statement" both went: the payout is recorded with a free-text reference and
+    // no field for cash, bank or wallet, and a transfer does show on the statement it reached.
+    expect(notice.message).toMatch(/paid back by our team/);
     expect(notice.message).not.toMatch(/business days/);
-    expect(notice.message).not.toMatch(/statement, depending on your bank/);
+    expect(notice.message).not.toMatch(/statement/);
+    expect(notice.message).not.toMatch(/in cash/);
   });
 
   it("still settles the payout when the buyer's notice cannot be written", async () => {

@@ -122,7 +122,7 @@ const buyerNotices = (deps: any) =>
     .filter((data: any) => data.receiverId === order.userId);
 
 describe("a cash refund the reconcile job has to hand to a person", () => {
-  it("never tells the buyer to watch a statement for money that is handed over in cash", async () => {
+  it("never tells the buyer to watch a statement for money a person paid back", async () => {
     const deps = makeDeps();
 
     const result = await settlePendingRefund(order, deps);

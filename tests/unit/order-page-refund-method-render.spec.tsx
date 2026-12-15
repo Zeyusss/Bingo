@@ -38,7 +38,8 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 
-const CASH_LINE = "It was handed back to you in cash, so there is nothing to wait for on a statement.";
+const CASH_LINE =
+  "The money has been paid back to you by our team rather than through your payment method.";
 const FAILED_LINE = "The automatic refund did not go through.";
 
 const order = (extra: Record<string, any>) => ({
@@ -53,7 +54,7 @@ const order = (extra: Record<string, any>) => ({
 
 afterEach(cleanup);
 
-it("says the money was handed back in cash, and promises no statement", async () => {
+it("says the money was paid back by our team, and names no rail", async () => {
   // A hand payout: the case settled it in cash at a counter. The card sentence
   // sent the buyer to watch a statement for money already in their hand.
   getMock.mockResolvedValue({

@@ -56,6 +56,6 @@ describe("the buyer's cash-refund sentence prints money the way the site does", 
   });
 
   it("still says the money was handed back in cash", () => {
-    expect(String(cash(45000))).toContain("450.00 EGP was handed back to you in cash");
+    expect(String(cash(45000))).toContain("450.00 EGP was paid back by our team");
   });
 });

@@ -323,7 +323,7 @@ describe("the sentence under the status line", () => {
     );
     expect(view.label).toBe("Refunded");
     expect(view.sentence).toBe(
-      "It was handed back to you in cash, so there is nothing to wait for on a statement."
+      "The money has been paid back to you by our team rather than through your payment method."
     );
     expect(view.lines).toEqual([REFUNDED_BEFORE_DELIVERY_LINE]);
     expect(REFUNDED_BEFORE_DELIVERY_LINE).toBe(

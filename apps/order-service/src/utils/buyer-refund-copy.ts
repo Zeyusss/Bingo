@@ -99,9 +99,12 @@ export type BuyerRefundCopyOptions = {
    */
   scope?: "order" | "agreed";
   /**
-   * How the money would reach the buyer. A card refund lands on a statement; a
-   * cash refund is handed over. Defaults to "card", which is every path where a
-   * provider took the money.
+   * Which route the record points at, not which one the money took. "card" means a provider took the
+   * money and its refund is what the buyer waits on. "cash" means a person paid it back - the value
+   * comes from `handPaid ? "cash" : "card"`, so it is a proxy for "hand paid" and not a claim that
+   * the money was handed over in cash. A hand payout is usually a transfer and can be a cash
+   * handover, and the record does not say which, so no sentence here names a rail or a statement.
+   * Defaults to "card", which is every path where a provider took the money.
    */
   method?: "card" | "cash";
   /**
@@ -137,30 +140,35 @@ const openingClause = ({ orderId, orderNumber, by, lead }: BuyerRefundCopyOption
   return by === "operator" ? `Our team cancelled order ${reference}` : `Order ${reference} was cancelled`;
 };
 
-// A hand payout is cash handed over: no payment method took this money, no
-// statement will show it, and there is no provider timeline to wait out. It also
-// keeps the agreed/whole distinction - an agreed amount may be less than the
-// payment, so "the payment was refunded" is only true for the whole-order path -
-// and it says the amount the payout recorded when the caller knows it.
+// A hand payout: no provider step is pending, because a person paying it is the event, and the
+// state is only written once it happened. It also keeps the agreed/whole distinction - an agreed
+// amount may be less than the payment, so "the payment was refunded" is only true for the
+// whole-order path - and it says the amount the payout recorded when the caller knows it.
+//
+// It used to say "handed back to you in cash, so there is nothing to wait for on a statement", and
+// both halves of that are claims the record cannot make: the payout is stored with a free-text
+// reference and no field for cash, bank or wallet, so "in cash" is a guess, and a transfer does
+// appear on the statement of the account it reached, so "nothing on a statement" is false for it.
+// Who paid it back, and that it did not come through the payment method, is true either way.
 const cashRefundSentence = (options: BuyerRefundCopyOptions): string => {
   if (options.scope === "agreed") {
-    return "The refund was handed back to you in cash, so there is nothing to wait for on a statement.";
+    return "The refund was paid back to you by our team rather than through your payment method.";
   }
   const paid =
     typeof options.amountMinor === "number" && options.amountMinor > 0
       ? `${formatEgp(options.amountMinor / 100)} was`
       : "the money was";
-  return `The payment was refunded: ${paid} handed back to you in cash, so there is nothing to wait for on a statement.`;
+  return `The payment was refunded: ${paid} paid back by our team rather than through your payment method.`;
 };
 
-// A cash refund has no provider to accept it and no statement to appear on: it is
-// owed until a person hands it over, which is the event the hand-payout notice
-// tells the buyer about. So the cash arm promises the money the way the manual
-// copy does and names no provider, no card and no statement.
+// A hand refund has no provider to accept it: it is owed until a person pays it, which is the event
+// the hand-payout notice tells the buyer about. So this arm promises the money the way the manual
+// copy does and names no provider, no card, no cash and no statement - "handed over in cash" was a
+// rail claim, and the promise to say when it is "handed over in cash" would have had to keep it.
 const cashPendingSentence = (options: BuyerRefundCopyOptions): string =>
   options.followUp === "none"
-    ? `${MANUAL_REFUND_PROMISE_BUYER} The refund is handed over in cash, so there is no payment method to watch and nothing to wait for on a statement.`
-    : `We are arranging this refund and will tell you when it is handed over in cash; if it is not settled ${REFUND_HANDOVER_DEADLINE}, our team takes over.`;
+    ? `${MANUAL_REFUND_PROMISE_BUYER} Our team pays it back by hand rather than through your payment method, so there is nothing to wait for as a refund.`
+    : `We are arranging this refund and will tell you when our team has paid it back; if it is not settled ${REFUND_HANDOVER_DEADLINE}, it is escalated.`;
 
 // Typed as a total map over the states: a new state fails the build here rather
 // than reaching a buyer with no words.
