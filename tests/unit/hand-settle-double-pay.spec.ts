@@ -28,6 +28,11 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis 
 // catch turn that into the refusal these cases assert - green on the missing method rather than on
 // the code under test. The pin at the end of this file is what keeps that visible.
 const mockRawCommands: any[] = [];
+/** Undo the current case's writes, for the transaction wrapper above. */
+let rollback: (() => void) | null = null;
+/** How many times any undo has run. Only the leak case below reads it: an undo left standing by the
+ *  previous case is invisible in the row it restores, which is out of scope, and visible here. */
+let undoRuns = 0;
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
     // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
@@ -71,7 +76,26 @@ jest.mock("@packages/libs/prisma", () => {
   // made a case that answers by call order, which is a double reading its call site rather than its
   // argument - and it is why the outer-arm case could not tell the two arms apart.
   const txClient: any = { ...client, payment_drifts: { findUnique: jest.fn(async () => null) } };
-  client.$transaction = (fn: any) => fn(txClient);
+  // The transaction rolls back, because the production one does. Without that a write that throws
+  // inside it leaves every row change it followed in place, so a case whose subject is the money
+  // cannot tell a refused write from a completed one - which is how this suite stayed green on a
+  // double that could not answer the version write at all. A case that wants the rollback sets
+  // `rollback` to an undo of its own store before it drives the code.
+  //
+  // Two limits, so nobody reads more into it than it does. It undoes only what the case's own undo
+  // touches - here the row and the write log - and not the ledger, notification or order_items
+  // mocks, which keep whatever they recorded: a case that asserts on those has to undo them itself
+  // or assert before the throw. And nothing reads between the write and the undo, because the undo
+  // runs in the catch before the error leaves, so a case cannot observe the half-written state from
+  // outside - that is what makes it a rollback rather than a repair.
+  client.$transaction = async (fn: any) => {
+    try {
+      return await fn(txClient);
+    } catch (error) {
+      rollback?.();
+      throw error;
+    }
+  };
   client.__tx = txClient;
   return { __esModule: true, default: client };
 });
@@ -205,6 +229,12 @@ const settle = async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Cleared per case. `rollback` is a module-level binding set by whichever case wants it, so left
+  // standing the first case after this one that throws inside a transaction would call the previous
+  // case's undo: it would restore a store that is out of scope and leave its own row half-written,
+  // which is the defect this wrapper exists to remove, reproduced one case later.
+  rollback = null;
+  undoRuns = 0;
   db.orders.findMany.mockResolvedValue([]);
   db.orders.count.mockResolvedValue(0);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
@@ -271,6 +301,14 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
     mockRawCommands.length = 0;
     // 1. A paid 300 order whose whole amount is committed: 200 settled, 100 not moved.
     const { state, apply } = rowStore(paidOrder());
+    // This case's store is the one the transaction rolls back, so a write that throws part-way
+    // leaves the row as it was rather than half-moved.
+    const before = { row: { ...state.row }, writes: [...state.writes] };
+    rollback = () => {
+      state.row = { ...before.row };
+      state.writes.length = 0;
+      state.writes.push(...before.writes);
+    };
     db.orders.findUnique.mockResolvedValue({ ...state.row });
     db.orders.updateMany.mockImplementation(async ({ data }: any) => {
       apply(data);
@@ -806,5 +844,49 @@ describe("the client the writer is handed", () => {
 
     expect(answer.value.stateVersion).toBe(1);
     expect(mockRawCommands).toHaveLength(1);
+  });
+});
+
+describe("the transaction double's rollback", () => {
+  it("leaves the row as it was when a write inside the transaction throws", async () => {
+    // The branch the reviewer could not reach. Everything above drives transactions that complete,
+    // so `rollback` was never called: a double whose new behaviour no case reaches cannot be told
+    // from one that does nothing. This case writes to the row inside a transaction and throws after
+    // it, which is the shape a real one refuses, and asserts the row is back where it started.
+    const { state, apply } = rowStore(paidOrder());
+    const before = { row: { ...state.row } };
+    rollback = () => {
+      undoRuns += 1;
+      state.row = { ...before.row };
+      state.writes.length = 0;
+    };
+
+    await expect(
+      prisma.$transaction(async () => {
+        apply({ refundStatus: "pending", refundOwedMinor: 0 });
+        state.writes.push({ refundStatus: "pending" });
+        throw new Error("the write after it failed");
+      }),
+    ).rejects.toThrow("the write after it failed");
+
+    // The row and the log the case's own undo covers, both back as they were. With the rollback
+    // removed this row reads "pending" and the log holds the write that was never committed, which
+    // is the half-moved state the wrapper exists to prevent.
+    expect(state.row).toEqual(before.row);
+    expect(state.writes).toEqual([]);
+    expect(undoRuns).toBe(1);
+  });
+
+  it("does not run the previous case's undo when this case's transaction throws", async () => {
+    // The binding is cleared per case. Left standing, the first case after this one that throws
+    // inside a transaction would call the previous case's undo - restoring a store that is out of
+    // scope and leaving its own row half-written, which is the defect this wrapper removes,
+    // reproduced one case later. The leak is invisible in that row, so it is counted here instead.
+    await expect(
+      prisma.$transaction(async () => {
+        throw new Error("refused");
+      }),
+    ).rejects.toThrow("refused");
+    expect(undoRuns).toBe(0);
   });
 });
