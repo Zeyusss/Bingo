@@ -24,6 +24,7 @@
 // cannot cut an amount - but that is a property of today's copy, not of the code, so it is pinned.
 import { render, screen } from "@testing-library/react";
 import { HeadlineSentences } from "apps/seller-ui/src/shared/components/order-headline-sentences";
+import * as refundCopy from "@packages/utils/refund-copy";
 import {
   REFUND_STATES,
   REFUND_WAITING_TIME,
@@ -41,15 +42,35 @@ import { deriveOrderState } from "@packages/utils/order-state";
 // Tokens, not substrings: a class list read as a string has fooled this tree before.
 const tokens = (element: Element) => String(element.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
 
-// Every whole-order sentence the module can produce, in both scopes. A sentence added here without
-// a part to split fails the first case rather than shipping an unbounded deadline.
-const everyRefundSentence = () => [
-  refundedCardSentence(),
-  refundedCardSentence("agreed"),
-  refundedSettledSentence(),
-  refundedSettledSentence("agreed"),
-  partialRefundNote,
-];
+// Every whole-order sentence the module can produce, in both scopes - derived from the module's own
+// exports rather than listed here.
+//
+// The list used to be hand-kept, which meant a sentence added to the copy module later sat outside
+// this case for free: the guard looked like it covered the module while covering five names someone
+// had typed. Now every exported builder is called with no scope and with "agreed", and every exported
+// string constant is read, so a new builder joins the population the moment it is exported. A sentence
+// that cannot be split fails the case below rather than shipping an unbounded deadline.
+const everyRefundSentence = (): string[] => {
+  const produced: string[] = [];
+  for (const value of Object.values(refundCopy)) {
+    if (typeof value === "string") {
+      // The window constant itself is a string export that contains the window and is not a
+      // sentence: every other exported string that names the window is one.
+      if (value !== REFUND_WAITING_TIME && value.includes(REFUND_WAITING_TIME)) produced.push(value);
+      continue;
+    }
+    if (typeof value !== "function") continue;
+    for (const arg of [undefined, "agreed"] as const) {
+      try {
+        const out = (value as any)(arg);
+        if (typeof out === "string" && out.includes(REFUND_WAITING_TIME)) produced.push(out);
+      } catch {
+        // A builder that needs arguments this loop cannot supply is not a sentence source here.
+      }
+    }
+  }
+  return [...new Set(produced)];
+};
 
 it("joins its parts back into the sentence byte for byte, for every sentence the module makes", () => {
   for (const sentence of everyRefundSentence()) {
