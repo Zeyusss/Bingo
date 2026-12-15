@@ -1,7 +1,7 @@
 'use client';
-import { appendSearchFilters } from "apps/user-ui/src/utils/search-params";
+import { appendSearchFilters, filtersDifferFromDefaults, hasFiltersToSend } from "apps/user-ui/src/utils/search-params";
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Grid, List, Filter } from 'lucide-react';
 import AdvancedSearchBar from '../../../shared/components/search/AdvancedSearchBar';
@@ -82,7 +82,10 @@ const SearchPage: React.FC = () => {
   const currentPage = parseInt(searchParams.get('page') || '1');
 
   useEffect(() => {
-    if (query || Object.values(filters).some(v => v && v !== 'relevance' && (Array.isArray(v) ? v.length > 0 : true))) {
+    // Presence, not truthiness: `inStock: false` is a filter the buyer set, and the old condition
+    // read it as nothing to send - so a URL whose only filter was in-stock-off never searched and
+    // the page rendered the empty state for a filter it had not asked the server about.
+    if (query || hasFiltersToSend(filters)) {
       performSearch();
     }
   }, [query, currentPage, filters]);
@@ -134,7 +137,19 @@ const SearchPage: React.FC = () => {
     setFilters(newFilters);
   };
 
+  // The state the page opened in, which is what "nothing changed" is measured against. It is a ref
+  // rather than a constant because the page opens on whatever the URL already said: arriving at
+  // `?inStock=false` and pressing Apply without touching anything is still nothing changed.
+  const openedWith = useRef<SearchFilters>(filters);
+
+  // Apply asks the page's question, which is not the bar's: has the buyer changed anything from the
+  // state this page opened in? The bar asks whether a filter is worth a navigation on its own, and
+  // its predicate ignores `inStock` because that defaults to true - so asking the bar's question
+  // here made unticking "in stock only" a no-op, which is a filter the buyer set and the page never
+  // saw. Two questions, two predicates; the comment on `filtersDifferFromDefaults` says why they
+  // stay apart. Text still counts as a search, as it does in the bar.
   const handleApplyFilters = () => {
+    if (!query.trim() && !filtersDifferFromDefaults(filters, openedWith.current)) return;
     handleSearch(query, filters);
   };
 
