@@ -1,5 +1,7 @@
 "use client";
 import { PRICE_SLIDER_MAX, rangeForCeiling } from "apps/user-ui/src/configs/price-range";
+import { listingFilterKey } from "apps/user-ui/src/utils/listing-filter-key";
+import { sameFilters } from "apps/user-ui/src/utils/same-filters";
 import { usePriceCeiling } from "apps/user-ui/src/hooks/usePriceCeiling";
 import { useQuery } from "@tanstack/react-query";
 import ProductCard from "apps/user-ui/src/shared/components/cards/product-card";
@@ -78,6 +80,21 @@ const PageContent = () => {
 
   const sizes = ["XS", "S", "M", "L", "XL", "XXL"];
 
+  // What the filter state means, as one string: the effect below is keyed on this
+  // rather than on the arrays themselves, so a re-render that hands back an equal
+  // but newly built array does not re-arm it. /products carries the same key and
+  // is the pattern this page follows.
+  const filterKey = listingFilterKey([
+    priceRange,
+    selectedCategories,
+    selectedColors,
+    selectedSizes,
+    selectedStatus,
+    page,
+    sortOption,
+    itemsToShow,
+  ]);
+
   const updateURL = () => {
     const params = new URLSearchParams();
     params.set("priceRange", priceRange.join(","));
@@ -108,15 +125,14 @@ const PageContent = () => {
     }
 
     params.set("page", page.toString());
-    // Row 287: a write that would produce the query string already on screen is
-    // a no-op. Without this, every new array identity in the effect below buys
-    // another replace, and a replace that re-renders the page re-arms that
-    // effect. That loop was seen on a bare /offers visit; this route has the
-    // same shape and has not been seen to loop, and the guard is here because a
-    // write that reproduces the query string already on screen is never wanted.
-    const next = params.toString();
-    if (next === searchParams.toString()) return;
-    router.replace(`/trending?${next}`);
+    // A write that would produce the query string already on screen is a no-op, and
+    // the comparison is by value rather than by spelling: `page=1&priceRange=0,10000`
+    // and `priceRange=0,10000&page=1` are the same filters in two orders, and a string
+    // comparison treats the second as a change - which is how the replace re-renders
+    // the page and re-arms the effect that wrote it. /products carries this guard and
+    // is the pattern this page follows.
+    if (sameFilters(params, searchParams)) return;
+    router.replace(`/trending?${params.toString()}`);
   };
 
   const fetchFilteredProducts = async () => {
@@ -295,16 +311,11 @@ const PageContent = () => {
 
     updateURL();
     fetchFilteredProducts();
-  }, [
-    priceRange,
-    selectedCategories,
-    selectedColors,
-    selectedSizes,
-    page,
-    selectedStatus,
-    sortOption,
-    itemsToShow,
-  ]);
+    // Keyed by value, not by identity: these are arrays, and a re-render that hands
+    // back an equal-but-new one re-armed this effect for nothing. The effect reads the
+    // current state through the closure, so a key that only moves when the contents
+    // move is the whole fix on this side.
+  }, [filterKey]);
 
   useEffect(() => {
     const handler = setTimeout(
