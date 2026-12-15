@@ -100,10 +100,23 @@ jest.mock("@packages/libs/prisma", () => {
     return out;
   };
 
+  // `orderBy` is honoured on one numeric key, because the log's writers ask for the highest seq and
+  // the fold asks for the whole chain in order. Ignoring it answered "the first row" to both, which
+  // made a writer believe the log ran ahead of the order's version and take a different number - a
+  // double that answers the wrong row is worse than one that throws.
+  const ordered = (rows: Row[], orderBy?: Row): Row[] => {
+    const entries = Object.entries(orderBy ?? {});
+    if (entries.length === 0) return rows;
+    const [key, dir] = entries[0];
+    return [...rows].sort((a, b) => (Number(a[key] ?? 0) - Number(b[key] ?? 0)) * (dir === "desc" ? -1 : 1));
+  };
+
   const collection = (name: string) => ({
     findUnique: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
-    findFirst: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
-    findMany: async ({ where, select }: Row = {}) => store[name].filter((row) => matches(where ?? {}, row)).map((row) => pick(row, select)),
+    findFirst: async ({ where, select, orderBy }: Row = {}) =>
+      pick(ordered(store[name].filter((row) => matches(where ?? {}, row)), orderBy)[0], select),
+    findMany: async ({ where, select, orderBy }: Row = {}) =>
+      ordered(store[name].filter((row) => matches(where ?? {}, row)), orderBy).map((row) => pick(row, select)),
     create: async ({ data }: Row) => {
       const row = { ...data };
       store[name].push(row);
@@ -150,6 +163,8 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: collection("order_cases"),
     order_items: collection("order_items"),
     case_events: collection("case_events"),
+    // The decision now appends `refund_committed` in the transaction that clears the case mark.
+    order_events: collection("order_events"),
     ledger_entries: collection("ledger_entries"),
     notifications: collection("notifications"),
     users: collection("users"),
