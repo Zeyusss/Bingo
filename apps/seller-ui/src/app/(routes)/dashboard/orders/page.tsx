@@ -35,6 +35,10 @@ const OrdersTable = () => {
   // Which row is open. One at a time: the row's own panel is where the columns that do not fit
   // at 390 live, and two open panels on a phone-length page is a list a seller scrolls past twice.
   const [openRowId, setOpenRowId] = useState<string | null>(null)
+  // One handler for the row and for the band under it. They are one row to a reader - the band is
+  // drawn as part of it and carries the sentence the row exists to show - so a click that lands on
+  // the sentence has to do what a click on the row does, or the list has a dead strip across it.
+  const toggleOpenRow = (id: string) => setOpenRowId(openRowId === id ? null : id)
 
   const {
     limit,
@@ -89,12 +93,16 @@ const OrdersTable = () => {
         return (
           <div data-testid="order-headline" className="whitespace-normal break-words text-left text-gray-900">
             <p className="font-semibold">{headline.label}</p>
-            {/* At a phone's width this sentence is printed on its own line under the row instead,
-                where it has the row's whole width. In a 154px cell it wrapped to seven lines and
-                was not read; here, from md up, the column has room for it. */}
-            <div className="hidden md:block">
-              <HeadlineSentences headline={headline} />
-            </div>
+            {/* The label only, at every width. The sentence this headline carries cannot fit here, and
+                the numbers say it twice. While the sentence was in it, this cell measured 86px at 1024,
+                130px at 1280, 158px at 1440 and 242px at 1920 - eight and twelve lines of three or four
+                words. Holding the label alone it measures 84, 155, 187 and 283 at the same widths, and
+                the sentence needs 785. Bounding it there produced a fragment and leaving it unbounded a
+                ribbon, so it prints on the row's own band instead, where it has the table's width:
+                measured in the dashboard at dpr 2, over the real list with one order and no long
+                neighbour content, at 1280 with the 280px sidebar the table is 934 and the band spans
+                it. The component measured on its own, with no sidebar, is 1214 - 934 plus 280, the same
+                table in two frames. */}
           </div>
         );
       },
@@ -318,9 +326,7 @@ const OrdersTable = () => {
                         ? "bg-orange-50/60 hover:bg-orange-50/60"
                         : "hover:bg-orange-50/30"
                     }`}
-                    onClick={() =>
-                      setOpenRowId(openRowId === (row.original as any).id ? null : (row.original as any).id)
-                    }
+                    onClick={() => toggleOpenRow((row.original as any).id)}
                   >
                     {row.getVisibleCells().map(cell => (
                       <TableCell
@@ -336,25 +342,28 @@ const OrdersTable = () => {
                       (row.original as any).orderHeadline ?? ORDER_HEADLINE_UNAVAILABLE;
                     if (!headline.sentence && !headline.refundDetail) return null;
                     return (
-                      // The same tint as the row above, because at this width the row IS this band
-                      // plus that one: amount, date and the money sentence live here, and a marker
-                      // that stops at the cell band leaves the two things a seller opens the row to
-                      // read outside it.
+                      // The row's own band, at every width. Below md it carries the value, the age
+                      // and the money sentence, because those columns are gone there; from md up the
+                      // value and the age have columns again and only the sentence lives here - the
+                      // one thing the table has no column wide enough to hold. It is part of the row
+                      // to a reader, so it carries the row's own click handler: a strip across every
+                      // row that does nothing when clicked reads as a broken list.
                       <TableRow
-                        className={`md:hidden hover:bg-transparent ${
+                        className={`cursor-pointer select-none hover:bg-transparent ${
                           openRowId === (row.original as any).id ? "bg-orange-50/60" : ""
                         }`}
+                        onClick={() => toggleOpenRow((row.original as any).id)}
                       >
                         <TableCell
                           colSpan={table.getVisibleLeafColumns().length}
                           className="pt-0 pb-3 text-left align-top font-[Work Sans]"
                         >
                           {/* What a seller scans a list for: what it is worth and how long it has
-                              sat. Both were columns at 1280 and both are hidden below md, so they
-                              are printed here rather than behind the affordance - a row that has
-                              to be opened to learn its value and its age turns a scan into a
-                              serial read. */}
-                          <p className="mb-2 text-sm text-gray-700" data-testid="row-value-and-age">
+                              sat. Both have columns from md up and neither has one below it, so this
+                              line is drawn only where the columns are gone - printed rather than put
+                              behind the affordance, because a row that has to be opened to learn its
+                              value and its age turns a scan into a serial read. */}
+                          <p className="mb-2 text-sm text-gray-700 md:hidden" data-testid="row-value-and-age">
                             {formatEgp((row.original as any).total)}
                             <span className="mx-1 text-gray-400">·</span>
                             {formatDay((row.original as any).createdAt)}

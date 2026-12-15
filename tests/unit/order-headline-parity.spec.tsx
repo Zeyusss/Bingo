@@ -67,8 +67,10 @@ it.each([
   expect(within(table).getByRole("columnheader", { name: "Order status" }).classList.contains("text-left")).toBe(true);
   const seller = within(table).getByTestId("order-headline");
   expect(within(seller).getByText(label)).toBeTruthy();
-  const caption = within(seller).queryByText("Buyer update:");
-  const sellerSentence = within(seller).getByTestId("order-headline-sentence");
+  const caption = within(table).queryByText("Buyer update:");
+  // The sentence is on the row's own band now, not in the status cell: the cell carries the label
+  // only, at every width, because no column in this table is wide enough for the sentence.
+  const sellerSentence = within(table).getByTestId("order-headline-sentence");
   expect(seller.classList.contains("text-left")).toBe(true);
   if (buyerUpdate) expect(caption?.parentElement).toBe(sellerSentence.parentElement);
   else expect(caption).toBeNull();
@@ -98,19 +100,21 @@ it.each([
   expect(within(buyer).getByText("Cancelled")).toBeTruthy();
   expect(within(buyer).getByTestId("order-headline-sentence").textContent).toBe(sentence);
   render(<OrdersTable />);
-  const seller = within(screen.getByRole("table")).getByTestId("order-headline");
-  const sellerSentence = within(seller).getByTestId("order-headline-sentence");
-  // The row bounds the refund sentence, so it shows it in two parts; the cancellation line above it
-  // carries no window and the row shows it whole, as the buyer's card does. Each comparison is
-  // against the buyer's own render or against the module's output - never against another
-  // derivation of the same call, which could not fail.
+  const table = screen.getByRole("table");
+  const seller = within(table).getByTestId("order-headline");
+  const sellerSentence = within(table).getByTestId("order-headline-sentence");
+  // The status cell carries the label and nothing else; the sentence is on the row's band, where the
+  // refund sentence shows in its two parts and the cancellation line above it shows whole, as the
+  // buyer's card does. Each comparison is against the buyer's own render or against the module's
+  // output - never against another derivation of the same call, which could not fail.
+  expect(within(seller).queryByTestId("order-headline-sentence")).toBeNull();
   expect(sellerSentence.textContent).toBe(sentence);
   expect(sellerSentence.textContent).toBe(within(buyer).getByTestId("order-headline-sentence").textContent);
   expect(sellerSentence.parentElement?.textContent).toBe(buyerUpdate ? `Buyer update: ${sentence}` : sentence);
   const refund = refundedSettledSentence();
   const parts = splitRefundSentence(refund);
   expect(parts).not.toBeNull();
-  const detail = within(seller).getByTestId("order-headline-refund-detail");
+  const detail = within(table).getByTestId("order-headline-refund-detail");
   expect(detail.textContent).toBe(parts!.body);
   expect(`${detail.textContent}${parts!.clause}`).toBe(refund);
 });

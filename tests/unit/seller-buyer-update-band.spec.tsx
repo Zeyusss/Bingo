@@ -1,27 +1,32 @@
 /**
  * @jest-environment jsdom
  */
-// The seller's order row bounds the buyer-update sentence, and the bound is not allowed to eat the
-// deadline or change a word of it.
+// The seller's order row prints the buyer-update sentence unbounded, and the split that keeps the
+// deadline out of the body is what has to stay true now that nothing bounds it.
 //
-// The clamp was tried once over the whole sentence and cut the timing off it: these sentences end by
-// naming how long a bank takes, -webkit-line-clamp cuts by character, and the window came out as
-// "5 to 10 business". The decision that came out of that is the one pinned here - the free text is
-// clamped to three lines from xl up and not at all below it, the clause naming the window prints on
-// its own line outside the clamp, and the two parts concatenate to exactly the sentence the buyer was
-// told. No expander.
+// The history matters, because it is why the split exists and why the clamp does not. A clamp was
+// tried once over the whole sentence and cut the timing off it: these sentences end by naming how
+// long a bank takes, -webkit-line-clamp cuts by character, and the window came out as "5 to 10
+// business". The split fixed that by moving the clause naming the window out of the body and onto
+// its own line, and the two parts concatenate to exactly the sentence the buyer was told. The clamp
+// itself was then removed: it lived in the status cell, the cell is 84px at 1024 and 155px at 1280
+// holding the label alone (and the sentence needs 785), and the sentence now prints on the row's own
+// band at the table's full width. So this file asserts the absence of any clamp token - a clamp
+// coming back would be a decision, not a tidy-up - and keeps every property the split guarantees.
 //
 // The byte-identity case walks every sentence the copy module can produce rather than one example:
 // splitting a sentence into parts is exactly the change that drops a comma or a space quietly, and a
 // single sample would not notice.
 //
 // jsdom does not lay out, so this holds the structure that produces the pixels rather than the
-// pixels: which element carries the clamp, what text it may carry, and that the window is a sibling
+// pixels: which element carries the body, what text it may carry, and that the window is a sibling
 // of it rather than inside it.
 //
-// The last case is the invariant the clamp's safety rests on: a clamped body never carries a figure.
-// Every money sentence in the module is unsplit or all-clause today, which is why bounding the body
-// cannot cut an amount - but that is a property of today's copy, not of the code, so it is pinned.
+// The last case is the invariant the split's safety rests on: no body carries a figure. It is not a
+// property of any bound - there is none - but of the copy: the digits in the card and settled
+// sentences sit in the window, not in the body, so a body that is split off never holds an amount
+// that could be separated from the words explaining it. Nothing in the code stops a future sentence
+// from carrying both a figure and a window, so it is pinned here.
 import { render, screen } from "@testing-library/react";
 import { HeadlineSentences } from "apps/seller-ui/src/shared/components/order-headline-sentences";
 import * as refundCopy from "@packages/utils/refund-copy";
@@ -87,38 +92,34 @@ it("joins its parts back into the sentence byte for byte, for every sentence the
   }
 });
 
-it("bounds the buyer update's free text and keeps the deadline outside the bound", () => {
+it("prints the buyer update's free text whole, with the deadline on its own line", () => {
   const sentence = refundedSettledSentence();
   render(<HeadlineSentences headline={{ label: "Refunded", sentence, buyerUpdate: true }} />);
 
-  const bounded = screen.getByTestId("order-headline-sentence");
+  const body = screen.getByTestId("order-headline-sentence");
   const waiting = screen.getByTestId("order-headline-sentence-waiting");
   const parts = splitRefundSentence(sentence)!;
 
-  // From xl only, where the status column has room: below it the column is 153px and a two-line
-  // clamp holds about thirty characters, which turned the explanation into a fragment. A bare
-  // `line-clamp-2` here fails, and that is the point - it is the rule the render disproved.
-  // Three lines, because a two-line bound cut the third line mid-word at "your provider complet".
-  // Measured on the live stack at 1280, with a browser and a fixture: the sentence element is 342px and
-  // three lines hold roughly 110-120 characters of this copy. The bound reaches only the sentences that
-  // carry a waiting clause, and those are not the longest ones - the 118- and 128-character sentences
-  // carry no clause and are never clamped, and the one this case holds is the settled line's
-  // 63-character body. Deliberate: a sentence with no deadline has no deadline to keep outside the cut.
-  // The longest body it does hold is 112, against roughly 110-120 that three lines hold at that width,
-  // so the margin is thin rather than comfortable.
-  expect(tokens(bounded)).toContain("xl:line-clamp-3");
-  expect(tokens(bounded)).not.toContain("line-clamp-3");
-  expect(tokens(bounded)).not.toContain("line-clamp-2");
-  expect(bounded.textContent).toBe(parts.body);
-  expect(bounded.textContent).not.toContain(REFUND_WAITING_TIME);
+  // Nothing bounds the body any more. It was clamped from md up while it lived in the status cell,
+  // and that cell is 84px at 1024 and 155px at 1280 holding the label alone - so the bound either cut
+  // the sentence into a fragment or left it a ribbon of three-word lines. The sentence prints on the
+  // row's own band at every width now (the table's 934px at 1280 in the dashboard), where it sets to
+  // one or two lines, and the clamp, its container and its threshold are gone rather than retuned.
+  expect(tokens(body)).not.toContain("xl:line-clamp-3");
+  expect(tokens(body)).not.toContain("[@container(min-width:360px)]:line-clamp-3");
+  expect(tokens(body).some((token) => token.includes("line-clamp"))).toBe(false);
+  expect(tokens(body).some((token) => token.includes("container"))).toBe(false);
+  expect(body.textContent).toBe(parts.body);
+  expect(body.textContent).not.toContain(REFUND_WAITING_TIME);
 
+  // The deadline keeps its own line: it is the part a person acts on and it reads better standing
+  // alone, and that is the whole reason the split exists now that no bound does.
   expect(waiting.textContent).toBe(parts.clause.replace(/^[\s,;]+/, ""));
   expect(waiting.textContent).toContain(REFUND_WAITING_TIME);
-  expect(bounded.contains(waiting)).toBe(false);
-  expect(tokens(waiting)).not.toContain("line-clamp-2");
+  expect(body.contains(waiting)).toBe(false);
 
   // The window is printed once in the row, not twice: the body gave it up when it moved out.
-  const paragraph = bounded.parentElement!;
+  const paragraph = body.parentElement!;
   expect(String(paragraph.textContent).split(REFUND_WAITING_TIME).length - 1).toBe(1);
 });
 
@@ -129,8 +130,8 @@ it("leaves a sentence with no window exactly as it is, and grows no second line"
   const bounded = screen.getByTestId("order-headline-sentence");
   expect(bounded.textContent).toBe(plain);
   expect(screen.queryByTestId("order-headline-sentence-waiting")).toBeNull();
-  // And no clamp at all: a sentence with no clause has nothing to keep outside a bound, so bounding
-  // it only removes meaning. The cash row's reassurance lives at the end of its sentence.
+  // And no clamp at all: a sentence with no clause has nothing to keep outside a bound, so a bound
+  // would only remove meaning. The cash row's reassurance lives at the end of its sentence.
   expect(tokens(bounded)).not.toContain("xl:line-clamp-3");
   expect(tokens(bounded)).not.toContain("line-clamp-2");
 });
@@ -143,25 +144,27 @@ it("keeps the buyer update label, and the body it labels, in one paragraph", () 
   expect(bounded.parentElement?.textContent).toContain(splitRefundSentence(sentence)!.body);
 });
 
-// The invariant the bound's safety on money rests on.
+// The invariant the split's safety on money rests on.
 //
-// The clamp holds the body - the free text before the clause that names the window. Nothing stops a
-// future sentence from carrying both a figure and a window, and such a sentence would be split, its
-// body clamped, and the amount cut off at the tail with nothing to red.
+// The body is the free text before the clause that names the window, and it prints on its own band
+// where nothing bounds it. What must stay true is that no body carries a figure: a body is the part
+// that gets separated from the clause, and an amount stranded in it would be an amount separated
+// from the words that explain it - the failure the split was introduced to prevent, arrived at from
+// the other side.
 //
-// Today it cannot happen, and the reason is worth stating precisely because a looser version of it
-// would be false: the digits in the card and settled sentences are in the window, not in the body, so
-// those bodies are free of figures while their sentences are not. What the clamp needs is that no body
+// Today it holds, and the reason is worth stating precisely because a looser version of it would be
+// false: the digits in the card and settled sentences are in the window, not in the body, so those
+// bodies are free of figures while their sentences are not. What the split needs is that no body
 // carries a digit.
 //
 // The population is not a list. Two earlier versions of this case were lists - nine strings, then the
 // dispatcher's arms plus six by hand - and both were incomplete in the same way: the second left out
-// three constants that reach the clamped span from order-state.ts, so a constant given a figure and a
-// window stayed green. A list inside a test file is read by whoever opens the test file, and the person
+// three constants that reach the body from order-state.ts, so a constant given a figure and a window
+// stayed green. A list inside a test file is read by whoever opens the test file, and the person
 // adding a sentence is looking at the module. So this drives the function that actually produces the
-// clamped strings - `orderHeadlineForScreen` - across the states, methods, figures and delivery steps
-// that feed it, and asserts over the sentence and the refund detail it returns. Nothing to remember and
-// nothing to keep in step.
+// split strings - `orderHeadlineForScreen` - across the states, methods, figures and delivery steps
+// that feed it, and asserts over the sentence and the refund detail it returns. Nothing to remember
+// and nothing to keep in step.
 const CANCELLATIONS = [
   {},
   { cancelledBy: "buyer", cancelledCause: null, cancelledRefunded: true },
@@ -178,7 +181,7 @@ const headlineSentences = (): string[] => {
   // refunded-amount sentence, which is one of the thirteen. `refundFailed: true` changes the headline
   // output not at all: the failed line does not reach this producer. And the no-refund sentence never
   // appears in any combination tried, with a settled figure or without. The axes stay as guards for the
-  // day either of the last two starts to reach the clamped span.
+  // day either of the last two starts to reach the body.
   const CASE_DECISIONS = [null, { outcome: "no_refund" }, { outcome: "no_refund", reasonCode: "not_received" }];
   for (const deliveryStatus of DELIVERY_STATUSES) {
     for (const refundStatus of [...REFUND_STATES, null]) {
@@ -217,7 +220,7 @@ const headlineSentences = (): string[] => {
   return [...out];
 };
 
-it("never clamps a body that carries a figure, over every sentence the headline produces", () => {
+it("never splits off a body that carries a figure, over every sentence the headline produces", () => {
   const sentences = headlineSentences();
   // A floor, not a target: the combination produces thirteen distinct sentences today, and the point of
   // the floor is that an enumeration which silently collapsed would pass every line below it. The real
@@ -227,16 +230,16 @@ it("never clamps a body that carries a figure, over every sentence the headline 
   for (const sentence of sentences) {
     const parts = splitRefundSentence(sentence);
     if (!parts) continue;
-    // A body that is empty is not clamped at all - the sentence is all clause and prints whole.
+    // A body that is empty is not split at all - the sentence is all clause and prints whole.
     if (parts.body === "") continue;
     expect(parts.body).not.toMatch(/\d/);
   }
 });
 
-it("reaches the sentences the clamp would hold, not only the ones with a window", () => {
-  // A guard on the guard: the set must contain the sentences the clamp does hold and the one constant
-  // that reaches the clamped span from order-state.ts, so a future change that stops producing either
-  // cannot leave the case passing over nothing.
+it("reaches the sentences the split actually divides, not only the ones with a window", () => {
+  // A guard on the guard: the set must contain the sentences the split does divide and the one
+  // constant that reaches the body from order-state.ts, so a future change that stops producing
+  // either cannot leave the case passing over nothing.
   const sentences = headlineSentences();
   expect(sentences).toContain(refundedSettledSentence());
   expect(sentences).toContain(CHARGEBACK_LOST_LINE);

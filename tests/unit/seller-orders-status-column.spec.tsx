@@ -67,6 +67,7 @@ jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
   default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
 }));
 
+import { refundedSettledSentence } from "@packages/utils/refund-copy";
 import OrdersTable from "../../apps/seller-ui/src/app/(routes)/dashboard/orders/page";
 
 afterEach(() => {
@@ -121,4 +122,31 @@ describe("seller order list reads one answer per order", () => {
     expect(within(table).queryByText("abandoned")).toBeNull();
     expect(within(table).queryByText("pending_payment")).toBeNull();
   });
+});
+
+it("keeps the status cell to the label and prints the sentence on the row's band, at every width", () => {
+  // The sentence cannot live in this column: it is 86px at 1024 and 130px at 1280 on a production
+  // build, so a bound in it cut the sentence into a fragment and no bound left it a ribbon of
+  // three-word lines. The cell carries the label only now, and the row's own band - which used to be
+  // drawn below md alone - carries the sentence at every width, where it has the row's whole width.
+  withRows([
+    {
+      ...row("aaaaaa111111222233334444", "Paid", "Shipped"),
+      orderHeadline: { label: "Refunded", sentence: refundedSettledSentence(), buyerUpdate: true },
+    },
+  ]);
+  render(<OrdersTable />);
+
+  const table = screen.getByRole("table");
+  const cell = within(table).getByTestId("order-headline");
+  expect(within(cell).getByText("Refunded")).toBeTruthy();
+  expect(within(cell).queryByTestId("order-headline-sentence")).toBeNull();
+
+  const sentence = within(table).getByTestId("order-headline-sentence");
+  const band = sentence.closest("tr");
+  expect(band).not.toBeNull();
+  // Not `md:hidden` any more: the band is the sentence's home at every width, so a hidden band at md
+  // and up would take the sentence off the page entirely.
+  expect(band!.className.split(/\s+/)).not.toContain("md:hidden");
+  expect(sentence.textContent).toContain("refund");
 });

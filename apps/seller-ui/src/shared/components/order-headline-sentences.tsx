@@ -1,21 +1,27 @@
 "use client";
-// The status sentence and its refund detail, in the buyer's words, rendered in two places: inside
-// the status column from md up, and on the row's own line below md, because a money sentence that
-// has to wrap seven times inside a narrow cell is a sentence nobody reads.
+// The status sentence and its refund detail, in the buyer's words, rendered on the row's own band
+// under the order - at every width, because no column in this table can hold it.
 //
-// Bounded, but not by cutting the sentence. A clamp over the whole thing was tried here and cut the
-// timing off the end of it: these sentences end by naming how long a bank takes, -webkit-line-clamp
-// cuts by character, and the window came out as "5 to 10 business". The window is the part a person
-// acts on, so it moved out of the bound instead - the free text is clamped and the clause that names
-// the window prints on its own line below it, whole.
+// It used to live in the status cell from md up, bounded by a line clamp. While the sentence was in
+// it, that cell measured 86px at 1024, 130px at 1280, 158px at 1440 and 242px at 1920 - eight and
+// twelve lines of three or four words. Holding the label alone it measures 84, 155, 187 and 283 at
+// the same widths, and the sentence needs 785. Either way the bound either cut the sentence into a
+// fragment or, unbounded, set it to a ribbon; neither is a sentence a seller reads. The band gives
+// it the table's width: measured in the dashboard at dpr 2 over the real list with one order and no
+// long neighbour content, at 1280 with the 280px sidebar the table is 934 and the band spans it, one
+// or two lines for 40 to 60px of row height. The component measured on its own, with no sidebar, is
+// 1214 - 934 plus 280, the same table in two frames. So the clamp, its container and its threshold
+// are gone rather than retuned.
 //
-// The words are the buyer's. `splitRefundSentence` cuts the sentence at that clause and the two
-// parts concatenate to exactly the sentence, so this row and the buyer's page cannot disagree about
-// what was promised; only the line break between them is the seller list's own decision.
+// The words are the buyer's. `splitRefundSentence` cuts the sentence at the clause that names the
+// waiting time and the two parts concatenate to exactly the sentence, so this row and the buyer's
+// page cannot disagree about what was promised; only the line break between them is the seller
+// list's own decision. The clause keeps its own line because the deadline is the part a person acts
+// on and it reads better standing alone - not because anything bounds the body any more, because
+// nothing does.
 //
 // No expander. A control that reveals the rest of a sentence asks a person scanning a list to make a
-// decision about a line they have not read, and the deadline is already outside the bound, so the
-// only thing behind the clamp is explanation.
+// decision about a line they have not read, and there is nothing behind a bound now in any case.
 import React from "react";
 import { splitRefundSentence } from "@packages/utils/refund-copy";
 import type { OrderHeadlineView } from "@packages/utils/order-headline";
@@ -30,7 +36,7 @@ const Sentence = ({
   testId: string;
 }) => {
   const parts = splitRefundSentence(sentence);
-  // A sentence with no window keeps its exact words, is still bounded, and grows no second line.
+  // A sentence with no window keeps its exact words and grows no second line.
   const body = parts ? parts.body : sentence;
   // The separator is the only thing trimmed: it belongs to the join, not to the line.
   const clause = parts ? parts.clause.replace(/^[\s,;]+/, "") : null;
@@ -41,41 +47,10 @@ const Sentence = ({
           <span className="text-xs font-medium">Buyer update:</span>{" "}
         </>
       )}
-      {body && (
-        // Clamped only where the column has room for it, and only when there is a clause to keep
-        // outside the clamp. Below xl the status column is 153px, which holds about thirty
-        // characters at two lines - the explanation became a fragment and the deadline became the
-        // bulk of the cell, so the row is allowed to be taller there instead. A sentence with no
-        // clause is never clamped at all: there is nothing to preserve outside the bound, so
-        // bounding it only removes meaning.
-        //
-        // Three lines. Measured on the live stack at 1280: the sentence element is 342px wide, and a
-        // three-line bound holds roughly 110-120 characters of this copy. That 342 is measured with a
-        // browser and a fixture, not reasoned about; the 409 this comment used to carry was nobody's
-        // measurement. A two-line bound cut the third line mid-word at "your provider complet", which
-        // is what corrected the count.
-        //
-        // The bound reaches only the sentences that carry a waiting clause, and those are not the
-        // longest ones. The longest the record produces - the unrecorded-amount line at 118
-        // characters and the unconfirmed-refund line at 128, both measured on the same run - carry no
-        // clause and are therefore never clamped at all; the one sentence the bound actually holds is
-        // the shortest, the settled line's 63-character body, using two of its three lines. That is
-        // deliberate: the clamp exists to keep the deadline outside the cut, and a sentence with no
-        // clause has no deadline to keep outside it. A bound on those would only remove meaning, and
-        // deciding to bound them anyway is a product decision about row heights rather than this
-        // component's.
-        //
-        // It is not inert, and calling it that would be the wrong thing to leave behind. The longest
-        // body the bound actually holds is 112 characters, and three lines holds roughly 110-120 at the
-        // measured width - so it fits today with very little margin. The next person who lengthens a
-        // sentence by a few words is the one who makes it bite, and they should know that.
-        <span data-testid={testId} className={parts ? "xl:line-clamp-3" : undefined}>
-          {body}
-        </span>
-      )}
+      {body && <span data-testid={testId}>{body}</span>}
       {clause && (
-        // A sentence that is only the window is all clause and no body: it prints whole, and it is
-        // never the thing that gets bounded.
+        // A sentence that is only the window is all clause and no body: it prints whole, on its own
+        // line only when there is a body above it to be its own line under.
         <span data-testid={body ? `${testId}-waiting` : testId} className={body ? "mt-0.5 block" : undefined}>
           {clause}
         </span>
