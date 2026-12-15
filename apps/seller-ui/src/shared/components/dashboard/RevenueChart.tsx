@@ -27,13 +27,36 @@ const REVENUE_WINDOW_LABELS = {
 
 const REVENUE_PERIOD: keyof typeof REVENUE_WINDOW_LABELS = "30d";
 
+/**
+ * What the money half of the card is showing: the sentence the caption prints, the entries the
+ * chart is given, and whether the card offers to ask again. One value, so the two surfaces cannot
+ * disagree about whether the series exists.
+ */
+type MoneyDisplay = {
+  sentence: string;
+  entries: any[];
+  /** What the card offers beside the caption: ask again after a failure, or refresh stale data. */
+  action: null | "retry" | "refresh";
+};
+
 const RevenueChart: React.FC = () => {
   const { data, isLoading, error } = useRevenueData(REVENUE_PERIOD);
   // The second base, on its own query and its own series: sales are bucketed by the day the
   // order was placed, money by the day it moved. A single series could not be both, and the
   // defect this replaces was one series quietly doing the first while its caption described
   // the second.
-  const { data: moneyData } = useMoneyData(REVENUE_PERIOD);
+  // The money query's own state, not only its data. The card printed a money total of
+  // "0.00 EGP" whenever this request had failed or had not answered yet, because a missing
+  // answer and a series of zeroes arrive here as the same value - and "no money moved" is a
+  // statement about the shop, while "we could not ask" is a statement about the request.
+  const {
+    data: moneyData,
+    isLoading: moneyLoading,
+    error: moneyError,
+    isPending: moneyPending,
+    isStale: moneyStale,
+    refetch: refetchMoney,
+  } = useMoneyData(REVENUE_PERIOD);
 
   // Every hook this component owns is declared here, above the two early returns below - the
   // loading skeleton and the error card - and in a fixed order. It had none before the axis cut,
@@ -102,11 +125,70 @@ const RevenueChart: React.FC = () => {
       (sum: number, point: any) => sum + (point.y || 0),
       0
     ) || 0;
-  const totalMoved =
-    moneyData?.[0]?.data?.reduce(
-      (sum: number, point: any) => sum + (point.y || 0),
-      0
-    ) || 0;
+  // One local money-display state, read by the caption and the chart both. Two things follow from
+  // that and both are the point of it: a line cannot be plotted that the caption calls
+  // unavailable, and a caption cannot name a figure the chart was not given.
+  //
+  // The state is not "did the query settle". A settled query with no error can still carry no
+  // payload, or something that is not a series, or points that are not the shape the service
+  // sends - and every one of those used to reach the caption as a sum of zero, which is a
+  // statement about the shop where the truth was a statement about the request.
+  //
+  // The points are checked strictly, as the producer sends them: `y` a number and not a value a
+  // coercion would turn into zero, `x` a non-empty string.
+  //
+  // A paused first fetch is `isPending` and nothing in flight, so it reads as loading above rather
+  // than as a missing answer; `fetchStatus` is not consulted, because a paused refetch on data that
+  // is still current is not a reason to hide it.
+  //
+  // A stale answer is its own state, not a variant of a failure. An idle dashboard stops asking -
+  // no interval, no refetch on focus - so the last answer can be hours old while nothing is wrong.
+  // It is not shown: a figure that cannot be called current is the defect this card is being
+  // fixed for, and labelling it would still put yesterday's money where today's goes. The caption
+  // says the card is out of date and offers to ask again.
+  //
+  // Exactly one series is accepted, because that is what the producer sends. A second entry is
+  // not something this card can total honestly: the caption names one figure and the chart would
+  // draw two lines, so an answer of any other shape is no usable answer.
+  const moneyPointsOf = (entry: any): any[] | null => {
+    const points = entry?.data;
+    if (!Array.isArray(points)) return null;
+    const shaped = points.every(
+      (point: any) =>
+        point !== null &&
+        typeof point === "object" &&
+        typeof point.x === "string" &&
+        point.x.length > 0 &&
+        typeof point.y === "number" &&
+        Number.isFinite(point.y),
+    );
+    return shaped ? points : null;
+  };
+  const moneyEntries = Array.isArray(moneyData) ? moneyData : [];
+  // The endpoint names its arms: the sales series arrives with `id: "sales"` and the money one with
+  // `id: "money"`. Checking only that there is one series would accept the sales shape - it has the
+  // same points - and print and plot it as money, which is a real zero where the number is simply
+  // the wrong series. The id is part of the answer, so it is checked before anything is named.
+  const moneyPoints =
+    moneyEntries.length === 1 && moneyEntries[0]?.id === "money" ? moneyPointsOf(moneyEntries[0]) : null;
+  const moneyTotal = moneyPoints
+    ? moneyPoints.reduce((sum: number, point: any) => sum + point.y, 0)
+    : null;
+  const moneyDisplay: MoneyDisplay = moneyError
+    ? { sentence: "request failed", entries: [], action: "retry" }
+    : moneyLoading || moneyPending === true
+      ? { sentence: "loading", entries: [], action: null }
+      : moneyTotal === null
+        ? { sentence: "no usable answer", entries: [], action: "retry" }
+        : moneyStale === true
+          ? { sentence: "out of date", entries: [], action: "refresh" }
+          : {
+              // A successful answer with no points, or with points that are all zero, is a real
+              // zero and keeps its figure: that is the case where nothing moved.
+              sentence: formatEgp(moneyTotal),
+              entries: moneyEntries,
+              action: null,
+            };
   // The two series, named for their bases. The names are the legend and the caption both, so
   // there is one place a reader can learn which line is which.
   // One colour per series, and the palette is the same list the legend chips read: a legend
@@ -120,11 +202,17 @@ const RevenueChart: React.FC = () => {
       id: "Sales, by order date",
       color: entry.color ?? SERIES_COLOURS[index % SERIES_COLOURS.length],
     })),
-    ...(moneyData ?? []).map((entry: any) => ({
-      ...entry,
-      id: "Money moved, by day",
-      color: SERIES_COLOURS[1],
-    })),
+    // The entries the display state carries, which are none unless the caption named a figure - and
+    // only those that actually draw a line. The legend below is built from this array, so an empty
+    // money series printed "0.00 EGP" beside a green chip with nothing behind it: a legend entry for
+    // something the reader cannot see. An all-zero series has points, so it keeps its chip.
+    ...moneyDisplay.entries
+      .filter((entry: any) => Array.isArray(entry.data) && entry.data.length > 0)
+      .map((entry: any) => ({
+        ...entry,
+        id: "Money moved, by day",
+        color: SERIES_COLOURS[1],
+      })),
   ];
 
   // The domain has to include what the money series actually does. A money line that goes
@@ -170,7 +258,7 @@ const RevenueChart: React.FC = () => {
     <Card className="h-full hover:shadow-lg transition-shadow duration-200">
       <CardHeader>
         <div className="flex items-center justify-between">
-          <div>
+          <div className="min-w-0">
             <CardTitle className="flex items-center gap-2">
               <Banknote className="h-6 w-6 text-orange-600" />
               Sales and money moved
@@ -184,11 +272,29 @@ const RevenueChart: React.FC = () => {
             <CardDescription>
               {REVENUE_WINDOW_LABELS[REVENUE_PERIOD]} • Sales, by order date, net of refunds:{" "}
               {formatEgp(totalRevenue)} • Money moved, by day, net of recorded chargeback
-              losses: {formatEgp(totalMoved)}
+              losses: {moneyDisplay.sentence}
             </CardDescription>
           </div>
-          <div className="flex items-center gap-1 text-sm text-green-600">
-            <TrendingUp className="h-4 w-4" />
+          <div className="flex items-center gap-2">
+            {/* The recovery path for the states that carry no series. Without it a failed request
+                leaves the card saying so until the page is reloaded, and the query's own retries
+                have already given up by then. */}
+            {moneyDisplay.action ? (
+              <button
+                type="button"
+                onClick={() => refetchMoney?.()}
+                // One word on screen and the same word inside the accessible name, so a voice user
+                // saying what they can see matches the control. It does not wrap and it does not
+                // shrink: at 720 the two-word label broke into three lines against the trend arrow.
+                aria-label={moneyDisplay.action === "retry" ? "Retry money totals" : "Refresh money totals"}
+                className="shrink-0 whitespace-nowrap text-xs font-medium text-blue-600 underline"
+              >
+                {moneyDisplay.action === "retry" ? "Retry" : "Refresh"}
+              </button>
+            ) : null}
+            <div className="flex items-center gap-1 text-sm text-green-600">
+              <TrendingUp className="h-4 w-4" />
+            </div>
           </div>
         </div>
       </CardHeader>
