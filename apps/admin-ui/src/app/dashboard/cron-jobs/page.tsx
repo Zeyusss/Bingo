@@ -279,6 +279,28 @@ export default function CronJobsPage() {
     return { asked, failed };
   };
 
+  /**
+   * The same two facts for a run that reports them as lists instead of a pair.
+   *
+   * The case sweep names each document it could not read under `unreadable` and each
+   * step that did not finish under `failed` - a claim, a release or a freeze that threw
+   * or refused, which is wider than a failed write - so neither count is a number and
+   * the badge above says nothing about it: a red "Failed" from one unreadable document
+   * and a red "Failed" from a step that needs another attempt read as the same word,
+   * and they are not the same problem. The count is shown without a denominator, because
+   * the sweep reads a limited page rather than a population - "1 unreadable" is what
+   * the run knows, and "1 of 25" would be a total it never measured.
+   *
+   * Null when the run reports neither list, which is every other job.
+   */
+  const sweepFailuresOf = (details?: Record<string, unknown> | null) => {
+    const unreadable = details?.unreadable;
+    if (!Array.isArray(unreadable)) return null;
+    const failedSteps = Array.isArray(details?.failed) ? details.failed.length : 0;
+    if (unreadable.length === 0 && failedSteps === 0) return null;
+    return { unreadable: unreadable.length, failedSteps };
+  };
+
   // Where the badge is drawn decides how much it says. The row is read at a glance,
   // so its badge carries the count only when the run succeeded and something inside
   // it did not: a clean run stays the plain word, and "Failed" already says failed.
@@ -318,12 +340,32 @@ export default function CronJobsPage() {
       unreadable.failed > 0 &&
       (status === "Success" || (where === "panel" && status === "Failed"));
 
+    // The list shape is drawn on the row for a failed run too, which is the one place
+    // the rule above does not hold. "Failed" already says failed, but it cannot say
+    // which of the two failures this is, and telling an unreadable document from a
+    // write that needs retrying is the whole reason the sweep records them apart.
+    const sweep = sweepFailuresOf(details);
+    const sweepBesideTheWord =
+      sweep !== null &&
+      (status === "Success" || status === "Failed");
+    const sweepText = (() => {
+      if (sweep === null) return "";
+      const parts: string[] = [];
+      if (sweep.unreadable > 0) parts.push(`${sweep.unreadable} unreadable`);
+      if (sweep.failedSteps > 0) {
+        parts.push(`${sweep.failedSteps} processing failure${sweep.failedSteps === 1 ? "" : "s"}`);
+      }
+      return parts.join(", ");
+    })();
+
     return (
       <span className={`inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-medium ${config?.color || 'bg-gray-100 text-gray-800'}`}>
         <Icon className="w-3 h-3 mr-1" />
         {besideTheWord
           ? `${status} - ${unreadable.failed} of ${unreadable.asked} unreadable`
-          : status}
+          : sweepBesideTheWord
+            ? `${status} - ${sweepText}`
+            : status}
       </span>
     );
   };
