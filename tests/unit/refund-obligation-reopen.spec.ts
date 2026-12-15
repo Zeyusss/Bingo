@@ -66,8 +66,10 @@ const pick = (row: Record<string, any>, select?: Record<string, any>) => {
 };
 
 type State = {
-  /** Orders a case was ever opened on. */
+  /** Orders a case still stands on: an open case, or one whose decision kept the money. */
   cases?: string[];
+  /** Case rows as the predicate reads them, for a case that decided to refund. */
+  casedRows?: Array<{ orderId: string; status?: string | null; decisionOutcome?: string | null }>;
   /** The session's obligation row as the drain reads it. */
   obligation?: { id: string; status: string } | null;
   /** What the re-open claim answers. 1 is "this delivery re-opened it". */
@@ -88,9 +90,11 @@ const makeDb = (rows: OrderRow[], state: State = {}) => {
     order_cases: {
       findMany: jest.fn(async (args: any) => {
         const wanted: string[] = args?.where?.orderId?.in ?? [];
-        return (state.cases ?? [])
-          .filter((orderId) => wanted.includes(orderId))
-          .map((orderId) => ({ orderId }));
+        const rowsIn = [
+          ...(state.casedRows ?? []),
+          ...(state.cases ?? []).map((orderId) => ({ orderId, status: "open", decisionOutcome: null })),
+        ];
+        return rowsIn.filter((row) => wanted.includes(row.orderId)).map((row) => pick(row, args?.select));
       }),
     },
     refund_obligations: {
@@ -233,7 +237,7 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
     ]);
   });
 
-  it("leaves alone a session whose every closeable order a case was opened on", async () => {
+  it("leaves alone a session whose every closeable order a case still stands on", async () => {
     const db = makeDb(
       [
         { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
@@ -251,9 +255,33 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
     expect(r.skipped).toEqual([
       {
         orderId: "o-paid",
-        why: "a case was opened on every order of this order's session that the drain could close, so their money is the case's to settle",
+        why: "a case still stands on every order of this order's session that the drain could close, so their money is that case's to settle",
       },
     ]);
+  });
+
+  it("re-opens a session whose only closeable order a case decided to refund", async () => {
+    // Ground the reopen path had of its own: it excluded every order a case had ever been opened
+    // on, which the drain no longer does. A case that decided to refund does not stand on its
+    // order - the refund is what settles it - so a session whose only closeable order looks like
+    // that was skipped here for a reason that had stopped being true, and the buyer's refund
+    // after a cleared loss was never sent.
+    const db = makeDb(
+      [
+        { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+        { id: "o-open", sessionId: "sess-1", status: "pending_payment", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+      ],
+      { casedRows: [{ orderId: "o-open", status: "decided", decisionOutcome: "full_refund" }] },
+    );
+
+    const r = await reopenRefundObligationForClearedLoss(db, {
+      orderIds: ["o-paid"],
+      disputeId: DISPUTE,
+    });
+
+    expect(reopenClaims(db)).toHaveLength(1);
+    expect(r.skipped).toEqual([]);
+    expect(r.reopened).toHaveLength(1);
   });
 
   it("does not touch a session an order of which a case still holds", async () => {

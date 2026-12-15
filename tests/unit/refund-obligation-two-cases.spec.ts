@@ -7,6 +7,7 @@
 // updateMany returns whatever the test says and cannot tell a missing clause from
 // a present one, which is how the version that closed case-2's order passed its
 // own suite.
+import { caseStanding } from "../../apps/order-service/src/utils/case-rules";
 import { drainRefundObligation } from "../../apps/order-service/src/utils/refund-obligations";
 
 type Row = Record<string, any>;
@@ -69,12 +70,13 @@ it("closes only the order no case holds, and leaves the obligation for the other
           : matched.map((row) => ({ openCaseId: row.openCaseId, fundsFrozenAt: row.fundsFrozenAt }));
       }),
     },
-    // Every order a case has been opened on, which is what keeps a decided case's
-    // order out of a later drain's close.
+    // The cases still holding an order, with the state that decides it: an open case owns its
+    // row, and so does a decided one that kept the money. A closed case owns nothing, which is
+    // what row 726 is about.
     order_cases: {
       findMany: jest.fn(async ({ where }: any) => {
         const ids: string[] = where?.orderId?.in ?? [];
-        return ids.filter((id) => caseRows[id]).map((orderId) => ({ orderId }));
+        return ids.filter((id) => caseRows[id]).map((orderId) => ({ orderId, status: "open", decisionOutcome: null }));
       }),
     },
     // The close appends one event per order it closes, in this same transaction.
@@ -128,4 +130,232 @@ it("closes only the order no case holds, and leaves the obligation for the other
   expect(closed).toEqual(["o3"]);
   expect(second.outcome).toBe("nothing_owed");
   expect(obligation).toMatchObject({ status: "drained", drainOutcome: "nothing_owed" });
+});
+
+it("closes an order whose only case was closed without a decision (row 726)", async () => {
+  // The blanket exclusion treated every order a case was ever opened on as another writer's for
+  // good. A help request opened and then closed with no decision left its order out of every
+  // later drain, so the obligation settled drained while the refund was never sent.
+  // o0 is the order the case being decided owns, so the drain excludes it by id; o1 is the row
+  // whose only case closed with no decision, and that is the one this row is about.
+  const rows: Row[] = [
+    { id: "o0", sessionId: "sess-1", status: "Paid", openCaseId: null },
+    { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
+  ];
+  const closed: string[] = [];
+  const tx = {
+    orders: {
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = rows.find((r) => r.id === where.id);
+        return row ? { sessionId: row.sessionId, stateVersion: 0 } : null;
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const matched = applyWhere(rows, where);
+        matched.forEach((row) => {
+          closed.push(row.id);
+          Object.assign(row, data);
+        });
+        return { count: matched.length };
+      }),
+      findMany: jest.fn(async ({ where, select }: any) => {
+        const matched = applyWhere(rows, where);
+        return select && select.id
+          ? matched.map((row) => ({ id: row.id, refundStatus: row.refundStatus }))
+          : matched.map((row) => ({ openCaseId: row.openCaseId, fundsFrozenAt: row.fundsFrozenAt }));
+      }),
+    },
+    order_cases: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids: string[] = where?.orderId?.in ?? [];
+        // A closed case with no decision: nobody holds this order any more.
+        return ids.map((orderId) => ({ orderId, status: "closed", decisionOutcome: null }));
+      }),
+    },
+    order_events: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    refund_obligations: {
+      findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+  };
+  await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
+
+  // The order is closed *and queued for its refund*. The id alone would be satisfied by the
+  // status-only close, which sends nothing; the queued write is the one that carries refundStatus
+  // "pending", so pinning it here is what makes this case assert the half it names.
+  expect(closed).toContain("o1");
+  // The queued write, not only the id: settle-pending-refund selects Cancelled + refundStatus
+  // "pending", so a close that wrote the status and not the refund status would send nothing and
+  // this case would still pass. The note is the record of who queued it.
+  expect(rows.find((r) => r.id === "o1")).toMatchObject({
+    status: "Cancelled",
+    refundStatus: "pending",
+  });
+  expect(String(rows.find((r) => r.id === "o1")!.refundNote)).toContain("refund is queued");
+});
+
+it("leaves an order whose case decided to keep the money (row 726)", async () => {
+  // The other half of the rule: a decided no_refund is that decision's to settle, and a drain
+  // that closed the order would queue a refund the decision refused. The exclusion is not gone,
+  // it is narrowed.
+  const rows: Row[] = [
+    { id: "o0", sessionId: "sess-1", status: "Paid", openCaseId: null },
+    { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
+  ];
+  const closed: string[] = [];
+  const tx = {
+    orders: {
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = rows.find((r) => r.id === where.id);
+        return row ? { sessionId: row.sessionId, stateVersion: 0 } : null;
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const matched = applyWhere(rows, where);
+        matched.forEach((row) => {
+          closed.push(row.id);
+          Object.assign(row, data);
+        });
+        return { count: matched.length };
+      }),
+      findMany: jest.fn(async ({ where, select }: any) => {
+        const matched = applyWhere(rows, where);
+        return select && select.id
+          ? matched.map((row) => ({ id: row.id, refundStatus: row.refundStatus }))
+          : matched.map((row) => ({ openCaseId: row.openCaseId, fundsFrozenAt: row.fundsFrozenAt }));
+      }),
+    },
+    order_cases: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids: string[] = where?.orderId?.in ?? [];
+        return ids.map((orderId) => ({ orderId, status: "decided", decisionOutcome: "no_refund" }));
+      }),
+    },
+    order_events: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    refund_obligations: {
+      findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+  };
+
+  const result = await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-8" });
+
+  expect(closed).toEqual([]);
+  expect(result.outcome).toBe("nothing_owed");
+});
+
+it("caseStanding's table (row 726)", () => {
+  // The table only. What the readers do with it is pinned where each reader lives: the cancel
+  // path in case-decision-blocks-cancel.spec.ts, and the drain in this file below.
+  // "closed" is a decided status here, so a closed case with a kept-money outcome stands on its
+  // order exactly as a "decided" one does. The drain once asked only `status === "decided"` while
+  // the cancel path asked both, and the difference was a refund queued against a decision.
+  expect(caseStanding({ status: "closed", decisionOutcome: "no_refund" })).toMatchObject({
+    decided: true,
+    keepsMoney: true,
+    owns: true,
+  });
+  expect(caseStanding({ status: "closed", decisionOutcome: "replacement" }).owns).toBe(true);
+  expect(caseStanding({ status: "decided", decisionOutcome: "no_refund" }).owns).toBe(true);
+  // A closed case that decided to refund, or that never decided, holds nothing. The refunding
+  // outcome is the one that is reachable in production, and it is the whole of row 726.
+  expect(caseStanding({ status: "closed", decisionOutcome: "full_refund" })).toMatchObject({
+    decided: true,
+    keepsMoney: false,
+    owns: false,
+  });
+  expect(caseStanding({ status: "decided", decisionOutcome: "full_refund" }).owns).toBe(false);
+  expect(caseStanding({ status: "decided", decisionOutcome: "partial_refund" }).owns).toBe(false);
+  expect(caseStanding({ status: "closed", decisionOutcome: null }).owns).toBe(false);
+  // In flight, and a reopened case comes back as "open".
+  expect(caseStanding({ status: "open" })).toMatchObject({ holding: true, owns: true });
+  expect(caseStanding({ status: "awaiting_seller" }).owns).toBe(true);
+  // Nothing here can say what an unknown status or an unreadable outcome means, so it owns: the
+  // safe error is the row left where it is, not money sent against a decision nobody read.
+  expect(caseStanding({})).toMatchObject({ unclassified: true, owns: true });
+  expect(caseStanding({ status: "some_future_status" }).unclassified).toBe(true);
+  // "refund" is not one of DECISION_OUTCOMES either - the stored refunding outcomes are
+  // full_refund and partial_refund - so a row carrying it is read as unreadable, not as a
+  // decision that refunded.
+  expect(caseStanding({ status: "decided", decisionOutcome: "refund" }).owns).toBe(true);
+  expect(caseStanding({ status: "decided", decisionOutcome: "some_future_outcome" })).toMatchObject({
+    decided: true,
+    keepsMoney: false,
+    unclassified: true,
+    owns: true,
+  });
+});
+
+it("holds a session whose only case is in a status nobody has classified (row 726)", async () => {
+  // A decided case whose status is outside both pairs, with the order's mark already cleared -
+  // which is the shape a decision writes (case-decision.ts writes fundsFrozenAt: null and
+  // openCaseId: null), so it is the one that happens. The drain owns the row and closes nothing;
+  // it used to compute the answer from the order row instead, find no mark, and settle the
+  // obligation `drained` with drainOutcome nothing_owed and the refund never sent. The row now
+  // stays held and the answer says it could not be read, so the caller names it for a person
+  // (shared.ts takes unrecognised_status to an operator instead of acking).
+  const rows: Row[] = [
+    { id: "o0", sessionId: "sess-1", status: "Paid", openCaseId: null },
+    { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
+  ];
+  const closed: string[] = [];
+  const stamps: any[] = [];
+  const tx = {
+    orders: {
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = rows.find((r) => r.id === where.id);
+        return row ? { sessionId: row.sessionId, stateVersion: 0 } : null;
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const matched = applyWhere(rows, where);
+        matched.forEach((row) => {
+          closed.push(row.id);
+          Object.assign(row, data);
+        });
+        return { count: matched.length };
+      }),
+      findMany: jest.fn(async ({ where, select }: any) => {
+        const matched = applyWhere(rows, where);
+        return select && select.id
+          ? matched.map((row) => ({ id: row.id, refundStatus: row.refundStatus }))
+          : matched.map((row) => ({ openCaseId: row.openCaseId, fundsFrozenAt: row.fundsFrozenAt }));
+      }),
+    },
+    order_cases: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids: string[] = where?.orderId?.in ?? [];
+        // Decided, but in a status this code does not classify. Nothing can say what it means.
+        return ids.map((orderId) => ({ orderId, status: "archived", decisionOutcome: "full_refund" }));
+      }),
+    },
+    order_events: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    refund_obligations: {
+      findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
+      updateMany: jest.fn(async (args: any) => {
+        stamps.push(args);
+        return { count: 1 };
+      }),
+    },
+  };
+
+  const result = await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
+
+  expect(closed).toEqual([]);
+  expect(result.outcome).toBe("unrecognised_status");
+  // The stamp after the claim: held, not settled, and the answer recorded as unread rather than
+  // as nothing owed.
+  expect(stamps.at(-1)).toMatchObject({
+    data: { status: "held", drainOutcome: "unrecognised_status" },
+  });
+  expect(stamps.at(-1).data.drainedAt).toBeNull();
 });

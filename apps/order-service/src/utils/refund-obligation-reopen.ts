@@ -2,7 +2,7 @@ import {
   drainRefundObligationBySession,
   refundCloseable,
 } from "./refund-obligations";
-import { noCaseHoldsTheMoney } from "./case-rules";
+import { caseStanding, noCaseHoldsTheMoney } from "./case-rules";
 
 // Row 1636. A loss can leave a refund with no path back, and this is the path.
 //
@@ -149,16 +149,21 @@ export const reopenRefundObligationForClearedLoss = async (
     ]);
   }
 
-  // A case that was ever opened on an order keeps it: the drain excludes those too, and a
-  // case's own decision is what settles that order's money.
+  // A case that still stands on an order keeps it, asked the way the drain asks it: a case in
+  // flight, or one whose decision kept the money. This used to exclude every order a case had
+  // ever been opened on, which is a rule the drain no longer holds - a case that decided to
+  // refund does not stand on its order, the refund is what settles it - so a session skipped
+  // here for that reason was skipped for a reason that had stopped being true.
   const closeableIds = [...new Set([...closeableBySession.values()].flat())];
-  const casedIds = closeableIds.length
+  const standingIds = closeableIds.length
     ? (
         await db.order_cases.findMany({
           where: { orderId: { in: closeableIds } },
-          select: { orderId: true },
+          select: { orderId: true, status: true, decisionOutcome: true },
         })
-      ).map((row: any) => row.orderId)
+      )
+        .filter((row: any) => caseStanding(row).owns)
+        .map((row: any) => row.orderId)
     : [];
 
   // Which cleared orders belong to this session, so a session left alone says so about each of
@@ -170,11 +175,11 @@ export const reopenRefundObligationForClearedLoss = async (
 
   for (const sessionId of sessionIds) {
     const openable = (closeableBySession.get(sessionId) ?? []).filter(
-      (id) => !casedIds.includes(id),
+      (id) => !standingIds.includes(id),
     );
     if (openable.length === 0) {
       const why = (closeableBySession.get(sessionId) ?? []).length
-        ? "a case was opened on every order of this order's session that the drain could close, so their money is the case's to settle"
+        ? "a case still stands on every order of this order's session that the drain could close, so their money is that case's to settle"
         : "no order of this order's session is one the drain may close: none is pending_payment or abandoned with its refund undecided, or a case holds each one";
       for (const orderId of clearedIn(sessionId)) result.skipped.push({ orderId, why });
       continue;
@@ -187,9 +192,15 @@ export const reopenRefundObligationForClearedLoss = async (
         status: "drained",
         ...notReopenedFor(input.disputeId),
       },
+      // The stamps come off with the status: a row that is waiting again must not read as though
+      // a case drained it at a time and by an id. The drain's own unrecognised arm clears the same
+      // two for the same reason, but the invariant belongs at the write that makes a drained row
+      // held again - this is that write.
       data: {
         status: "held",
         reopenedAt: now,
+        drainedAt: null,
+        drainedByCaseId: null,
         reopenedByDisputeIds: { push: input.disputeId },
       },
     });
