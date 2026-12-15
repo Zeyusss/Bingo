@@ -14,9 +14,13 @@
 // deferred. A read by id is out of scope: it asks "what is this row", not "which rows are
 // open", so it has no status set to get wrong.
 //
-// Exemptions are declared and counted, not blanket. Each entry names how many reads it
-// exempts, and the run fails when an allow-listed file holds more exempt reads than the
-// entry declares, or fewer. That rule exists because the first version of this guard keyed
+// Exemptions are declared and counted, not blanket. Each entry names the read it exempts -
+// the file, the enclosing function, the operation and the status clause - and how many reads
+// it covers, and the run fails when an entry covers more than it declares or fewer. The key
+// used to be a line number, and that was a bookkeeping defect with a body count: #1773, #1777
+// and #1805 each inserted lines above an exempted read, the entry then pointed at nothing, and
+// a correct change went red over a manifest nobody had touched. A key that names the read
+// survives a line moving and stops matching when the read itself changes. That rule exists because the first version of this guard keyed
 // its exemptions by file, so allow-listing a file for two caps sums quietly exempted every
 // other read in it - including an admin queue read that builds its status set inline. An
 // exemption that grows without anyone deciding to grow it is the defect this file exists to
@@ -55,57 +59,99 @@ const W = "apps/order-service/src/controllers/order";
 // question is different when it is the same one deferred: COUNTED_TOWARD_CAPS is
 // [pending, approved], so an unclassified state falls outside it and the row silently reads
 // as not there - the site-3 shape on the same column.
+// Reads that filter on status without the shared builder, each declared with the number of
+// reads it covers and the reason it is deferred rather than fixed here. No entry may say the
+// question is different when it is the same one deferred: COUNTED_TOWARD_CAPS is
+// [pending, approved], so an unclassified state falls outside it and the row silently reads
+// as not there - the site-3 shape on the same column.
+//
+// An entry names the READ, not a position. The key is the file, the enclosing function, the
+// operation and the status clause as written, and all four must match: a line number was the
+// old key and it was the reason three cuts were blocked by bookkeeping - #1773, #1777 and
+// #1805 each inserted lines above an exempted read, the entry then pointed at nothing, and a
+// correct change went red on a manifest nobody had touched. A moved line keeps matching now,
+// because the line is not part of the key, and a replaced read stops matching, because the
+// operation or the status clause changes with it. The status clause is normalised to single
+// spaces and cut at 70 characters, which is enough to tell these reads apart and short enough
+// to read in the entry.
 const ALLOW = [
   {
-    match: `${W}/withdrawals.ts:511`,
+    file: "apps/order-service/src/controllers/order/withdrawals.ts",
+    fn: "adminWithdrawalQueue",
+    operation: "findMany",
+    status: "status: \"paid\" } : { status: { in: [\"pending\", \"approved\"] }",
     exempts: 1,
     reason:
       "the admin queue builds its set inline (paid ? \"paid\" : in [pending, approved]), so a withdrawal in a state nobody has classified appears in neither the waiting queue nor the paid history - money committed and invisible to every operator. This is the one exemption here that is a live defect rather than a deferred class question. Deferred to row 1208, which also has to change tests/unit/admin-withdrawal-queue-paid-scope.spec.ts:94, because that spec asserts the two-state set and a fix that leaves it alone reads as a regression against a green test",
   },
   {
-    match: `${W}/withdrawals.ts:610`,
+    file: "apps/order-service/src/controllers/order/withdrawals.ts",
+    fn: "adminWithdrawalQueue",
+    operation: "count",
+    status: "status: { in: [\"pending\", \"approved\"] }, methodType: { in: [...RETIRED",
     exempts: 1,
     reason:
       "the retired-rail count the admin queue prints beside the list: how many waiting requests sit on a rail we no longer pay on, counted over the whole queue rather than the page, because the rows it counts are the ones the screen was not given. It carries the queue's own set rather than the builder on purpose. A badge that counted the complement of FINISHED_WITHDRAWAL_STATES would say three over a list that can show one, because the list it sits above is the read at line 490 and that read is still the row 1208 defect. Guarding this read alone would make the badge disagree with the list it labels; row 1208 moves both onto the builder in one change, which is why this is deferred to it rather than fixed here",
   },
   {
-    match: `${W}/withdrawals.ts`,
+    file: "apps/order-service/src/controllers/order/withdrawals.ts",
+    fn: "requestWithdrawal",
+    operation: "findMany",
+    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
     exempts: 1,
     reason:
       "the per-shop sum the request route subtracts before it offers a figure. Same class as the freeze, not a different question: it sums COUNTED_TOWARD_CAPS, so a value nobody has classified is not counted and the figure reads too high. Deferred to row 1207 because the safe default is the complement, and it moves the available figure across seven call sites, which needs its own row and its own tests. This entry declared 2 until row 1334: the per-recipient sum it also covered moved to apps/order-service/src/utils/withdrawal-caps.ts, outside the directory this guard walks, so that read - which builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline - is now watched by nothing here, and the count above it has to say 1 rather than keep a number the entry no longer covers",
   },
   {
-    match: `${W}/cases.ts`,
+    file: "apps/order-service/src/controllers/order/cases.ts",
+    fn: "reopenRefusalOf",
+    operation: "findMany",
+    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
     exempts: 1,
     reason:
       "the wallet caps subtraction. Same class as the freeze, not a different question: it sums COUNTED_TOWARD_CAPS, so a state nobody has classified is not subtracted and the balance offered is too high. Deferred to row 1207 with the other caps reads, because the safe complement moves the available figure the seller sees",
   },
   {
-    match: "apps/order-service/src/utils/shop-wallet-figures.ts:28",
+    file: "apps/order-service/src/utils/shop-wallet-figures.ts",
+    fn: "shopWalletFigures",
+    operation: "findMany",
+    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
     exempts: 1,
     reason:
       "the admin row's figure for what a shop still holds: it sums COUNTED_TOWARD_CAPS, so a request in a state nobody has classified is not subtracted and the admin reads a balance the seller cannot ask for. Same class as the freeze and the same list, deferred to row 1207 with the other caps reads because the safe complement moves a figure a person reads on a screen",
   },
   {
-    match: "apps/order-service/src/utils/withdrawal-caps.ts:74",
+    file: "apps/order-service/src/utils/withdrawal-caps.ts",
+    fn: "sumCountedTowardCaps",
+    operation: "findMany",
+    status: "status: { in: [...OPEN_CAP_STATUSES] }, requestedAt: { gte: since } },",
     exempts: 1,
     reason:
       "the per-recipient sum the request route refuses on, and the read row 1334 moved out of withdrawals.ts: it builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline, so a state nobody has classified is counted on neither clock and the recipient's ceiling reads low. This is the read that made this row necessary: the guard walked one directory and could not see it. Deferred to row 1207 with the other caps sums, because the complement has to move across all seven call sites at once",
   },
   {
-    match: "apps/order-service/src/utils/withdrawal-commit.ts:130",
+    file: "apps/order-service/src/utils/withdrawal-commit.ts",
+    fn: "pendingMinorFor",
+    operation: "findMany",
+    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
     exempts: 1,
     reason:
       "the pending total the commit re-reads inside its own transaction, which is where the cap is actually enforced: it sums COUNTED_TOWARD_CAPS, so a request in an unclassified state is not in the total and a second payout can be committed against money already spoken for. Deferred to row 1207 rather than fixed here for the same reason as the others - one change moves the complement everywhere it is summed",
   },
   {
-    match: "apps/order-service/src/utils/withdrawal-decide.ts:190",
+    file: "apps/order-service/src/utils/withdrawal-decide.ts",
+    fn: "payOnce",
+    operation: "findMany",
+    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
     exempts: 1,
     reason:
       "the shop's pending rows read through the decision's transaction before it pays: COUNTED_TOWARD_CAPS again, so an unclassified request is invisible to the affordability question and the payout is priced against a total that is missing it. Deferred to row 1207, which owns the complement for every caps sum",
   },
   {
-    match: `${W}/wallet.ts`,
+    file: "apps/order-service/src/controllers/order/wallet.ts",
+    fn: "getSellerWallet",
+    operation: "findMany",
+    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
     exempts: 1,
     reason:
       "the wallet caps subtraction on the same COUNTED_TOWARD_CAPS list the request route enforces. Same class as the freeze: an unclassified state is not subtracted, so the figure is too high. Deferred to row 1207, which moves the complement across all seven call sites at once",
@@ -184,6 +230,49 @@ const whereText = (args) => {
   return args.slice(i);
 };
 
+// The function a read sits inside, found by walking the braces and naming each block from the
+// text just before its "(". This is half the key: it is what stops a read that moves to another
+// function from keeping its exemption. A block with no nameable header contributes null and the
+// search falls outwards, which is what an anonymous callback should do.
+const FN_HEADER =
+  /(?:^|[\s;}])(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)|(?:^|[\s;}])(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>/g;
+
+const enclosingName = (code, index) => {
+  const stack = [];
+  for (let i = 0; i < index; i += 1) {
+    const ch = code[i];
+    if (ch === "{") {
+      const window = code.slice(Math.max(0, i - 400), i);
+      FN_HEADER.lastIndex = 0;
+      let match;
+      let last = null;
+      while ((match = FN_HEADER.exec(window)) !== null) last = match;
+      stack.push(last ? last[1] || last[2] : null);
+    } else if (ch === "}") {
+      stack.pop();
+    }
+  }
+  for (let i = stack.length - 1; i >= 0; i -= 1) if (stack[i]) return stack[i];
+  return "";
+};
+
+// The status clause of the read's where, normalised and cut. The second half of the key: it is
+// what a replacement read changes, so a read swapped for a narrower one on the same line stops
+// matching instead of inheriting the exemption. It stops before `select`, `orderBy` and the
+// rest, because those describe what the read returns rather than which rows it asks for, and a
+// change to them is not a change to the question this guard is about.
+const STATUS_STOP = /\b(select|orderBy|include|take|skip|distinct)\b/;
+const statusShape = (args) => {
+  const where = whereText(args);
+  if (!where) return "";
+  const at = /\bstatus\b/.exec(where);
+  if (!at) return "";
+  let clause = where.slice(at.index);
+  const stop = STATUS_STOP.exec(clause);
+  if (stop && stop.index > 0) clause = clause.slice(0, stop.index);
+  return clause.replace(/\s+/g, " ").trim().replace(/,\s*$/, "").slice(0, 70).trim();
+};
+
 const findCalls = (file, source) => {
   const code = stripComments(source);
   const calls = [];
@@ -196,6 +285,8 @@ const findCalls = (file, source) => {
       file,
       operation: match[1],
       line: code.slice(0, match.index).split("\n").length,
+      fn: enclosingName(code, match.index),
+      status: statusShape(args),
       usesBuilder: args.includes(BUILDER),
       // A read by id asks "what is this row", not "which rows are open": no status set to
       // get wrong, so it is out of scope.
@@ -206,11 +297,20 @@ const findCalls = (file, source) => {
   return calls;
 };
 
-const entryFor = (call, allow) => {
-  const exact = allow.find((entry) => entry.match === `${call.file}:${call.line}`);
-  if (exact) return exact;
-  return allow.find((entry) => entry.match === call.file) || null;
-};
+// An entry applies to a read when all four parts of the key agree. Nothing here reads a line
+// number, which is the point of the re-key: a read that moves keeps its exemption and a read
+// that is replaced loses it.
+const entryFor = (call, allow) =>
+  allow.find(
+    (entry) =>
+      entry.file === call.file &&
+      entry.fn === call.fn &&
+      entry.operation === call.operation &&
+      entry.status === call.status,
+  ) || null;
+
+const keyOf = (call) =>
+  `${call.file} ${call.fn || "(top level)"} ${call.operation} ${call.status}`;
 
 const scan = (root = ROOT, allow = ALLOW) => {
   const { read: files, skipped } = walkScope(SCOPE, root);
@@ -243,16 +343,14 @@ const scan = (root = ROOT, allow = ALLOW) => {
   // An entry only applies to the tree being scanned: a fixture walk must not inherit the
   // real allow-list, and an entry whose file has gone is still checked when this is the
   // real tree, because that is where a stale exemption would live.
-  const declared = allow.filter(
-    (entry) => root === ROOT || files.includes(entry.match.split(":")[0]),
-  );
+  const declared = allow.filter((entry) => root === ROOT || files.includes(entry.file));
   const exempt = calls.filter((call) => call.filtersStatus && !call.usesBuilder);
   const violations = exempt
     .filter((call) => entryFor(call, declared) === null)
     .map((call) => ({
       file: call.file,
       line: call.line,
-      why: `reads withdrawal_requests.${call.operation} with a status filter and no ${BUILDER.slice(0, -1)}: a status set built here cannot see a state nobody has classified`,
+      why: `reads withdrawal_requests.${call.operation} with a status filter and no ${BUILDER.slice(0, -1)}: a status set built here cannot see a state nobody has classified. Its key is ${keyOf(call)}`,
     }));
 
   // Declared, not blanket: every entry must cover exactly the reads it says it covers.
@@ -260,9 +358,9 @@ const scan = (root = ROOT, allow = ALLOW) => {
     const covered = exempt.filter((call) => entryFor(call, declared) === entry);
     if (covered.length !== entry.exempts) {
       violations.push({
-        file: entry.match,
+        file: `${entry.file} ${entry.fn || "(top level)"} ${entry.operation}`,
         line: 0,
-        why: `entry declares ${entry.exempts} exempt read(s) and covers ${covered.length}${covered.length ? ` (line ${covered.map((call) => call.line).join(", ")})` : ""}: an exemption that grows or shrinks silently is the defect this guard exists to find`,
+        why: `entry declares ${entry.exempts} exempt read(s) and covers ${covered.length}${covered.length ? ` (line ${covered.map((call) => call.line).join(", ")})` : ""}: an exemption that grows or shrinks silently is the defect this guard exists to find. The entry keys ${entry.file} ${entry.fn || "(top level)"} ${entry.operation} ${entry.status}`,
       });
     }
   }
@@ -285,7 +383,7 @@ const report = (result, { json = false } = {}) => {
     );
     for (const call of result.calls) {
       const kind = call.usesBuilder ? "shared builder" : call.filtersStatus ? "own status set" : "by id, out of scope";
-      process.stdout.write(`  ${kind.padEnd(20)} ${call.file}:${call.line}\n`);
+      process.stdout.write(`  ${kind.padEnd(20)} ${call.file}:${call.line}  [${call.fn || "(top level)"} ${call.operation}]\n`);
     }
     for (const violation of result.violations) {
       process.stdout.write(`  UNLISTED  ${violation.file}:${violation.line}  ${violation.why}\n`);
