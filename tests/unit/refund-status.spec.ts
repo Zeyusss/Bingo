@@ -1,4 +1,12 @@
-import { HAND_REFUND_SETTLED_SENTENCE, refundedCardSentence } from "../../packages/utils/refund-copy";
+import { readFileSync } from "fs";
+import { join } from "path";
+import {
+  HAND_PAYOUT_ARMS,
+  HAND_PAYOUT_SENTENCES,
+  HAND_REFUND_SETTLED_SENTENCE,
+  REFUND_STATES,
+  refundedCardSentence,
+} from "../../packages/utils/refund-copy";
 import {
   caseRefusedLabel,
   caseRefusedLine,
@@ -12,6 +20,7 @@ import {
 } from "../../apps/user-ui/src/shared/refund-status";
 
 const card = { paymentMethod: "Credit Card", status: "Cancelled" };
+
 
 describe("refundStatusOf", () => {
   it("shows each of the three states the server records", () => {
@@ -201,6 +210,94 @@ describe("the buyer-facing words", () => {
     expect(line).not.toContain("statement");
     expect(line).not.toContain("in cash");
     expect(line).toBe(HAND_REFUND_SETTLED_SENTENCE.toLowerCase());
+  });
+
+  // One guard over the arms of refund-copy.ts that describe a hand payout - `manual`,
+  // `manual_pending`, `refunded`/cash and `manual_settled` - beside the arm-by-arm pins above. Each
+  // arm is covered where it lives; this case is here so a rail word arriving in any of them reds in
+  // one place rather than only in the arm somebody edited. What makes an arm part of the set is the
+  // two cases below this one: they classify the module's arms from its own states and sentences, so a
+  // new hand arm reds there until it is named in the list this case reads.
+  // It does not reach this module's notification sentences (`buyer-refund-copy.ts`), which are
+  // covered by their own specs: putting "handed back to you in cash" back into the agreed arm leaves
+  // this file green and reds two cases across cash-refund-copy, hand-refund-settled-sentence,
+  // case-decision and cancel-order. The guard is a second line here, not the only one.
+  //
+  // The two tenses are deliberate and are asserted here so a tidy-up cannot flatten them: "has been
+  // paid back" is a fact about a payout that happened, and "pays these back by hand" is a fact about
+  // how a payout travels. They are two facts, not two spellings of one.
+  it("names no rail in any sentence about a hand payout, and keeps the two tenses apart", () => {
+    // The set comes from the declared list rather than from four literal calls, so an arm added to
+    // the list is guarded without a second edit here.
+    // Membership, not a list of forbidden words. A blacklist is one synonym behind - "your bank or
+    // wallet", "your provider", "business days", "five working days" - and this guard's own first
+    // version was walked past by a sentence reading "it will appear in your bank within 5 to 10
+    // business days". The sentence either is one of the module's declared hand sentences or it is a
+    // different sentence, which is the moment someone has to write it down and decide.
+    const armLines = [
+      ...HAND_PAYOUT_ARMS.states.map((state) => refundLine(state as any)),
+      refundLine("refunded", HAND_PAYOUT_ARMS.refundedWithMethod),
+    ];
+    for (const line of armLines) expect(HAND_PAYOUT_SENTENCES).toContain(line);
+    // The owed sentences say how a payout travels; the settled ones say that it happened.
+    const owed = [refundLine("manual"), refundLine("manual_pending")];
+    const settled = [refundLine("refunded", "cash"), refundLine("manual_settled")];
+    for (const line of owed) expect(line).toContain("pays these back by hand");
+    for (const line of settled) expect(line.toLowerCase()).toContain("paid back");
+    for (const line of owed) expect(line.toLowerCase()).not.toContain("has been paid back");
+  });
+
+  // The guard above is a list of four literal calls, so by itself it cannot see an arm added later -
+  // it would sit beside the list, never named, and a reader who trusted the comment would skip adding
+  // it. This case closes that: it classifies every arm from the module's own states and sentences, so
+  // a new arm either joins the guard's list or reds here.
+  it("classifies every arm of refundLineFor, so a new one cannot sit outside the guard", () => {
+    // A hand-payout sentence is one that describes money a person pays back. Classified from the
+    // module's own output rather than from a second list of names, so a new arm is judged by what it
+    // says rather than by whether someone remembered to register it.
+    // Membership again, so the classifier and the guard are the same question: a state is a hand arm
+    // when its sentence is one the module declares as a hand sentence. A phrase test would miss an
+    // arm whose sentence uses none of the phrases, leaving it unclassified and therefore unguarded.
+    const handish = REFUND_STATES.filter((s) => HAND_PAYOUT_SENTENCES.includes(refundLine(s)));
+    expect([...handish].sort()).toEqual([...HAND_PAYOUT_ARMS.states].sort());
+    // And the method arm is the fourth member: `refunded` with a hand payout is a hand sentence
+    // while `refunded` alone is the card one, so the state alone does not classify it.
+    expect(HAND_PAYOUT_SENTENCES.includes(refundLine("refunded"))).toBe(false);
+    expect(HAND_PAYOUT_SENTENCES.includes(refundLine("refunded", "cash"))).toBe(true);
+  });
+
+  it("has no arm in refundLineFor for a state outside the declared set", () => {
+    // The source, because a state arm that returns a card sentence would pass the case above and
+    // still be an arm nobody classified. Every `state === "..."` inside the function has to be one of
+    // REFUND_STATES, and the only method arm may be the hand one.
+    const source = readFileSync(
+      join(__dirname, "../../packages/utils/refund-copy.ts"),
+      "utf8",
+    );
+    const start = source.indexOf("export const refundLineFor");
+    const body = source.slice(start, source.indexOf("\n};", start));
+    const states = [...body.matchAll(/state === "([a-z_]+)"/g)].map((m) => m[1]);
+    const methods = [...body.matchAll(/method === "([a-z_]+)"/g)].map((m) => m[1]);
+    for (const state of states) expect(REFUND_STATES).toContain(state as any);
+    expect([...new Set(methods)]).toEqual(["cash"]);
+    // And no arm returns an inline sentence: every one is a named constant, which is what makes the
+    // membership test total. A new hand sentence written straight into an arm would be a string the
+    // declared set cannot name, so it would sit outside both the guard and the classifier.
+    const inlineReturns = [...body.matchAll(/return\s+["'`]/g)];
+    expect(inlineReturns).toEqual([]);
+    // The one method arm is a hand arm, and what it returns has to be a declared hand sentence -
+    // otherwise `failed` with a method, or any state with a method, could return a rail sentence
+    // through a branch no state-keyed case ever asks about.
+    const methodChecks = [...body.matchAll(/method === "[a-z]+"/g)];
+    expect(methodChecks.length).toBe(1);
+    // What that one method arm returns, read from the source: the first `return <NAME>;` after it.
+    const afterMethod = body.slice(body.indexOf(methodChecks[0][0]));
+    const returned = afterMethod.match(/return ([A-Z_]+);/);
+    expect(returned).not.toBeNull();
+    const declared: Record<string, string> = {
+      HAND_REFUND_SETTLED_SENTENCE,
+    };
+    expect(HAND_PAYOUT_SENTENCES).toContain(declared[returned![1]]);
   });
 
   it("never promises a refund on a chargeback, because the bank is taking the money back", () => {

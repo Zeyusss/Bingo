@@ -25,11 +25,12 @@ import { MANUAL_REFUND_PROMISE_BUYER } from "@packages/utils/refund-copy";
 // and nothing promises a notification or a hand-over the calling path does not
 // actually perform.
 
-// Which way the money has to travel decides the words: a card refund appears on a
-// statement, a cash refund is handed over. A cash order told to watch a statement
-// is told to look for money that will never arrive there. Every call site asks
-// this rather than deciding it, because a site that leaves the answer out gets
-// "card" and a cash order then reads as a card refund.
+// Which words apply, answered from how the buyer paid. `isCashOnDelivery` says whether a provider
+// took the money: on a card order the provider's refund is the thing the buyer waits on, and on a
+// cash order a person pays it back and the settle route stores a free-text reference with no field
+// for bank, wallet or cash. So this picks the arm, and the arm it picks names no rail. Every call
+// site asks this rather than deciding it, because a site that leaves the answer out gets "card" and
+// a cash order then reads as a card refund.
 export const refundMethodFor = (order: { paymentMethod?: string | null }): "cash" | "card" =>
   isCashOnDelivery(order.paymentMethod) ? "cash" : "card";
 
@@ -94,9 +95,22 @@ export type BuyerRefundCopyOptions = {
    */
   scope?: "order" | "agreed";
   /**
-   * How the money would reach the buyer. A card refund lands on a statement; a
-   * cash refund is handed over. Defaults to "card", which is every path where a
-   * provider took the money.
+   * Which route the record points at, not which one the money took.
+   *
+   * "card" means a provider took the money and its refund is what the buyer waits on. "cash" means a
+   * person paid it back. The value is derived - `refundMethodFor` above answers it from how the buyer
+   * paid (`isCashOnDelivery`), and `order-headline.ts` answers `handPaid ? "cash" : "card"` for the
+   * payout - so "cash" is a proxy for "hand paid", not a claim that the money was handed over in
+   * cash. The settle route stores a free-text reference and no field for bank, wallet or cash, so a
+   * hand payout is usually a transfer and can be a cash handover, and nothing here says which.
+   *
+   * It used to read "a card refund lands on a statement; a cash refund is handed over", which is the
+   * premise #1905 removed from the sentences below while leaving it in the type that carries the
+   * proxy. No hand-payout sentence in this module names a rail or a statement: they say who paid the
+   * money back and that it did not come through the payment method, which is true of every hand
+   * payout. The card arms do name where the money lands, and must - "your bank or wallet" and "your
+   * payment method" - because a provider refund is the thing a card buyer is waiting to see.
+   * Defaults to "card", which is every path where a provider took the money.
    */
   method?: "card" | "cash";
   /**

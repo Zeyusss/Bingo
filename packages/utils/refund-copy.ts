@@ -243,6 +243,67 @@ export const refundedCashTitle = (): string => "Your refund was handed back";
 export const HAND_REFUND_SETTLED_SENTENCE =
   "It has been paid back by our team rather than through your payment method.";
 
+/**
+ * What a buyer is told while a hand payout has not happened yet: the money is still owed and a person
+ * pays it. Two states share it because they are one fact at different points in the case - a refund a
+ * person has to settle, and one a person has started - and the second half of the sentence is the same
+ * in both: it did not come through the payment method.
+ */
+export const HAND_REFUND_OWED_SENTENCE =
+  "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
+
+/** The same fact on a refund the provider refused and a person has to settle. */
+export const HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE =
+  "The automatic refund did not go through. It is still owed, and our team pays these back by hand.";
+
+/** A refund the provider refused and a person has to settle with the buyer directly. */
+export const HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE =
+  "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.";
+
+/**
+ * Every sentence this module writes about money a person paid back.
+ *
+ * Exported as a set so a guard can ask membership rather than look for words. A list of forbidden
+ * words is always one synonym behind - "your bank or wallet", "your provider", "business days", "five
+ * working days" - and the sentence either is one of these or it is a different sentence that needs
+ * writing down here, which is the moment someone decides whether it names a rail.
+ */
+export const HAND_PAYOUT_SENTENCES: readonly string[] = [
+  HAND_REFUND_OWED_SENTENCE,
+  HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE,
+  HAND_REFUND_SETTLED_SENTENCE,
+  HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE,
+];
+
+/**
+ * The arms of `refundLineFor` that describe money a person pays back, declared here rather than read
+ * out of the prose.
+ *
+ * `failed` is in the family and belongs there: "Our team has it and will settle it with you directly;
+ * nothing has come back on your payment method yet" is a person settling the money outside the
+ * payment method, rendered live at order-state.ts:313. It was the arm both reviewers' guards missed,
+ * because it says none of the words a hand sentence was expected to say.
+ *
+ * The method arm is the fourth member and is named separately because `refunded` alone is the card
+ * sentence: only `refunded` with a hand payout is a hand arm.
+ */
+export const HAND_PAYOUT_ARMS = {
+  states: ["manual", "manual_pending", "manual_settled", "failed"],
+  refundedWithMethod: "cash",
+} as const;
+
+/** A refund still in the sweep's hands: the row is watched, and a person takes it over if it stalls. */
+export const REFUND_PENDING_SENTENCE =
+  "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.";
+
+/** The provider could not be reached to check it. */
+export const REFUND_UNVERIFIED_SENTENCE =
+  "We could not reach your payment provider to check this refund. We will try again, and this page will show the answer once we have it.";
+
+/** The bank is pulling the money back, so nothing here may promise a refund. */
+export const REFUND_DISPUTED_SENTENCE =
+  "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.";
+
 export const refundLineFor = (
   state: RefundState,
   method?: "card" | "cash" | null,
@@ -279,16 +340,16 @@ export const refundLineFor = (
     // oldest first, so a backlog only ever pushes a row later. "Checking" was the same
     // over-claim in the first person that "confirming with the payment provider" was in
     // the third.
-    return "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.";
+    return REFUND_PENDING_SENTENCE;
   }
   if (state === "unverified") {
     // Two promises, both kept by the sweep: it asks the provider again every half
     // hour, and this page shows the answer once it has one. It does not promise a
     // message, because the page is the only channel that definitely carries it.
-    return "We could not reach your payment provider to check this refund. We will try again, and this page will show the answer once we have it.";
+    return REFUND_UNVERIFIED_SENTENCE;
   }
   if (state === "manual") {
-    return "The automatic refund did not go through. It is still owed, and our team pays these back by hand.";
+    return HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE;
   }
   if (state === "manual_pending") {
     // The case recorded the amount as owed, and the refund queue exists to pay it
@@ -309,7 +370,7 @@ export const refundLineFor = (
     // the hand-back was cash or a transfer - refundMethod is derived from handPaid, and the settle
     // route stores a free-text reference and nothing else - so there is no rail clause true of
     // every buyer here. Say the money is still owed and who pays it, and stop.
-    return "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
+    return HAND_REFUND_OWED_SENTENCE;
   }
   if (state === "manual_settled") {
     // The same sentence as a `refunded` order whose payout was recorded by hand: one payout, one
@@ -321,7 +382,7 @@ export const refundLineFor = (
     return HAND_REFUND_SETTLED_SENTENCE;
   }
   if (state === "failed") {
-    return "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.";
+    return HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE;
   }
   // "disputed": the buyer's bank is pulling the money back. Nothing here may say a
   // refund is coming - we are not the one deciding whether this money moves, and
@@ -335,7 +396,7 @@ export const refundLineFor = (
   // again when it is lost, so a row carrying it has not necessarily lost anything. The
   // completed sentence moved to CHARGEBACK_LOST_LINE, which is printed where the loss is
   // known to be a loss - by the sweep's own stop token or by the loss columns.
-  return "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.";
+  return REFUND_DISPUTED_SENTENCE;
 };
 
 /**
