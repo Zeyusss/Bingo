@@ -38,7 +38,7 @@ const RETRYABLE_STATUSES = [408];
  */
 // The package's own catch-all sentences, imported rather than copied: this file asks whether a
 // code is one of them, and the list of four lives in the module that owns those sentences.
-import { isGenericServerMessage } from "@packages/error-handler/generic-messages";
+import { isGenericServerCode, isGenericServerMessage } from "@packages/error-handler/generic-messages";
 
 export const UPSTREAM_UNREACHABLE_CODE = "upstream_unreachable";
 export const UPSTREAM_TIMEOUT_CODE = "upstream_timeout";
@@ -98,7 +98,11 @@ export const hasRouteCode = (error?: HttpErrorLike): boolean => {
   // learning anything, which is the pair the catch-alls exist to prevent: a generic message with
   // a dead end. Exact match, through the package's own predicate, because the list of four lives
   // there and a second copy of it is how two readers come apart.
-  return !isGenericServerMessage(code);
+  //
+  // The same exemption in the code's other spelling: `INTERNAL_SERVER_ERROR` is the name these
+  // sentences go by, it is written as a code in this tree, and read as a marker it is the pair
+  // above - a generic message with a dead end, and a breaker that never counts the failure.
+  return !isGenericServerMessage(code) && !isGenericServerCode(code);
 };
 
 export const isUpstreamFailure = (error?: HttpErrorLike): boolean => {

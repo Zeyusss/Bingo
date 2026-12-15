@@ -127,6 +127,20 @@ describe("a gateway failure, which carries a code and is still not a decision", 
     expect(breakerCountsFailure(timedOut)).toBe(true);
   });
 
+  it("counts a 500 whose code is a catch-all name, so the breaker hears the outage", () => {
+    // The breaker asks the same predicate the retry rule does. A code that is one of the package's
+    // own catch-all names is not a route's decision, so this failure has to reach the breaker -
+    // without it a service answering this code is invisible to the pause that exists for it, and
+    // the reader gets a generic message with a dead end.
+    const named = { response: { status: 500, data: { code: "INTERNAL_SERVER_ERROR" } } };
+    expect(breakerCountsFailure(named)).toBe(true);
+    expect(isRetryableRequest(named, { method: "GET" })).toBe(true);
+    // A route's own code still is a decision, at both readers.
+    const decided = { response: { status: 500, data: { code: "RECORD_UNREADABLE" } } };
+    expect(breakerCountsFailure(decided)).toBe(false);
+    expect(isRetryableRequest(decided, { method: "GET" })).toBe(false);
+  });
+
   it("is still never repeated when the method may have changed something", () => {
     expect(isRetryableRequest(unreachable, { method: "POST" })).toBe(false);
   });

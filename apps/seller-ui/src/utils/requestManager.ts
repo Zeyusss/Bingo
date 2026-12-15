@@ -125,11 +125,19 @@ export const resolveRetries = (
  * sixty seconds from three reads that retry, after which the breaker refused requests the
  * server would have answered.
  *
- * The trade this makes, stated: a service that fails by answering 500s no longer trips the
- * breaker. Nothing reaches it that a reader could act on sooner - the answer is already in
- * hand, and the page says what the route said - and the breaker's own remedy, a short pause,
- * would not change a route's decision. Transport failures, timeouts and a lost response still
- * count, because those are the only failures where waiting might help.
+ * The trade this makes, stated: a service that fails by answering 500s with a code of its own
+ * no longer trips the breaker. Nothing reaches it that a reader could act on sooner - the answer
+ * is already in hand, and the page says what the route said - and the breaker's own remedy, a
+ * short pause, would not change a route's decision. Transport failures, timeouts and a lost
+ * response still count, because those are the only failures where waiting might help.
+ *
+ * The exception to that trade, and it is the same one the retry rule carries: a 500 whose code is
+ * one of the package's catch-all names (`INTERNAL_SERVER_ERROR`, `DATABASE_ERROR`,
+ * `SERVICE_UNAVAILABLE`) is not a route deciding anything, so it does count. A service that fails
+ * by answering that way is exactly the outage this breaker is for, and treating the code as a
+ * decision is what would leave it invisible - a generic sentence with a dead end, and a pause that
+ * never comes. The exemption is exact and case-sensitive: a route that writes its own code in
+ * another spelling is a route with something to say, and it stays a decision.
  */
 export const breakerCountsFailure = (error: HttpErrorLike): boolean => {
   const status = error?.response?.status;

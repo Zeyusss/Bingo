@@ -29,6 +29,27 @@ const GENERIC_MESSAGES: ReadonlySet<string> = new Set([
 export const isGenericServerMessage = (message: unknown): boolean =>
   typeof message === "string" && GENERIC_MESSAGES.has(message.trim());
 
+// The same failures named as a code rather than as a sentence, and they are here for the same
+// reason the sentences are: a reader has to be able to tell the package's own non-answer from
+// something a route decided. `INTERNAL_SERVER_ERROR` is written as a code today
+// (apps/product-service/src/controllers/abandoned-cart.ts), and the three names cover the four
+// sentences above - the two internal ones are the same failure spelled two ways.
+//
+// The prose rule already exempted the catch-alls and the code rule did not, which made the same
+// non-answer a decision when it arrived in the other field: a GET answering this code would be
+// final and invisible to the breaker, so the reader got a generic message with a dead end and the
+// breaker never learned the service was failing.
+const GENERIC_CODES: ReadonlySet<string> = new Set([
+  "INTERNAL_SERVER_ERROR",
+  "DATABASE_ERROR",
+  "SERVICE_UNAVAILABLE",
+]);
+
+// Exact match for the same reason as the sentences, and case-sensitive: a code is written by the
+// code that answers, not typed by a person.
+export const isGenericServerCode = (code: unknown): boolean =>
+  typeof code === "string" && GENERIC_CODES.has(code.trim());
+
 // The sentence a failed answer carries for the person, or null when it carries none: a body
 // message that is a non-blank string and is not one of the package's own catch-alls. A client
 // that toasts a 5xx shows this when it is there and its own line when it is not. Only a string

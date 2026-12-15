@@ -128,12 +128,38 @@ describe("a code that is one of the package's catch-all sentences is not a marke
     ["Internal server error", true],
     ["Database error", true],
     ["Service unavailable", true],
+    // And the same failures in the spelling a code carries: the name rather than the sentence.
+    // `INTERNAL_SERVER_ERROR` is written as a code in this tree today, and read as a marker it is
+    // the pair the sentences exist to prevent - a generic message with a dead end, and a breaker
+    // that never learns the service is failing.
+    ["INTERNAL_SERVER_ERROR", true],
+    ["DATABASE_ERROR", true],
+    ["SERVICE_UNAVAILABLE", true],
+    // Exact and case-sensitive, which is what makes the comment above a rule rather than a note
+    // about today's tree: a route that spells its own code in another case has something to say,
+    // and a loose match on these words would one day swallow a real code that contains them.
+    ["internal_server_error", false],
+    ["Internal_Server_Error", false],
+    // Exactness, not just case: a contains or prefix match on these names would swallow a route
+    // code that happens to start with one, and the comment above says that must not happen. These
+    // two rows are what make it a rule - widening the lookup to a prefix or a substring reds them.
+    ["INTERNAL_SERVER_ERROR_DETAIL", false],
+    ["DATABASE_ERROR_TIMEOUT", false],
     ["RECORD_UNREADABLE", false],
     // The gateway's own code is the exception the rule already carries: a service that is down is
     // exactly what a retry wants, and that class is asked about before the code is read.
     ["upstream_unreachable", true],
   ])("a 500 whose code is %s is retryable: %s", (code, retryable) => {
     expect(isRetryableRequest(withCode(code), { method: "GET" })).toBe(retryable);
+  });
+
+  it("carries the name as well as the sentence, in the field a code arrives in", () => {
+    // One case per reader: the retry rule sends it again, the query layer spends an attempt on it,
+    // and the breaker counts it. A change that moved only one of the three would leave the other
+    // two answering the old way, which is how the code rule came to differ from the prose rule.
+    const named = withCode("INTERNAL_SERVER_ERROR");
+    expect(isRetryableRequest(named, { method: "GET" })).toBe(true);
+    expect(mayRetryQuery(0, named, 3)).toBe(true);
   });
 
   it("and the query layer spends an attempt on it too, which is the third reader", () => {
