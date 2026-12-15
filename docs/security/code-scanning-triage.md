@@ -97,17 +97,22 @@ The run at `6b4871ff` printed this, computed from the handlers it had just read:
     route guards: 301 handlers read, 62 public entries
     csrf census: 178 mutating, 153 with an identity guard on the registration, 153 of those also carrying a CSRF check, 15 with neither
 
-The other 25 mutating registrations are either one of those 15 or take their guard at the router level, and the rules above judge a router-level chain as the gate reads it. The 15 are in that gate's public allowlist with a reason each: the thirteen
-auth-service login, registration, verify and password routes; the Stripe webhook,
-`POST /api/create-order`, authenticated by its signature header, where a token would
-break Stripe's retries; and `POST /product/api/abandoned-cart/unsubscribe-by-link`,
-a signed one-click link opened from a mail client that has no session.
+The other 25 mutating registrations take their guard at the router level, which the
+rules above judge, or are one of those 15. Those 15 are in the gate's public
+allowlist, one entry and one reason each: thirteen auth-service login, registration,
+verify and password routes; the Stripe webhook `POST /api/create-order`, proved by
+its signature header, where a token would break Stripe's retries; and
+`POST /product/api/abandoned-cart/unsubscribe-by-link`, a signed one-click link
+opened from a mail client that has no session.
 
 The gate bites, which is the half a green run cannot show: removing `userCsrf` from
 `POST /product/api/cart/add` reds the run with `cart.routes.ts:25 POST
 /product/api/cart/add reads the auth cookies and changes something but carries no
-CSRF check`. Re-run `node scripts/check-route-guards.js` and read the census line
-rather than trusting these numbers.
+CSRF check (userCsrf, sellerCsrf or anyCsrf from packages/middleware/csrf.ts)` - the
+parenthetical is the part that says which names count - and the census moves with
+it: `16 with neither (1 NOT in the public allowlist)`. Re-run
+`node scripts/check-route-guards.js` and read the census line rather than trusting
+these numbers.
 
 What would make it a real finding: a mutating route that reads the auth cookies and
 is added without a CSRF check, or one added with no guard at all and no allowlist

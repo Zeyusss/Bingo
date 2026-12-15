@@ -2944,7 +2944,11 @@ module.exports = {
 // count that only appears when something is wrong cannot be cited as evidence that
 // nothing is.
 const csrfCensus = (routes) => {
-  const isCsrfGuard = (name) => /Csrf$/.test(name);
+  // The same predicate the rules use, not a second reading of the same idea: a
+  // name that matches /Csrf$/ but is not one of the four is a name the rules do not
+  // count, and a census built on the looser test reported a route as checked on the
+  // very run that reds it.
+  const isCsrfGuard = (name) => CSRF_CHECKS.includes(name);
   const isIdentityGuard = (name) => Boolean(GUARDS[name]);
   const writes = routes.filter((route) => CSRF_WRITE_METHODS.includes(route.method));
   const cookieAuth = writes.filter((route) => (route.middleware ?? []).some(isIdentityGuard));
@@ -2952,7 +2956,19 @@ const csrfCensus = (routes) => {
   const publicWrites = writes.filter(
     (route) => !(route.middleware ?? []).some(isIdentityGuard) && !(route.middleware ?? []).some(isCsrfGuard),
   );
-  return { writes: writes.length, cookieAuth: cookieAuth.length, withCsrf: withCsrf.length, publicWrites: publicWrites.length };
+  // A write with neither guard is only accounted for when the public allowlist names
+  // it. The line says which of the two it is rather than asserting the allowlist
+  // covers them: on the run that reds, the route it is red about is the one the
+  // allowlist does not have.
+  const listed = new Set(ALLOWED.map((entry) => `${entry.method} ${entry.path}`));
+  const unlisted = publicWrites.filter((route) => !listed.has(`${route.method} ${route.path}`));
+  return {
+    writes: writes.length,
+    cookieAuth: cookieAuth.length,
+    withCsrf: withCsrf.length,
+    publicWrites: publicWrites.length,
+    unlisted: unlisted.length,
+  };
 };
 
 if (require.main === module) {
@@ -2962,7 +2978,9 @@ if (require.main === module) {
   const census = csrfCensus(routes);
   console.log(`route guards: ${routes.length} handlers read, ${ALLOWED.length} public entries`);
   console.log(
-    `csrf census: ${census.writes} mutating, ${census.cookieAuth} with an identity guard on the registration, ${census.withCsrf} of those also carrying a CSRF check, ${census.publicWrites} with neither (each in the public allowlist above)`,
+    `csrf census: ${census.writes} mutating, ${census.cookieAuth} with an identity guard on the registration, ${census.withCsrf} of those also carrying a CSRF check, ${census.publicWrites} with neither (${
+      census.unlisted === 0 ? "each named in the public allowlist" : `${census.unlisted} NOT in the public allowlist`
+    })`,
   );
   console.log(`limiter register: ${LIMITER_BASELINE.length} routes with no limiter of their own, ${gatewayLimiterMounts().length} limited mounts at the edge`);
   console.log(`audit register: ${UNAUDITED_SELLER_WRITES.length} seller writes with no audit line of their own`);
