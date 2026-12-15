@@ -675,6 +675,47 @@ describe("charge.refunded", () => {
     expect(notIn).toEqual(FIGURE_OWNED);
   });
 
+  it("still records what moved on a case's row, where the figure does not move", async () => {
+    // The carve-out the exclusion above depends on, pinned from the marker's side. An
+    // allocation that adds nothing is here for the settled marker alone: the money is
+    // already on the row as the reservation a case wrote, and the marker is what says it has
+    // since left. If the exclusion ever folds over both branches, the marker stops reaching
+    // a case's row, the hand payout is priced as uncovered, and the platform pays a decision
+    // the provider has already paid - with a green suite, which is why this case exists.
+    //
+    // o1 is a case's row: manual_pending, 200.00 committed of a 400.00 order, nothing
+    // settled yet. The provider then refunds exactly that 200.00, naming o1.
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...order,
+        id: "o1",
+        total: 400,
+        status: "Paid",
+        refundStatus: "manual_pending",
+        refundedMinor: 20000,
+        refundOwedMinor: 20000,
+        refundSettledMinor: 0,
+      },
+      { ...order, id: "o2", total: 400, status: "Paid", refundStatus: null, shop: { sellerId: "seller-2" } },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 20000, status: "succeeded", metadata: { orderId: "o1" } }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 20000, amount: 80000, currency: "egp" });
+
+    const onO1 = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => w.where?.id === "o1");
+    // One write, guarded on the figure the plan read, with no ownership clause on it: this
+    // write is allowed to reach a case's row.
+    expect(onO1).toHaveLength(1);
+    expect(onO1[0].where).toEqual({ id: "o1", refundedMinor: 20000 });
+    // It carries the money that moved and not the figure, which is what makes it safe there.
+    expect(onO1[0].data.refundedMinor).toBeUndefined();
+    expect(onO1[0].data.refundSettledMinor).toEqual({ increment: 20000 });
+  });
+
   it("records nothing for a refund that is still pending, neither the figure nor a status", async () => {
     // This case used to assert the opposite: that a pending refund recorded its
     // figure while the status stayed unset, on the reasoning that the money was on
