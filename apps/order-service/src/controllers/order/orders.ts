@@ -135,6 +135,7 @@ import {
   recordOrderEvent,
   recordOrderEventIn,
   withOrderEvent,
+  type OrderEventInput,
 } from "../../utils/order-events";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { driftStampFor, unclearedDriftWhere } from "@packages/utils/payment-drift";
@@ -6476,6 +6477,16 @@ const recordRefundOnOrder = async (
   carried: { refundedMinor?: number | null; refundSettledMinor?: number | null },
   data: (figures: { refundedMinor: number; refundSettledMinor: number }) => Record<string, unknown>,
   client: Pick<typeof prisma, "orders"> = prisma,
+  // The same fact, in the order's log. Named by the caller that has one to record, because
+  // the two are one claim rather than two writes: the row's columns and its log describe the
+  // same refund, and a route that wrote the columns alone left every reader that folds the
+  // log saying nothing had come back.
+  //
+  // A builder rather than a document, because the amount such an event carries is priced from
+  // the same read the columns are priced from - the figures below, not the ones the route read
+  // at the top of the request. An event built at the call site would be a second instant, and
+  // the log and the column could then commit two different amounts (row 1300).
+  event?: (figures: { refundedMinor: number; refundSettledMinor: number }) => OrderEventInput,
 ): Promise<"recorded" | "settled-elsewhere" | "moved"> => {
   const asRead = await client.orders
     .findUnique({
@@ -6497,7 +6508,11 @@ const recordRefundOnOrder = async (
   // them, so a row that moved still refuses it.
   const refundedAsRead = asRead ? (asRead.refundedMinor ?? null) : (carried.refundedMinor ?? null);
   const baseAsRead = asRead ? (asRead.refundSettledMinor ?? null) : (carried.refundSettledMinor ?? null);
-  const written = await client.orders.updateMany({
+  const figures = {
+    refundedMinor: Math.round(Number(refundedAsRead ?? 0)),
+    refundSettledMinor: Math.round(Number(baseAsRead ?? 0)),
+  };
+  const projection = {
     // The where is exported from order-refund-record.ts so its shape can be asserted
     // without a database: the status as it was read, bound even when the row has none,
     // and the two figures the record below is priced from.
@@ -6507,11 +6522,16 @@ const recordRefundOnOrder = async (
       refundedMinor: refundedAsRead,
       refundSettledMinor: baseAsRead,
     }),
-    data: data({
-      refundedMinor: Math.round(Number(refundedAsRead ?? 0)),
-      refundSettledMinor: Math.round(Number(baseAsRead ?? 0)),
-    }),
-  });
+    data: data(figures),
+  };
+  // With an event to record, the append owns the claim: `recordOrderEventIn` writes the
+  // columns and the event in one transaction under the same where, so a row that moved
+  // writes neither and a row that did not writes both. Without one this is the write it
+  // has always been.
+  const fact = event ? event(figures) : null;
+  const written = fact
+    ? await recordOrderEventIn(client, fact, projection)
+    : await client.orders.updateMany(projection);
   return Number(written?.count ?? 0) === 1 ? "recorded" : "moved";
 };
 
@@ -7873,6 +7893,50 @@ export const cancelOrder = async (
     // not what the row says - so the notices below still go out; what is added is
     // a person who has to write the record down.
     let refundRecorded = true;
+    // The log entry that says what the columns below say.
+    //
+    // `refund_committed` is the vocabulary's word for money the shop has decided it owes and
+    // has not sent: the fold reads it as `refund_pending` and prints no figure, because a
+    // commitment is not money that moved. It has had no writer until now, which is why a
+    // cancelled order whose refund the queue is holding folded to `paid` - the buyer's own
+    // money line said the shop had their payment while a person still owed it back, and
+    // nothing in the order's log contradicted that.
+    //
+    // Only the two arms that leave the money owed name it. A refund the provider settled is
+    // `refund_settled` with the amount that actually moved, and on this order that event is a
+    // case decision's to write: a second writer of it here would add the same money twice in
+    // the fold.
+    const committedEvent = refundStatus === "manual" || refundStatus === "pending"
+      ? ({ refundedMinor }: { refundedMinor: number }): OrderEventInput => ({
+        orderId,
+        kind: "refund_committed",
+        // Whoever ended the order, which is the actor the cancellation claim recorded.
+        actorType: opts.asAdmin ? "admin" : "buyer",
+        actorId: req.user?.id ?? null,
+        // The position this cancellation was recorded from, so a cancellation the
+        // provider's refusal reverted and a later one are two facts rather than one
+        // retried: the second is a new commitment, and a key built from the kind alone
+        // would make it read as a duplicate of the first and append nothing.
+        discriminator: positionedDiscriminator("cancel", order.stateVersion ?? 0),
+        data: {
+          // The increment this cancellation commits, which is the figure a person hands
+          // back - not the order's total. The claim below raises `refundedMinor` from what
+          // the row carried to the total, so the money this event commits is the
+          // difference, and it is the same expression the row's own `refundOwedMinor` is
+          // written with: an order carrying a partial commitment is cancelled owing the
+          // remainder, and two cancellations across a revert then sum to the column rather
+          // than doubling it.
+          //
+          // Priced from the figures the columns are priced from, never from the route's
+          // own read: the two are one instant, so the log and the column cannot commit
+          // different amounts (row 1300).
+          amountMinor: Math.max(0, orderTotalMinor(order.total) - refundedMinor),
+          // The column's own word for which arm committed it, so the log and the column
+          // cannot come to describe two different refunds.
+          status: refundStatus,
+        },
+      })
+      : undefined;
     try {
       const recorded = await recordRefundOnOrder(
         orderId,
@@ -7906,6 +7970,10 @@ export const cancelOrder = async (
                 ...(refundStatus === "refunded" ? { refundNote: null } : {}),
               }
             : { refundStatus },
+        // The root client: `recordOrderEventIn` opens the transaction the columns and the
+        // event are written in, so there is no handle to pass here.
+        undefined,
+        committedEvent,
       );
       if (recorded === "settled-elsewhere") {
         refundRecorded = false;

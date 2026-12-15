@@ -1,5 +1,6 @@
 // Cancelling an order: paid and pending cash on delivery orders, stock given back, refund failures.
 import { refundedSettledSentence } from "../../packages/utils/refund-copy";
+import { deriveOrderState } from "@packages/utils/order-state";
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 
@@ -197,7 +198,12 @@ describe("cancelOrder", () => {
       paymentMethod: "Credit Card",
     });
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    // The cancellation's own claim. Not a count on the handle: the refund record's write
+    // rides the same transaction now that it shares the log append's, so the handle carries
+    // two writes on a paid order.
+    expect(tx.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "Cancelled" }) }),
+    );
   });
 
   it("refuses a pending order that is not cash on delivery", async () => {
@@ -615,8 +621,13 @@ describe("cancelOrder", () => {
         refund: expect.objectContaining({ refunded: false, pending: true }),
       }),
     );
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
-    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
+    // The claim, once. The refund record's write rides the same handle now that it shares the
+    // log append's transaction, so a count on the handle is not the claim's alone.
+    const claim = tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .filter((args: any) => args?.data?.status === "Cancelled");
+    expect(claim).toHaveLength(1);
+    expect(claim[0].data.refundStatus).toBe("pending");
     const buyer = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
       .find((d: any) => d.receiverId === "user-1");
@@ -702,7 +713,19 @@ describe("cancelOrder", () => {
     // "pending", and the write that failed is the one that would have set it. So
     // the buyer must not be told to wait for a confirmation nothing will send.
     processRefund.mockResolvedValue({ refunded: false, pending: true, message: "processing" });
-    db.orders.updateMany.mockRejectedValueOnce(new Error("mongo down"));
+    // The refund record's write is the one that fails: it is the write that would have set
+    // the status, and it shares the transaction the log append opens. That transaction is
+    // the claim's too, so the failure is aimed at the record's write rather than at the
+    // handle's next call: the record's where is the one with no status at the top of it -
+    // the claim's pins the status it claims from - and it is the write this case is about.
+    // Both handles answer it, because which one carries the record's write is not what this
+    // case is measuring.
+    const isTheRefundRecord = (where: any) =>
+      where && !("status" in where) && JSON.stringify(where).includes("refundSettledMinor");
+    const failTheRecord = async ({ where }: any) =>
+      isTheRefundRecord(where) ? Promise.reject(new Error("mongo down")) : { count: 1 };
+    db.orders.updateMany.mockImplementation(failTheRecord);
+    tx.orders.updateMany.mockImplementation(failTheRecord);
     await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
     const buyer = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
@@ -1007,11 +1030,16 @@ const matches = (where: any, row: Record<string, any>): boolean => {
   const holdRow = (initial: Record<string, any>) => {
     const row: Record<string, any> = { ...initial };
     db.orders.findUnique.mockImplementation(async () => ({ ...row }));
-    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+    // Both handles write the same row, because in the database they are one collection: the
+    // refund record's write moved into the transaction the log append opens, and a fake that
+    // evaluated the where on only one of them would let the record land unchecked.
+    const writeMany = async ({ where, data }: any) => {
       if (!matches(where, row)) return { count: 0 };
       Object.assign(row, data);
       return { count: 1 };
-    });
+    };
+    db.orders.updateMany.mockImplementation(writeMany);
+    tx.orders.updateMany.mockImplementation(writeMany);
     db.orders.update.mockImplementation(async ({ data }: any) => {
       Object.assign(row, data);
       return { ...row };
@@ -1077,9 +1105,13 @@ const matches = (where: any, row: Record<string, any>): boolean => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(row.refundStatus).toBe("manual_pending");
-    // Nothing of the record was written: the amount owed the provider's answer would
-    // have priced is not on the row.
-    expect(row.refundOwedMinor).toBeUndefined();
+    // The claim's own figures are what the row holds, and the record did not price over
+    // them: it would have written the amount owed as zero - the total less the ten
+    // thousand a case recorded as settled - and the base as that settled figure. Both are
+    // the claim's here, which is what "the record was not written" looks like on a row the
+    // claim has already touched.
+    expect(row.refundOwedMinor).toBe(10_000);
+    expect(row.refundSettledBaseMinor).toBe(0);
     expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/records a settled refund/));
   });
 
@@ -1108,7 +1140,10 @@ const matches = (where: any, row: Record<string, any>): boolean => {
     const { res } = await cancel();
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(row.refundOwedMinor).toBeUndefined();
+    // The record would have written "refunded" and cleared the amount owed. Neither is on
+    // the row: the claim's "pending" and its cap are, because the compare-and-set missed.
+    expect(row.refundStatus).toBe("pending");
+    expect(row.refundOwedMinor).toBe(10_000);
     expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/the row moved under the write/));
     // And the buyer is told the record is missing, not that the refund was issued.
     const buyer = db.notifications.create.mock.calls
@@ -1118,9 +1153,13 @@ const matches = (where: any, row: Record<string, any>): boolean => {
     expect(buyer.message).not.toContain("The payment was refunded");
   });
 
-  it("binds the absence of a status, so a status-only writer cannot slip under the pin", async () => {
-    // No refundStatus on the row at all: the state every order is in until a refund is
-    // queued on it, and the one the where used to leave unbound.
+  it("refuses the record when a status-only writer moves the status under the pin", async () => {
+    // The pin binds the status the re-read saw, so a writer that sets one between that read
+    // and the write cannot land under it. On this route the status the re-read sees is the
+    // claim's "pending": a paid order's claim writes it before the refund is attempted. The
+    // where's absence arm - the shape the admin's own refund route reaches, where no claim
+    // runs first - is pinned in optional-column-filters.spec.ts and measured against a
+    // server in refund-record-where-live.spec.ts.
     const row = holdRow({
       ...baseOrder,
       status: "Paid",
@@ -1136,10 +1175,171 @@ const matches = (where: any, row: Record<string, any>): boolean => {
 
     await cancel();
 
-    // The status-only writer's answer is the row's, and this record did not land on
-    // top of it: the amount owed is not on the row.
+    // The status-only writer's answer is the row's, and this record did not land on top of
+    // it.
     expect(row.refundStatus).toBe("manual");
-    expect(row.refundOwedMinor).toBeUndefined();
     expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/the row moved under the write/));
+  });
+});
+
+describe("the refund the cancel commits is a fact in the order's log", () => {
+  // The column the cancel writes (`refundStatus`, and the cap beside it) is read by the
+  // refund queue, the sweep and a case; the log is read by everything that folds it - the
+  // buyer's own money line, the seller's view. Before this write the two disagreed on every
+  // cancelled order: the queue was holding a refund the log said nothing about, so the fold
+  // read `paid` and the buyer's card said the shop had their payment while a person still
+  // owed it back.
+  const logged = () => (globalThis as any).__logger as { error: jest.Mock };
+
+  const written = () =>
+    tx.order_events.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((row: any) => row?.kind === "refund_committed");
+
+  // The log the route actually wrote, folded by the one fold every screen uses.
+  const foldedLog = () =>
+    deriveOrderState(
+      tx.order_events.create.mock.calls.map((call: any[], at: number) => ({
+        seq: at + 1,
+        kind: call[0].data.kind,
+        actorType: call[0].data.actorType,
+        at: call[0].data.at,
+        data: call[0].data.data,
+      })),
+    );
+
+  it("records the commitment when the cash was collected and a person hands it back", async () => {
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Cash on Delivery" });
+
+    const [event] = written();
+    expect(event).toBeDefined();
+    // The figure the column records, not a figure of the log's own: the fold adds nothing
+    // for this kind, so the amount is here for a person reading the log.
+    expect(event.data).toEqual({ amountMinor: 10_000, status: "manual" });
+    // Whoever ended the order, which is the actor the cancellation itself was recorded under.
+    expect(event.actorType).toBe("buyer");
+    expect(event.actorId).toBe("user-1");
+    // The position this cancellation was recorded from. A cancellation the provider's refusal
+    // reverted and a later one are two commitments, so the key cannot be the kind alone.
+    expect(event.idempotencyKey).toBe(`refund_committed:${oid}:cancel:v0`);
+  });
+
+  it("records it under the operator when an operator ended the order", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Cash on Delivery",
+    });
+    const res = makeRes();
+    await cancelOrder(
+      { params: { orderId: oid }, user: { id: "admin-1" }, role: "admin", body: { reason: "buyer asked us to" } } as any,
+      res,
+      jest.fn(),
+      { asAdmin: true },
+    );
+
+    const [event] = written();
+    expect(event?.actorType).toBe("admin");
+    expect(event?.actorId).toBe("admin-1");
+  });
+
+  it("records it for a card refund the provider has accepted and not settled", async () => {
+    processRefund.mockResolvedValue({ refunded: false, pending: true, message: "processing" });
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    expect(written().map((event: any) => event.data)).toEqual([
+      { amountMinor: 10_000, status: "pending" },
+    ]);
+  });
+
+  it("commits the remainder, not the total, on an order that already carries a commitment", async () => {
+    // A case decision can record a reservation on the row before the buyer cancels: 40.00
+    // committed and nothing settled. The claim raises `refundedMinor` from that to the total,
+    // so what this cancellation commits - and what a person hands back - is the 60.00
+    // remainder. A settled partial cannot reach this door: refundOnRecordRefusal refuses it
+    // while a remainder is left to price on money that has already gone back.
+    await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Cash on Delivery",
+      refundedMinor: 4_000,
+      refundSettledMinor: 0,
+    });
+
+    const [event] = written();
+    const record = tx.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0].data)
+      .find((data: any) => data?.refundStatus === "manual");
+    // The column still ends at the whole total: the cancellation owes the buyer all of it.
+    expect(record.refundedMinor).toBe(10_000);
+    expect(record.refundOwedMinor).toBe(6_000);
+    // And the log commits the movement, which is the figure the row's own `refundOwedMinor`
+    // carries - not the 100.00 total, and not the 40.00 the row already carried.
+    expect(event.data.amountMinor).toBe(6_000);
+    expect(event.data.amountMinor).toBe(record.refundOwedMinor);
+  });
+
+  it("folds to money owed, with no figure counted as returned", async () => {
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Cash on Delivery" });
+
+    const state = foldedLog();
+    expect(state?.moneyState).toBe("refund_pending");
+    // A commitment is not money that moved. The figure lives on the row (`refundOwedMinor`)
+    // and in the event's data; the fold must not count it as returned.
+    expect(state?.refundedMinor).toBe(0);
+  });
+
+  it("records nothing when the cash was never collected", async () => {
+    // Nothing was ever taken, so there is no refund to commit - and no status on the row
+    // either. A commitment here would be a debt the shop never owed.
+    await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
+
+    expect(written()).toHaveLength(0);
+  });
+
+  it("records nothing when the bank already took the payment back", async () => {
+    await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      chargebackLostAt: new Date("2026-01-02T10:00:00Z"),
+    });
+
+    expect(written()).toHaveLength(0);
+  });
+
+  it("records nothing when the refund settled on the way out", async () => {
+    // A settled refund's fact is `refund_settled` with the money that moved, and on this
+    // order that event is a case decision's to write. A commitment appended here would sit
+    // in the log beside it saying a refund was owed after it had been paid.
+    processRefund.mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." });
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    expect(written()).toHaveLength(0);
+  });
+
+  it("records nothing when the record's own claim misses", async () => {
+    // The append rides the record's claim: a column write that does not land leaves no fact
+    // in the log either. A log that recorded a commitment the row never made is the same
+    // drift in the other direction, and it is the one a second write could not avoid.
+    tx.orders.updateMany.mockImplementation(async ({ where }: any) =>
+      where && !("status" in where) ? { count: 0 } : { count: 1 },
+    );
+
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Cash on Delivery" });
+
+    expect(written()).toHaveLength(0);
+    expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/the row moved under the write/));
+    // And the two are one transaction rather than two writes in a row: the record's columns
+    // are written on the handle the append's transaction opened, so a failure on either side
+    // rolls the other back. Written as two writes, a column that landed and an append that
+    // failed leaves the drift this change removes.
+    const recordWriteOn = (handle: jest.Mock) =>
+      handle.mock.calls.filter((call: any[]) => {
+        const where = call[0]?.where;
+        return where && !("status" in where);
+      });
+    expect(recordWriteOn(tx.orders.updateMany)).toHaveLength(1);
+    expect(recordWriteOn(db.orders.updateMany)).toHaveLength(0);
   });
 });
