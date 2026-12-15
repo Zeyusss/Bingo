@@ -161,12 +161,14 @@ describe("the caller scan", () => {
     // so.
     const source = fs.readFileSync(path.join(ROOT, "scripts/check-csrf-callers.js"), "utf8");
 
-    // The scan's pattern by a piece of its own text: `MEMBER_CALL` beside it starts
-    // the same way and is a different pattern with a different job, so the needle is
-    // the tail only the scan's pattern has.
+    expect(source).toContain("const CALL = CALL_SHAPED;");
+    expect(source).toContain("CALL.exec(code)");
+    // Nothing may bind a second copy under that same name, whatever its body says.
+    expect(source.match(/const\s+CALL\s*=\s*\//g) ?? []).toHaveLength(0);
+    // The count below is a convenience, not the guard: it is a needle from the middle of
+    // the pattern, so a copy that differed inside the method list would slip past it too.
     const needle = "(get|post|put|patch|delete|request)\\s*\\(|(?:\\bwindow";
     expect(source.split(needle).length - 1).toBe(1);
-    expect(source).toContain("const CALL = CALL_SHAPED;");
   });
 
   it("blanks a commented-out bare post(, so only the shared pattern can surface it", () => {
@@ -187,6 +189,36 @@ describe("the caller scan", () => {
     const cut = ranges.filter((range: { start: number; end: number }) => tokens[0].start < range.end && range.start < tokens[0].end);
     expect(cut.map((range: { kind: string }) => range.kind)).toEqual(["comment"]);
     expect(callShapedTokens(source).map((token: { text: string }) => token.text)).toEqual([]);
+  });
+
+  it("still blanks a call after a character-class regex, and says so as string text", () => {
+    // The last honest gap in this reader, pinned as the defect it is rather than
+    // settled: a character class holding both quotes is not a recognised regex
+    // position, so the reader reads the class as code, the first quote opens a string
+    // and the call after it is blanked. It is reported - the run reds with the file and
+    // the line - but with the rule `string`, which is the wrong name for it. It must
+    // NOT be settled in the suppression file: an entry there would clear a live
+    // unguarded write with a reason that says "text, not code". So this test asserts
+    // the report fires, and it reds on the day the reader learns the class, which is
+    // the day somebody should come and delete it.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-class-"));
+    materialise(FIXTURES, root);
+    fs.writeFileSync(
+      path.join(root, "apps/demo-ui/src/classBody.ts"),
+      [
+        'import axios from "axios";',
+        "",
+        "if (x) /['\"]/.test(x) || axios.post('/product/api/widgets/7/twist', {});",
+        "",
+      ].join("\n"),
+    );
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = report(root, (line: string) => out.push(line), (line: string) => err.push(line));
+
+    expect(code).toBe(1);
+    expect(err.join("\n")).toContain("apps/demo-ui/src/classBody.ts:3");
+    expect(err.join("\n")).toContain("inside string text");
   });
 
   it("blanks no call-shaped token in any shape the reader has been taught", () => {
