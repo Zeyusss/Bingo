@@ -671,6 +671,10 @@ const page = () => {
         cancelledRefunded: order.cancelledRefunded ?? null,
         totalMajor: order.total ?? null,
         refundMethod: order.refundMethod ?? null,
+        // The window the fold cannot carry: the refund has been handed to a person to pay. Both
+        // windows read `refund_pending`, and the sentences differ. `manual_pending` only - a `manual`
+        // row may still have the provider in flight, and the log outranks the column there.
+        refundHandPaid: order.refundStatus === "manual_pending",
         refundAmountReplacesRefusal: replacesRefusal,
         // Which refund-sweep guard has stopped this row being asked again. The state cannot
         // carry it - the guards are columns the log never sees - so the sentence that says

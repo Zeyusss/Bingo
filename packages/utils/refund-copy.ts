@@ -270,7 +270,22 @@ export const refundLineFor = (
     // The case recorded the amount as owed, and the refund queue exists to pay it
     // by hand. Say the money is still owed and how it travels; do not promise a
     // date, and do not send the buyer to a statement it will never appear on.
-    return "The money is still owed to you. Our team pays these back by hand rather than through your payment method, so it will not appear on a statement.";
+    //
+    // One sentence for both methods, because the route is the same for both: the hand payout on this
+    // path is a transfer a person makes, and no refund is raised at the provider. A method-specific
+    // arm was tried here and deleted - it claimed the money goes back to the card and appears on a
+    // statement, and nothing on this path credits a card. A sentence about a buyer's money that
+    // describes a route the code cannot take is the defect this module exists to avoid, and one
+    // argument away from rendering is not the same as unreachable.
+    //
+    // The sentence ends where the record ends. A rail clause was tried twice and cut twice: "on a
+    // statement" is false for a transfer, which does appear on the statement of the account it
+    // reached, and "no refund will appear on your card" is false for the cash-on-delivery buyers
+    // this state is mostly reached by, who never had a card in play. The record cannot say whether
+    // the hand-back was cash or a transfer - refundMethod is derived from handPaid, and the settle
+    // route stores a free-text reference and nothing else - so there is no rail clause true of
+    // every buyer here. Say the money is still owed and who pays it, and stop.
+    return "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
   }
   if (state === "manual_settled") {
     return "It has been paid back by our team rather than through your payment method, so there is nothing to wait for on a statement.";

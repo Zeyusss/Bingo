@@ -1190,6 +1190,23 @@ export type OrderStatusContext = {
    */
   totalMajor?: number | null;
   refundMethod?: "card" | "cash" | null;
+  /**
+   * Whether the refund has been handed to a person to pay, rather than left with the provider.
+   *
+   * The fold has one money state for both windows: a refund the provider is still completing and a
+   * refund the refund queue has taken over both read `refund_pending`. The window is a column the log
+   * never sees - the row's `refundStatus` - so the caller passes it, and the sentence is chosen from
+   * it here. Without it a buyer whose money is being sent by hand reads "we have not been able to
+   * confirm this refund yet ... we are still watching it", which promises a provider check nobody is
+   * making on money nobody is watching.
+   *
+   * The window is `manual_pending` and not every hand-payout status. `manual` means the automatic
+   * refund did not go through and a person records a transfer - but a card row can carry `manual`
+   * while the provider may still have sent it, and there the log's "still with the provider" is the
+   * sentence that outranks the column. That priority is pinned by a case in
+   * order-page-cancelled-state.spec.tsx, and widening this to `manual` reverses it.
+   */
+  refundHandPaid?: boolean;
   /** The order page is printing the confirmed amount instead of its case refusal. */
   refundAmountReplacesRefusal?: boolean;
   /**
@@ -1257,6 +1274,11 @@ const moneyLineOf = (
       if (stoppedBy === "chargebackLoss") return [CHARGEBACK_LOST_LINE];
       if (stoppedBy === "caseHold") return [UNVERIFIED_CASE_HOLD];
       if (stoppedBy === "disputeStamp") return [UNVERIFIED_DISPUTE_STAMP];
+      // A hand payout is not waiting on a provider, so the pending sentence's promise - that the
+      // sweep keeps watching the row and a person takes it over if it cannot confirm - describes a
+      // queue this row is already past. The hand-payout sentence says the money is still owed and how
+      // it travels, which is the fact a buyer can act on.
+      if (ctx.refundHandPaid) return [refundLineFor("manual_pending")];
       return [refundLineFor("pending")];
     }
     case "refund_manual":

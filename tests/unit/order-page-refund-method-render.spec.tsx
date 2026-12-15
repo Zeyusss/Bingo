@@ -95,3 +95,26 @@ it("says a failed automatic refund failed, instead of showing a paid order and n
   await waitFor(() => expect(screen.getByText(new RegExp(FAILED_LINE))).toBeTruthy());
   expect(screen.queryByText(new RegExp("5 to 10 business days"))).toBeNull();
 });
+
+// The column branch, not the fold. An order with no log yet - an older row, or a writer that set
+// refundStatus without writing the event - is described by its own column through refundLine(), and
+// a card order whose column reads manual_pending lands there. That path is live, so the sentence it
+// prints is live: it is the same hand payout as any other, and a card-specific arm here once told
+// the buyer their money goes back to the card and appears on a statement. Nothing on this path
+// credits a card. This case reds if such an arm is ever added back, and it reds if the branch falls
+// through to the provider-in-flight sentence instead of the hand one.
+it("prints the hand-payout sentence for a card order whose column says manual_pending, with no log", async () => {
+  getMock.mockResolvedValue({
+    data: { order: order({ refundStatus: "manual_pending" }) },
+  });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/The money is still owed to you/)).toBeTruthy());
+  // Two separate claims: the hand sentence is the line, and nothing on the screen promises a
+  // statement or a card for this state.
+  expect(screen.getByText(/Our team pays these back by hand/)).toBeTruthy();
+  expect(screen.queryByText(/statement/i)).toBeNull();
+  expect(screen.queryByText(/your card/i)).toBeNull();
+  expect(screen.queryByText(/We have not been able to confirm this refund yet/)).toBeNull();
+});

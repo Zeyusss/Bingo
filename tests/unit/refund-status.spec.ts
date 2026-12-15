@@ -7,6 +7,7 @@ import {
   refundLabel,
   refundLine,
   refundStatusOf,
+  refundViewOf,
   refundWordsFor,
 } from "../../apps/user-ui/src/shared/refund-status";
 
@@ -154,8 +155,35 @@ describe("the buyer-facing words", () => {
     const line = refundLine("manual_pending").toLowerCase();
     expect(line).toContain("still owed");
     expect(line).toContain("by hand");
-    expect(line).toContain("will not appear on a statement");
+    // No rail clause at all. The record cannot say whether the hand-back was cash or a transfer, so
+    // every rail clause is false for some buyer in this state: "on a statement" for a transfer,
+    // "on your card" for the cash-on-delivery buyers this state is mostly reached by. The case pins
+    // the absence, so a clause that comes back reds here rather than shipping.
+    expect(line).not.toContain("statement");
+    expect(line).not.toContain("card");
     expect(line).not.toContain("5 to 10 business days");
+  });
+
+  // The fold, not the copy module. refundViewOf:713 answers refundLine(status, refundMethodOf(order)),
+  // and that is the line the order page renders when the fold carries no money fact - an older row,
+  // or a writer that set the column without the event. A card order whose column reads
+  // manual_pending reaches it, so this is a live path and a card-specific arm here would print to a
+  // real screen. Asserting through refundLineFor instead would pass whatever the caller does with
+  // the method, which is how the arm went unnoticed.
+  it("folds a card order whose column says manual_pending to the hand sentence, with no money fact", () => {
+    const view = refundViewOf({
+      paymentMethod: "Credit Card",
+      status: "Cancelled",
+      refundStatus: "manual_pending",
+      state: null,
+    } as any);
+    expect(view.kind).toBe("status");
+    const line = (view as any).line as string;
+    expect(line).toContain("The money is still owed to you.");
+    expect(line).toContain("Our team pays these back by hand rather than through your payment method.");
+    // Two separate claims: the hand sentence is the line, and it names no rail.
+    expect(line).not.toContain("statement");
+    expect(line).not.toContain("your card");
   });
 
   it("says a hand payout was made, rather than leaving the buyer watching a statement", () => {
