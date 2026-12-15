@@ -133,9 +133,16 @@ const VerificationStatusCard = () => {
           bgColor: "bg-gray-50",
           borderColor: "border-gray-200",
           title: "Unknown Status",
+          // The words, and no control. seller-ui has no support route - its pages are the
+          // dashboard, orders, settings, the auth flows and setup - so the "Contact Support"
+          // button here was an anchor to `/support`, which is a 404 dressed as a way out. That is
+          // the fault #1799 fixed on the withdrawals panel, whose comment names this card as one of
+          // the screens that ask for support in words already. The sentence above is the words; a
+          // seller who is told to ask support has somewhere to ask, and a dead link is worse than
+          // none.
           message: "Please contact support for assistance.",
-          actionText: "Contact Support",
-          actionLink: "/support",
+          actionText: null,
+          actionLink: null,
         };
     }
   };
