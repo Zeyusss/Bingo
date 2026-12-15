@@ -15,7 +15,7 @@
 // a false statement about money on the screen where money is decided. These specs are
 // about that sentence, and about the panel saying what the case actually is.
 import React from "react";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 
 const getMock = jest.fn();
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
@@ -26,6 +26,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   },
 }));
 
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import CaseRefundPanel from "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel";
 import { formatEgp } from "../../apps/admin-ui/src/utils/format-currency";
 
@@ -229,4 +230,36 @@ describe("when the case read does not happen", () => {
     expect(await screen.findByText(/This order.s case could not be read\./i)).toBeTruthy();
     expect(screen.queryByText(/No decision has been made on this case yet/)).toBeNull();
   });
+});
+
+it("draws a close refusal under the close control, not past the refund block", async () => {
+  // The refusal used to be drawn once, at the foot of the panel. In the reopen state that is the
+  // right place - it lands directly under "Yes, reopen the case" - and in the close state it is the
+  // wrong one: the close control sits near the top, the foot is under the whole "Refund the rest of
+  // the order" block, so an operator who pressed close read the answer to their click about 500px
+  // below it, past an action they had not taken. The refusal is per action now, and this asserts
+  // the position rather than the presence: the alert has to come before the refund block.
+  await mount(payload());
+  // `as unknown as` rather than `as any`: the double is a jest mock and this case only needs `post`.
+  const http = axiosInstance as unknown as { post: jest.Mock };
+  const refusal = "The case was not closed: the seller has not answered yet, so nothing was decided.";
+  http.post.mockRejectedValueOnce({ response: { data: { message: refusal } } });
+
+  fireEvent.click(screen.getByText("Close with no refund"));
+  fireEvent.click(screen.getByText("Yes, close the case"));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain(refusal);
+  // The assertion is containment, not presence: the alert has to be inside the block that holds the
+  // close control. Drawn at the panel foot it was outside that block, which is the whole defect -
+  // and in a state where a refund block sits between the two, that put it about 500px below the
+  // button. The wording is the route's own and untouched by the move: this cut is placement only.
+  const closeHeading = screen.getByText("Close this case without paying the buyer");
+  expect(closeHeading.parentElement?.contains(alert)).toBe(true);
+  // And it comes after the button that raised it, not before the block: "under its button" is the
+  // placement the sentence is supposed to have.
+  const confirmButton = screen.getByText("Yes, close the case");
+  expect(
+    Boolean(confirmButton.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING),
+  ).toBe(true);
 });

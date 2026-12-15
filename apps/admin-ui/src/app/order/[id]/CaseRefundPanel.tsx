@@ -156,6 +156,9 @@ type CaseEvent = {
 };
 
 /** Row 1302: what the server says about reopening this case, from the route's own rule. */
+/** The actions whose refusals this panel draws, each beside the button that raised it. */
+type FailureSource = "close" | "part" | "refund" | "settle" | "reopen";
+
 type ReopenState = { available: boolean; refusal: { code: string; message: string } | null } | null;
 
 const stateWords = (status?: string | null): string => {
@@ -348,10 +351,37 @@ export default function CaseRefundPanel({
   const [recordedReference, setRecordedReference] = useState<string | null>(null);
   const [taken, setTaken] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // Which action raised `failure`, because a refusal belongs to the action that raised it. The
+  // sentence used to be drawn once at the foot of the panel, which is right in the reopen state -
+  // it lands under "Yes, reopen the case" - and wrong in the close state, where that button is near
+  // the top and the sentence sat about 500px below it, under the whole refund block, so an operator
+  // who pressed close read the refusal past an unrelated action. One shared position cannot be
+  // right for two actions in different places, so the position is per action and the wording is
+  // untouched.
+  const [failureFor, setFailureFor] = useState<FailureSource | null>(null);
   // The server's sentence when a chargeback stands between this payout and the
   // money. It has to arrive before the click: the panel instructs a person to send
   // real money, and a refusal at the record step is one step too late.
   const [blocked, setBlocked] = useState<string | null>(null);
+  // One pair of setters, so a refusal cannot be raised without saying which action raised it: a
+  // `setFailure` that forgot the source would draw nothing at all, which is worse than the defect
+  // this cut fixes.
+  const raiseFailure = (source: FailureSource, text: string) => {
+    setFailure(text);
+    setFailureFor(source);
+  };
+  const clearFailure = () => {
+    setFailure(null);
+    setFailureFor(null);
+  };
+  // The refusal, drawn in the block that raised it. Same sentence, same colour, same role: only the
+  // position moved.
+  const refusalIn = (source: FailureSource) =>
+    failure && failureFor === source ? (
+      <p className="text-sm text-red-400 mt-3" role="alert">
+        <RefusalText text={failure} />
+      </p>
+    ) : null;
   // What the route actually did. It has three ok outcomes: a hand payout recorded,
   // and two closures where nothing was paid because the money had already gone
   // back. One sentence for all three told an admin the payout was recorded when it
@@ -642,7 +672,7 @@ export default function CaseRefundPanel({
 
   const settle = async () => {
     setPosting(true);
-    setFailure(null);
+    clearFailure();
     try {
       const res = await caseWrite(row, "settle-refund", {
         reference: reference.trim() ? reference.trim() : null,
@@ -702,7 +732,7 @@ export default function CaseRefundPanel({
         setTaken(true);
         setConfirming(false);
       } else {
-        setFailure(message || 'The payout was not recorded. Nothing more was written; try again.');
+        raiseFailure("settle", message || 'The payout was not recorded. Nothing more was written; try again.');
       }
     } finally {
       setPosting(false);
@@ -715,7 +745,7 @@ export default function CaseRefundPanel({
   // the same as before is how a person presses twice.
   const closeCase = async (outcome: "no_refund" | "replacement") => {
     setPosting(true);
-    setFailure(null);
+    clearFailure();
     setCloseNote(null);
     try {
       await caseWrite(row, "decision", { outcome });
@@ -733,7 +763,8 @@ export default function CaseRefundPanel({
       // WALLET_FIGURES_UNREADABLE cannot arrive on it. A guard that cannot fire but would explain the
       // wrong screen if it did reads in a diff as coverage; it goes back in with the case that
       // proves close can reach it.
-      setFailure(
+      raiseFailure(
+        "close",
         err?.response?.data?.message ||
           "The case was not closed. Nothing was decided; the reason is above if the server gave one."
       );
@@ -748,7 +779,7 @@ export default function CaseRefundPanel({
   // looks the same is how a person presses twice.
   const reopenCase = async () => {
     setPosting(true);
-    setFailure(null);
+    clearFailure();
     setReopenNote(null);
     try {
       await caseWrite(row, "reopen");
@@ -768,7 +799,8 @@ export default function CaseRefundPanel({
       );
       setReopening(false);
     } catch (err: any) {
-      setFailure(
+      raiseFailure(
+        "reopen",
         caseRefusalCopy(
           err?.response?.data?.message ||
             "The case was not reopened. Nothing was changed; reload the page and try again.",
@@ -873,7 +905,7 @@ export default function CaseRefundPanel({
   // softened into something that reads like a near miss.
   const refundTheBuyer = async () => {
     setPosting(true);
-    setFailure(null);
+    clearFailure();
     setRefundNote(null);
     // The write and the re-read are two steps with the money between them, so they are
     // two try blocks. In one, a good POST followed by a failed GET landed in the catch
@@ -889,7 +921,8 @@ export default function CaseRefundPanel({
       // The route's own sentence. On this arm it is the one that names the ceiling,
       // the dispute or the amount already given back, and a paraphrase would lose
       // the figure the person needs to act on.
-      setFailure(
+      raiseFailure(
+        "refund",
         err?.response?.data?.message ||
           "The refund was not recorded. Check the case and the payment provider before trying again: this screen cannot tell whether the request reached the server."
       );
@@ -938,7 +971,7 @@ export default function CaseRefundPanel({
   const refundPickedLines = async () => {
     if (!partReady || partMinor === null) return;
     setPosting(true);
-    setFailure(null);
+    clearFailure();
     setPartNote(null);
     // Split for the same reason as the full refund above: a failed re-read after a good
     // POST is not a refund that did not happen.
@@ -950,7 +983,8 @@ export default function CaseRefundPanel({
         reasonCode: refundReason ?? row.type ?? null,
       });
     } catch (err: any) {
-      setFailure(
+      raiseFailure(
+        "part",
         err?.response?.data?.message ||
           "The refund was not recorded. Check the case and the payment provider before trying again: this screen cannot tell whether the request reached the server."
       );
@@ -1305,6 +1339,10 @@ export default function CaseRefundPanel({
                 </div>
               </div>
             )}
+            {/* This block's own refusal, under the control that raised it. The close control sits
+                near the top of the panel, so a shared sentence at the foot put the answer to this
+                click about 500px below it, past the whole refund block. */}
+            {refusalIn("close")}
             {closeNote && (
               <p className="text-sm text-emerald-300 mt-3" role="status">
                 {closeNote}
@@ -1485,6 +1523,7 @@ export default function CaseRefundPanel({
                         Refund {partFigure ?? "these lines"} to the buyer
                       </button>
                     )}
+                    {refusalIn("part")}
                   </div>
                 )}
 
@@ -1535,6 +1574,7 @@ export default function CaseRefundPanel({
                       Refund {refundable} to the buyer
                     </button>
                   )}
+                  {refusalIn("refund")}
                 </div>
               </>
             )}
@@ -1688,6 +1728,7 @@ export default function CaseRefundPanel({
                 </div>
               </div>
             ) : null}
+            {refusalIn("reopen")}
           </div>
         )}
 
@@ -1753,6 +1794,7 @@ export default function CaseRefundPanel({
                 </button>
               </div>
             )}
+            {refusalIn("settle")}
           </>
         )}
 
@@ -1775,11 +1817,6 @@ export default function CaseRefundPanel({
         {taken && (
           <p className="text-sm text-gray-300" role="status">
             Someone else settled this case while this page was open. Nothing was changed here.
-          </p>
-        )}
-        {failure && (
-          <p className="text-sm text-red-400 mt-3" role="alert">
-            <RefusalText text={failure} />
           </p>
         )}
       </div>
