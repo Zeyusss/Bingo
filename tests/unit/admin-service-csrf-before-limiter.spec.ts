@@ -7,15 +7,17 @@
 // forged request never carries a valid token - it does not have to - so every forged attempt
 // spent a slot of the allowance before the refusal.
 //
-// **What the bucket actually counts, checked rather than assumed:** `createAdminWriteLimiter`'s
-// keyGenerator is `ipKeyGenerator(req.ip || req.socket.remoteAddress || "anonymous")`
-// (`apps/admin-service/src/middleware/write-limiter.ts:14`), so this bucket is the client
-// ADDRESS, not the admin account - unlike `sellerWriteOptions`, which is keyed on the account.
-// The defect is still the defect: the address is the one the admin's browser is on, so a forged
-// page on the admin's own network empties the allowance that admin needs, and everyone else
-// behind that address loses it too. What the assertions below hold to is the COST - a forged
-// request must not move the bucket at all - because a stack-order assertion passes on a chain
-// that reorders the middleware without changing what a refusal costs.
+// **What the bucket counts, checked rather than assumed:** `adminWriteKey`
+// (`apps/admin-service/src/middleware/write-limiter.ts`) returns `admin-<id>` from
+// `req.user?.id ?? req.admin?.id`, so this bucket is the acting ACCOUNT, and the client address
+// is only the fallback for a request that reaches the limiter with no account on it. On the
+// thirty-two admin chains `isAdmin` has already put the operator on `req.user`; on the four
+// user-notification writes the actor is the buyer, so the bucket there is the buyer's account.
+// The defect the ordering fixes is the same on both: a forged request that reaches the limiter
+// spends a slot of the allowance the caller's key shares before the token check can refuse it.
+// What the assertions below hold to is the COST - a forged request must not move the bucket at
+// all - because a stack-order assertion passes on a chain that reorders the middleware without
+// changing what a refusal costs.
 //
 // The CSRF module, the session middleware and the controllers are doubled: what this file needs
 // is a CSRF check that answers differently from the auth layer, so the order is observable.
@@ -165,8 +167,8 @@ describe.each(routes)("$method $path", ({ method, path }) => {
     // The refusal a forged page meets: the token check, not the allowance.
     expect(res.status).toBe(403);
     expect((await res.json()).code).toBe("CSRF_TOKEN_MISSING");
-    // The cost: nothing reached the limiter, so nothing was counted against the address the
-    // admin's own browser is on. This is the assertion that reds when the two guards are put
+    // The cost: nothing reached the limiter, so nothing was counted against the account the
+    // request would have acted as. This is the assertion that reds when the two guards are put
     // back the other way round.
     expect(r.incr).not.toHaveBeenCalled();
   });
@@ -183,10 +185,13 @@ it("still counts a well-formed request, so the assertion above is not vacuous", 
 
   expect(res.status).toBe(200);
   expect(r.incr).toHaveBeenCalled();
-  // And the bucket it counted is the address, which is what this limiter is keyed on - stated
-  // because the row that named this defect said the admin bucket was keyed on the account, and
-  // the tree says otherwise (write-limiter.ts:14).
+  // And the bucket it counted is the ACCOUNT. This assertion said the opposite until the rekey:
+  // when this spec was written the limiter keyed on the client address, and the case pinned that
+  // because the row that named the defect claimed the account and the tree said otherwise. The
+  // rekey made the row's claim true, so the case now pins the account - which is the point of
+  // keeping it: the double sets `req.user` to the admin, and a limiter that went back to the
+  // address would red this line rather than pass quietly.
   const keys = r.incr.mock.calls.map((call: any[]) => String(call[0]));
-  expect(keys.some((key: string) => key.includes("ip-") || key.includes("admin-writes"))).toBe(true);
-  expect(keys.some((key: string) => key.includes("admin-1"))).toBe(false);
+  expect(keys.some((key: string) => key.includes("admin-1"))).toBe(true);
+  expect(keys.some((key: string) => /203\.0\.113\.|ip-/.test(key))).toBe(false);
 });

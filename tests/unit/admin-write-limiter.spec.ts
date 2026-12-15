@@ -3,11 +3,17 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({ createLogger: () => 
 import express from "express";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { createAdminWriteLimiter } from "../../apps/admin-service/src/middleware/write-limiter";
+import { adminWriteKey, createAdminWriteLimiter } from "../../apps/admin-service/src/middleware/write-limiter";
 import { clearCounts } from "./helpers/limiter-redis";
 
 afterEach(clearCounts);
-it("shares an address's write budget across replicas, not across addresses", async () => {
+// This case carried the limiter's whole key before the rekey: the budget was per address,
+// and this is what proved it. The budget is per admin account now, so what this case measures
+// is the fallback - the key a request gets when it reaches the limiter with no account on it,
+// which is the same address key the whole limiter used before. It is kept because that
+// fallback is the behaviour an unauthenticated caller would meet, and it is not the main
+// claim any more.
+it("shares an address's write budget across replicas when there is no account to key on", async () => {
   const servers: any[] = [];
   const urls: string[] = [];
   try {
@@ -27,6 +33,91 @@ it("shares an address's write budget across replicas, not across addresses", asy
     expect((await post(1, "198.51.100.2")).status).toBe(204);
   } finally { await Promise.all(servers.map(s => new Promise<void>(r => { s.closeAllConnections(); s.close(() => r()); }))); }
 });
+const withAdmin = (app: any) =>
+  app.use((req: any, _res: any, next: any) => {
+    const who = req.header("x-test-admin");
+    if (who) req.user = { id: who };
+    next();
+  });
+
+const serve = async (max: number) => {
+  const app = express();
+  app.set("trust proxy", "loopback");
+  withAdmin(app);
+  app.post("/write", createAdminWriteLimiter(max), (_req: any, res: any) => res.status(204).end());
+  const server = app.listen(0);
+  await new Promise<void>((r) => server.once("listening", r));
+  return { server, url: `http://127.0.0.1:${(server.address() as any).port}/write` };
+};
+
+it("gives each admin account its own budget, even from one address", async () => {
+  // The reason for the rekey: a forged page, or one busy operator, used to deny every admin
+  // behind the same NAT for the rest of the minute. Two accounts on one address now have two
+  // budgets, and the second one is untouched when the first is exhausted.
+  const { server, url } = await serve(2);
+  try {
+    const post = (who: string, ip = "203.0.113.1") =>
+      fetch(url, { method: "POST", headers: { "x-forwarded-for": ip, "x-test-admin": who } });
+    expect((await post("alice")).status).toBe(204);
+    expect((await post("alice")).status).toBe(204);
+    expect((await post("alice")).status).toBe(429);
+    expect((await post("bob")).status).toBe(204);
+  } finally {
+    await new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); });
+  }
+});
+
+it("shares one admin's budget across addresses, because the account is the key", async () => {
+  // The other direction: an admin who moves networks does not get a fresh allowance, and a
+  // forged page on their own network cannot be outrun by changing address.
+  const { server, url } = await serve(2);
+  try {
+    const post = (ip: string) =>
+      fetch(url, { method: "POST", headers: { "x-forwarded-for": ip, "x-test-admin": "alice" } });
+    expect((await post("203.0.113.1")).status).toBe(204);
+    expect((await post("203.0.113.1")).status).toBe(204);
+    expect((await post("198.51.100.9")).status).toBe(429);
+  } finally {
+    await new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); });
+  }
+});
+
+it("names the account in the key, and falls back to the address only when there is none", () => {
+  // A pure case for the key itself, so the shape is asserted rather than inferred from status
+  // codes: an account key can never collide with an address key, and a request with no account
+  // still gets a bounded bucket rather than a shared one named "undefined".
+  const request = (extra: any) => ({ ip: "203.0.113.1", socket: {}, ...extra }) as any;
+
+  expect(adminWriteKey(request({ user: { id: "acct-1" } }))).toBe("admin-acct-1");
+  expect(adminWriteKey(request({ admin: { id: "acct-2" } }))).toBe("admin-acct-2");
+  const anonymous = adminWriteKey(request({}));
+  expect(anonymous).not.toContain("admin-");
+  expect(anonymous).toContain("203.0.113.1");
+});
+
+it("keys the four buyer notification writes on the buyer, not on an admin and not on the address", () => {
+  // The four chains that carry this limiter without isAdmin. The decision recorded in the
+  // limiter's own comment is that they stay keyed on the actor, who on these routes is the
+  // customer - so this case pins both halves: the chains really are buyer-actor routes (no
+  // isAdmin, userCsrf present), and the key such a request gets is the buyer's account rather
+  // than an address that a carrier NAT would share.
+  const source = readFileSync(
+    join(__dirname, "../../apps/admin-service/src/routes/admin.routes.ts"),
+    "utf8",
+  );
+  const buyerWrites = source.match(/router\.(?:post|put|patch|delete)\(\s*"\/user-notifications[\s\S]*?\);/g) || [];
+
+  expect(buyerWrites).toHaveLength(4);
+  for (const route of buyerWrites) {
+    expect(route).toContain("adminWriteLimiter");
+    expect(route).toContain("userCsrf");
+    expect(route).not.toContain("isAdmin");
+  }
+  expect(adminWriteKey({ ip: "203.0.113.1", socket: {}, user: { id: "buyer-9" } } as any)).toBe(
+    "admin-buyer-9",
+  );
+});
+
 it("mounts the write limiter after authorization on every real write registration", () => {
   const source = readFileSync(join(__dirname, "../../apps/admin-service/src/routes/admin.routes.ts"), "utf8");
   const writes = source.match(/router\.(?:post|put|patch|delete)\([\s\S]*?\);/g) || [];
