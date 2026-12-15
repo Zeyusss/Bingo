@@ -16,7 +16,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { formatDay } from "@packages/utils/date";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
-import { refundOwedReading } from "@packages/utils/order-status";
+import { refundedReading, refundOwedReading } from "@packages/utils/order-status";
 
 const fetchPayments = async (queryString: string) => {
   // The totals come from the server, over every order the filter matches. This
@@ -142,23 +142,19 @@ const SellerPayments = () => {
         },
       },
       {
-        // What actually went back on this payment (row 913), read from the settled marker
-        // rather than the committed cap. `refundedMinor` is a cap: it carries a case's
-        // reservation before any money leaves, so printing it here would show a seller money
-        // that has not moved and contradict the earning beside it, which is netted by settled.
-        // The buyer's order page reads the same settled column, so the two screens agree
-        // wherever the money moved. They part on a row whose marker is null and whose cap is
-        // set: the buyer's page falls back to the committed cap and prints a figure, and this
-        // row prints a dash. Settled-only is the seller's rule on purpose - a reservation is
-        // not money that came back - and that fallback on the buyer's side is row 2435, not a
-        // reason to show a seller a figure nothing has moved.
+        // What went back on this payment (row 913), through the shared reading rather than a
+        // rule of this screen's own. Settled money answers whenever it is there; a row whose
+        // status says "refunded" with no marker answers with the cap, because the status says
+        // the money went back and the earning under it was netted from that same figure - a
+        // dash there makes the row contradict itself. Any other row has nothing to print.
+        // The buyer's order page keeps its own fallback until row 2435 adopts this reading.
         header: 'Refunded',
         cell: ({ row }: any) => {
-          const settledMinor = Number(row.original.refundSettledMinor ?? 0);
-          if (!(settledMinor > 0)) return <span className="text-gray-400">-</span>;
+          const reading = refundedReading(row.original);
+          if (reading.kind === "none") return <span className="text-gray-400">-</span>;
           return (
             <span className="text-amber-700 font-semibold">
-              {formatEgp(settledMinor / 100)}
+              {formatEgp(reading.refundedMinor / 100)}
             </span>
           );
         },

@@ -527,6 +527,39 @@ export const refundOwedReading = (order: {
   return { kind: "none" };
 };
 
+/**
+ * What went back on this order, for a screen that has to print it.
+ *
+ * The invariant is not "which figure is truest" but "which figure the row was priced by":
+ * the printed amount has to equal the amount the row's earning was netted by, or the row
+ * contradicts itself. `netRevenueOf` has three arms - a "refunded" status nets by the cap
+ * whatever the marker says, every other row nets by what settled, and a reservation row
+ * nets by nothing - so the reading is status-first, and it is written here rather than in a
+ * screen because the seller's payment row, the buyer's order page (row 2435 adopts this) and
+ * anything else printing a refunded figure all ask the same question.
+ */
+export type RefundedReading =
+  | { kind: "settled"; refundedMinor: number }
+  | { kind: "cap"; refundedMinor: number }
+  | { kind: "none" };
+
+export const refundedReading = (order: {
+  refundStatus?: string | null;
+  refundedMinor?: number | null;
+  refundSettledMinor?: number | null;
+}): RefundedReading => {
+  const capMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+  // Status first, because the status is what the earning was netted by. A refunded row whose
+  // marker is stale and smaller still reports the cap: printing the marker would put a figure
+  // beside an earning that was reduced by a different one.
+  if (order.refundStatus === "refunded") {
+    return capMinor > 0 ? { kind: "cap", refundedMinor: capMinor } : { kind: "none" };
+  }
+  const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  if (settledMinor > 0) return { kind: "settled", refundedMinor: settledMinor };
+  return { kind: "none" };
+};
+
 export const refundStillOwedMinor = (order: {
   total?: number | null;
   refundStatus?: string | null;
