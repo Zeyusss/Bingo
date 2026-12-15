@@ -21,6 +21,21 @@ import {
 
 const card = { paymentMethod: "Credit Card", status: "Cancelled" };
 
+// Every sentence `refundLineFor` may return, by name. Adding an arm means adding a name here, which is
+// where someone decides whether the new sentence describes money a person paid back - the decision the
+// membership guard cannot make for a sentence it has never seen.
+const REFUND_LINE_SENTENCES = [
+  "HAND_REFUND_SETTLED_SENTENCE",
+  "HAND_REFUND_OWED_SENTENCE",
+  "HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE",
+  "HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE",
+  "REFUND_PENDING_SENTENCE",
+  "REFUND_UNVERIFIED_SENTENCE",
+  "REFUND_DISPUTED_SENTENCE",
+  "refundedSettledSentence",
+  "refundedCardSentence",
+] as const;
+
 
 describe("refundStatusOf", () => {
   it("shows each of the three states the server records", () => {
@@ -264,6 +279,29 @@ describe("the buyer-facing words", () => {
     // while `refunded` alone is the card one, so the state alone does not classify it.
     expect(HAND_PAYOUT_SENTENCES.includes(refundLine("refunded"))).toBe(false);
     expect(HAND_PAYOUT_SENTENCES.includes(refundLine("refunded", "cash"))).toBe(true);
+  });
+
+  // The residual both reviewers named on #1908, and the money reviewer's shape for it.
+  //
+  // The cases above classify an arm by the sentence it returns, which is a fact about the sentence
+  // and not about the arm: a new state returning a brand-new hand sentence is a sentence the declared
+  // set cannot name, so it is neither a member nor a mismatch, and it sits outside every guard. This
+  // case closes that by requiring the names themselves. Every `return <NAME>;` inside `refundLineFor`
+  // has to be in the declared list below, so adding an arm means naming its sentence here, and naming
+  // it is the same moment as deciding whether it is a hand sentence or a card one.
+  it("names every sentence refundLineFor can return, so a new arm has to be declared", () => {
+    const source = readFileSync(join(__dirname, "../../packages/utils/refund-copy.ts"), "utf8");
+    const start = source.indexOf("export const refundLineFor");
+    const body = source.slice(start, source.indexOf("\n};", start));
+    // Every name a return statement mentions, in both spellings: a constant, and a builder called
+    // with no arguments. A ternary names two, and both belong to the set - the card arm and the
+    // settled one are different sentences from one statement.
+    const returned = [...body.matchAll(/return ([^;]+);/g)].flatMap((m) =>
+      [...m[1].matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)]
+        .map((n) => n[1])
+        .filter((name) => name !== "facts" && name !== "moneyBack" && name !== "true")
+    );
+    expect([...new Set(returned)].sort()).toEqual([...REFUND_LINE_SENTENCES].sort());
   });
 
   it("has no arm in refundLineFor for a state outside the declared set", () => {
