@@ -23,14 +23,28 @@ import { orphanedFeeWriteWhere } from "./platform-fee-repair-filters";
  * Reporting all three as missing made every run that touched a destination charge exit 2 with a
  * blank reason, which teaches an operator to ignore the exit code the reporting exists for.
  */
-export type FeeRepairOutcome = "earned" | "already-earned" | "nothing-to-earn" | "missing";
+export type FeeRepairOutcome = "earned" | "already-earned" | "nothing-to-earn" | "waiting-for-delivery" | "missing";
 
 export const classifyFeeRepair = (args: {
   /** The plan's own reading: a destination charge paid the seller at capture. */
   fundsHeldBy: string | null;
   /** Whether the order's money was cash the courier collected, which can still earn. */
   isCash?: boolean;
-  earning: { written: string[]; skipped?: string; dropped?: unknown; refusals?: unknown[] } | null;
+  /**
+   * The row's own delivery state, passed in beside the money so the answer does not depend on the
+   * ledger being asked: a Paid row that is not Delivered earns at its delivery transition, which
+   * is a wait rather than a miss. The ledger names the same fact in `earningWhy`; this is the
+   * caller's copy of it, and the two agreeing is what the case pins.
+   */
+  status?: string | null;
+  deliveryStatus?: string | null;
+  earning: {
+    written: string[];
+    skipped?: string;
+    earningWhy?: string | null;
+    dropped?: unknown;
+    refusals?: unknown[];
+  } | null;
   /** Whether the ledger already holds this order's earning, read by its own key. */
   earningAlreadyHeld: boolean;
 }): { outcome: FeeRepairOutcome; reason: string | null } => {
@@ -51,6 +65,16 @@ export const classifyFeeRepair = (args: {
     };
   }
   if (args.earningAlreadyHeld) return { outcome: "already-earned", reason: null };
+  // The ledger's own answer, not an inference from an empty list: a row that has not reached its
+  // delivery transition has no earning yet and nothing is missing on it, and a destination charge
+  // never had one. Only "no-earning-to-write" on a row that could earn is a miss.
+  if (earning.earningWhy === "not-delivered-yet") return { outcome: "waiting-for-delivery", reason: null };
+  // The caller's own reading of the row, so the answer does not rest on the ledger having been
+  // asked for a reason it may not carry (an older client, or a caller with no ledger row).
+  if (args.status === "Paid" && args.deliveryStatus !== "Delivered") {
+    return { outcome: "waiting-for-delivery", reason: null };
+  }
+  if (earning.earningWhy === "destination-charge") return { outcome: "nothing-to-earn", reason: null };
   // Nothing was written and nothing was refused: the row had no earning to write. A platform
   // row is the one that cannot be explained that way, so it stays a miss.
   if (args.fundsHeldBy === "platform" && !args.isCash) {
@@ -66,7 +90,13 @@ export type RepairedFeeShare = {
    * What the ledger answered, when the fee was written this run. `written` empty means the fee
    * landed and the earning did not - the row this repair exists to stop leaving behind.
    */
-  earning: { written: string[]; skipped?: string; dropped?: unknown; refusals?: unknown[] } | null;
+  earning: {
+    written: string[];
+    skipped?: string;
+    earningWhy?: string | null;
+    dropped?: unknown;
+    refusals?: unknown[];
+  } | null;
   /** Whether the ledger holds this order's earning after the call, by its own key. */
   earningAlreadyHeld: boolean;
 };
