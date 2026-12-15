@@ -37,6 +37,10 @@ jest.mock("@packages/libs/prisma", () => {
       findUnique: async () => (state.order ? { ...state.order } : null),
       findMany: async () => state.dashboardOrders.map((row: any) => ({ ...row })),
       count: async () => state.dashboardOrders.length,
+      // The shop scope's raw read: this shop's orders are all keyed as ObjectId, so the anomalous
+      // set is empty. What a shop keyed both ways does is pinned in
+      // seller-dashboard-both-shop-key-types.spec.ts.
+      aggregateRaw: async () => [],
     },
     shops: {
       // Two readers, two shapes: the dashboard asks for the shop by seller, the ledger asks

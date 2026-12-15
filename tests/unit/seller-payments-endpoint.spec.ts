@@ -33,7 +33,7 @@ import {
 } from "../../apps/order-service/src/controllers/order";
 import { getSellerOrders } from "../../apps/order-service/src/controllers/order/orders";
 import { PLATFORM_FEE_RATE, platformFeeMinorUnits } from "@packages/utils/platform-fee";
-import { withShopScope } from "../../apps/order-service/src/utils/order-support";
+import { withShopScope } from "../../packages/utils/shop-scoped-orders";
 
 const db = prisma as any;
 

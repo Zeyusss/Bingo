@@ -59,7 +59,7 @@ jest.mock("@packages/libs/prisma", () => {
       // same row, which is what findUnique returns for the same shop.
       shops: { findUnique: async () => state.shop },
       products: { count: async ({ where }: any) => products.filter((row) => matches(row, where)).length },
-      orders: { count: async () => 0, findMany: async () => [] },
+      orders: { count: async () => 0, findMany: async () => [], aggregateRaw: async () => [] },
       shopAnalytics: { findUnique: async () => null },
     },
   };

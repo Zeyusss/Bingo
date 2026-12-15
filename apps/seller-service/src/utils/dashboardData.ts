@@ -15,6 +15,7 @@ import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargebac
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { splitPercentages } from "@packages/utils/percent-split";
 import { isConversionFailure } from "@packages/utils/conversion-failure";
+import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
   USA: { lat: 37.7749, lng: -122.4194 },
@@ -403,6 +404,14 @@ export async function fetchShopStats(sellerId: string) {
 
   const hiddenReason = shopHiddenReasonOf(shop);
 
+  // The shop's orders are not all keyed the same way, and every read below that scopes by
+  // `shopId` was blind to the difference. `orders.shopId` is `String @db.ObjectId`, so a typed
+  // filter coerces the value and cannot match a row written with the same id as a plain string.
+  // On the measured shop that is 59 orders, 31 of them paid - and the revenue card said the
+  // figure counted them while the payments page's did. The raw read answers the anomalous ids
+  // only, and `withShopScope` puts both arms into the where below.
+  const stringKeyedIds = await stringKeyedOrderIds(prisma, shop.id);
+
   const [
     totalProducts,
     activeListings,
@@ -435,24 +444,25 @@ export async function fetchShopStats(sellerId: string) {
           }),
         }),
     prisma.orders.count({
-      where: {
-        shopId: shop.id,
-        // The seller's own day, not the server's: Cairo midnight to Cairo
-        // midnight, read from the timezone database rather than assumed (row 418).
-        // The card says which day it is, because a number that rolls over at a
-        // different hour from the person reading it is a number they cannot trust.
-        createdAt: businessDayWhere(),
-        ...saleOrderWhere(),
-      },
+      where: withShopScope(
+        {
+          shopId: shop.id,
+          // The seller's own day, not the server's: Cairo midnight to Cairo
+          // midnight, read from the timezone database rather than assumed (row 418).
+          // The card says which day it is, because a number that rolls over at a
+          // different hour from the person reading it is a number they cannot trust.
+          createdAt: businessDayWhere(),
+          ...saleOrderWhere(),
+        },
+        shop.id,
+        stringKeyedIds,
+      ),
     }),
     // A sum the database cannot do: the figure is total minus refundedMinor, and
     // _sum cannot subtract a second per-row column. findMany plus reduce, the
     // shape the charts in this file already use.
     prisma.orders.findMany({
-      where: {
-        shopId: shop.id,
-        ...netSaleOrderWhere(),
-      },
+      where: withShopScope({ shopId: shop.id, ...netSaleOrderWhere() }, shop.id, stringKeyedIds),
       select: NET_MONEY_SELECT,
     }),
     prisma.shopAnalytics.findUnique({

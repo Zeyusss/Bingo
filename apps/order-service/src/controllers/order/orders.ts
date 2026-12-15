@@ -39,7 +39,8 @@ import {
   readHeadlineForOrder,
   storedHeadlineEvent,
 } from "../../utils/order-headline";
-import { readBuyerOrderSupport, stringKeyedOrderIds, widestReturnWindowDays, withShopScope } from "../../utils/order-support";
+import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order-support";
+import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
 import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/order-support";
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
