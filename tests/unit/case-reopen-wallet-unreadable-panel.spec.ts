@@ -113,6 +113,23 @@ describe("the reopen control when a wallet figure cannot be read", () => {
     expect(String(body?.reopen?.refusal?.message ?? "")).toContain("contact support");
   });
 
+  // The catch is one class wide, and the case above cannot say so: a plain Error carries no code, so
+  // it would still be rethrown by a catch that had grown to swallow a second coded error as well.
+  // This is the case that separates one class from two - an error carrying a different code has to
+  // fail the read, or the next person widening the catch turns a failed read into a painted panel and
+  // nothing notices.
+  it("still fails the read on a differently coded error, so the catch stays one class wide", async () => {
+    const coded: any = new Error("the ledger row could not be read");
+    coded.code = "RECORD_UNREADABLE";
+    db.ledger_entries.findMany.mockRejectedValue(coded);
+
+    const { res, next } = await read();
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0][0]?.code).toBe("RECORD_UNREADABLE");
+    expect(res.status).not.toHaveBeenCalledWith(200);
+  });
+
   it("still fails the whole read on an error that is not the guard", async () => {
     // The catch is for one error, not for the read. A ledger that cannot be reached is still a case
     // that cannot be read, and the notice is the right answer there.
