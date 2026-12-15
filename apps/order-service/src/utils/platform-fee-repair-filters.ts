@@ -18,9 +18,8 @@ import { unset } from "@packages/libs/mongo/unset";
 // The one test for "is this cash on delivery", shared with the paths that decide whether money
 // moved, so the report below and the repair's own candidates cannot disagree about a rail.
 import { isCashOnDelivery } from "@packages/utils/payment-method";
-// The card sweep's own window: the refusal below is the same fact read from the other side, so it
-// uses the sweep's constant rather than a second copy of 30.
-import { CARD_EARNING_WINDOW_DAYS, cardEarningWindowStart } from "./seller-ledger-repair-filters";
+// The card sweep's window is no longer this refusal's business: the repair earns the row it
+// repairs, so the window only decides which rows the sweep finds by itself.
 
 /**
  * The orders the repair reads: card orders with an intent, no recorded fee and no marker.
@@ -120,20 +119,27 @@ export const sessionSplitRowsWhere = (sessionId: string, intentId: string) => ({
 /**
  * Why the fee repair must not record a row's fee, or null when it may.
  *
- * The repair's only write is the fee on the order, and the seller's earning is written by the
- * ledger: either at the delivery transition, or by the card arm of the repair sweep, and that
- * arm reaches deliveries inside CARD_EARNING_WINDOW_DAYS only. So on a card order delivered
- * before that window nothing left in the tree can ever write the earning. Recording the fee
- * there takes the order out of `feeUnknownForShop` - the one report that names it - while the
- * earning still does not exist, and the money appears in no figure at all. That turns "we know
- * we owe this and cannot compute it" into "settled", which is the one direction a money repair
- * must not move in. Hence a reason, and a caller that writes nothing.
+ * This used to refuse every card row delivered before CARD_EARNING_WINDOW_DAYS, because the
+ * repair wrote the fee and nothing else: the ledger's sweep reaches deliveries inside that
+ * window, so outside it nothing left in the tree could ever write the seller's earning, and
+ * recording the fee took the order out of `feeUnknownForShop` - the one report that names it -
+ * while the earning still did not exist. That turned "we know we owe this and cannot compute
+ * it" into "settled", the one direction a money repair must not move in.
+ *
+ * The repair now calls the ledger for the row it repairs (platform-fee-repair-write.ts), and
+ * the window is not the ledger's: it is the sweep's candidate query. `syncSellerLedgerForOrder`
+ * earns any Paid, Delivered, platform-held card row whose fee is recorded, whatever its delivery
+ * date, so the row this refusal used to protect is the row the repair can now finish. What is
+ * still refused is what the ledger still cannot earn: a delivered row with no delivery date,
+ * because the ledger cannot date the release, and a row the caller could not read at all.
  *
  * Null means the fee may be written:
  *  - a destination charge paid the seller at capture and never had an earning to write, so
  *    recording its fee costs nobody anything;
  *  - an order that is not delivered yet earns at its delivery transition, and the ledger reads
- *    the fee this repair recorded when it does.
+ *    the fee this repair recorded when it does;
+ *  - a card order delivered outside the sweep's window, which the repair now settles through the
+ *    ledger in the same run.
  */
 export const feeRepairRefusal = (
   row: {
@@ -142,17 +148,14 @@ export const feeRepairRefusal = (
     deliveredAt?: Date | string | null;
   },
   fundsHeldBy: string | null,
-  now: Date = new Date(),
+  _now: Date = new Date(),
 ): string | null => {
   if (fundsHeldBy !== "platform") return null;
   if (row.status !== "Paid" || row.deliveryStatus !== "Delivered") return null;
   if (!row.deliveredAt) {
-    return "delivered with no delivery date, and the card sweep dates its window from deliveredAt";
+    return "delivered with no delivery date, so the ledger cannot date the release and no earning can be written for it";
   }
-  const delivered = new Date(row.deliveredAt);
-  const start = cardEarningWindowStart(now, CARD_EARNING_WINDOW_DAYS);
-  if (delivered.getTime() >= start.getTime()) return null;
-  return `delivered ${delivered.toISOString()}, before the ${CARD_EARNING_WINDOW_DAYS}-day card window that starts ${start.toISOString()}`;
+  return null;
 };
 
 export type FeeRepairShare = { id: string; feeMinor: number };

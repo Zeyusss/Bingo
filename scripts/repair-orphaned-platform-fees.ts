@@ -45,6 +45,7 @@
 // and the write is left alone, a row written before the marker column shipped is never
 // overwritten, and a second run writes nothing.
 
+import { repairFeeShare } from "../apps/order-service/src/utils/platform-fee-repair-write";
 import { PrismaClient } from "@prisma/client";
 import { planFeeRepair } from "../packages/utils/platform-fee";
 // The one test for "is this cash on delivery", shared with the paths that decide whether
@@ -53,6 +54,7 @@ import { planFeeRepair } from "../packages/utils/platform-fee";
 // nothing - which is a fee and a permanent marker written onto an order that never paid one.
 import { isCashOnDelivery } from "../packages/utils/payment-method";
 import { stripe } from "../apps/order-service/src/controllers/order/shared";
+import { syncSellerLedgerForOrder } from "../apps/order-service/src/utils/seller-ledger-write";
 import {
   feeUnknownWithoutIntentWhere,
   unpricedPopulationLine,
@@ -130,6 +132,11 @@ const main = async () => {
   let repairable = 0;
   let unrepairable = 0;
   let written = 0;
+  // Rows whose fee landed with the seller's earning written in the same pass (row 1073), and
+  // rows where the fee landed and the earning did not. The second list is the one that must not
+  // pass silently: it is an order that reads settled with nobody paid.
+  let earned = 0;
+  const earnedMissing: Array<{ id: string; why: string }> = [];
   const declinedAll: Array<{ id: string; reason: string }> = [];
 
   for (const [intentId, intentRows] of byIntent) {
@@ -195,19 +202,35 @@ const main = async () => {
 
     if (!apply) continue;
     for (const share of writes) {
-      // Guarded on both halves of the same fact the candidate query reads: still unmarked,
-      // still zero. A fee the checkout wrote between the read and the write keeps its
-      // number, a row written before the marker column shipped is never overwritten, and a
-      // row a later run already repaired is left alone.
-      const result = await prisma.orders.updateMany({
-        where: orphanedFeeWriteWhere(share.id) as any,
-        data: {
-          platformFeeMinor: share.feeMinor,
-          platformFeeRecordedAt: new Date(),
-          fundsHeldBy: plan.fundsHeldBy,
-        },
+      // The fee and the seller's earning are one repair (row 1073). The write is guarded on
+      // both halves of the same fact the candidate query reads - still unmarked, still zero -
+      // so a fee the checkout wrote between the read and the write keeps its number, a row
+      // written before the marker column shipped is never overwritten, and a row a later run
+      // already repaired is left alone. When the fee does land, the ledger is called for that
+      // row in the same pass: the fee alone takes the order out of feeUnknownForShop while the
+      // seller's side stays absent, and an order that reads settled with nobody paid is the
+      // thing this repair must not produce.
+      const repaired = await repairFeeShare({
+        orderId: share.id,
+        feeMinor: share.feeMinor,
+        fundsHeldBy: plan.fundsHeldBy,
+        client: prisma,
+        sync: (orderId) => syncSellerLedgerForOrder(orderId),
       });
-      written += result.count;
+      written += repaired.feeWritten ? 1 : 0;
+      if (!repaired.feeWritten) continue;
+      const earning = repaired.earning;
+      const earningKeys = earning?.written ?? [];
+      if (earningKeys.length > 0) {
+        earned += 1;
+        console.log(`  ${share.id}: fee recorded, earning written (${earningKeys.join(", ")})`);
+      } else {
+        // The fee landed and the seller's side did not. Named loudly and counted into the
+        // exit code, because a run that reported only "fee written" would be the state this
+        // row is about.
+        earnedMissing.push({ id: share.id, why: earning?.skipped ?? "the ledger wrote nothing" });
+        console.log(`  ${share.id}: fee recorded, NO earning - ${earning?.skipped ?? "the ledger wrote nothing"}`);
+      }
     }
   }
 
@@ -238,9 +261,17 @@ const main = async () => {
 
   console.log(
     `Repairable ${repairable}, unrepairable ${unrepairable}, rows written ${written}, ` +
+      `earnings written ${earned}, fees without an earning ${earnedMissing.length}, ` +
       `rows declined ${declinedAll.length}, rows unpriced without an intent ${unpriced.length}` +
       (apply ? "" : " (nothing written: report only)"),
   );
+  if (earnedMissing.length > 0) {
+    // Exit 2 for the same reason the declines do: a zero exit must not be readable as "every
+    // row this run touched came out with both sides written".
+    console.log("Fees recorded with no earning - these orders read settled with nobody paid:");
+    for (const row of earnedMissing) console.log(`  ${row.id}: ${row.why}`);
+    process.exitCode = 2;
+  }
   if (declinedAll.length > 0) {
     // Not a crash: exit 2 says the run declined rows and left their fees unrecorded, so a
     // caller cannot read a zero exit as "every candidate was repaired".

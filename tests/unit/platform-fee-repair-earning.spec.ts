@@ -1,0 +1,89 @@
+// The fee repair records both sides of the number it repairs (row 1073).
+//
+// The fee alone is half a two-sided figure: the seller's earning is written by the ledger, and
+// nothing in this repair used to call it. So the fee landed, the earning did not, and the order
+// read settled with nobody paid. The old answer was to refuse the rows the sweep's window could
+// not reach; the answer now is to call the ledger for the row and finish it.
+import { feeRepairRefusal, splitFeeRepairWrites } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
+import { repairFeeShare } from "../../apps/order-service/src/utils/platform-fee-repair-write";
+
+const NOW = new Date("2026-12-15T10:00:00Z");
+
+describe("the fee repair earns the row it repairs", () => {
+  it("no longer refuses a card order delivered outside the sweep's 30-day window", () => {
+    // 60 days before NOW, so the old refusal answered with a reason and the row was declined
+    // with its fee unrecorded. The ledger can earn it now, so the row is repairable.
+    const row = { id: "o1", status: "Paid", deliveryStatus: "Delivered", deliveredAt: "2026-10-16T10:00:00Z" };
+    expect(feeRepairRefusal(row, "platform", NOW)).toBeNull();
+    const split = splitFeeRepairWrites({ shares: [{ id: "o1", feeMinor: 500 }], fundsHeldBy: "platform", rows: [row], now: NOW });
+    expect(split.declined).toEqual([]);
+    expect(split.writes).toEqual([{ id: "o1", feeMinor: 500 }]);
+  });
+
+  it("still refuses a delivered row with no delivery date, which the ledger cannot date", () => {
+    const row = { id: "o2", status: "Paid", deliveryStatus: "Delivered", deliveredAt: null };
+    expect(String(feeRepairRefusal(row, "platform", NOW))).toContain("no delivery date");
+  });
+
+  it("writes the fee and then the earning, in that order, through the guarded write", async () => {
+    const calls: string[] = [];
+    let seenWhere: unknown = null;
+    const client = {
+      orders: {
+        updateMany: jest.fn(async (args: { where: unknown }) => {
+          seenWhere = args.where;
+          calls.push("fee");
+          return { count: 1 };
+        }),
+      },
+    };
+    const result = await repairFeeShare({
+      orderId: "o1",
+      feeMinor: 500,
+      fundsHeldBy: "platform",
+      client,
+      now: NOW,
+      sync: async (orderId: string) => {
+        calls.push(`sync:${orderId}`);
+        return { written: ["order:o1:earning"] };
+      },
+    });
+    expect(result.feeWritten).toBe(true);
+    expect(result.earning?.written).toEqual(["order:o1:earning"]);
+    // The ledger is called after the fee is on the row, because that is what it prices from.
+    expect(calls).toEqual(["fee", "sync:o1"]);
+    // And the fee write keeps its guard: still unmarked, still zero.
+    const where = JSON.stringify(seenWhere);
+    expect(where).toContain("platformFeeRecordedAt");
+    expect(where).toContain("platformFeeMinor");
+  });
+
+  it("writes nothing on a second pass, so the run cannot double an earning or a fee", async () => {
+    // A row the first pass repaired no longer matches "still unmarked, still zero", so the
+    // second run never reaches the ledger. This is the idempotency the earning write also has
+    // on its own key; the repair does not need to add a second guard, it needs to be proved.
+    const sync = jest.fn(async () => ({ written: ["order:o1:earning"] }));
+    const client = { orders: { updateMany: jest.fn(async () => ({ count: 0 })) } };
+    const result = await repairFeeShare({ orderId: "o1", feeMinor: 500, fundsHeldBy: "platform", client, now: NOW, sync });
+    expect(result.feeWritten).toBe(false);
+    expect(result.earning).toBeNull();
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  it("reports the fee-without-earning shape rather than claiming success", async () => {
+    // The ledger wrote nothing for a row whose fee landed. The caller has to be able to name
+    // it, so the answer carries the ledger's own reason instead of a boolean.
+    const client = { orders: { updateMany: jest.fn(async () => ({ count: 1 })) } };
+    const result = await repairFeeShare({
+      orderId: "o3",
+      feeMinor: 500,
+      fundsHeldBy: "platform",
+      client,
+      now: NOW,
+      sync: async () => ({ written: [], skipped: "order-has-no-shop" }),
+    });
+    expect(result.feeWritten).toBe(true);
+    expect(result.earning?.written).toEqual([]);
+    expect(result.earning?.skipped).toBe("order-has-no-shop");
+  });
+});

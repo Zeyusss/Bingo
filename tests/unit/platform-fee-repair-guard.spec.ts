@@ -1,13 +1,15 @@
 // The fee repair's refusal.
 //
-// The repair writes the platform's fee onto card orders whose fee never landed. The seller's
-// earning for those orders is written by the ledger, and the ledger's card arm only reaches
-// deliveries inside CARD_EARNING_WINDOW_DAYS. On a card order delivered before that window the
-// fee write is the last thing that can ever happen to the order: it leaves feeUnknownForShop -
-// the one report that names the missing money - and no earning follows. So the repair must
-// decline those rows rather than record their fee, and this is the test that says so.
+// The repair writes the platform's fee onto card orders whose fee never landed, and calls the
+// ledger for each row it writes, so the seller's earning lands in the same pass. What it still
+// declines is what the ledger cannot earn: a delivered row with no delivery date, whose release
+// cannot be dated, and a share whose row the caller could not read at all.
+//
+// The window this file used to defend - a card order delivered before
+// CARD_EARNING_WINDOW_DAYS was declined, because the fee would strand the row - is the sweep's
+// candidate query, not a limit on what the ledger can earn, so the repair finishes those rows
+// now (row 1073).
 import { feeRepairRefusal, splitFeeRepairWrites } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
-import { CARD_EARNING_WINDOW_DAYS } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const now = new Date("2026-12-08T12:00:00.000Z");
@@ -25,11 +27,12 @@ const row = (
   ...overrides,
 });
 
-it("declines a card order delivered outside the sweep's window and names the window", () => {
-  const reason = feeRepairRefusal(row("a", 40), "platform", now);
-  expect(reason).not.toBeNull();
-  expect(reason).toContain(`${CARD_EARNING_WINDOW_DAYS}-day card window`);
-  expect(reason).toContain(daysAgo(40).toISOString());
+it("allows a card order delivered outside the sweep's window, because the repair earns it", () => {
+  // This used to be a decline, and the reason named the window. The repair now calls the
+  // ledger for the row it repairs, and the window is the sweep's own candidate query rather
+  // than a limit on what the ledger can earn - so the row this refusal protected is the row
+  // the repair finishes (row 1073).
+  expect(feeRepairRefusal(row("a", 40), "platform", now)).toBeNull();
 });
 
 it("allows a delivery inside the window, where the sweep still writes the earning", () => {
@@ -50,7 +53,7 @@ it("declines a delivered row with no delivery date, which the sweep cannot date"
   expect(reason).toContain("no delivery date");
 });
 
-it("splits one intent's shares: the stranded row is declined and not written", () => {
+it("splits one intent's shares: both rows are written, whatever their delivery age", () => {
   const shares = [
     { id: "old", feeMinor: 5000 },
     { id: "fresh", feeMinor: 5000 },
@@ -61,9 +64,10 @@ it("splits one intent's shares: the stranded row is declined and not written", (
     rows: [row("old", 45), row("fresh", 2)],
     now,
   });
-  expect(writes.map((share) => share.id)).toEqual(["fresh"]);
-  expect(declined.map((entry) => entry.id)).toEqual(["old"]);
-  expect(declined[0].reason).toContain("before the");
+  // The 45-day-old row used to be the stranded one; it is repairable now that the repair
+  // writes its earning in the same pass.
+  expect(writes.map((share) => share.id)).toEqual(["old", "fresh"]);
+  expect(declined).toEqual([]);
 });
 
 it("declines a share whose row was not in the candidate read rather than assuming it is safe", () => {
