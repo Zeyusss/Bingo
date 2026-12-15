@@ -30,25 +30,22 @@ const AppProviders = ({ children }: { children: React.ReactNode }) => {
   );
 };
 
-const ProvidersWithWebSocket = ({
+export const ProvidersWithWebSocket = ({
   children,
 }: {
   children: React.ReactNode;
 }) => {
-  const { user, isLoading } = useUser();
-  
+  const { user } = useUser();
 
-  if (isLoading) {
-   
-    return <>{children}</>;
-  }
-  
-  return (
-    <>
-      {user && <WebSocketProvider user={user}>{children}</WebSocketProvider>}
-      {!user && children}
-    </>
-  );
+  // The provider is rendered on every render, with or without a session. It used to
+  // switch from a bare fragment to <WebSocketProvider> once the session resolved,
+  // which changes the element type at the root of `children`: React unmounted the
+  // whole subtree and mounted a new one, so every page's mount effects ran twice and
+  // a plain useEffect read that the header issues for its popular searches went out
+  // twice on a real page. Nothing is traded for that: the provider's own effect
+  // returns early while there is no user, so no socket is built before a session
+  // exists.
+  return <WebSocketProvider user={user}>{children}</WebSocketProvider>;
 };
 
 export default AppProviders;
