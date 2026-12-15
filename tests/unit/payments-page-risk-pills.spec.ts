@@ -18,8 +18,8 @@ const PAGE = readFileSync(
 
 describe("the payments page names money at risk and money owed", () => {
   it("shows the at-risk pill only above zero, and says it is a chargeback", () => {
-    expect(PAGE).toMatch(/\(summary\.atRiskTotal \|\| 0\) > 0 && \(/);
-    expect(PAGE).toMatch(/At risk: \{formatEgp\(summary\.atRiskTotal\)\} \(open chargeback\)/);
+    expect(PAGE).toMatch(/\(summary\?\.atRiskTotal \|\| 0\) > 0 && \(/);
+    expect(PAGE).toMatch(/At risk: \{formatEgp\(summary\?\.atRiskTotal \?\? 0\)\} \(open chargeback\)/);
   });
 
   it("shows the refund pill for a priced total, an unpriced count, or both", () => {
@@ -32,10 +32,10 @@ describe("the payments page names money at risk and money owed", () => {
     // unpriced was the defect - it disappeared on the one shape where the seller most
     // needs to see that something is waiting.
     expect(PAGE).toMatch(
-      /\(\(summary\.owedTotal \|\| 0\) > 0 \|\| \(summary\.owedUnknownCount \|\| 0\) > 0 \|\| \(summary\.owedVerifyingCount \|\| 0\) > 0\)/,
+      /\(\(summary\?\.owedTotal \|\| 0\) > 0 \|\| \(summary\?\.owedUnknownCount \|\| 0\) > 0 \|\| \(summary\?\.owedVerifyingCount \|\| 0\) > 0\)/,
     );
     // Mixed: the priced total, then the count.
-    expect(PAGE).toMatch(/Refunds still to send: \$\{formatEgp\(summary\.owedTotal\)\} \(back to buyers\)/);
+    expect(PAGE).toMatch(/Refunds still to send: \$\{formatEgp\(summary\?\.owedTotal \?\? 0\)\} \(back to buyers\)/);
     expect(PAGE).toMatch(/we could not price/);
     // Unknown only: no figure is invented, and the pill still says something true.
     expect(PAGE).toMatch(/Refunds still to send: none we can price/);
@@ -45,12 +45,18 @@ describe("the payments page names money at risk and money owed", () => {
     expect(PAGE).toMatch(/whose refund the provider has not confirmed/);
   });
 
-  it("falls back to zero for both, so an older server response cannot print NaN", () => {
-    const fallback = PAGE.match(/const summary = data\?\.summary \|\| \{([^}]*)\}/);
-    expect(fallback).not.toBeNull();
-    expect(fallback![1]).toContain("atRiskTotal: 0");
-    expect(fallback![1]).toContain("owedTotal: 0");
-    expect(fallback![1]).toContain("owedUnknownCount: 0");
-    expect(fallback![1]).toContain("owedVerifyingCount: 0");
+  it("no longer defaults the whole summary to zeros, and still cannot print NaN", () => {
+    // This case used to pin `data?.summary || { ...zeros }` as the guard against NaN on an older
+    // server response. That default is the defect the zero-badges cut removes: it made a failed
+    // read render as a shop that had earned nothing. The guard is per figure now - every money
+    // badge reads through `figureText`, which takes a finite number or names the state of the
+    // request, and every optional pill reads `summary?.x || 0` - so a field an older response
+    // omits is absent rather than NaN, and a response that never arrived prints no figure at all.
+    expect(PAGE).not.toMatch(/const summary = data\?\.summary \|\| \{/);
+    expect(PAGE).toMatch(/const summary = data\?\.summary;/);
+    expect(PAGE).toMatch(
+      /typeof value === "number" && Number\.isFinite\(value\) \? formatEgp\(value\) : figureState/,
+    );
+    expect(PAGE).toMatch(/\(summary\?\.owedUnknownCount \|\| 0\) > 0/);
   });
 });

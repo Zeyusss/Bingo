@@ -95,7 +95,26 @@ const SellerPayments = () => {
       : releaseDelayDays === 1
         ? "a day later"
         : `${releaseDelayDays} days later`;
-  const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, earningsAfterLossesTotal: 0, lossesDeductedTotal: 0, lossesExceedingEarningTotal: 0, unrecordedFeePayments: 0, atRiskTotal: 0, owedTotal: 0, owedUnknownCount: 0, owedVerifyingCount: 0 }
+  // Every figure on this page is read, never defaulted. `data?.summary || { ...zeros }` was the
+  // defect this cut fixes: an order-service read that failed rendered as a shop that had earned
+  // nothing - "Your earnings: 0.00 EGP", "Revenue before fees: 0.00 EGP", "Platform fees: 0.00 EGP",
+  // "0 payments" over "No confirmed payments yet" - and a seller in an outage read four statements
+  // about their shop where the truth was one statement about the request. A real zero and a failed
+  // read are different facts and must not print the same (row 1846's rule, on the rest of this page).
+  const summary = data?.summary;
+  const paymentsRead = Array.isArray(data?.payments);
+  // The state word for a figure this page does not have, in the voice the wallet badge already uses
+  // fifteen lines up: "reading" while the request is in flight, "could not be read" once it is not.
+  const figureState = isLoading ? "reading" : "could not be read";
+  const figureText = (value: unknown): string =>
+    typeof value === "number" && Number.isFinite(value) ? formatEgp(value) : figureState;
+  // The count is a figure too, and "0 payments" over an empty list is the same false statement in
+  // the header as it is in the body.
+  const countText = paymentsRead
+    ? `${pagination.total} payments`
+    : isLoading
+      ? "reading payments"
+      : "payments could not be read";
 
   // The wallet, for the one figure on this page that is money in hand. Same key and same fetch
   // as the withdrawals page, so the two screens read one balance: this page's own totals are
@@ -295,7 +314,7 @@ const SellerPayments = () => {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
-            <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} payments</span>
+            <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{countText}</span>
           </div>
           {/* The only figure here that is money in hand, and the one a seller came to this
               page to find. Read from the wallet endpoint, never from these payments: the
@@ -325,7 +344,7 @@ const SellerPayments = () => {
               the seller's money instead of three. */}
           <div className="bg-orange-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-orange-200 shadow-sm">
             <span className="text-sm text-orange-700 font-semibold font-[Work Sans]">
-              Your earnings: {formatEgp(summary.earningsAfterLossesTotal)}
+              Your earnings: {figureText(summary?.earningsAfterLossesTotal)}
             </span>
           </div>
           {/* Revenue keeps its own badge rather than disappearing: it is the figure the
@@ -334,27 +353,27 @@ const SellerPayments = () => {
               side of the fee it is on, which is what row 407 was about. */}
           <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm text-gray-700 font-[Work Sans]">
-              Revenue before fees: {formatEgp(summary.totalRevenue)}
+              Revenue before fees: {figureText(summary?.totalRevenue)}
             </span>
           </div>
           {/* The reason the net figure is lower than the totals on the rows beside
               it. "After refunds" without an amount leaves the seller unable to tell
               one refund from ten, so the amount given back and the amount taken
               before it are printed here, next to the net (row 407). */}
-          {summary.refundsTotal > 0 && (
+          {((summary?.refundsTotal || 0) > 0) && (
             <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
               <span className="text-sm text-gray-700 font-[Work Sans]">
-                Refunds: {formatEgp(summary.refundsTotal)} (before refunds {formatEgp(summary.grossRevenue)})
+                Refunds: {formatEgp(summary?.refundsTotal ?? 0)} (before refunds {formatEgp(summary?.grossRevenue ?? 0)})
               </span>
             </div>
           )}
           {/* Beside the net figure, never inside it: a chargeback has taken
               nothing yet, and a refund nobody has sent is not money returned
               (row 840). Each only when there is an amount to name. */}
-          {(summary.atRiskTotal || 0) > 0 && (
+          {(summary?.atRiskTotal || 0) > 0 && (
             <div className="bg-amber-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-amber-200 shadow-sm">
               <span className="text-sm text-amber-800 font-[Work Sans]">
-                At risk: {formatEgp(summary.atRiskTotal)} (open chargeback)
+                At risk: {formatEgp(summary?.atRiskTotal ?? 0)} (open chargeback)
               </span>
             </div>
           )}
@@ -365,18 +384,18 @@ const SellerPayments = () => {
               card's `overflow-hidden` cut it mid-phrase, at "the provider has not confirmed". So it
               may wrap inside itself and it may shrink; the radius goes from `rounded-full` to
               `rounded-2xl` because a two-line capsule has ends that clip the words. */}
-          {((summary.owedTotal || 0) > 0 || (summary.owedUnknownCount || 0) > 0 || (summary.owedVerifyingCount || 0) > 0) && (
+          {((summary?.owedTotal || 0) > 0 || (summary?.owedUnknownCount || 0) > 0 || (summary?.owedVerifyingCount || 0) > 0) && (
             <div className="bg-amber-50 min-w-0 max-w-full px-4 py-2 rounded-2xl border border-amber-200 shadow-sm">
               <span className="text-sm text-amber-800 font-[Work Sans]">
-                {(summary.owedTotal || 0) > 0
-                  ? `Refunds still to send: ${formatEgp(summary.owedTotal)} (back to buyers)`
+                {(summary?.owedTotal || 0) > 0
+                  ? `Refunds still to send: ${formatEgp(summary?.owedTotal ?? 0)} (back to buyers)`
                   : "Refunds still to send: none we can price"}
                 {[
-                  (summary.owedUnknownCount || 0) > 0
-                    ? ` - ${summary.owedUnknownCount} order${summary.owedUnknownCount === 1 ? "" : "s"} we could not price`
+                  (summary?.owedUnknownCount || 0) > 0
+                    ? ` - ${summary?.owedUnknownCount} order${summary?.owedUnknownCount === 1 ? "" : "s"} we could not price`
                     : "",
-                  (summary.owedVerifyingCount || 0) > 0
-                    ? ` - ${summary.owedVerifyingCount} order${summary.owedVerifyingCount === 1 ? "" : "s"} whose refund the provider has not confirmed`
+                  (summary?.owedVerifyingCount || 0) > 0
+                    ? ` - ${summary?.owedVerifyingCount} order${summary?.owedVerifyingCount === 1 ? "" : "s"} whose refund the provider has not confirmed`
                     : "",
                 ].join("")}
               </span>
@@ -384,7 +403,7 @@ const SellerPayments = () => {
           )}
           <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm text-gray-700 font-[Work Sans]">
-              Platform fees: {formatEgp(summary.platformFeeTotal)}
+              Platform fees: {figureText(summary?.platformFeeTotal)}
             </span>
           </div>
           {/* The deduction the headline made, and the part of it no row could absorb.
@@ -392,17 +411,17 @@ const SellerPayments = () => {
               what it has left - and what it has left can be short for two reasons, a loss
               bigger than the order or a fee that was, so the badge names the effect rather
               than the cause it cannot tell apart from here. */}
-          {(summary.lossesDeductedTotal || 0) > 0 && (
+          {(summary?.lossesDeductedTotal || 0) > 0 && (
             <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
               <span className="text-sm text-gray-700 font-[Work Sans]">
-                Chargebacks deducted: {formatEgp(summary.lossesDeductedTotal)}
+                Chargebacks deducted: {formatEgp(summary?.lossesDeductedTotal ?? 0)}
               </span>
             </div>
           )}
-          {(summary.lossesExceedingEarningTotal || 0) > 0 && (
+          {(summary?.lossesExceedingEarningTotal || 0) > 0 && (
             <div className="bg-amber-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-amber-200 shadow-sm">
               <span className="text-sm text-amber-800 font-[Work Sans]">
-                {formatEgp(summary.lossesExceedingEarningTotal)} of recorded losses found nothing left to absorb on its own order and is not deducted here
+                {formatEgp(summary?.lossesExceedingEarningTotal)} of recorded losses found nothing left to absorb on its own order and is not deducted here
               </span>
             </div>
           )}
@@ -410,10 +429,10 @@ const SellerPayments = () => {
               figure. These are the orders whose fee was never recorded: their
               revenue is counted above, their fee and earning are not, because
               nobody recorded them. */}
-          {summary.unrecordedFeePayments > 0 && (
+          {summary?.unrecordedFeePayments > 0 && (
             <div className="bg-amber-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-amber-200 shadow-sm">
               <span className="text-sm text-amber-800 font-[Work Sans]">
-                {summary.unrecordedFeePayments} {summary.unrecordedFeePayments === 1 ? "order" : "orders"} left out: no recorded fee
+                {summary?.unrecordedFeePayments} {summary?.unrecordedFeePayments === 1 ? "order" : "orders"} left out: no recorded fee
               </span>
             </div>
           )}
@@ -465,6 +484,28 @@ const SellerPayments = () => {
                   <div className="flex flex-col items-center justify-center space-y-3">
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500" />
                     <span className="text-gray-600 font-[Work Sans]">Loading payments...</span>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ) : !paymentsRead ? (
+              // A failed read is not an empty list. "No confirmed payments yet" over a request that
+              // never answered tells a seller their shop has taken nothing, which is the same false
+              // statement as the 0.00 badges above it, one row further down.
+              <TableRow>
+                <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
+                  <div className="flex flex-col items-center justify-center space-y-3">
+                    <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center">
+                      <span className="text-2xl">⚠️</span>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-gray-600 font-semibold font-[Work Sans]">
+                        Could not read your payments just now
+                      </p>
+                      <p className="text-sm text-gray-500 font-[Work Sans]">
+                        This is not an empty list: the page has no answer about these payments until
+                        it can read them again. Reload to try again.
+                      </p>
+                    </div>
                   </div>
                 </TableCell>
               </TableRow>
