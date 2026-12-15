@@ -1,6 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { BUSINESS_TIME_ZONE, startOfBusinessMonthIn, startOfDayIn } from "@packages/utils/day-window";
 import { WALLET_CAP_MINOR, isWalletIssuer } from "@packages/utils/seller-withdrawal";
+import { rowAmountMinor } from "@packages/utils/seller-ledger";
 
 /**
  * The statuses that hold a cap from the day the seller asked for the money, matched on
@@ -80,7 +81,9 @@ export const sumCountedTowardCaps = async (
     },
     select: { amountMinor: true },
   });
-  return rows.reduce((total: number, row: any) => total + Math.round(Number(row.amountMinor) || 0), 0);
+  // The rail's own counter: a row read as zero understates what has already been sent against the
+  // cap, and the cap is what the next request is refused on.
+  return rows.reduce((total: number, row: any) => total + rowAmountMinor(row.amountMinor, "sumCountedTowardCaps"), 0);
 };
 
 /** The two sums the wallet caps are checked against, for one recipient. */

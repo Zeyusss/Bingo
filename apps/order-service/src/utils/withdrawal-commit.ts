@@ -1,6 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { rowAmountMinor } from "@packages/utils/seller-ledger";
 
 // Where a withdrawal request stops being a decision and becomes a commitment.
 //
@@ -133,8 +134,11 @@ const pendingMinorFor = async (client: any, shopId: string): Promise<number> => 
     where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
     select: { amountMinor: true },
   });
+  // The total the cap is enforced on inside the transaction: a row whose amount was not read is not
+  // a row for nothing, so it refuses rather than letting a second payout commit against money
+  // already spoken for.
   return rows.reduce(
-    (total: number, row: any) => total + Math.round(Number(row?.amountMinor) || 0),
+    (total: number, row: any) => total + rowAmountMinor(row?.amountMinor, "pendingMinorFor"),
     0,
   );
 };

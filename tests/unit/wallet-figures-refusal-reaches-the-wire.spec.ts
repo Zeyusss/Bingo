@@ -58,8 +58,11 @@ it("answers the guard's own sentence, not the generic 500 one", async () => {
   // The sentence a seller reads, not the one a developer reads: the field name and the function
   // moved to the log (see the legibility case below).
   expect(body.message).toBe(
-    "Part of your balance could not be read, so we cannot price a withdrawal.",
+    "Part of your balance could not be read, so we cannot price a withdrawal. Trying again will " +
+      "not clear it: a record behind this balance has to be repaired, so please contact support.",
   );
+  // The half that matters for a person: the panel must not offer a retry that cannot work.
+  expect(body.message).toContain("Trying again will not clear it");
   expect(body.message).not.toBe(INTERNAL_SERVER_ERROR_MESSAGE);
   expect(body.message).not.toMatch(/Internal Server Error/);
   expect(body.code).toBe("WALLET_FIGURES_UNREADABLE");

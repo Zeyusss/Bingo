@@ -35,6 +35,7 @@ import {
   decideWithdrawalRequest,
   requestWithdrawal,
 } from "../../apps/order-service/src/controllers/order/withdrawals";
+import { WalletFiguresUnreadable } from "@packages/utils/seller-ledger";
 import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import {
   commitWithdrawalRequest,
@@ -163,7 +164,13 @@ describe("the same request twice", () => {
 // cannot both commit is a claim about Mongo, and the integration spec is where that is
 // measured.
 describe("the commit that enforces the cap", () => {
-  const commitClient = (options: { pending?: number[]; keys?: string[]; conflictOnce?: boolean } = {}) => {
+  const commitClient = (options: {
+    pending?: number[];
+    /** Rows stated by the case itself, for the shapes an amount array cannot express. */
+    pendingRows?: Array<Record<string, unknown>>;
+    keys?: string[];
+    conflictOnce?: boolean;
+  } = {}) => {
     const state = {
       pending: [...(options.pending ?? [])],
       // Keyed the way the unique index is: per shop. A bare key set would make the fake
@@ -183,7 +190,9 @@ describe("the commit that enforces the cap", () => {
         }),
       },
       withdrawal_requests: {
-        findMany: jest.fn(async () => state.pending.map((amountMinor) => ({ amountMinor }))),
+        findMany: jest.fn(async () =>
+          options.pendingRows ?? state.pending.map((amountMinor) => ({ amountMinor })),
+        ),
         create: jest.fn(async ({ data }: any) => {
           const composite = `${String(data.shopId)}::${String(data.idempotencyKey)}`;
           if (state.keys.has(composite)) {
@@ -245,6 +254,23 @@ describe("the commit that enforces the cap", () => {
     expect(committed.ok).toBe(true);
     expect((committed as any).replay).toBe(false);
     expect(client.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses when a pending request's amount was not read", async () => {
+    // The total the cap is enforced on inside the transaction. A row read as zero is a request
+    // subtracted as nothing, so a second payout commits against money already spoken for.
+    const { client } = commitClient({ pendingRows: [{}] });
+
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0009"),
+      "wd-key-0009",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    ).catch((thrown: any) => thrown);
+
+    expect(committed).toBeInstanceOf(WalletFiguresUnreadable);
+    expect(committed.detail).toContain("pendingMinorFor");
+    expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
   });
 
   it("refuses a second request that no longer fits, after the conflict is retried", async () => {
@@ -607,6 +633,32 @@ describe("the route", () => {
     expect(prisma.withdrawal_requests.findUnique).toHaveBeenCalledWith({
       where: { shopId_idempotencyKey: { shopId: "shop_1", idempotencyKey: "wd-key-0003" } },
     });
+  });
+
+  it("refuses when a pending request's amount was not read, instead of pricing against nothing", async () => {
+    // The route's own pending sum, subtracted from available before the amount is checked. A row
+    // read as zero here overstates what the seller can ask for, so the read refuses and the route
+    // hands the refusal on rather than offering a ceiling built from a figure nobody read.
+    (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(async (args: any) => {
+      const where = args?.where ?? {};
+      if (where.shopId && where.status) return [{}];
+      return [];
+    });
+    const res = response();
+    const next = jest.fn();
+
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0011" },
+      },
+      res,
+      next,
+    );
+
+    const handed = next.mock.calls[0]?.[0] ?? null;
+    expect(handed).toBeInstanceOf(WalletFiguresUnreadable);
+    expect(prisma.withdrawal_requests.create).not.toHaveBeenCalled();
   });
 
   it("counts the recipient's caps over Cairo's day and month, not UTC's", async () => {

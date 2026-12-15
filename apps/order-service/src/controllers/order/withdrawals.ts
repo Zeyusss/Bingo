@@ -3,7 +3,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { RETIRED_DESTINATION_TYPES } from "@packages/utils/seller-payout-retired";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
-import { walletBalanceOf } from "@packages/utils/seller-ledger";
+import { rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import {
   COUNTED_TOWARD_CAPS,
   isPayoutIssuer,
@@ -310,8 +310,11 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
         select: { amountMinor: true },
       }),
     ]);
+    // A pending request whose amount was not read is not a request for nothing: this figure is
+    // subtracted from available and checked against the rail's caps, so a row read as zero both
+    // overstates what the seller can ask for and understates what has already been asked for.
     const pendingRequestMinor = pendingRows.reduce(
-      (total: number, row: any) => total + Math.round(Number(row.amountMinor) || 0),
+      (total: number, row: any) => total + rowAmountMinor(row.amountMinor, "pendingRequestMinor"),
       0,
     );
     const balance = walletBalanceOf(rows, {

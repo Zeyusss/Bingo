@@ -11,6 +11,11 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: jest.fn(async () => {}),
 }));
 
+// The balance the reopen prices is read through the gap machinery; these cases state its rows.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-gap", () => ({
+  readShopLedgerWithGaps: jest.fn(async () => ({ rows: [], gap: { count: 0, ids: [] } })),
+}));
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
@@ -41,6 +46,8 @@ jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
 
 const prisma = require("@packages/libs/prisma").default;
 const { reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
+const { readShopLedgerWithGaps } = require("../../apps/order-service/src/utils/seller-ledger-gap");
+const { WalletFiguresUnreadable } = require("@packages/utils/seller-ledger");
 
 const res = () => {
   const r: any = { status: jest.fn(() => r), json: jest.fn(() => r) };
@@ -368,5 +375,47 @@ describe("reopening a cash case", () => {
       prisma.__tx.case_events.create.mock.calls.filter(([arg]: any) => arg?.data?.kind === "reopened"),
     ).toHaveLength(0);
     expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("the take-back the reopen computes from the order's own rows", () => {
+  // What the re-hold would take back: this order's matured credit less the reversals against it. A
+  // row read as zero makes that take-back smaller than the money there, and the reopen goes through
+  // on a figure nobody read.
+  it("refuses when a ledger row's amount was not read", async () => {
+    // The wallet block is entered only for an order that names its shop; without it the reopen
+    // never asks the question this case is about.
+    prisma.__tx.orders.findUnique.mockResolvedValueOnce({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+      shopId: "shop_1",
+    });
+    (readShopLedgerWithGaps as jest.Mock).mockResolvedValueOnce({
+      rows: [
+        {
+          orderId: "order-1",
+          entryType: "sale_earning",
+          direction: "credit",
+          availableAt: new Date("2026-12-01T00:00:00Z"),
+        },
+      ],
+      gap: { count: 0, ids: [] },
+    });
+    const r = res();
+    const next = jest.fn();
+
+    await reopenCase(
+      { params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any,
+      r,
+      next,
+    );
+
+    const handed = next.mock.calls[0]?.[0] ?? null;
+    expect(handed).toBeInstanceOf(WalletFiguresUnreadable);
+    // The balance read above refuses it first, which is the net that actually fires here; the
+    // take-back loop is the second one, and no case can reach it past this. Asserted as what it is.
+    expect(handed.detail).toContain("walletBalanceOf");
+    // Nothing was written: the reopen did not go through on a take-back built from a row nobody read.
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
   });
 });

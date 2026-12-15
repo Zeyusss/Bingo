@@ -57,13 +57,13 @@ const W = "apps/order-service/src/controllers/order";
 // as not there - the site-3 shape on the same column.
 const ALLOW = [
   {
-    match: `${W}/withdrawals.ts:508`,
+    match: `${W}/withdrawals.ts:511`,
     exempts: 1,
     reason:
       "the admin queue builds its set inline (paid ? \"paid\" : in [pending, approved]), so a withdrawal in a state nobody has classified appears in neither the waiting queue nor the paid history - money committed and invisible to every operator. This is the one exemption here that is a live defect rather than a deferred class question. Deferred to row 1208, which also has to change tests/unit/admin-withdrawal-queue-paid-scope.spec.ts:94, because that spec asserts the two-state set and a fix that leaves it alone reads as a regression against a green test",
   },
   {
-    match: `${W}/withdrawals.ts:607`,
+    match: `${W}/withdrawals.ts:610`,
     exempts: 1,
     reason:
       "the retired-rail count the admin queue prints beside the list: how many waiting requests sit on a rail we no longer pay on, counted over the whole queue rather than the page, because the rows it counts are the ones the screen was not given. It carries the queue's own set rather than the builder on purpose. A badge that counted the complement of FINISHED_WITHDRAWAL_STATES would say three over a list that can show one, because the list it sits above is the read at line 490 and that read is still the row 1208 defect. Guarding this read alone would make the badge disagree with the list it labels; row 1208 moves both onto the builder in one change, which is why this is deferred to it rather than fixed here",
@@ -87,13 +87,13 @@ const ALLOW = [
       "the admin row's figure for what a shop still holds: it sums COUNTED_TOWARD_CAPS, so a request in a state nobody has classified is not subtracted and the admin reads a balance the seller cannot ask for. Same class as the freeze and the same list, deferred to row 1207 with the other caps reads because the safe complement moves a figure a person reads on a screen",
   },
   {
-    match: "apps/order-service/src/utils/withdrawal-caps.ts:73",
+    match: "apps/order-service/src/utils/withdrawal-caps.ts:74",
     exempts: 1,
     reason:
       "the per-recipient sum the request route refuses on, and the read row 1334 moved out of withdrawals.ts: it builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline, so a state nobody has classified is counted on neither clock and the recipient's ceiling reads low. This is the read that made this row necessary: the guard walked one directory and could not see it. Deferred to row 1207 with the other caps sums, because the complement has to move across all seven call sites at once",
   },
   {
-    match: "apps/order-service/src/utils/withdrawal-commit.ts:129",
+    match: "apps/order-service/src/utils/withdrawal-commit.ts:130",
     exempts: 1,
     reason:
       "the pending total the commit re-reads inside its own transaction, which is where the cap is actually enforced: it sums COUNTED_TOWARD_CAPS, so a request in an unclassified state is not in the total and a second payout can be committed against money already spoken for. Deferred to row 1207 rather than fixed here for the same reason as the others - one change moves the complement everywhere it is summed",
