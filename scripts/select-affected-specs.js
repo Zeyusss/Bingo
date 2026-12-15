@@ -20,6 +20,13 @@
 // can be caught by either. What the union costs is printed, because a selector whose
 // price nobody read is a selector that gets turned off.
 //
+// The printed counts are not coverage, and the output says so. The by-name arm matches each
+// spec's own filename, so it selects the same set whatever the diff contains: a one-file YAML
+// change with no source in it reports the same by-name count as a change to the refund module.
+// So the run prints the unique selected total, the part that responded to the diff (changed
+// specs and dependency matches), and the by-name part as a fixed baseline of the tree, with the
+// reason counts marked as overlapping rather than additive.
+//
 // Every selected file says which selector chose it - `closure(2)`, `filename(refund)`,
 // `changed` - because the failure on #1754 was not that the set was wrong, it was that
 // nobody could see which set a spec was in.
@@ -258,9 +265,17 @@ const report = ({ specs, closure, fanIn, truncated, specCount, sources }, { file
   const byClosure = specs.filter((spec) => spec.reasons.some((r) => r.startsWith("closure("))).length;
   const byFilename = specs.filter((spec) => spec.reasons.some((r) => r.startsWith("filename("))).length;
   const byChanged = specs.filter((spec) => spec.reasons.includes("changed")).length;
-  console.log(
-    `affected specs: ${specs.length} of ${specCount} (closure ${byClosure}, filename ${byFilename}, changed ${byChanged}; closure is ${closure.size} of ${sources.length} sources)`,
-  );
+  // The by-name arm matches each spec's own filename, so it selects the same set whatever
+  // changed: a one-file YAML diff with no source in it reports the same by-name count as a
+  // change to the refund module. Printed as one number beside the responsive arms, that reads
+  // as coverage of a diff it never looked at, so the total is printed as the unique set and the
+  // two populations are named apart. A spec can carry more than one reason, which is why the
+  // reason counts are labelled as overlapping rather than summed.
+  const responsive = specs.filter((spec) => spec.reasons.some((r) => r.startsWith("closure(") || r === "changed")).length;
+  console.log(`selected ${specs.length} of ${specCount} specs (unique set; a spec can carry more than one reason, so the counts below do not add up to it)`);
+  console.log(`  responds to this diff: ${responsive} (changed ${byChanged}, dependency ${byClosure}; a spec with both is counted once above)`);
+  console.log(`  fixed baseline by name: ${byFilename} - the filename area matches each spec's own name, so this count is the same for any change to this tree, including a diff with no source in it`);
+  console.log(`  closure walked ${closure.size} of ${sources.length} sources`);
   for (const spec of specs) console.log(`  ${spec.file}  ${spec.reasons.join(" ")}`);
   if (specs.length === 0) console.log("  (nothing selected: no spec imports this change and no changed spec matches the filename area)");
   const hub = fanIn[0];

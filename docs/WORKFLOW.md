@@ -114,7 +114,13 @@ It walks importers from each changed non-spec file through `apps/` and `packages
 selects every spec that imports anything in that closure, unions that with a filename-area filter, and
 prints the selector that chose each file - `closure(2)`, `filename(refund)`, `changed`. It is not a
 ci.yml step: it produces a list no automated consumer reads, and a reviewer who wants a closure builds
-one. The register entry in `scripts/guard-manifest.json` records that decision rather than leaving it
+one. The counts it prints are not coverage, and the output is shaped so they cannot be read that way:
+the headline is the unique selected set, and under it the run separates the part that responded to the
+diff - the specs the change itself touched, and the specs that reach it through the closure - from the
+by-name baseline, which matches each spec's own filename and therefore selects the same set whatever
+the diff contains. A one-file YAML change reports the same by-name count as a change to the refund
+module. The reason counts overlap, because one spec can be selected by more than one arm, so they do
+not add up to the total. The register entry in `scripts/guard-manifest.json` records that decision rather than leaving it
 as an omission.
 
 The apps and packages this branch changed, which is the other command to run before a push:

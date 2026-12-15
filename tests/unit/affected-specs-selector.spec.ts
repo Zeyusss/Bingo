@@ -116,6 +116,59 @@ describe("the affected-spec selector", () => {
     expect(lines.join("\n")).toContain("hop limit 1 reached");
   });
 
+  // The printed counts are what a lane quotes into a PR body, and the by-name arm does not
+  // move with the diff: FILENAME_AREA is matched against each spec's own filename, so a
+  // one-file YAML change reports the same by-name count as a change to the refund module - a
+  // number that reads as coverage of a diff it never looked at. So the report names the two
+  // populations apart, and this pins both halves: the baseline is identical across three
+  // different changes, the responsive count is not, and the set the report describes is exactly
+  // the set the selection holds.
+  const capture = (changed: string[], options: { filesOnly: boolean; json: boolean } = { filesOnly: false, json: false }) => {
+    const selection = selectAffectedSpecs({ root: ROOT, changed });
+    const lines: string[] = [];
+    const write = console.log;
+    console.log = (line: string) => lines.push(String(line));
+    try {
+      report(selection, options);
+    } finally {
+      console.log = write;
+    }
+    return { selection, lines, text: lines.join("\n") };
+  };
+
+  it("separates the diff-responsive part of the set from the by-name baseline", () => {
+    const yaml = capture([".github/workflows/ci.yml"]);
+    const source = capture([DEEP]);
+    const spec = capture(["tests/unit/unrelated.spec.ts"]);
+
+    for (const run of [yaml, source, spec]) {
+      // The headline is the unique set, not a sum of arms, and it is the set that was selected.
+      expect(run.text).toContain(`selected ${run.selection.specs.length} of ${run.selection.specCount} specs`);
+      expect(run.text).toContain("do not add up");
+      // The by-name baseline is the same for every change: one fixture spec is named for the area.
+      expect(run.text).toContain("fixed baseline by name: 1");
+      // Nothing the report prints may add or drop a spec from the selection.
+      for (const selected of run.selection.specs) {
+        expect(run.lines).toContain(`  ${selected.file}  ${selected.reasons.join(" ")}`);
+      }
+    }
+
+    // A diff with no source and no spec in it responds through no arm at all; the other two do.
+    expect(yaml.text).toContain("responds to this diff: 0");
+    expect(source.text).not.toContain("responds to this diff: 0");
+    expect(spec.text).not.toContain("responds to this diff: 0");
+  });
+
+  it("keeps the machine-readable and files-only output exactly as it was", () => {
+    const json = capture([DEEP], { filesOnly: false, json: true });
+    const parsed = JSON.parse(json.text) as { specs: Selected[]; specCount: number; sourceCount: number };
+    expect(parsed.specs.map((selected) => selected.file)).toEqual(json.selection.specs.map((selected) => selected.file));
+    expect(Object.keys(parsed).sort()).toEqual(["closure", "fanIn", "sourceCount", "specCount", "specs", "truncated"]);
+
+    const filesOnly = capture([DEEP], { filesOnly: true, json: false });
+    expect(filesOnly.lines).toEqual(filesOnly.selection.specs.map((selected) => selected.file));
+  });
+
   it("refuses a --files path that is not on disk instead of selecting around it", () => {
     // Exit 2 is "the selection did not happen", which must never read as an empty set.
     const result = spawnSync(
