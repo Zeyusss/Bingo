@@ -97,11 +97,28 @@ jobs:
         run: git fetch --no-tags origin "+refs/heads/master:refs/remotes/origin/master"
 
       - name: Every commit carries the user's identity and its PR number
+        id: identity
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
           GITHUB_SHA: ${{ github.sha }}
-        run: node scripts/check-commit-identity.js --ci
+        run: |
+          mkdir -p /tmp/ci-logs
+          set -o pipefail
+          node scripts/check-commit-identity.js --ci 2>&1 | tee /tmp/ci-logs/identity.log
+
+      # A red identity check has to say which commit and which field. The gate prints exactly
+      # that - the commit, what is wrong with it, and the command that sets both fields - and
+      # GitHub's annotation for a failed step is "Process completed with exit code 1" with an
+      # empty title, so none of it reached the check page: on be1ba5e4 the committer was
+      # GitHub's, the page said nothing, and the cause the gate already knew took three reads
+      # to find. This decides nothing; it is gated on the step above and changes no exit status.
+      - name: Name the refusal
+        if: failure()
+        run: |
+          if [ "${{ steps.identity.outcome }}" = "failure" ]; then
+            node scripts/name-failing-cases.js --log /tmp/ci-logs/identity.log --flavour identity
+          fi
 
   # Its own job, so a type error reports as a check called `typecheck`.
   #

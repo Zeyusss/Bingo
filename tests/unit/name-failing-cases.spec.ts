@@ -153,3 +153,42 @@ describe("the annotation body", () => {
     expect(lines[25]).toContain("5 more failing case(s)");
   });
 });
+
+describe("the identity gate's refusal", () => {
+  // The gate prints the commit, what is wrong with it, and the command that sets both fields.
+  // Only the first two belong on the run page: the command is the repair, and an annotation is
+  // a sentence about what broke. The problem line is the gate's own text, copied from a real
+  // refusal on 2026-12-15 (4435a797, a commit whose committer was GitHub's); the header and the
+  // count are the shape a landing range prints. That refusal's page said only "Process completed
+  // with exit code 1".
+  const refusal = [
+    "check-commit-identity: 1 of 1 commit(s) in 739fd5f3..be1ba5e4 refused",
+    "  be1ba5e4 refunds: the drain excludes only the orders a case still owns (#1828)",
+    '    - committer is "GitHub <noreply@github.com>", must be "Zeyad\\x20\\x20Ali <dght839@gmail.com>"',
+    "Fix with the four variables on one amend, which sets both fields at once:",
+    "  GIT_AUTHOR_NAME='Zeyad  Ali' GIT_AUTHOR_EMAIL=dght839@gmail.com \\",
+  ].join("\n");
+
+  it("names the commit and the field that is wrong", () => {
+    const { lines } = render(annotationsFor(refusal, "identity"));
+    expect(lines[0]).toContain("be1ba5e4 refunds: the drain excludes only the orders a case still owns (#1828)");
+    expect(lines[0]).toContain("committer is");
+  });
+
+  it("carries the gate's own count as one line", () => {
+    const { lines } = render(annotationsFor(refusal, "identity"));
+    expect(lines[1]).toContain("1 of 1 commit(s) in 739fd5f3..be1ba5e4 refused");
+  });
+
+  it("keeps the repair command off the run page", () => {
+    const { lines } = render(annotationsFor(refusal, "identity"));
+    expect(lines.join("\n")).not.toContain("GIT_AUTHOR_NAME");
+  });
+
+  it("names a range it could not read rather than a step that failed for no reason", () => {
+    const unreadable = "check-commit-identity: cannot read the range 739fd5f3..be1ba5e4: bad revision";
+    const { lines, cases } = render(annotationsFor(unreadable, "identity"));
+    expect(cases).toBe(1);
+    expect(lines[0]).toContain("cannot read the range");
+  });
+});
