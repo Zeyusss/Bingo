@@ -381,6 +381,58 @@ const deadCsrfExemptions = (routes, exempt = CSRF_NO_COOKIE_WRITES) => {
 
 // The checks that actually verify something, by exact name.
 const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "adminCsrf", "anyCsrf"];
+
+// Every rule above credits a NAME. That is one step short of what this checker is
+// claimed to prove: a file can keep the name and throw the check away -
+// `const userCsrf = (_req, _res, next) => next()` - and every rule above still passes,
+// because none of them reads the binding. The money review on #1811 measured exactly
+// that: rebinding userCsrf in blog.routes.ts:50 left this checker green while the routes
+// it guards stopped checking anything. So the binding is a rule of its own. In a file
+// this checker reads, every CSRF name the file uses has to be bound to requireCsrf in
+// that same file. A name imported from somewhere else is not accepted: a reader would
+// have to follow the import to know what it is, and the argument for this checker is
+// that it does not leave that to a reader.
+//
+// Two shapes are read on purpose. The file is stripped of comments before it is
+// searched, because the way a rebinding actually happens is that the real binding is
+// left in the file commented out - `// const userCsrf = requireCsrf(["user"]);` above the
+// no-op - and a raw read would credit the comment. And a binding may carry a type
+// annotation (`const userCsrf: RequestHandler = requireCsrf(["user"])`), which is a
+// correct binding and must not be reported as a wrong one: a census that teaches people
+// to distrust it is worse than one that misses a shape. What is not chased, and is known
+// rather than missed: a string literal that contains the pattern. Nothing writes one in a
+// route file, and a rule that chased it would be reading prose to decide what code means.
+const CSRF_BINDING = /const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*requireCsrf\s*\(/g;
+const csrfBindingProblems = (root = ROOT, files = CSRF_SCOPED_FILES) =>
+  files.flatMap((file) => {
+    let source;
+    try {
+      source = stripForFile(file, fs.readFileSync(path.join(root, file), "utf8"));
+    } catch {
+      return [
+        {
+          rule: "csrf-check-binding",
+          route: { file, line: 0, method: "", path: "" },
+          message: `${file} is in CSRF_SCOPED_FILES but cannot be read, so none of its checks is verified; fix the path or add the file`,
+        },
+      ];
+    }
+    const bound = new Set();
+    for (const match of source.matchAll(CSRF_BINDING)) bound.add(match[1]);
+    const lines = source.split("\n");
+    return CSRF_CHECKS.filter((name) => {
+      const used = new RegExp(`\\b${name}\\b`);
+      return lines.some((line) => used.test(line)) && !bound.has(name);
+    }).map((name) => {
+      const used = new RegExp(`\\b${name}\\b`);
+      const line = lines.findIndex((l) => used.test(l)) + 1;
+      return {
+        rule: "csrf-check-binding",
+        route: { file, line, method: "", path: "" },
+        message: `${name} is used but not bound to requireCsrf( in ${file}; the name alone is not a check, so bind it to the factory or delete it`,
+      };
+    });
+  });
 const CSRF_ISSUER = /^issueCsrfCookie\b/;
 // Which identity guard each role-scoped check needs on the route.
 const CSRF_ROLE_GUARDS = {
@@ -2741,7 +2793,7 @@ function checkRouteGuards(
   //     new route file ships its writes unread. The fixture trees are excluded for
   //     the same reason the per-route rule excludes them: their paths are copies of
   //     this repo's, not files the register is about.
-  if (root === ROOT) violations.push(...unscopedWrites(routes), ...deadCsrfExemptions(routes), ...limiterBucketProblems(root));
+  if (root === ROOT) violations.push(...unscopedWrites(routes), ...deadCsrfExemptions(routes), ...limiterBucketProblems(root), ...csrfBindingProblems(root));
 
   // 5. Every ALLOWED entry must still describe a route that exists.
   allowed.forEach((entry, i) => {
@@ -2833,6 +2885,7 @@ function checkNotFoundHandlers(root = ROOT) {
 }
 
 module.exports = {
+  csrfBindingProblems,
   stripForFile,
   readStripped,
   entryProblems,
