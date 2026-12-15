@@ -7876,12 +7876,19 @@ export const cancelOrder = async (
     // here told the buyer there was nothing to refund and left refundOwedMinor
     // set on a row no job looks at again - a debt with no owner. Cash that was
     // never collected records nothing, which is what null is for.
-    const refundStatus = isCashOnDelivery
-      ? nothingWasPaid
-        ? null
-        : "manual"
-      : lossRecorded
-        ? null
+    // The loss is asked before the payment method is. The cash-on-delivery arm answered
+    // "manual" for a paid order without asking it, so a COD order carrying a loss marker wrote
+    // a hand refund, its cap and a refund_committed event in the same transaction that answered
+    // the buyer "no refund is owed: the bank already returned this payment" (7505-7517). Three
+    // of those four said a refund was owed and the one the buyer reads said it was not. Once the
+    // bank has taken the money back nothing is owed on either payment method, so the loss decides
+    // first and the payment method decides only what is owed when there is no loss.
+    const refundStatus = lossRecorded
+      ? null
+      : isCashOnDelivery
+        ? nothingWasPaid
+          ? null
+          : "manual"
         : refundResult?.refunded
           ? "refunded"
           : refundResult?.pending

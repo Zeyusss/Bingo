@@ -61,6 +61,7 @@ import prisma from "@packages/libs/prisma";
 
 import { cancelOrder } from "../../apps/order-service/src/controllers/order";
 import {
+  CHARGEBACK_LOSS_NO_REFUND_NOTE,
   chargebackLossAbsentWhere,
   chargebackLossRecordedWhere,
 } from "@packages/utils/reconciliation-chargeback";
@@ -1341,5 +1342,82 @@ describe("the refund the cancel commits is a fact in the order's log", () => {
       });
     expect(recordWriteOn(tx.orders.updateMany)).toHaveLength(1);
     expect(recordWriteOn(db.orders.updateMany)).toHaveLength(0);
+  });
+});
+
+// A cash-on-delivery order that carries a loss marker owes nothing, exactly as a card order
+// does: the bank has already taken the payment back, so there is nothing left to hand over.
+// The cash arm answered "manual" without asking the loss question, so one request wrote a hand
+// refund of the whole order, its cap and a refund_committed event in the same transaction that
+// told the buyer no refund was owed.
+describe("a paid cash-on-delivery order whose payment the bank already took back", () => {
+  // The record write is the one whose where carries no status: the claim's does, so the two are
+  // told apart by what they pin rather than by the order they happen in.
+  // Either handle: the write joins the append's transaction when it has an event to record and
+  // takes the root client when it does not, so a case that only looks at one handle sees nothing
+  // on exactly the branch it is testing.
+  const recordWrites = () =>
+    [...tx.orders.updateMany.mock.calls, ...db.orders.updateMany.mock.calls]
+      .filter((call: any[]) => {
+        const where = call[0]?.where;
+        return where && !("status" in where);
+      })
+      .map((call: any[]) => call[0]?.data);
+
+  const committedEvents = () =>
+    tx.order_events.create.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .filter((data: any) => data?.kind === "refund_committed");
+
+  // Both markers are the record: chargebackLossRecorded answers true on either one alone, and
+  // the two are written separately by different closes, so each is driven on its own.
+  const lossMarkers: Array<{ name: string; order: Record<string, any> }> = [
+    { name: "the timestamp", order: { chargebackLostAt: new Date("2026-12-10T00:00:00.000Z") } },
+    { name: "the amount", order: { chargebackLostMinor: 50000 } },
+  ];
+
+  for (const marker of lossMarkers) {
+    it(`records no refund when only ${marker.name} says the bank took the money back`, async () => {
+      const { res } = await run({
+        ...baseOrder,
+        total: 500,
+        status: "Paid",
+        paymentMethod: "Cash on Delivery",
+        ...marker.order,
+      });
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      const body = res.json.mock.calls[0][0];
+      expect(body.message).toBe(CHARGEBACK_LOSS_NO_REFUND_NOTE);
+      expect(body.refund.refunded).toBe(false);
+      expect(body.refund.pending).toBe(false);
+      // Nothing was asked of the provider, and nothing was queued for a person to send.
+      expect(processRefund).not.toHaveBeenCalled();
+      const written = recordWrites();
+      expect(written).toHaveLength(1);
+      expect(written[0].refundStatus).toBeNull();
+      expect(written[0].refundOwedMinor ?? null).toBeNull();
+      expect(written[0].refundedMinor).toBeUndefined();
+      expect(committedEvents()).toHaveLength(0);
+    });
+  }
+
+  it("still records the hand refund when no loss is on the order", async () => {
+    // The guard around the fix, not a symmetry change: a paid cash order with no loss marker is
+    // money the shop collected and still has to hand back, and it keeps the status the refund
+    // queue and the sweep read.
+    const { res } = await run({
+      ...baseOrder,
+      total: 500,
+      status: "Paid",
+      paymentMethod: "Cash on Delivery",
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const written = recordWrites();
+    expect(written).toHaveLength(1);
+    expect(written[0].refundStatus).toBe("manual");
+    expect(written[0].refundOwedMinor).toBe(50000);
+    expect(committedEvents()).toHaveLength(1);
   });
 });
