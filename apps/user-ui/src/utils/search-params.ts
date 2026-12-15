@@ -64,6 +64,32 @@ export const countFiltersDiffering = <T extends object>(filters: T, openedWith: 
   }).length;
 
 /**
+ * What the current search carries, as a number: the filters a request would be built from.
+ *
+ * This is the page's question, not the drawer's. The "Active" pill on the Filters button and the row
+ * of removable chips beneath it are both about the search on screen, so both use this - a filter is
+ * applied when it is set to something other than its default, and `inStock: false` is a filter the
+ * buyer set even though it is falsy. The drawer's badge asks the other question, `countFiltersDiffering`,
+ * which is about what pressing Apply would do.
+ *
+ * The two coincide today only because nothing hydrates `filters` from the URL. The moment the page
+ * hydrates from `?inStock=false` they must diverge - the pill saying a filter is applied while the
+ * badge says nothing has changed - and one shared function could only keep them "agreeing" by making
+ * one of them wrong.
+ */
+export const countFiltersApplied = (filters: Record<string, any> = {}): number => {
+  let count = 0;
+  if (filters.categories && filters.categories !== "All") count++;
+  if (filters.brand) count++;
+  if (filters.minPrice || filters.maxPrice) count++;
+  if (Array.isArray(filters.tags) && filters.tags.length > 0) count++;
+  // A boolean `false` is a choice: the buyer asked for out-of-stock items to be included.
+  if (filters.inStock === false) count++;
+  if (filters.sortBy && filters.sortBy !== "relevance") count++;
+  return count;
+};
+
+/**
  * The same question as a boolean, because two callers ask it: Apply decides whether to act on a
  * change, and a drawer's badge counts the changes Apply would act on. One implementation, so a badge
  * cannot disagree with the button beside it - which is exactly what the header drawer did when its

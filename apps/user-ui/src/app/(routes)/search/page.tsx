@@ -1,5 +1,10 @@
 'use client';
-import { appendSearchFilters, countFiltersDiffering, filtersDifferFromDefaults } from "apps/user-ui/src/utils/search-params";
+import {
+  appendSearchFilters,
+  countFiltersApplied,
+  countFiltersDiffering,
+  filtersDifferFromDefaults,
+} from "apps/user-ui/src/utils/search-params";
 
 import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -236,7 +241,10 @@ const SearchPage: React.FC = () => {
               >
                 <Filter size={20} />
                 <span>Filters</span>
-                {Object.values(filters).some(v => v && v !== 'relevance' && (Array.isArray(v) ? v.length > 0 : v !== true)) && (
+                {/* The pill is about the search on screen, so it asks the same question the chips row
+                    does. Its own predicate counted no boolean at all - `v !== true` skipped the untick
+                    - so the button could show nothing active while the drawer it opened said 1. */}
+                {countFiltersApplied(filters) > 0 && (
                   <span className="bg-blue-100 text-blue-800 text-xs font-medium px-2 py-1 rounded-full">
                     Active
                   </span>
@@ -245,10 +253,7 @@ const SearchPage: React.FC = () => {
             </div>
           </div>
 
-          {Object.entries(filters).some(([key, value]) => 
-            value && value !== '' && value !== 'relevance' && 
-            (Array.isArray(value) ? value.length > 0 : (key !== 'inStock' || !value))
-          ) && (
+          {countFiltersApplied(filters) > 0 && (
             <div className="flex flex-wrap gap-2">
               {filters.categories && (
                 <span className="inline-flex items-center px-3 py-1 rounded-full text-sm bg-blue-100 text-blue-800">
@@ -277,6 +282,19 @@ const SearchPage: React.FC = () => {
                   Price: ${filters.minPrice || '0'} - ${filters.maxPrice || '∞'}
                   <button
                     onClick={() => handleFiltersChange({ ...filters, minPrice: '', maxPrice: '' })}
+                    className="ml-2 text-blue-600 hover:text-blue-800"
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
+              {filters.inStock === false && (
+                // The chip the row never had: an untick is a filter the buyer set, and the only way
+                // to see it on this row is a chip that names it and takes it back.
+                <span className="inline-flex items-center px-3 py-1 rounded-full text-sm bg-blue-100 text-blue-800">
+                  In stock only: off
+                  <button
+                    onClick={() => handleFiltersChange({ ...filters, inStock: true })}
                     className="ml-2 text-blue-600 hover:text-blue-800"
                   >
                     ×
