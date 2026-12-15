@@ -16,6 +16,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { formatDay } from "@packages/utils/date";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
+import { refundOwedReading } from "@packages/utils/order-status";
 
 const fetchPayments = async (queryString: string) => {
   // The totals come from the server, over every order the filter matches. This
@@ -141,40 +142,48 @@ const SellerPayments = () => {
         },
       },
       {
-        // What came back on this payment (row 913). The buyer's order page already prints
-        // this figure - it reads the order's `refundedMinor` - so the seller's table prints
-        // the same column instead of a net that hides it. A dash when nothing went back:
-        // "0.00 refunded" on every paid row is a claim about the order, not a quiet default.
+        // What actually went back on this payment (row 913), read from the settled marker
+        // rather than the committed cap. `refundedMinor` is a cap: it carries a case's
+        // reservation before any money leaves, so printing it here would show a seller money
+        // that has not moved and contradict the earning beside it, which is netted by settled.
+        // The buyer's order page reads the same column, so the two screens agree.
         header: 'Refunded',
         cell: ({ row }: any) => {
-          const refundedMinor = Number(row.original.refundedMinor ?? 0);
-          if (!(refundedMinor > 0)) return <span className="text-gray-400">-</span>;
+          const settledMinor = Number(row.original.refundSettledMinor ?? 0);
+          if (!(settledMinor > 0)) return <span className="text-gray-400">-</span>;
           return (
             <span className="text-amber-700 font-semibold">
-              {formatEgp(refundedMinor / 100)}
+              {formatEgp(settledMinor / 100)}
             </span>
           );
         },
       },
-      // Only when some row actually still owes one. "What went back" and "what is still owed
-      // back" are different questions, so they never share a cell: a seller who reads one for
-      // the other either thinks the money has gone or thinks it is gone twice.
-      ...(payments.some((payment: any) => Number(payment.refundOwedMinor ?? 0) > 0)
-        ? [
-            {
-              header: 'Still owed back',
-              cell: ({ row }: any) => {
-                const owedMinor = Number(row.original.refundOwedMinor ?? 0);
-                if (!(owedMinor > 0)) return <span className="text-gray-400">-</span>;
-                return (
-                  <span className="text-gray-700 font-semibold">
-                    {formatEgp(owedMinor / 100)}
-                  </span>
-                );
-              },
-            },
-          ]
-        : []),
+      {
+        // What a person still has to send, read through the same call the badge above the
+        // table makes, so the row and the badge cannot disagree. `refundOwedMinor` alone is
+        // the cap the queue recorded when the row was parked, and nothing lowers it when
+        // money moves afterwards, so printing it raw shows a debt the provider has already
+        // paid. The reading answers three other ways and each has its own word rather than a
+        // dash: a dash reads as "nothing here", and "we could not price this one" is not
+        // nothing - the badge on this screen counts it.
+        //
+        // The heading is short on purpose: "Still owed back" wrapped to three lines at 1280
+        // and made the header row taller than the body.
+        header: 'Owed back',
+        cell: ({ row }: any) => {
+          const reading = refundOwedReading(row.original);
+          if (reading.kind === "priced") {
+            return <span className="text-gray-700 font-semibold">{formatEgp(reading.owedMinor / 100)}</span>;
+          }
+          if (reading.kind === "unpriced") {
+            return <span className="text-gray-500 font-semibold">Not priced</span>;
+          }
+          if (reading.kind === "verifying") {
+            return <span className="text-gray-500 font-semibold">Waiting on provider</span>;
+          }
+          return <span className="text-gray-400">-</span>;
+        },
+      },
       {
         // The word the server sent, not the raw collection status. `status` is "Paid" on a
         // row whose money has gone back and on one whose refund the provider has not
@@ -212,7 +221,7 @@ const SellerPayments = () => {
         },
       },
     ],
-    [payments]
+    []
   );
 
   const table = useReactTable({
@@ -382,7 +391,7 @@ const SellerPayments = () => {
           <TableBody>
             {isLoading ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center py-12">
+                <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
                   <div className="flex flex-col items-center justify-center space-y-3">
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500" />
                     <span className="text-gray-600 font-[Work Sans]">Loading payments...</span>
@@ -391,7 +400,7 @@ const SellerPayments = () => {
               </TableRow>
             ) : table.getRowModel().rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center py-12">
+                <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
                   <div className="flex flex-col items-center justify-center space-y-3">
                     <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center">
                       <span className="text-2xl">💰</span>
