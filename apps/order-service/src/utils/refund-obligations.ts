@@ -32,7 +32,7 @@
 import { noCaseHoldsTheMoney } from "./case-rules";
 import { REFUND_DECIDED_STATES } from "./reconciliation-money";
 import { recordOrderEventIn } from "./order-events";
-import { PROTECTED_OUTCOMES } from "./order-cancel-decision";
+import { DECIDED, PROTECTED_OUTCOMES } from "./order-cancel-decision";
 
 // Row 1133. "unrecognised_status" is not a drain and not a hold: the obligation records a
 // status nobody has classified, so nothing may be read from it. It is separate from "held"
@@ -135,9 +135,19 @@ export const caseOwnsTheOrder = (row: {
   decisionOutcome?: string | null;
 }): boolean => {
   const status = String(row.status ?? "");
+  // A case still in flight holds the money: it may yet decide to refund, and a drain that closed
+  // the order would queue a refund the case then has to undo. A reopened case comes back as
+  // "open", so it lands here too and nothing special is needed for it.
   if (status === "open" || status === "awaiting_seller") return true;
-  if (status === "decided") return (PROTECTED_OUTCOMES as readonly string[]).includes(String(row.decisionOutcome ?? ""));
-  return false;
+  // Decided - and "closed" is a decided status, which is the whole reason DECIDED is imported
+  // rather than spelled again - owns the row only when the decision kept the money.
+  if ((DECIDED as readonly string[]).includes(status)) {
+    return (PROTECTED_OUTCOMES as readonly string[]).includes(String(row.decisionOutcome ?? ""));
+  }
+  // Anything else owns it too. For a reader deciding whether to send money the safe default is
+  // the one that costs a delayed refund, not the one that can send a refund against a decision:
+  // an absent or unknown status is not evidence that nobody holds the order.
+  return true;
 };
 
 export const drainRefundObligationBySession = async (

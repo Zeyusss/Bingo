@@ -7,7 +7,7 @@
 // updateMany returns whatever the test says and cannot tell a missing clause from
 // a present one, which is how the version that closed case-2's order passed its
 // own suite.
-import { drainRefundObligation } from "../../apps/order-service/src/utils/refund-obligations";
+import { caseOwnsTheOrder, drainRefundObligation } from "../../apps/order-service/src/utils/refund-obligations";
 
 type Row = Record<string, any>;
 
@@ -238,4 +238,23 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
 
   expect(closed).toEqual([]);
   expect(result.outcome).toBe("nothing_owed");
+});
+
+it("owns every status that can still hold the order, and a closed case only when it kept the money (row 726)", () => {
+  // "closed" is a decided status in this repo (DECIDED in order-cancel-decision.ts), so a closed
+  // case with a kept-money outcome owns its row exactly as a "decided" one does. The version that
+  // asked only `status === "decided"` would have queued a refund against that decision.
+  expect(caseOwnsTheOrder({ status: "closed", decisionOutcome: "no_refund" })).toBe(true);
+  expect(caseOwnsTheOrder({ status: "closed", decisionOutcome: "replacement" })).toBe(true);
+  expect(caseOwnsTheOrder({ status: "decided", decisionOutcome: "no_refund" })).toBe(true);
+  // A closed case that decided to refund, or that never decided, holds nothing.
+  expect(caseOwnsTheOrder({ status: "closed", decisionOutcome: "refund" })).toBe(false);
+  expect(caseOwnsTheOrder({ status: "closed", decisionOutcome: null })).toBe(false);
+  // In flight, and a reopened case comes back as "open".
+  expect(caseOwnsTheOrder({ status: "open" })).toBe(true);
+  expect(caseOwnsTheOrder({ status: "awaiting_seller" })).toBe(true);
+  // Anything unclassified owns: a delayed refund is the safe error, sending money against a
+  // decision is not.
+  expect(caseOwnsTheOrder({})).toBe(true);
+  expect(caseOwnsTheOrder({ status: "some_future_status" })).toBe(true);
 });

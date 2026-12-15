@@ -35,7 +35,13 @@ export type StandingDecisionRefusal = { message: string; caseId: string } | null
 
 type Readable = Pick<Prisma.TransactionClient, "order_cases" | "ledger_entries">;
 
-const DECIDED = ["decided", "closed"] as const;
+/**
+ * The two statuses that mean a case has been decided. Exported so a second reader cannot invent
+ * the pair from memory: the drain in refund-obligations.ts once asked `status === "decided"` and
+ * would have closed a "closed" case's order, which is a refund queued against a decision that
+ * kept the money (row 726).
+ */
+export const DECIDED = ["decided", "closed"] as const;
 
 /**
  * The outcomes a cancel may never overrule, whatever the ledger says.
