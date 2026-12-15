@@ -6,6 +6,7 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 
 import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
@@ -401,7 +402,7 @@ export const createPaymentIntent = async (
     const { amount, sessionId } = req.body;
 
     if (!sessionId) {
-      return sendApiError(res, 400, "Session ID is required.");
+      return sendApiError(res, 400, MONEY_REFUSALS.checkoutNotIdentified);
     }
 
     const sessionKey = `payment-session:${sessionId}`;
@@ -412,7 +413,7 @@ export const createPaymentIntent = async (
 
     const session = JSON.parse(sessionData);
     if (session.userId !== req.user.id) {
-      return sendApiError(res, 403, "Forbidden");
+      return sendApiError(res, 403, MONEY_REFUSALS.checkoutOtherAccount);
     }
 
     // The buyer is at the payment step; keep the hold alive while they are. The
@@ -1890,7 +1891,7 @@ export const verifyingPaymentSession = async (
   try {
     const sessionId = req.query.sessionId as string;
     if (!sessionId) {
-      return sendApiError(res, 400, "Session ID is required.");
+      return sendApiError(res, 400, MONEY_REFUSALS.checkoutNotIdentifiedOnVerify);
     }
     const userId = (req as any).user?.id as string | undefined;
     const sessionKey = `payment-session:${sessionId}`;
@@ -1919,7 +1920,7 @@ export const verifyingPaymentSession = async (
     // user id and a stored session would otherwise fall through this check and
     // hand the session object back.
     if (!userId || session.userId !== userId) {
-      return sendApiError(res, 403, "Forbidden");
+      return sendApiError(res, 403, MONEY_REFUSALS.checkoutOtherAccount);
     }
 
     // A stored session the page cannot render is answered as a session that is

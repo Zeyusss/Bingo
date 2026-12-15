@@ -3,6 +3,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { RETIRED_DESTINATION_TYPES } from "@packages/utils/seller-payout-retired";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import { rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import {
   COUNTED_TOWARD_CAPS,
@@ -143,19 +144,17 @@ export const decideWithdrawalRequest = (
   if (input.existingForKey) {
     const existing = input.existingForKey;
     if (String(existing.shopId) !== String(input.shopId)) {
-      return { ok: false, status: 409, message: "That request id is already used." };
+      // Another shop's row is holding the key. Unreachable behind the (shop, key) read this
+      // route performs, and kept in step with the arm that does reach it (the commit's
+      // key-conflict below) rather than worded separately: the condition is the same one.
+      return { ok: false, status: 409, message: MONEY_REFUSALS.requestKeyHeldElsewhere };
     }
     const same =
       Math.round(Number(existing.amountMinor)) === amount &&
       String(existing.currency) === currency &&
       String(existing.methodId) === String(input.destination?.id ?? "");
     if (!same) {
-      return {
-        ok: false,
-        status: 409,
-        message:
-          "That request id was already used for a different withdrawal. Start a new request.",
-      };
+      return { ok: false, status: 409, message: MONEY_REFUSALS.requestRepeatsAnother };
     }
     return { ok: true, status: 200, replay: true };
   }
@@ -288,11 +287,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       logger.error(
         `withdrawal request from shop ${shopId} refused: the ledger has ${ledgerRead.gap.count} row(s) with no readable date (${ledgerRead.gap.ids.join(", ")}), so the balance cannot be read in full`,
       );
-      return sendApiError(
-        res,
-        409,
-        `This shop's ledger has ${ledgerRead.gap.count} row(s) with no readable date, so what can be asked for cannot be worked out. Nothing was requested and nothing was changed; a person has to repair those rows first.`,
-      );
+      return sendApiError(res, 409, MONEY_REFUSALS.historyUnreadable);
     }
     const rows = ledgerRead.rows;
     const [heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
@@ -398,16 +393,14 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
     );
     if (!committed.ok) {
       if (committed.reason === "key-conflict") {
-        // The same words the sequential path uses for a key that names another request:
-        // which shop's row it collided with is not this caller's business.
-        return sendApiError(res, 409, "That request id is already used.");
+        // The live arm: the commit answers key-conflict only when the colliding row belongs to
+        // a different shop, so there is no earlier withdrawal of this seller's to name. Which
+        // shop's row holds the key is not this caller's business, and starting again works -
+        // the page mints a fresh id per submit.
+        return sendApiError(res, 409, MONEY_REFUSALS.requestKeyHeldElsewhere);
       }
       if (committed.reason === "busy") {
-        return sendApiError(
-          res,
-          409,
-          "Another withdrawal request for this shop is being written right now. Try again in a moment.",
-        );
+        return sendApiError(res, 409, MONEY_REFUSALS.withdrawalInProgress);
       }
       const headroom = Math.max(0, headroomCapMinor - committed.pendingMinor);
       return sendApiError(res, 409, `You can request up to ${formatEgp(headroom / 100)} right now.`);

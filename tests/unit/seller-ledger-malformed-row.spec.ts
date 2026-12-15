@@ -445,7 +445,13 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     );
 
     expect(response.statusCode).toBe(409);
-    expect(response.body.message).toContain("no readable date");
+    // The sentence a seller reads, whole. It names no ledger and no row, says nothing was
+    // requested, and says the repair is ours rather than offering a retry that cannot work.
+    // The admin's own two variants of this refusal are in withdrawal-decide.ts and cases.ts
+    // and are left in their words: they are read by an operator, not by a seller.
+    expect(response.body.message).toBe(
+      "We cannot work out how much you can ask for right now: part of this shop's payment history cannot be read yet, and we will not quote a figure we cannot stand behind. Nothing was requested and nothing was changed. This is ours to repair, and the amount will be available once it is.",
+    );
     expect(create).not.toHaveBeenCalled();
   });
 });

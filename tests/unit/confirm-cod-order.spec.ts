@@ -189,6 +189,9 @@ describe("confirmCashOnDelivery", () => {
     const { res } = await call(makeReq({}));
 
     expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "We could not tell which checkout this was, so nothing was charged and no order was placed. Reload the page and try again; if it still does not work, start a new checkout from your cart." }),
+    );
     expect(mockedRedis.get).not.toHaveBeenCalled();
   });
 
@@ -255,6 +258,9 @@ describe("confirmCashOnDelivery", () => {
     const { res } = await call(makeReq({ sessionId: "session-1" }, { id: "user-2" }));
 
     expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "This checkout was started from a different account, so it cannot be used here. Nothing was charged from this page. Sign in with the account you started it with." }),
+    );
     expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
   });
 

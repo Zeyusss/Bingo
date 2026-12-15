@@ -2,6 +2,7 @@ import { NextFunction, Response } from "express";
 import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import prisma from "@packages/libs/prisma";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
 import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb } from "../../utils/resolve-cart-pricing";
@@ -92,7 +93,7 @@ export const confirmCashOnDelivery = async (
 
     const { sessionId } = req.body;
     if (!sessionId || typeof sessionId !== "string") {
-      return sendApiError(res, 400, "Session ID is required.");
+      return sendApiError(res, 400, MONEY_REFUSALS.checkoutNotIdentified);
     }
 
     const sessionData = await redis.get(`payment-session:${sessionId}`);
@@ -109,7 +110,7 @@ export const confirmCashOnDelivery = async (
     }
     const session = JSON.parse(sessionData);
     if (session.userId !== req.user.id) {
-      return sendApiError(res, 403, "Forbidden");
+      return sendApiError(res, 403, MONEY_REFUSALS.checkoutOtherAccount);
     }
     if (!session.shippingAddressId) {
       return sendApiError(res, 400, "A delivery address is required.");

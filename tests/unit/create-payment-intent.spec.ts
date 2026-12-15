@@ -148,6 +148,30 @@ beforeEach(() => {
 });
 
 describe("createPaymentIntent", () => {
+  // The two refusals a buyer can meet before any money moves, in the words they are sent
+  // with. "Session ID is required." and "Forbidden" were the route's own names for its own
+  // objects: a buyer whose tab lost the checkout, and a buyer signed into the wrong account,
+  // were each told nothing they could act on.
+  it("asks for the checkout in the buyer's terms when the request carries none", async () => {
+    const { res } = await call({ ...validBody, sessionId: undefined });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "We could not tell which checkout this was, so nothing was charged and no order was placed. Reload the page and try again; if it still does not work, start a new checkout from your cart." }),
+    );
+    expect(mockedRedis.get).not.toHaveBeenCalled();
+  });
+
+  it("sends a buyer whose checkout belongs to another account to the right account", async () => {
+    mockedRedis.get.mockResolvedValue(JSON.stringify({ ...session, userId: "someone-else" }));
+    const { res } = await call(validBody, { id: "user-1" });
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "This checkout was started from a different account, so it cannot be used here. Nothing was charged from this page. Sign in with the account you started it with." }),
+    );
+  });
+
   // A session can outlive its orders: the cancellation closes them, the session
   // lives on for its window, and a reload mints an intent for a checkout with
   // nothing left to pay for. The buyer pays it and the money arrives as an admin
@@ -570,7 +594,7 @@ describe("createPaymentIntent", () => {
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
     expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Forbidden" }),
+      expect.objectContaining({ message: "This checkout was started from a different account, so it cannot be used here. Nothing was charged from this page. Sign in with the account you started it with." }),
     );
     expect(db.orders.findFirst).not.toHaveBeenCalled();
     expect(db.orders.findMany).not.toHaveBeenCalled();

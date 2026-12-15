@@ -1,6 +1,7 @@
 // The route's answer to a key that collided with a row this shop does not own.
 //
-// The branch this pins is one sentence: "That request id is already used." Without it the
+// The branch this pins is one sentence: the refusal a seller reads when another shop's row holds
+// the id their request sent. Without it the
 // commit's key-conflict outcome falls through to the headroom arm, which reads
 // committed.pendingMinor - undefined on that outcome - and the seller is told
 // "You can request up to NaN EGP right now." So the case asserts the sentence, not the
@@ -112,7 +113,35 @@ describe("a key that collided with another shop's request", () => {
 
     expect(commitWithdrawalRequest).toHaveBeenCalled();
     expect(res.statusCode).toBe(409);
-    expect(res.body.message).toBe("That request id is already used.");
+    expect(res.body.message).toBe(
+      "This request was not created and nothing was changed. Start it again from this page.",
+    );
     expect(res.body.message).not.toMatch(/NaN/);
+  });
+
+  it("answers a request that arrived while another was in flight with a moment, not a lock", async () => {
+    // The other outcome the commit can answer with. The seller is told the other request is
+    // in progress and that this one was not started, and is sent to retry - the one place in
+    // this file where retrying is the right advice, because the first request does finish.
+    (commitWithdrawalRequest as jest.Mock).mockResolvedValue({
+      ok: false,
+      reason: "busy",
+      attempts: 1,
+    });
+
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0002" },
+      },
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe(
+      "Another withdrawal from this shop is in progress right now, so this one was not started and nothing was changed. Try again in a moment.",
+    );
   });
 });

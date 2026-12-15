@@ -134,7 +134,11 @@ describe("the same request twice", () => {
           methodId: "pm_1",
         },
       }),
-    ).toMatchObject({ status: 409 });
+    ).toMatchObject({
+      status: 409,
+      message:
+        "This did not go through: it repeats an earlier withdrawal you asked for, but with a different amount or destination. Nothing new was created and nothing was changed. Start the request again from this page.",
+    });
   });
 
   it("is refused when the same key names another destination", () => {
@@ -148,7 +152,32 @@ describe("the same request twice", () => {
           methodId: "pm_other",
         },
       }),
-    ).toMatchObject({ status: 409 });
+    ).toMatchObject({
+      status: 409,
+      message:
+        "This did not go through: it repeats an earlier withdrawal you asked for, but with a different amount or destination. Nothing new was created and nothing was changed. Start the request again from this page.",
+    });
+  });
+
+  it("is refused when the same key names another shop's request, in the same words", () => {
+    // The branch the route cannot reach - it reads the key by (shop, key) - and the sentence the
+    // arm that does reach it sends: another shop's row holds the id, so there is no earlier
+    // withdrawal of this seller's to name.
+    expect(
+      refusalOf({
+        existingForKey: {
+          id: "wd_1",
+          shopId: "shop_other",
+          amountMinor: 50_000,
+          currency: "EGP",
+          methodId: "pm_1",
+        },
+      }),
+    ).toMatchObject({
+      status: 409,
+      message:
+        "This request was not created and nothing was changed. Start it again from this page.",
+    });
   });
 
   it("needs a key at all", () => {

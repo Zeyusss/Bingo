@@ -371,8 +371,17 @@ it("answers that nothing was filed when a conflict leaves no case visible, inste
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
   const message = String(res.json.mock.calls[0][0].message);
-  expect(message).toContain("nothing was filed by this one");
-  expect(message.toLowerCase()).not.toContain("photo");
+  // The whole sentence, and it names nothing of ours: the buyer is told the order changed under
+  // them, that their report filed nothing, and to send it again.
+  expect(message).toBe(
+    "Something else changed this order while your report was on its way, so the report was not filed and nothing was changed. Send it again, and add the photos again if you attached any.",
+  );
+  // The photos half, and why it is unconditional: this branch is reached only when neither a
+  // case nor a claim is visible, so adding them again is right whether the other attempt's
+  // uploads were discarded or left in storage. This case used to assert the message said
+  // nothing about the photos at all; silence would send the buyer to resend without the
+  // evidence, so it now pins the clause instead.
+  expect(message).toContain("add the photos again if you attached any");
 });
 
 describe("one order, two asks", () => {

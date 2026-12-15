@@ -151,6 +151,24 @@ describe("updateDeliveryStatus", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
+  it("says which step it could not tell, rather than naming the fields it wanted", async () => {
+    // The update arrived without the step. The seller picked it from a control on the order,
+    // so the sentence sends them back there; "Missing order ID or delivery status." named the
+    // route's own arguments instead.
+    const res = makeRes();
+    await updateDeliveryStatus(
+      { params: { orderId: oid }, body: {}, seller: { id: "seller-1" } } as any,
+      res as any,
+      next,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "We could not tell which order or which step this was for, so nothing was changed. Open the order again and set the step." }),
+    );
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
   it("rejects an unknown delivery status", async () => {
     const res = makeRes();
     await updateDeliveryStatus(makeReq("Teleported") as any, res as any, next);

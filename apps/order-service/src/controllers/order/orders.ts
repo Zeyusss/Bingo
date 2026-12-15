@@ -6,6 +6,7 @@ import { RELEASE_IF_OURS } from "@packages/libs/cron-lock";
 import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import { formatDay } from "@packages/utils/date";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { cancelledInLogRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
@@ -4797,7 +4798,7 @@ export const updateDeliveryStatus = async (
     const { deliveryStatus, estimatedDeliveryAt: promisedAtInput } = req.body;
 
     if (!orderId || !deliveryStatus) {
-      return sendApiError(res, 400, "Missing order ID or delivery status.");
+      return sendApiError(res, 400, MONEY_REFUSALS.deliveryStepNotIdentified);
     }
 
     const isValidObjectId = /^[0-9a-fA-F]{24}$/.test(orderId);

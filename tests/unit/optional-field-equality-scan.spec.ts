@@ -128,7 +128,9 @@ const EXEMPT: { file: string; line: number; field: string; text: string; reason:
     // Moved again by the write-conflict consolidation, which split the two predicates above this
     // clause: the clause itself is unchanged and was re-read at its new line rather than bumped
     // blind, which is what the note above this list asks for.
-    line: 1756,
+    // Moved by one when the money-refusal copy module was imported at the top of this file. The
+    // clause is the same `{ not: sessionId }` the reason describes, re-read at its new line.
+    line: 1757,
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
     reason:

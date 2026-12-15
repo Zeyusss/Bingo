@@ -11,6 +11,7 @@ import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import {
   CASE_TYPES,
   adminRequestDueAt,
@@ -1128,10 +1129,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
             // Neither a case nor a claim is visible, so the only thing known is that this
             // request filed nothing. Said without a word about the photos, because on this
             // branch nobody can say whether the other attempt attached them or rolled back.
-            return refuse(
-              409,
-              "Another request was being written on this order at the same moment, so nothing was filed by this one. Send it again.",
-            );
+            return refuse(409, MONEY_REFUSALS.problemReportRacedAnotherChange);
           }
           throw retryError;
         }
