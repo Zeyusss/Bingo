@@ -74,3 +74,41 @@ What would make either alert a real finding: a mutating route added under either
 mount without a role-scoped CSRF check; a route that reads a refresh cookie without
 isAuthenticated in front of it; or another GET that writes, anywhere, since no CSRF
 check can protect a method the browser sends on its own.
+
+## The global cookie-parser alert (#469, js/missing-token-validation at apps/order-service/src/main.ts:91)
+
+Settled as a false positive, against a gate rather than against a reading.
+
+The alert sits on the middleware that parses cookies for every request, so by itself
+it says nothing about any one route. What decides it is whether every mutating route
+that authenticates by cookie carries its CSRF check, and that is
+`scripts/check-route-guards.js` - step "Every route carries its guard" in
+`scripts/guard-manifest.json`, enforced by `tests/unit/route-guards.spec.ts` inside
+`npm run test:unit`. It reads every route file by mount plus the app-level
+registration in `apps/order-service/src/main.ts`, fails closed on a registration it
+cannot follow, and judges each chain against nine CSRF rules: `missing-csrf`,
+`csrf-position` (after the identity guard and before the handler),
+`csrf-role-mismatch`, `csrf-any-too-wide`, `csrf-after-limiter`,
+`csrf-unscoped-write`, `dead-csrf-exemption`, `csrf-check-binding` and
+`csrf-issuer-on-write`.
+
+The run at `6b4871ff` printed this, computed from the handlers it had just read:
+
+    route guards: 301 handlers read, 62 public entries
+    csrf census: 178 mutating, 153 with an identity guard on the registration, 153 of those also carrying a CSRF check, 15 with neither
+
+The other 25 mutating registrations are either one of those 15 or take their guard at the router level, and the rules above judge a router-level chain as the gate reads it. The 15 are in that gate's public allowlist with a reason each: the thirteen
+auth-service login, registration, verify and password routes; the Stripe webhook,
+`POST /api/create-order`, authenticated by its signature header, where a token would
+break Stripe's retries; and `POST /product/api/abandoned-cart/unsubscribe-by-link`,
+a signed one-click link opened from a mail client that has no session.
+
+The gate bites, which is the half a green run cannot show: removing `userCsrf` from
+`POST /product/api/cart/add` reds the run with `cart.routes.ts:25 POST
+/product/api/cart/add reads the auth cookies and changes something but carries no
+CSRF check`. Re-run `node scripts/check-route-guards.js` and read the census line
+rather than trusting these numbers.
+
+What would make it a real finding: a mutating route that reads the auth cookies and
+is added without a CSRF check, or one added with no guard at all and no allowlist
+entry - both of which the run above fails on.
