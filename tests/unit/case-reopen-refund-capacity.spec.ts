@@ -28,6 +28,10 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 804: a refunding decision names the order lines it gives back.
     order_items: [],
     case_events: [],
+    // A refunding decision now appends `refund_committed` in the same transaction that clears the
+    // case mark: the fold has read that kind since it was written and nothing wrote it, so the
+    // money window a refund sits in reached no money axis at all. The store models the log.
+    order_events: [],
     ledger_entries: [],
     notifications: [],
     users: [],

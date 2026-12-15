@@ -2348,6 +2348,48 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // person is said after the commit, once.
             leftManualPendingRefund = true;
           }
+          // The refund is in the window: committed, not settled. The fold has read
+          // `refund_committed` since it was written and nothing has ever appended it, so
+          // `moneyState: "refund_pending"` was unreachable in the product - a refund a decision
+          // committed reached no money axis at all, and every reader that folds the log said the
+          // order was still simply paid. Both window statuses are the same fact about the money
+          // (the provider took it and has not paid out, or a person owes it), which is why this
+          // is one write and not two.
+          //
+          // The key is the decision's, the same one the settled event below uses, because this
+          // transaction is retried: a key built from the attempt or the clock would append a
+          // second commitment for one decision, and the fold would read two promises about money
+          // that was promised once.
+          if (
+            check.refunds &&
+            !lostChargeback &&
+            released?.count === 1 &&
+            (refundStatus === "pending" || refundStatus === "manual_pending")
+          ) {
+            await recordOrderEventIn(
+              tx,
+              {
+                orderId: existing.orderId,
+                kind: "refund_committed",
+                actorType,
+                actorId: input.actorId ?? null,
+                discriminator: `${caseDecisionRefundEventId(input.caseId, generation)}:committed`,
+                at: now,
+                data: {
+                  amountMinor: check.amountMinor,
+                  caseId: input.caseId,
+                  // Which window: the provider has it and has not paid out, or a person owes it.
+                  window: refundStatus,
+                },
+              },
+              {
+                // The decision's own writes are above, in this transaction; the append owns none
+                // of them.
+                where: { id: existing.orderId },
+                data: {},
+              },
+            );
+          }
           // The obligation this session may have left behind when completion was
           // refused while this case held the money. Drained in the same
           // transaction that clears the mark, so a decided case never leaves a
