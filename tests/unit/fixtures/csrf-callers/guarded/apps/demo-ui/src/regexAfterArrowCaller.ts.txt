@@ -1,0 +1,7 @@
+import axios from "axios";
+
+// The same literal directly after `=>`, which none of the value-start rules cover: the
+// reader sees code, and without the escaped-slash condition the `\/` plus the closing
+// `/` is read as a comment that blanks the call after it.
+export const afterArrow = (x: string) =>
+  () => /\/\//.test(x) || axios.post("/product/api/widgets/7/twist", {});

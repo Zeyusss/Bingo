@@ -39,7 +39,7 @@
 // tests/unit/csrf-callers.spec.ts, which is what makes CI enforce it.
 const fs = require("fs");
 const path = require("path");
-const { stripComments } = require("./lib/strip-comments");
+const { stripComments, stripCommentsAndStrings, blankedRanges } = require("./lib/strip-comments");
 
 const CSRF_MIDDLEWARE = /(userCsrf|sellerCsrf|adminCsrf|anyCsrf|requireCsrf\s*\()/;
 const TOKEN_SOURCE = /(csrfHeadersFor\s*\(|csrfFetch\s*\(|withCsrfRetry\s*\()/;
@@ -50,6 +50,19 @@ const MEMBER_CALL = /(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|
 // variable is a call this scan cannot judge, and it has to say so rather than walk
 // past it.
 const PLAIN_CALL = /(?:\bwindow\s*\.\s*)?\b(fetch|csrfFetch|axios)\s*\(/;
+// The same shape the scan matches, exported so the suppression report counts exactly
+// the tokens the scan would have looked at. One definition, not two.
+const CALL_SHAPED = /(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|request)\s*\(|(?:\bwindow\s*\.\s*)?\b(fetch|csrfFetch|axios)\s*\(/g;
+const callShapedTokens = (source) => {
+  CALL_SHAPED.lastIndex = 0;
+  const tokens = [];
+  let match;
+  while ((match = CALL_SHAPED.exec(source)) !== null) {
+    const text = match[0].replace(/^[^\w$]+/, "");
+    tokens.push({ start: match.index + (match[0].length - text.length), end: match.index + match[0].length, text });
+  }
+  return tokens;
+};
 
 const walk = (dir, out = []) => {
   if (!fs.existsSync(dir)) return out;
@@ -434,22 +447,52 @@ const scanCsrfCallers = (root) => {
   const index = fileIndex(root);
   const violations = [];
   const undecided = [];
+  const suppressed = [];
   // One pass over the whole file, not line by line: a call's URL is often on the
   // next line, and a line-local reader calls every one of those undecided.
-  const CALL = /(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|request)\s*\(|(?:\bwindow\s*\.\s*)?\b(fetch|csrfFetch|axios)\s*\(/g;
+  // One binding, not a second copy of the literal. A scan widened on its own and a
+  // report that kept the old shape is a call the strip removes, the scan looks for and
+  // the report never mentions - the hole this whole report exists to close, with a
+  // comment beside it saying the pattern is defined once.
+  const CALL = CALL_SHAPED;
 
   for (const file of walk(path.join(root, "apps"))) {
     if (!/-ui\/src\//.test(file)) continue;
-    // Comments are NOT stripped here, unlike the route reader. This reader reads
-    // .tsx as well as .ts, and the walker knows strings but not JSX: a `//` in JSX
-    // text would blank the rest of the line and lose a real call, and an apostrophe
-    // in JSX text would open a quote that never closes and leave the rest of the
-    // file unstripped. Both are fail-opens, and they are a row of their own.
+    // What the scan matches against: the file with comments and the contents of
+    // string literals blanked. Matching the raw source read a sentence in a comment
+    // that happened to look like a call as a call site and reddened the gate, and a
+    // call written inside a string was read as one. The blanking keeps every offset
+    // and every newline, so the call's arguments are still read from `source` at the
+    // same index - only the matching text changes.
     const source = fs.readFileSync(file, "utf8");
+    const code = stripCommentsAndStrings(source);
+    // What the strip removed that looked like a call. A call-shaped token inside a
+    // comment, a string, a regex literal or a template's own text is not a call a
+    // browser runs, so it is not a violation - but it is also exactly what a swallow
+    // looks like, and the two are indistinguishable from the text alone. So each one
+    // is reported with the rule that removed it and has to be settled in
+    // scripts/csrf-callers-suppressed.json. A hole in the reader then arrives as a new
+    // entry in this list, in whatever position it was written, rather than as a green
+    // run over a caller nobody can see.
+    const blanked = blankedRanges(source);
+    if (blanked.length) {
+      for (const token of callShapedTokens(source)) {
+        const cut = blanked.find((range) => token.start < range.end && range.start < token.end);
+        if (!cut) continue;
+        const lineNo = source.slice(0, token.start).split("\n").length;
+        suppressed.push({
+          where: `${path.relative(root, file)}:${lineNo}`,
+          file: path.relative(root, file),
+          line: lineNo,
+          text: token.text,
+          rule: cut.kind,
+        });
+      }
+    }
     const names = bindings(file, source, tokenMods, index);
     let match;
     CALL.lastIndex = 0;
-    while ((match = CALL.exec(source)) !== null) {
+    while ((match = CALL.exec(code)) !== null) {
       const member = match[2] ? { receiver: match[1], method: match[2] } : null;
       const plain = match[3] ? { callee: match[3] } : null;
       const open = match.index + match[0].length - 1;
@@ -531,6 +574,7 @@ const scanCsrfCallers = (root) => {
     tokenModules: [...tokenMods],
     violations,
     ...splitAllowlisted(root, undecided),
+    ...splitSuppressed(root, suppressed),
   };
 };
 
@@ -600,6 +644,56 @@ const splitAllowlisted = (root, undecided) => {
   };
 };
 
+// A call-shaped token the strip removed is settled the same way an undecided call is,
+// in a file, with the rule that removed it and a reason. It is its own list rather than
+// a kind of undecided: an undecided call is a real call the gate cannot resolve, while
+// a token inside a comment is not a call at all, and folding them together would make
+// one count mean two things.
+const splitSuppressed = (root, suppressed) => {
+  const file = path.join(root, "scripts/csrf-callers-suppressed.json");
+  const entries = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+  const allowed = [];
+  const open = [];
+  const matches = entries.map(() => 0);
+  for (const token of suppressed) {
+    const hit = entries
+      .map((candidate, position) => ({ candidate, position }))
+      .filter(
+        ({ candidate }) =>
+          candidate.file === token.file &&
+          typeof candidate.call === "string" &&
+          normalise(candidate.call) === normalise(token.text) &&
+          candidate.line === token.line &&
+          candidate.rule === token.rule,
+      );
+    if (hit.length === 1) {
+      matches[hit[0].position] += 1;
+      allowed.push(`${token.where} ${normalise(token.text).slice(0, 80)} inside ${token.rule} text - ${hit[0].candidate.reason}`);
+    } else if (hit.length > 1) {
+      open.push(`${token.where} ${normalise(token.text).slice(0, 80)} inside ${token.rule} text is claimed by ${hit.length} entries`);
+    } else {
+      open.push(`${token.where} ${normalise(token.text).split("\n")[0].trim().slice(0, 100)} inside ${token.rule} text`);
+    }
+  }
+  const unused = entries
+    .map((entry, position) => ({ entry, position }))
+    .filter(({ entry, position }) => Number.isInteger(entry.line) && matches[position] === 0)
+    .map(({ entry }) => `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" matches no suppressed token`);
+  const unkeyed = entries
+    .filter((entry) => !Number.isInteger(entry.line))
+    .map(
+      (entry) =>
+        `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" has no line, so it would clear every suppressed token worded the same way in that file`,
+    );
+  return {
+    suppressed: open,
+    allowedSuppressed: allowed,
+    unusedSuppressed: unused,
+    unkeyedSuppressed: unkeyed,
+    suppressedRaw: suppressed,
+  };
+};
+
 // The exit code, so the spec can assert that an undecided call fails the run
 // rather than printing a line nobody gates on.
 //
@@ -636,6 +730,11 @@ const report = (root, out = console.log, err = console.error) => {
     );
     for (const file of unread) err(`  ? ${file}`);
   }
+  // Printed on a green run too: a list that only appears when something is wrong
+  // cannot be cited as evidence that nothing is.
+  out(
+    `csrf callers: ${result.suppressedRaw.length} call-shaped token(s) inside comments, strings, regexes or template text, of which ${result.allowedSuppressed.length} are settled in scripts/csrf-callers-suppressed.json`
+  );
   if (result.unverifiableRoutes.length) {
     out(`${result.unverifiableRoutes.length} guarded route(s) with no literal segment to match on:`);
     for (const route of result.unverifiableRoutes) out(`  ? ${route}`);
@@ -644,9 +743,25 @@ const report = (root, out = console.log, err = console.error) => {
     out(`${result.allowedUndecided.length} call(s) reviewed as safe in scripts/csrf-callers-allowlist.json:`);
     for (const call of result.allowedUndecided) out(`  + ${call}`);
   }
+  if (result.allowedSuppressed.length) {
+    out(`${result.allowedSuppressed.length} call-shaped token(s) inside text a browser does not run, reviewed as safe in scripts/csrf-callers-suppressed.json:`);
+    for (const token of result.allowedSuppressed) out(`  + ${token}`);
+  }
   if (result.undecided.length) {
     err(`${result.undecided.length} call(s) this scan could not decide, so the check cannot pass:`);
     for (const call of result.undecided) err(`  ? ${call}`);
+  }
+  if (result.suppressed.length) {
+    err(`${result.suppressed.length} call-shaped token(s) the strip removed and no entry settles, so the check cannot pass:`);
+    for (const token of result.suppressed) err(`  ? ${token}`);
+  }
+  if (result.unusedSuppressed.length) {
+    err(`${result.unusedSuppressed.length} suppression entr(ies) match no removed token, so they settle nothing and are not a review:`);
+    for (const entry of result.unusedSuppressed) err(`  ! ${entry}`);
+  }
+  if (result.unkeyedSuppressed.length) {
+    err(`${result.unkeyedSuppressed.length} suppression entr(ies) carry no line, so they are not a review of any one token:`);
+    for (const entry of result.unkeyedSuppressed) err(`  ! ${entry}`);
   }
   if (result.violations.length) {
     err(`${result.violations.length} caller(s) of a guarded write send no token:`);
@@ -669,6 +784,9 @@ const report = (root, out = console.log, err = console.error) => {
     unread.length ||
     result.violations.length ||
     result.undecided.length ||
+    result.suppressed.length ||
+    result.unusedSuppressed.length ||
+    result.unkeyedSuppressed.length ||
     result.unusedAllowlist.length ||
     result.unkeyedAllowlist.length ||
     result.unresolvedRoutes.length
@@ -681,6 +799,8 @@ const report = (root, out = console.log, err = console.error) => {
 
 module.exports = {
   scanCsrfCallers,
+  callShapedTokens,
+  blankedRanges,
   argAt,
   headersValue,
   report,

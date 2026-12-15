@@ -1,0 +1,6 @@
+import axios from "axios";
+
+// A call left in a comment is not a call: it never runs, so it sends no request
+// and no token is owed.
+// axios.post("/product/api/widgets/7/twist", {});
+export const real = 1;

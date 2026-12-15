@@ -1,0 +1,9 @@
+import axios from "axios";
+
+// A regex literal whose body is a bare quote, in a statement position, with the call
+// using the same quote character. The quote in the literal is not the start of a
+// string: read as one, it closes at the quote opening the call's URL and blanks the
+// call between them.
+export const afterQuoteBody = (x: string) => {
+  if (x) /'/.test(x) || axios.post('/product/api/widgets/7/twist', {});
+};

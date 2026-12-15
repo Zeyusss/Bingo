@@ -1,0 +1,9 @@
+import axios from "axios";
+
+// A commented-out write whose text only a widened call pattern would match: a bare
+// method call with no receiver. Today's pattern does not see it at all, which is the
+// point - if the pattern is widened, the strip has already blanked this line, so only
+// the suppression report can still surface it, and it does that only because the scan
+// and the report share one binding.
+// post("/product/api/widgets/7/twist") was the old helper
+export const legacyNote = 1;

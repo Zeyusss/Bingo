@@ -1,0 +1,30 @@
+[
+  {
+    "file": "apps/demo-ui/src/commentMentionsCall.ts",
+    "call": "axios.post(",
+    "line": 2,
+    "rule": "comment",
+    "reason": "prose in a line comment that reads like a call - the fixture this strip exists for, and it is not code"
+  },
+  {
+    "file": "apps/demo-ui/src/commentedOutCall.ts",
+    "call": "axios.post(",
+    "line": 5,
+    "rule": "comment",
+    "reason": "a real call left commented out: it never runs, so it sends no request and owes no token"
+  },
+  {
+    "file": "apps/demo-ui/src/stringMentionsCall.ts",
+    "call": "axios.post(",
+    "line": 4,
+    "rule": "string",
+    "reason": "a call written inside a string literal - text, not a call site"
+  },
+  {
+    "file": "apps/demo-ui/src/templateTextCaller.ts",
+    "call": "axios.post(",
+    "line": 7,
+    "rule": "template",
+    "reason": "a call written in a template literal's own text - printed, not run, and not a call site"
+  }
+]

@@ -19,6 +19,8 @@ import {
   appsFilesOnDisk,
   appsFilesRead,
   unreadAppFiles,
+  callShapedTokens,
+  blankedRanges,
 } from "../../scripts/check-csrf-callers";
 
 const FIXTURES = path.join(__dirname, "fixtures/csrf-callers/guarded");
@@ -52,6 +54,171 @@ afterAll(() => {
 const files = (result: { violations: string[] }) => result.violations.map((v) => path.basename(v.split(":")[0]));
 
 describe("the caller scan", () => {
+  // Text that is not code is not a call site. The scan used to match the raw source,
+  // so a comment's prose that read like a call reddened the gate - one sentence of
+  // mine did - and a call written inside a string was read as one. Each case below is
+  // a real violation shape (a bare axios write to a guarded path) in the wrong place.
+  it.each([
+    ["commentMentionsCall.ts", "a comment that mentions a call"],
+    ["stringMentionsCall.ts", "a string containing a call"],
+    ["commentedOutCall.ts", "a real call left commented out"],
+  ])("does not report %s (%s)", (file) => {
+    const result = scanCsrfCallers(tree);
+
+    expect(files(result)).not.toContain(file);
+    expect(result.undecided.map((entry: string) => path.basename(entry.split(":")[0]))).not.toContain(file);
+  });
+
+  it("still reports a real call whose URL is a template literal", () => {
+    // The other half of the strip: blanking a string's contents must not blank the
+    // call that uses it. This one is a bare axios write to a guarded path.
+    const result = scanCsrfCallers(tree);
+
+    expect(files(result)).toContain("templateUrlCaller.ts");
+  });
+
+  // The other direction, and the one a green run cannot show: a call the reader
+  // blanks is a caller the gate can no longer see, while the file is still read and
+  // every count is unchanged. Each shape below is a real bare axios write to a
+  // guarded path that the reader used to blank along with the text around it - the
+  // whole template in one go, the code between two apostrophes in JSX text, the rest
+  // of a line whose `//` sat inside a regex literal, and the rest of a line whose
+  // `//` was a URL in JSX text.
+  it.each([
+    ["templateInterpolationCaller.ts", "a call inside a template interpolation"],
+    ["jsxApostropheCaller.tsx", "a call on a JSX line with an apostrophe before it"],
+    ["regexThenCall.ts", "a call after a regex literal that contains a slash pair"],
+    ["jsxUrlTextCaller.tsx", "a call after a URL written as JSX text"],
+    ["regexAfterAssignCaller.ts", "a call after a slash-pair regex in a value position"],
+    ["regexAfterArrowCaller.ts", "a call after a slash-pair regex that opens an arrow body"],
+    ["regexAfterCallCaller.ts", "a call after a slash-pair regex that is an if body"],
+    ["regexAfterBlockCaller.ts", "a call after a slash-pair regex that follows a block"],
+    ["divisionAfterIncrementCaller.ts", "a call after a division following a postfix increment"],
+    ["regexQuoteBodyCaller.ts", "a call after a regex whose body is a bare quote"],
+  ])("still reports %s (%s)", (file) => {
+    const result = scanCsrfCallers(tree);
+
+    expect(files(result)).toContain(file);
+  });
+
+  // The invariant, and the reason it exists rather than another condition: a call the
+  // reader blanks is a caller the gate can no longer see, and no list of shapes can
+  // cover the next position somebody writes. So the reader reports every range it
+  // blanked with the rule that blanked it, and the scan reports every call-shaped
+  // token whose own span that range covers. A hole then arrives as a new entry in
+  // that list, in whatever position it was written, and has to be settled by an entry
+  // in scripts/csrf-callers-suppressed.json that names the rule and gives a reason.
+  it("reports the call-shaped tokens the strip removes, each with the rule that removed it", () => {
+    const result = scanCsrfCallers(tree);
+
+    expect(
+      result.suppressedRaw.map((token: { file: string; line: number; rule: string }) => `${token.file}:${token.line} ${token.rule}`),
+    ).toEqual([
+      "apps/demo-ui/src/commentMentionsCall.ts:2 comment",
+      "apps/demo-ui/src/commentedOutCall.ts:5 comment",
+      "apps/demo-ui/src/stringMentionsCall.ts:4 string",
+      "apps/demo-ui/src/templateTextCaller.ts:7 template",
+    ]);
+    // All four are settled by the fixture tree's own suppression file, so none is
+    // open, and no entry there is stale. Three of the four rules are exercised by a
+    // fixture here; `regex` is exercised only by the mutation that widens the reader.
+    expect(result.suppressed).toEqual([]);
+    expect(result.allowedSuppressed.length).toBe(4);
+    expect(result.unusedSuppressed).toEqual([]);
+    expect(result.unkeyedSuppressed).toEqual([]);
+  });
+
+  it("fails the run when the strip removed a call and nothing settles it", () => {
+    // The pin for the invariant. A swallow looks exactly like prose from the text
+    // alone - this file's call sits inside a comment - so the only thing that can
+    // tell them apart is that somebody has to settle it. Unsettled, it fails the run
+    // and names the file and the line.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-swallow-"));
+    materialise(FIXTURES, root);
+    fs.writeFileSync(
+      path.join(root, "apps/demo-ui/src/swallowed.ts"),
+      [
+        'import axios from "axios";',
+        "",
+        '// if (x) /\\//.test(y) || axios.post("/product/api/widgets/7/twist", {})',
+        "",
+      ].join("\n"),
+    );
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = report(root, (line: string) => out.push(line), (line: string) => err.push(line));
+
+    expect(code).toBe(1);
+    expect(err.join("\n")).toContain("apps/demo-ui/src/swallowed.ts:3");
+    expect(err.join("\n")).toContain("inside comment text");
+  });
+
+  it("keeps the call pattern in one binding, so the scan cannot outrun the report", () => {
+    // Two copies of the pattern is a hole with a comment beside it: widen the scan's
+    // copy and the strip still blanks what the widened copy looks for, so the call is
+    // removed, unfound and unmentioned. The report is only a guarantee while the two
+    // readers are the same pattern, so the pattern is defined once and the file says
+    // so.
+    const source = fs.readFileSync(path.join(ROOT, "scripts/check-csrf-callers.js"), "utf8");
+
+    // The scan's pattern by a piece of its own text: `MEMBER_CALL` beside it starts
+    // the same way and is a different pattern with a different job, so the needle is
+    // the tail only the scan's pattern has.
+    const needle = "(get|post|put|patch|delete|request)\\s*\\(|(?:\\bwindow";
+    expect(source.split(needle).length - 1).toBe(1);
+    expect(source).toContain("const CALL = CALL_SHAPED;");
+  });
+
+  it("blanks a commented-out bare post(, so only the shared pattern can surface it", () => {
+    // The shape a widened pattern would look for and the report would have missed with
+    // two copies: the line is inside a comment, so the strip has already blanked it and
+    // no scan can find it in the stripped text. It is reported only because the scan
+    // and the report read the same pattern - and today that pattern does not match a
+    // bare `post(`, so it is not reported at all.
+    const source = fs.readFileSync(path.join(FIXTURES, "apps/demo-ui/src/commentedOutBarePost.ts.txt"), "utf8");
+    const ranges = blankedRanges(source);
+    const widened = /(?:^|[^\w.$])(post|put|patch)\s*\(/g;
+    const tokens = [...source.matchAll(widened)].map((match) => ({
+      start: (match.index ?? 0) + match[0].length - match[0].trimStart().length,
+      end: (match.index ?? 0) + match[0].length,
+    }));
+
+    expect(tokens.length).toBe(1);
+    const cut = ranges.filter((range: { start: number; end: number }) => tokens[0].start < range.end && range.start < tokens[0].end);
+    expect(cut.map((range: { kind: string }) => range.kind)).toEqual(["comment"]);
+    expect(callShapedTokens(source).map((token: { text: string }) => token.text)).toEqual([]);
+  });
+
+  it("blanks no call-shaped token in any shape the reader has been taught", () => {
+    // The invariant held as a property, over the shapes themselves rather than over
+    // the answers: whatever the reader decides about a file, no call-shaped token in
+    // the raw source may end up inside a range it blanked. Reintroduce a swallow and
+    // this reds with the shape that swallowed it, before any report is printed.
+    const shapes = [
+      "templateInterpolationCaller.ts",
+      "jsxApostropheCaller.tsx",
+      "jsxUrlTextCaller.tsx",
+      "regexThenCall.ts",
+      "regexAfterAssignCaller.ts",
+      "regexAfterArrowCaller.ts",
+      "regexAfterCallCaller.ts",
+      "regexAfterBlockCaller.ts",
+      "regexQuoteBodyCaller.ts",
+      "divisionAfterIncrementCaller.ts",
+    ];
+    for (const name of shapes) {
+      const source = fs.readFileSync(path.join(FIXTURES, "apps/demo-ui/src", `${name}.txt`), "utf8");
+      const ranges = blankedRanges(source);
+      const tokens = callShapedTokens(source);
+
+      expect(tokens.length).toBeGreaterThan(0);
+      for (const token of tokens) {
+        const cut = ranges.filter((range: { start: number; end: number }) => token.start < range.end && range.start < token.end);
+        expect({ shape: name, token: token.text, cut }).toEqual({ shape: name, token: token.text, cut: [] });
+      }
+    }
+  });
+
   it("reports a call through the axios package to a guarded path", () => {
     const result = scanCsrfCallers(tree);
 

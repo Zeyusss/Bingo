@@ -1,0 +1,7 @@
+import axios from "axios";
+
+// Two apostrophes on one JSX line, with a real call between them. The first one is
+// the apostrophe in "Don't" - the character before it is a letter, so it is text,
+// not the start of a string. Reading it as a string blanked from there to the quote
+// that opens the URL, and the call went with it.
+export const Note = () => <p>Don't call axios.post('/product/api/widgets/7/twist') here</p>;

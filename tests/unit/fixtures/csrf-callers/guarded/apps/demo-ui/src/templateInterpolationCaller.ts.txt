@@ -1,0 +1,8 @@
+import axios from "axios";
+
+// The call is inside a template interpolation, and an interpolation is code: the
+// template's own text is a string, `${ ... }` is not. Blanking the whole template
+// as one literal lost this call while the file was still read and the counts were
+// unchanged.
+export const describeOrder = (body: unknown) =>
+  `order: ${axios.post("/product/api/widgets/7/twist", body)}`;

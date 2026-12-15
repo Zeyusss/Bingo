@@ -1,0 +1,7 @@
+import axios from "axios";
+
+// A call written inside a template's own text, not in an interpolation: it is text a
+// browser prints, not a call it runs. Reported as a suppression with the template
+// rule so the rule value is exercised by a fixture rather than only by a mutation.
+export const hint = () =>
+  `to twist a widget call axios.post("/product/api/widgets/7/twist", {}) yourself`;

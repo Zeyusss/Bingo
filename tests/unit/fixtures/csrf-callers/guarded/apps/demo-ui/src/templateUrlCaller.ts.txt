@@ -1,0 +1,5 @@
+import axios from "axios";
+
+// The call itself is code even though its URL is a template literal: the strip
+// blanks the string's contents, not the call, so this one must still be reported.
+export const poke = (id: string) => axios.post(`/product/api/widgets/${id}/twist`, {});
