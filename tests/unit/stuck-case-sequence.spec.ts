@@ -32,6 +32,9 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 804: a refunding decision names the order lines it gives back.
     order_items: [],
     case_events: [],
+    // The decision appends `refund_committed` in its own transaction, so this store has to hold
+    // the log it writes - not only the models the sequence happened to touch before.
+    order_events: [],
     ledger_entries: [],
     notifications: [],
     users: [],
@@ -100,12 +103,19 @@ jest.mock("@packages/libs/prisma", () => {
     return out;
   };
 
+  // Counts the ids this store mints for rows it creates, the way the database would.
+  let minted = 0;
+
   const collection = (name: string) => ({
     findUnique: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
     findFirst: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
     findMany: async ({ where, select }: Row = {}) => store[name].filter((row) => matches(where ?? {}, row)).map((row) => pick(row, select)),
+    // The database mints `_id` on insert and every reader here takes a row's id from it, so a
+    // created row without one is a row the database could never return: the log reader's parser
+    // refuses a `$oid` that decodes to nothing, which is the right answer to an id it cannot
+    // decode. The seed carries ids because it was written by hand; the writer's rows do not.
     create: async ({ data }: Row) => {
-      const row = { ...data };
+      const row = { ...data, id: (data as Row).id ?? `${name}-row-${++minted}` };
       store[name].push(row);
       return { ...row };
     },
@@ -152,6 +162,8 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: collection("order_cases"),
     order_items: collection("order_items"),
     case_events: collection("case_events"),
+    // The decision appends `refund_committed` in the transaction that clears the case mark.
+    order_events: collection("order_events"),
     ledger_entries: collection("ledger_entries"),
     notifications: collection("notifications"),
     users: collection("users"),
@@ -161,6 +173,21 @@ jest.mock("@packages/libs/prisma", () => {
     // covered by case-decision.spec.ts, against a double that only keeps what the
     // callback resolved with.
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
+    // The writer moves an order's version with one raw `findAndModify` and takes the number it
+    // landed on from the reply, because Prisma's `{ increment: 1 }` cannot give a row that has no
+    // version a number. This answers against the store's own order row rather than a canned number,
+    // so the seq the log is written under is the version the row actually holds.
+    $runCommandRaw: jest.fn(async (command: any) => {
+      if (command?.findAndModify === "orders") {
+        const wanted = command?.query?._id?.$oid;
+        const row = store.orders.find((candidate) => String(candidate.id) === String(wanted));
+        if (!row) throw new Error(`stuck-case store: findAndModify matched no order ${String(wanted)}`);
+        row.stateVersion = Number(row.stateVersion ?? 0) + 1;
+        return { value: { stateVersion: row.stateVersion }, ok: 1 };
+      }
+      if (command?.updates) return { n: 1, nModified: 1, ok: 1 };
+      return { cursor: { firstBatch: [] }, ok: 1 };
+    }),
   };
   prisma.__store = store;
   return { __esModule: true, default: prisma };

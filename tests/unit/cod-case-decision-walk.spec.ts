@@ -16,11 +16,19 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    // The decision appends `refund_committed` in this transaction. The reads are answered as a
+    // fresh log - nothing recorded, nothing to fold - because this file is about the label the
+    // provider's answer turns into, not about the log; what it must not do is throw.
+    order_events: { findUnique: jest.fn(async () => null), create: jest.fn(), findMany: jest.fn(async () => []) },
     ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn() },
     ledger_refusals: { create: jest.fn() },
     wallet_locks: { upsert: jest.fn(async () => ({ serial: 1 })) },
     shops: { findUnique: jest.fn(async () => null) },
   };
+  // The version the writer moves, answered as a number that actually moves rather than a
+  // constant: a canned answer is the shape this file has no way to notice is wrong.
+  let stateVersion = 0;
+
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), aggregateRaw: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
@@ -31,6 +39,11 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: { create: jest.fn(), findFirst: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
+  (tx as any).$runCommandRaw = jest.fn(async (command: any) => {
+    if (command?.findAndModify === "orders") return { value: { stateVersion: ++stateVersion }, ok: 1 };
+    if (command?.updates) return { n: 1, nModified: 1, ok: 1 };
+    return { cursor: { firstBatch: [] }, ok: 1 };
+  });
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
 });

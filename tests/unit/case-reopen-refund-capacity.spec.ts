@@ -28,6 +28,10 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 804: a refunding decision names the order lines it gives back.
     order_items: [],
     case_events: [],
+    // A refunding decision now appends `refund_committed` in the same transaction that clears the
+    // case mark: the fold has read that kind since it was written and nothing wrote it, so the
+    // money window a refund sits in reached no money axis at all. The store models the log.
+    order_events: [],
     ledger_entries: [],
     notifications: [],
     users: [],
@@ -96,12 +100,34 @@ jest.mock("@packages/libs/prisma", () => {
     return out;
   };
 
+  // `orderBy` is honoured on one numeric key, because the log's writers ask for the highest seq and
+  // the fold asks for the whole chain in order. Ignoring it answered "the first row" to both, which
+  // made a writer believe the log ran ahead of the order's version and take a different number - a
+  // double that answers the wrong row is worse than one that throws.
+  const ordered = (rows: Row[], orderBy?: Row): Row[] => {
+    const entries = Object.entries(orderBy ?? {});
+    if (entries.length === 0) return rows;
+    const [key, dir] = entries[0];
+    return [...rows].sort((a, b) => (Number(a[key] ?? 0) - Number(b[key] ?? 0)) * (dir === "desc" ? -1 : 1));
+  };
+
+  // Counts the ids this store mints for rows it creates, the way the database would.
+  let minted = 0;
+
   const collection = (name: string) => ({
     findUnique: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
-    findFirst: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
-    findMany: async ({ where, select }: Row = {}) => store[name].filter((row) => matches(where ?? {}, row)).map((row) => pick(row, select)),
+    findFirst: async ({ where, select, orderBy }: Row = {}) =>
+      pick(ordered(store[name].filter((row) => matches(where ?? {}, row)), orderBy)[0], select),
+    findMany: async ({ where, select, orderBy }: Row = {}) =>
+      ordered(store[name].filter((row) => matches(where ?? {}, row)), orderBy).map((row) => pick(row, select)),
+    // The database mints `_id` on insert and every reader in this service takes a row's id from
+    // it, so a created row without one is not a row the database could ever return. The seed
+    // carries ids because it was written by hand; the events the decision appends do not, and
+    // leaving them id-less made the log unreadable the second time it was read - the reader's
+    // parser refuses a `$oid` that decodes to nothing, which is the right answer to an id it
+    // cannot decode. Minting here is what a double owes the code it stands in for.
     create: async ({ data }: Row) => {
-      const row = { ...data };
+      const row = { ...data, id: (data as Row).id ?? `${name}-row-${++minted}` };
       store[name].push(row);
       return { ...row };
     },
@@ -146,6 +172,8 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: collection("order_cases"),
     order_items: collection("order_items"),
     case_events: collection("case_events"),
+    // The decision now appends `refund_committed` in the transaction that clears the case mark.
+    order_events: collection("order_events"),
     ledger_entries: collection("ledger_entries"),
     notifications: collection("notifications"),
     users: collection("users"),
@@ -155,6 +183,23 @@ jest.mock("@packages/libs/prisma", () => {
     // covered by case-decision.spec.ts, against a double that only keeps what the
     // callback resolved with.
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
+    // The writer moves an order's version with one raw `findAndModify` and takes the number it landed
+    // on from the reply, because Prisma's `{ increment: 1 }` cannot give a row that has no version a
+    // number. The seeded order has no `stateVersion`, which is the shape that write exists for, so
+    // this answers against the store's own row instead of a canned number: a canned `1` would hand
+    // the second append on this order the seq the first one already took, which is a shape the
+    // server refuses and a double must not invent.
+    $runCommandRaw: jest.fn(async (command: any) => {
+      if (command?.findAndModify === "orders") {
+        const wanted = command?.query?._id?.$oid;
+        const row = store.orders.find((candidate: Row) => String(candidate.id) === String(wanted));
+        if (!row) throw new Error(`stuck-case store: findAndModify matched no order ${String(wanted)}`);
+        row.stateVersion = Number(row.stateVersion ?? 0) + 1;
+        return { value: { stateVersion: row.stateVersion }, ok: 1 };
+      }
+      if (command?.updates) return { n: 1, nModified: 1, ok: 1 };
+      return { cursor: { firstBatch: [] }, ok: 1 };
+    }),
   };
   prisma.__store = store;
   return { __esModule: true, default: prisma };
@@ -191,6 +236,9 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { resolveProvider } from "../../apps/order-service/src/utils/payment-provider";
 import { decideCase } from "../../apps/order-service/src/utils/case-decision";
+import { deriveOrderState, orderStateForScreen } from "@packages/utils/order-state";
+import { moneyOutcomeOf } from "@packages/utils/money-outcome";
+import { PAYMENT_FIGURE_LABEL } from "@packages/utils/payment-copy";
 import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
 
 const store = (prisma as any).__store;
@@ -275,6 +323,43 @@ describe("a reopened case and the lines its abandoned round took", () => {
     expect(allocation.reduce((sum: number, row: any) => sum + row.amountMinor, 0)).toBe(500_00);
   });
 
+  it("writes the second decision's commitment under a key the first cannot have used", async () => {
+    // The generation is what stops a reopened round's commitment from being read as a retry of the
+    // first round's. The other cases assert only that the key ends `:committed`, which passes just as
+    // well when the generation drops out of it - and then the second decision is offered under the
+    // first one's key, the writer answers "already" and appends nothing, and the buyer's second
+    // refund reaches no money axis. That is the collision this case exists to keep shut.
+    const first = await decideCase({
+      caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 250_00,
+    });
+    expect(first).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
+      status: () => ({ json: () => {} }),
+    } as any, jest.fn());
+
+    const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(second).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    const keys = store.order_events
+      .filter((row: any) => row.kind === "refund_committed")
+      .map((row: any) => String(row.idempotencyKey ?? row.discriminator ?? ""));
+    expect(keys).toHaveLength(2);
+    // Generation 0 drops its suffix, so the first decision's key is the bare form; the second has to
+    // carry the generation, because a key the first could have used is a key the writer refuses.
+    expect(keys[0]).toContain("case-decision:case-1:committed");
+    expect(keys[0]).not.toMatch(/case-decision:case-1:\d+:committed$/);
+    expect(keys[1]).toMatch(/case-decision:case-1:\d+:committed$/);
+    expect(keys[1]).not.toBe(keys[0]);
+
+    // And the number each row was written under is the version the write landed on, not a constant:
+    // the writer takes it from the findAndModify reply, so a double answering a canned 1 would give
+    // both rows the same seq, and this is where that shows. The log's ordering and the nightly
+    // invariant that seq equals the order's stateVersion both rest on that number moving.
+    const seqs = store.order_events.filter((row: any) => row.kind === "refund_committed").map((row: any) => row.seq);
+    expect(seqs).toEqual([1, 2]);
+  });
+
   it("still caps the reopened round at what the line actually holds", async () => {
     await decideCase({
       caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 250_00,
@@ -287,5 +372,108 @@ describe("a reopened case and the lines its abandoned round took", () => {
       caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 300_00,
     });
     expect(over).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
+  });
+});
+
+describe("the money window a decision commits", () => {
+  // The other half of the same fact. The decision appends `refund_committed` because the fold has
+  // read that kind since it was written and nothing wrote it; what it must NOT append is
+  // `refund_settled`, which is the money actually moving. A commit and a settlement on one decision
+  // would tell every reader that a promise had been paid, and the window would never be visible at
+  // all - which is the state the product was in before this cut, one event later.
+  it("appends the commitment and not the settlement", async () => {
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    const kinds = store.order_events.map((row: any) => row.kind);
+    expect(kinds.filter((kind: string) => kind === "refund_committed")).toHaveLength(1);
+    expect(kinds).not.toContain("refund_settled");
+
+    const committed = store.order_events.find((row: any) => row.kind === "refund_committed");
+    // Which window the money is in travels with the commitment: the provider has it, or a person
+    // owes it. Without it a reader cannot tell the two apart.
+    expect(committed.data.window).toBe("manual_pending");
+    // The key is the decision's, so a retried transaction cannot append a second commitment for one
+    // promise of money.
+    expect(String(committed.idempotencyKey ?? committed.discriminator ?? "")).toContain(":committed");
+  });
+
+  it("writes no commitment at all when the decision does not refund", async () => {
+    // The guard's other arm: a rejected decision decides the case and moves no money, so a
+    // commitment here would promise a refund nobody approved.
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+    expect(decided).toMatchObject({ ok: true });
+
+    const kinds = store.order_events.map((row: any) => row.kind);
+    expect(kinds).not.toContain("refund_committed");
+    expect(kinds).not.toContain("refund_settled");
+  });
+});
+
+describe("the commitment reaches the money axis", () => {
+  // End to end rather than at each seam: three assertions at three seams would each be true about a
+  // chain broken between them. So the decision runs, the log it wrote is folded with the real fold,
+  // and the fold's own moneyState is carried into the money outcome.
+  //
+  // The buyer's sentence is asserted on the label this state maps to rather than through
+  // `paymentFiguresOf`: that function needs the resolved `refundView` as well as the state, and a
+  // figure array built from a half-filled input would prove the input rather than the chain. The
+  // figure that carries `notYetBack` is the copy spec's to pin.
+  const foldAfterDecision = async () => {
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    const events = store.order_events.map((row: any, index: number) => ({
+      ...row,
+      seq: row.seq ?? index + 1,
+      orderId: "order-1",
+    }));
+    return deriveOrderState(events);
+  };
+
+  it("folds the commitment into refund_pending, which the money axis reads as owed", async () => {
+    const state = await foldAfterDecision();
+
+    // The state the log now reaches, and which nothing wrote before this cut.
+    expect(state?.moneyState).toBe("refund_pending");
+
+    const moneyOutcome = moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: "pending" });
+    expect(moneyOutcome.kind).toBe("owed");
+
+    expect(PAYMENT_FIGURE_LABEL.notYetBack).toBe("Not yet back");
+  });
+
+  it("still gives with_the_shop to a state that is not in the window", () => {
+    // The mapping has to be a mapping and not a constant: without this, "refund_pending gives owed"
+    // would pass just as well on an arm that answered owed to everything.
+    expect(moneyOutcomeOf({ moneyState: "paid", refundStatus: null }).kind).toBe("with_the_shop");
+  });
+});
+
+describe("the screen's money state comes from the log, not the row's status column", () => {
+  // The other half of the same claim, and the reason the two cases above are enough for the buyer's
+  // screen: `getOrderDetails` reads `order_events`, maps them with `storedHeadlineEvent` and derives
+  // with `orderStateForScreen` (orders.ts:4672 and :4679), so the state the screen shows is the fold's
+  // and never the `status` column. A decision leaves that column at Paid; the log is what moved.
+  //
+  // Stated about the derivation rather than about the endpoint, because the derivation is what a later
+  // "fix" would break: someone making the screen read the row would red this, where a case that drove
+  // the whole endpoint could pass while the row's column happened to agree.
+  it("derives refund_pending for a row whose status column still says Paid", async () => {
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    // The row as the decision left it: the money did not move, so the column is untouched.
+    expect(store.orders[0].status).toBe("Paid");
+
+    const events = store.order_events.map((row: any, index: number) => ({
+      ...row,
+      seq: row.seq ?? index + 1,
+      orderId: "order-1",
+    }));
+    // No usable projection: the screen falls back to the log, which is the arm that has to be right.
+    const state = orderStateForScreen(null, null, events);
+
+    expect(state?.moneyState).toBe("refund_pending");
+    expect(moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: null }).kind).toBe("owed");
   });
 });

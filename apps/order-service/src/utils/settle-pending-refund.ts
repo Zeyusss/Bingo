@@ -648,6 +648,29 @@ export const settlePendingRefund = async (
       deps.logger.info(
         `[order-lifecycle] Retried the refund for order ${order.id}: accepted by the provider, still pending.`,
       );
+      // The second moment the fold's `refund_committed` is written, and the one that covers a row
+      // that never came through a case: a cancellation queues a refund as "pending" in the same
+      // write that ends the order, so the log's last money fact was the cancellation and every
+      // reader folding it said the order was still simply paid. The provider has now taken the
+      // refund and not paid it out, which is the window itself.
+      //
+      // The key is the commitment, not the attempt: the cap the refund was queued with and the
+      // base it is measured from do not move while it sits in the window, so a sweep that asks
+      // again and is told "still pending" appends nothing, and a re-queued refund after a
+      // settlement carries a different pair and is a different promise. A key off the clock or
+      // the attempt count would append one event per sweep.
+      await recordOrderEventIn(
+        db,
+        {
+          orderId: order.id,
+          kind: 'refund_committed',
+          actorType: 'system',
+          discriminator: `pending-request:${Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)))}:${Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))}`,
+          at: new Date(now),
+          data: { amountMinor: owedMinor },
+        },
+        { where: { id: order.id }, data: {} },
+      );
       return { state: 'pending' };
     }
 
