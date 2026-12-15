@@ -85,6 +85,37 @@ const db = prisma as any;
 const claimWhere = (..._ids: string[]) => ({});
 const claimData = (...ids: string[]) => ({ refundSettledIds: { push: ids } });
 
+// The status clause both allocation writes carry, written out here rather than imported:
+// a copy in the test is what makes a dropped arm red instead of silently matching itself.
+// "manual" is the hand settlement's own state, "manual_pending" a case's, "disputed" a
+// chargeback's - a provider refund records nothing on those rows (row 888).
+// The figure a guarded allocation write was planned from, wherever the clause sits: the
+// write carries two questions under AND now - the figure it read, and whether another
+// writer owns the row - so a simulator that only reads the top level stops seeing the
+// guard and starts believing an unguarded write landed.
+const figureGuardOf = (where: any): number | undefined => {
+  if (!where) return undefined;
+  if (typeof where.refundedMinor === "number") return where.refundedMinor;
+  for (const arm of Array.isArray(where.AND) ? where.AND : []) {
+    if (typeof arm?.refundedMinor === "number") return arm.refundedMinor;
+  }
+  return undefined;
+};
+const carriesAFigureGuard = (where: any): boolean =>
+  !!where && (where.refundedMinor !== undefined || where.OR !== undefined || Array.isArray(where.AND));
+
+const ownedByAnotherWriter = (states: string[]) => ({
+  OR: [
+    { refundStatus: { notIn: states } },
+    { refundStatus: { isSet: false } },
+  ],
+});
+// The figure write refuses the rows a case, a hand settlement or a chargeback owns; the
+// promotion refuses those and a row already refunded, because it closes a row rather than
+// moving a figure. Two lists, because the two writes ask two questions.
+const FIGURE_OWNED = ["disputed", "manual", "manual_pending", "unverified"];
+const PROMOTION_OWNED = ["refunded", ...FIGURE_OWNED];
+
 const cache = redis as any;
 const webhooks = (stripe as any).webhooks;
 const charges = (stripe as any).charges;
@@ -481,7 +512,7 @@ describe("charge.refunded", () => {
         // Guarded on the figure the plan was built from, so a write that lands
         // after another writer has recorded money matches nothing instead of
         // overwriting it.
-        where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }], ...claimWhere("re_1") },
+        where: { id: "o1", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") },
         data: { refundedMinor: 1000, refundSettledMinor: 1000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") },
       },
     ]);
@@ -550,7 +581,7 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }], ...claimWhere("re_1") }, data: { refundedMinor: 30000, refundSettledMinor: 30000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
+      { where: { id: "o2", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 30000, refundSettledMinor: 30000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
@@ -583,10 +614,7 @@ describe("charge.refunded", () => {
         id: "o2",
         // Under the figure the first write set, so this write can never lower one.
         refundedMinor: 40000,
-        OR: [
-          { refundStatus: { notIn: ["refunded", "disputed", "manual_pending", "unverified"] } },
-          { refundStatus: { isSet: false } },
-        ],
+        ...ownedByAnotherWriter(PROMOTION_OWNED),
       },
       data: {
         refundStatus: "refunded",
@@ -601,6 +629,50 @@ describe("charge.refunded", () => {
     expect(
       netRevenueOf({ total: 400, refundedMinor: 40000, refundStatus: "refunded" }),
     ).toBe(0);
+  });
+
+  it("does not write the refund figure on a row a case, a dispute or a hand settlement owns", async () => {
+    // Row 888. The status promotion beside this write has always refused a row a case, a
+    // dispute or a hand settlement owns; the figure write under it did not, so a partial
+    // refund could raise refundedMinor on exactly those rows. The comment in the handler
+    // said so plainly ("the figure above is this writer's existing behaviour for those
+    // rows"), and this case is the one that makes it untrue.
+    //
+    // The row here is a case's: it holds a decided 200.00 of a 400.00 order, its status is
+    // the case's own, and a refund list naming it for the whole 400.00 lands on top. The
+    // plan raises the figure to the order's total - and a case that then settles does so
+    // against a number the provider moved under it.
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...order,
+        id: "o1",
+        total: 400,
+        status: "Paid",
+        refundStatus: "manual_pending",
+        refundedMinor: 20000,
+        refundOwedMinor: 20000,
+        refundSettledMinor: 0,
+      },
+      { ...order, id: "o2", total: 400, status: "Paid", refundStatus: null, shop: { sellerId: "seller-2" } },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 40000, status: "succeeded", metadata: { orderId: "o1" } }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 40000, amount: 80000, currency: "egp" });
+
+    const figureWrites = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => w.where?.id === "o1" && w.data?.refundedMinor === 40000 && !w.data?.refundStatus);
+    expect(figureWrites).toHaveLength(1);
+    // The same exclusion the promotion carries, on the write that moves the figure: the
+    // exact list, so dropping an arm from it reds here rather than sliding past a
+    // substring ("manual" is inside "manual_pending").
+    const notIn = figureWrites[0].where.AND
+      .flatMap((arm: any) => arm.OR ?? [])
+      .map((clause: any) => clause.refundStatus?.notIn)
+      .find(Boolean);
+    expect(notIn).toEqual(FIGURE_OWNED);
   });
 
   it("records nothing for a refund that is still pending, neither the figure nor a status", async () => {
@@ -655,8 +727,8 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
-      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
+      { where: { id: "o1", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
+      { where: { id: "o2", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
     ]);
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
     expect(message).toContain("recorded across order o1, o2");
@@ -948,8 +1020,8 @@ describe("charge.refunded", () => {
     db.orders.updateMany.mockImplementation(async (args: any) => {
       if (args.data?.refundedMinor === undefined) return { count: 1 };
       const where = args.where ?? {};
-      const guarded = where.refundedMinor !== undefined || where.OR !== undefined;
-      if (guarded && where.refundedMinor !== stored) return { count: 0 };
+      const guarded = carriesAFigureGuard(where);
+      if (guarded && figureGuardOf(where) !== stored) return { count: 0 };
       stored = args.data.refundedMinor;
       return { count: 1 };
     });
@@ -971,9 +1043,7 @@ describe("charge.refunded", () => {
     // write that arrives after another writer can only miss, never overwrite.
     const unguarded = db.orders.updateMany.mock.calls.some(
       (c: any) =>
-        typeof c[0].data?.refundedMinor === "number" &&
-        c[0].where?.refundedMinor === undefined &&
-        c[0].where?.OR === undefined,
+        typeof c[0].data?.refundedMinor === "number" && !carriesAFigureGuard(c[0].where),
     );
     expect(unguarded).toBe(false);
     const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
@@ -1030,7 +1100,7 @@ describe("charge.refunded", () => {
       .filter((w: any) => typeof w.data?.refundedMinor === "number");
     expect(writes.length).toBeGreaterThanOrEqual(2);
     expect(
-      writes.every((w: any) => w.where?.refundedMinor !== undefined || w.where?.OR !== undefined),
+      writes.every((w: any) => carriesAFigureGuard(w.where)),
     ).toBe(true);
   });
 
