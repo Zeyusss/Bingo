@@ -573,3 +573,73 @@ describe("the columns an order is seen through", () => {
     await prisma?.$disconnect();
   });
 });
+
+// A collection larger than one batch, read in order. The script pages on `_id` rather than with
+// `getMore`, and this is the case that makes that provable: a skipped batch shows up as a missing id
+// and a repeated one as a duplicate, where a cursor that cannot be continued shows up as nothing at
+// all until somebody notices the count is wrong.
+describe("paging past one batch", () => {
+  const DATABASE = "bingo_test_migration_paging";
+  const ORDER_ID = "0123456789abcdef01234600";
+  // One more than the script's batch size, so the second page is a partial batch and the loop ends
+  // on it rather than on a count.
+  const ROWS = 1001;
+  const ids = Array.from({ length: ROWS }, (_, i) =>
+    (0x0123456789abcdef01234700n + BigInt(i)).toString(16).padStart(24, "0"),
+  );
+
+  beforeAll(async () => {
+    connect(DATABASE);
+    await raw({
+      update: "orders",
+      updates: [
+        {
+          q: { _id: { $oid: ORDER_ID } },
+          u: { $set: { orderNumber: "ORD-PAGED", isDeleted: false } },
+          upsert: true,
+          multi: false,
+        },
+      ],
+    });
+    await raw({
+      insert: "order_cases",
+      documents: ids.map((id) => ({
+        _id: { $oid: id },
+        // The shape under test: a plain string in a column declared @db.ObjectId.
+        orderId: ORDER_ID,
+        helpRequestId: { $oid: id },
+        userId: { $oid: ORDER_ID },
+        shopId: { $oid: ORDER_ID },
+        status: "open",
+        type: "other",
+        openedAt: { $date: "2026-12-14T00:00:00.000Z" },
+        updatedAt: { $date: "2026-12-14T00:00:00.000Z" },
+      })),
+    });
+  }, 120000);
+
+  it("reads every row once, in order, past the batch boundary", async () => {
+    // The rows are there before the script is asked to read them: a short report has to be the
+    // script's answer, not a seeding failure wearing the same shape.
+    const seeded: any = await raw({ aggregate: "order_cases", pipeline: [{ $count: "n" }], cursor: {} });
+    expect(seeded?.cursor?.firstBatch?.[0]?.n).toBe(ROWS);
+    const run = runMigration();
+    expect(run.status).toBe(0);
+    const listed = [...run.stdout.matchAll(/order_cases\.orderId _id ([0-9a-f]{24})/g)].map((m) => m[1]);
+
+    // Every row, once: a missing id is a skipped batch and a duplicate is a page read twice.
+    expect(run.stdout).toContain(`${ROWS} row(s) hold a string`);
+    expect(listed).toHaveLength(ROWS);
+    expect(new Set(listed).size).toBe(ROWS);
+    // And in `_id` order, which is the order the paging filter walks.
+    expect(listed).toEqual(ids);
+    expect(run.stdout).toContain(`${ROWS} row(s) hold a string; ${ROWS} can be converted`);
+  });
+
+  afterAll(async () => {
+    // The client is closed and the database left to the replica set, which is destroyed with the run:
+    // see the note on the describe above for why `dropDatabase` is not used here.
+    await prisma?.$disconnect();
+  });
+});
+

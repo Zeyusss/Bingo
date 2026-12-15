@@ -62,44 +62,50 @@ const readable = (value) => {
   return String(value);
 };
 
-/** An aggregate's cursor, read to exhaustion rather than to the first page. */
-const aggregateAll = async (collection, pipeline) => {
+/**
+ * Every row of a collection, read in `_id` order, a batch at a time.
+ *
+ * Paged on `_id` rather than with `getMore`, and that is a measured choice rather than a style one.
+ * A `getMore` issued through `$runCommandRaw` cannot reach the cursor the previous command opened -
+ * the engine pools connections, so it lands on another one - and on a real replica set it answers
+ * `CursorNotFound` outright. The id it is given is not the id either: the driver hands back a
+ * JavaScript number, a cursor id is a 64-bit value, and the number is past `Number.MAX_SAFE_INTEGER`
+ * before it is used, so it is lossy before it is wrong. Paging on the last `_id` read needs neither
+ * a cursor nor a conversion, and its termination is provable: the loop ends on a batch shorter than
+ * `BATCH`, so a skipped batch cannot be silent and a repeated one cannot loop forever.
+ *
+ * `scripts/check-email-case-duplicates.mjs` reads its collections the same way for the same reason.
+ */
+const pageAll = async (collection, filter = {}, projection) => {
   const rows = [];
-  let answer = await raw({ aggregate: collection, pipeline, cursor: { batchSize: BATCH } });
-  const cursor = answer?.cursor;
-  rows.push(...firstBatch(answer));
-  let cursorId = cursor?.id;
-  while (cursorId && String(cursorId) !== "0") {
-    answer = await raw({ getMore: cursorId, collection, batchSize: BATCH });
-    rows.push(...(answer?.cursor?.nextBatch ?? []));
-    cursorId = answer?.cursor?.id;
+  let last = null;
+  for (;;) {
+    const page = last === null ? filter : { $and: [filter, { _id: { $gt: last } }] };
+    const answer = await raw({
+      find: collection,
+      filter: page,
+      sort: { _id: 1 },
+      batchSize: BATCH,
+      ...(projection ? { projection } : {}),
+    });
+    const batch = firstBatch(answer);
+    rows.push(...batch);
+    if (batch.length < BATCH) return rows;
+    // The raw `_id` as the server sent it, handed back unchanged: Mongo's ordering across types is
+    // total, so a string id and an ObjectId id compare in the same order the sort used.
+    last = batch[batch.length - 1]._id;
   }
-  return rows;
-};
-
-/** A find's cursor, read to exhaustion. */
-const findAll = async (collection, filter) => {
-  const rows = [];
-  let answer = await raw({ find: collection, filter, batchSize: BATCH });
-  const cursor = answer?.cursor;
-  rows.push(...firstBatch(answer));
-  let cursorId = cursor?.id;
-  while (cursorId && String(cursorId) !== "0") {
-    answer = await raw({ getMore: cursorId, collection, batchSize: BATCH });
-    rows.push(...(answer?.cursor?.nextBatch ?? []));
-    cursorId = answer?.cursor?.id;
-  }
-  return rows;
 };
 
 // `$exists` is not decoration: a row with no value in the column at all satisfies
 // `$not: { $type: "objectId" }`, so without it the report counts absent columns as strings - and
 // the count is the number a person reads before typing --apply.
 const offending = (collection, column, label) =>
-  aggregateAll(collection, [
-    { $match: { [column]: { $exists: true, $not: { $type: "objectId" } } } },
-    { $project: { [column]: 1, [label]: 1 } },
-  ]);
+  pageAll(
+    collection,
+    { [column]: { $exists: true, $not: { $type: "objectId" } } },
+    { [column]: 1, [label]: 1 },
+  );
 
 const ownerExists = async (owner, hex) => {
   const answer = await raw({ find: owner, filter: { _id: { $oid: hex } }, projection: { _id: 1 }, limit: 1 });
@@ -273,7 +279,7 @@ const apply = async ({ plan }) => {
 };
 
 const revert = async () => {
-  const backups = await findAll(BACKUPS, { revertedAt: null });
+  const backups = await pageAll(BACKUPS, { revertedAt: null });
   if (backups.length === 0) {
     console.log("No applied conversions to revert.");
     return 0;
@@ -356,10 +362,14 @@ const main = async () => {
 main()
   .then(async (code) => {
     await prisma.$disconnect();
-    process.exit(code);
+    // `process.exitCode` rather than `process.exit`, and that is a measured change: a pipe's writes
+    // are asynchronous, so exiting here truncates the report. A 1001-row report read through a pipe
+    // came out as 656 lines with no count line at all, while the same run to a terminal printed every
+    // line - the report is what a person acts on, and a truncated one reads as a shorter population.
+    process.exitCode = code;
   })
   .catch(async (error) => {
     console.error(error?.message ?? error);
     await prisma.$disconnect();
-    process.exit(1);
+    process.exitCode = 1;
   });
