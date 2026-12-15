@@ -210,6 +210,9 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { resolveProvider } from "../../apps/order-service/src/utils/payment-provider";
 import { decideCase } from "../../apps/order-service/src/utils/case-decision";
+import { deriveOrderState } from "@packages/utils/order-state";
+import { moneyOutcomeOf } from "@packages/utils/money-outcome";
+import { PAYMENT_FIGURE_LABEL } from "@packages/utils/payment-copy";
 import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
 
 const store = (prisma as any).__store;
@@ -341,5 +344,44 @@ describe("the money window a decision commits", () => {
     const kinds = store.order_events.map((row: any) => row.kind);
     expect(kinds).not.toContain("refund_committed");
     expect(kinds).not.toContain("refund_settled");
+  });
+});
+
+describe("the commitment reaches the money axis", () => {
+  // End to end rather than at each seam: three assertions at three seams would each be true about a
+  // chain broken between them. So the decision runs, the log it wrote is folded with the real fold,
+  // and the fold's own moneyState is carried into the money outcome.
+  //
+  // The buyer's sentence is asserted on the label this state maps to rather than through
+  // `paymentFiguresOf`: that function needs the resolved `refundView` as well as the state, and a
+  // figure array built from a half-filled input would prove the input rather than the chain. The
+  // figure that carries `notYetBack` is the copy spec's to pin.
+  const foldAfterDecision = async () => {
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    const events = store.order_events.map((row: any, index: number) => ({
+      ...row,
+      seq: row.seq ?? index + 1,
+      orderId: "order-1",
+    }));
+    return deriveOrderState(events);
+  };
+
+  it("folds the commitment into refund_pending, which the money axis reads as owed", async () => {
+    const state = await foldAfterDecision();
+
+    // The state the log now reaches, and which nothing wrote before this cut.
+    expect(state?.moneyState).toBe("refund_pending");
+
+    const moneyOutcome = moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: "pending" });
+    expect(moneyOutcome.kind).toBe("owed");
+
+    expect(PAYMENT_FIGURE_LABEL.notYetBack).toBe("Not yet back");
+  });
+
+  it("still gives with_the_shop to a state that is not in the window", () => {
+    // The mapping has to be a mapping and not a constant: without this, "refund_pending gives owed"
+    // would pass just as well on an arm that answered owed to everything.
+    expect(moneyOutcomeOf({ moneyState: "paid", refundStatus: null }).kind).toBe("with_the_shop");
   });
 });
