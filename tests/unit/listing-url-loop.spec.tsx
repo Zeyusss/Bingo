@@ -240,6 +240,63 @@ describe("row 287: a ceiling that has nothing new to say writes nothing", () => 
   });
 });
 
+describe("row 287: a same-value, new-reference update does not re-arm the effect", () => {
+  // The helper tests can stay green while a page stops using the helpers, so this drives the
+  // pages themselves: after the page has initialized, hand it an equal-but-new array through the
+  // filter sidebar's own setter - the identity the effect used to be armed by - and assert
+  // nothing follows.
+  //
+  // What these cases pin, exactly: the **dependency key**. Reverting a page's key to the arrays
+  // themselves reds that page's case and no other. They do not isolate the URL guard: reverting
+  // the guard alone leaves them green, because with the key fixed the effect no longer re-arms,
+  // so the write that the guard makes a no-op is not reached. The guard's value comparison is
+  // pinned by the helper's own cases in tests/unit/listing-filter-key.spec.ts - the comparison's
+  // behaviour, not any page's use of it. Nothing here says the guard's wiring cannot be tested;
+  // these cases simply do not isolate it, and saying otherwise would be the same overclaim this
+  // file exists to avoid.
+  for (const [route, Page] of listingPages) {
+    it(`${route} fetches and writes nothing when a filter array is rebuilt with the same values`, async () => {
+      render(<Page />);
+      await settle();
+      const sidebar = (globalThis as any).__filterSidebar;
+      expect(sidebar).toBeTruthy();
+
+      // One rebuild first, so the page's own first write (which a bare visit makes
+      // legitimately) is behind us and what follows measures only the rebuild.
+      await act(async () => {
+        sidebar.setPriceRange([...sidebar.priceRange]);
+      });
+      await settle();
+      const fetchesBefore = dataFetches().length;
+      const writesBefore = replace.mock.calls.length;
+
+      await act(async () => {
+        sidebar.setPriceRange([...sidebar.priceRange]);
+      });
+      await settle();
+
+      expect(replace.mock.calls.length).toBe(writesBefore);
+      expect(dataFetches()).toHaveLength(fetchesBefore);
+    });
+
+    it(`${route} still fetches and writes once when a filter really changes`, async () => {
+      render(<Page />);
+      await settle();
+      const sidebar = (globalThis as any).__filterSidebar;
+      const fetchesBefore = dataFetches().length;
+      const writesBefore = replace.mock.calls.length;
+
+      await act(async () => {
+        sidebar.toggleCategory("Books");
+      });
+      await settle();
+
+      expect(replace.mock.calls.length).toBe(writesBefore + 1);
+      expect(dataFetches().length).toBeGreaterThan(fetchesBefore);
+    });
+  }
+});
+
 describe("row 287: a ceiling that really moves still writes once", () => {
   for (const [route, Page] of listingPages) {
     it(`${route} writes the new range when the catalogue answers with a different ceiling`, async () => {
