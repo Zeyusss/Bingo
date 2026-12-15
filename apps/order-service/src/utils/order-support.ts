@@ -165,6 +165,38 @@ export const findOrderCaseId = async (orderId: string): Promise<string | null> =
   return raw === undefined || raw === null ? null : String(raw);
 };
 
+/**
+ * The ids of a shop's orders whose `shopId` is stored as a plain string, not an ObjectId.
+ *
+ * `orders.shopId` is declared `String @db.ObjectId`, so a typed filter coerces the value to an
+ * ObjectId and cannot match a row written with the same id as a string. On the measured shop that is
+ * 59 orders, 31 of them paid, invisible to every typed read - while the seller ledger, which matches
+ * both types, holds entries for them. The payments page's revenue figure and its list were reading
+ * the ObjectId side alone and telling the seller the figure "counts every paid order the filter
+ * matches".
+ *
+ * A raw `$match` on the string matches only the rows stored as strings: an ObjectId never equals a
+ * string, so this is the anomalous set and nothing else. Callers scope their own typed read to it.
+ */
+export const orderIdsWithStringShopId = async (shopId: string): Promise<string[]> => {
+  const client = prisma as unknown as {
+    orders: { aggregateRaw: (args: { pipeline: unknown[] }) => Promise<unknown> };
+  };
+  const answer = await client.orders.aggregateRaw({
+    pipeline: [{ $match: { shopId } }, { $project: { _id: 1 } }],
+  });
+  if (answer === null || answer === undefined) return [];
+  if (!Array.isArray(answer)) {
+    throw new Error(`orders for shop ${shopId}: the database reply was not a list of rows`);
+  }
+  return answer
+    .map((row: any) => {
+      const raw = row?._id && typeof row._id === "object" ? (row._id as any).$oid : row?._id;
+      return raw === undefined || raw === null ? "" : String(raw);
+    })
+    .filter((id) => id.length > 0);
+};
+
 // Every case id on an order, matched against both types the column holds, newest first.
 //
 // The gates that decide whether a buyer may open a case read `order_cases` by a typed

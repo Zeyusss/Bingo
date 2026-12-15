@@ -32,7 +32,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     order_events: { findMany: jest.fn(async () => []) },
-    orders: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+    orders: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     shops: { findUnique: jest.fn() },
     address: { findUnique: jest.fn() },
     discount_codes: { findUnique: jest.fn() },

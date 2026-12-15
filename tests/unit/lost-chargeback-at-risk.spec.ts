@@ -40,6 +40,8 @@ jest.mock("@packages/libs/prisma", () => {
         // The payments endpoint reads twice: the page (which sorts) and every row the
         // filter matches. Both see the same rows here, which is what it does in life.
         findMany: jest.fn(async (args: any) => (args?.orderBy ? state.page : state.rows)),
+        // The shop-scope read: orders keyed two ways. Nothing string-keyed in these fixtures.
+        aggregateRaw: jest.fn(async () => []),
       },
       shopAnalytics: { findUnique: jest.fn(async () => ({ totalVisitors: 10 })) },
     },
