@@ -53,7 +53,7 @@ export class ReconnectBudget {
  * sign-out loop on every page visit rather than like a configuration error. A URL that is present
  * but not a socket URL is the same failure with a better disguise, so it is refused here too.
  */
-export const chatSocketUrl = (raw: string | undefined | null): string | null => {
+export const socketUrl = (raw: string | undefined | null): string | null => {
   const value = (raw ?? "").trim();
   if (!value) return null;
   try {
@@ -63,3 +63,9 @@ export const chatSocketUrl = (raw: string | undefined | null): string | null => 
     return null;
   }
 };
+
+// The name the two chat providers were written against, kept so the guard has one
+// implementation: the admin log stream reads its socket URL from a different
+// variable and had no guard at all, and it should not get a second copy of this
+// decision to drift from.
+export const chatSocketUrl = socketUrl;
