@@ -18,6 +18,9 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findUnique: jest.fn(), updateMany: jest.fn(), count: jest.fn().mockResolvedValue(1) },
     // The close writes the loss onto the order's own log, in the same transaction as the
     // columns. These cases assert on the columns, so the fake answers a fresh append.
+// A row carrying the version the write lands on. An empty `{ value: {} }` is a row with no
+// version - the state the write exists to remove - and the writer now refuses it.
+    $runCommandRaw: async () => ({ value: { stateVersion: 1 } }),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

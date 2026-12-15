@@ -5,6 +5,9 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jes
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+// A row carrying the version the write lands on. An empty `{ value: {} }` is a row with no
+// version - the state the write exists to remove - and the writer now refuses it.
+    $runCommandRaw: async () => ({ value: { stateVersion: 1 } }),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

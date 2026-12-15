@@ -19,9 +19,21 @@ jest.mock("node-cron", () => ({
   __esModule: true,
   default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
 }));
+// The raw commands this client was asked to run. The version write is one `findAndModify` with a
+// `$ifNull` pipeline; a client that does not answer it makes the writer throw inside the transaction
+// and the sweep's catch turn that into a refusal, so the cases below would pass on the missing
+// method rather than on the code under test. The pin at the end of the file is what keeps that out.
+const mockRawCommands: any[] = [];
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    $runCommandRaw: jest.fn(async (command: any) => {
+      mockRawCommands.push(command);
+      // A row carrying the version the write lands on, not an empty object: the empty one is a row
+      // with no version, which is the state the write exists to remove, and nothing here reads it.
+      if (command?.findAndModify === "orders") return { value: { stateVersion: 1 } };
+      throw new Error(`the double does not model the raw command ${JSON.stringify(command)}`);
+    }),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -33,8 +45,19 @@ jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn().mockRe
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 jest.mock("@packages/utils/unsubscribe-token", () => ({ unsubscribeUrlFor: jest.fn().mockReturnValue("https://example.test/u") }));
 jest.mock("@packages/libs/ratings/standing-reviews", () => ({ refreshRatingsForOrder: jest.fn() }));
+// What the sweep logged, so a case can say the refusal it asserts is not the guard's: the guard's
+// sentence names the missing method, and a refusal produced by it is a double failing rather than the
+// sweep refusing.
+const mockLogCalls: string[] = [];
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => ({
+    info: jest.fn(),
+    warning: jest.fn(),
+    error: jest.fn((...args: any[]) => {
+      mockLogCalls.push(JSON.stringify(args));
+    }),
+    debug: jest.fn(),
+  }),
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() } },
@@ -183,6 +206,8 @@ beforeEach(() => {
 
 describe("a stamped order under the lifecycle sweep", () => {
   it("is neither abandoned nor refunded, while an unstamped one still is", async () => {
+    mockRawCommands.length = 0;
+    mockLogCalls.length = 0;
     await sweepAbandonedOrders();
 
     const pending = orders.find((order) => order.id === "order-stamped-pending")!;
@@ -205,6 +230,16 @@ describe("a stamped order under the lifecycle sweep", () => {
     expect(control.status).toBe("Cancelled");
     expect(control.refundStatus).toBe("pending");
     expect((stripe as any).paymentIntents.retrieve).toHaveBeenCalled();
+
+    // And the version moved, which is a side effect the guard cannot produce: it returns before
+    // issuing any command, so a client that cannot answer the write leaves this empty while the
+    // store above still reads the same - the store alone cannot tell a completed write from a
+    // refused one.
+    expect(mockRawCommands.filter((command) => command?.findAndModify === "orders").length).toBeGreaterThan(0);
+    // And the refusal this case asserts is not the guard's: the guard's sentence names the missing
+    // method, so if it was logged the sweep failed on the double rather than refusing the stamped
+    // order.
+    expect(JSON.stringify(mockLogCalls)).not.toContain("$runCommandRaw");
   });
 
   // A second run must not change that, because the sweep runs every 15 minutes.
@@ -251,5 +286,23 @@ describe("a stamped order under the lifecycle sweep", () => {
     expect(late.status).toBe("abandoned");
     expect(late.refundStatus).toBeUndefined();
     expect(late.refundNote).toBeUndefined();
+  });
+});
+
+// The client the sweep is handed has to answer the version write, and this is the case that says so.
+// Delete the answer and the stamped-order cases go back to passing on the writer's throw: the sweep's
+// catch turns it into a refusal, so nothing they assert changes.
+describe("the client the writer is handed", () => {
+  it("answers the version write with the row it wrote", async () => {
+    mockRawCommands.length = 0;
+    const answer: any = await (prisma as any).$runCommandRaw({
+      findAndModify: "orders",
+      query: { _id: { $oid: "0123456789abcdef01234599" } },
+      update: [{ $set: { stateVersion: { $add: [{ $ifNull: ["$stateVersion", 0] }, 1] } } }],
+      new: true,
+    });
+
+    expect(answer.value.stateVersion).toBe(1);
+    expect(mockRawCommands).toHaveLength(1);
   });
 });

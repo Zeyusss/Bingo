@@ -18,6 +18,7 @@ jest.mock("@packages/libs/prisma", () => ({
     // The dispute open is a fact on the order's own log now, so the double needs the model
     // the writer reaches for: without it the writer throws by name rather than the case
     // passing on a mock that agrees with itself.
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.
@@ -1900,7 +1901,15 @@ describe("chargeback_opened on the order's own log", () => {
       .map((call: any[]) => call[0])
       .find((args: any) => args.data?.stateProjection);
     expect(claim.data.stateProjection).toMatchObject({ moneyState: "disputed", version: 2 });
-    expect(claim.data.stateVersion).toEqual({ increment: 1 });
+    // The version is moved by the server in its own statement now, so the claim no longer carries
+    // it; the number the event took is the projection's own version, asserted above. This is the
+    // positive control for the filter below: one order, one version move.
+    expect(claim.data.stateVersion).toBeUndefined();
+    expect(
+      db.$runCommandRaw.mock.calls
+        .map((call: any[]) => call[0])
+        .filter((command: any) => command?.findAndModify === "orders"),
+    ).toHaveLength(1);
   });
 
   it("writes nothing on a redelivery of the same dispute", async () => {

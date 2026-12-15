@@ -80,6 +80,7 @@ it("closes only the order no case holds, and leaves the obligation for the other
       }),
     },
     // The close appends one event per order it closes, in this same transaction.
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -171,6 +172,7 @@ it("closes an order whose only case was closed without a decision (row 726)", as
         return ids.map((orderId) => ({ orderId, status: "closed", decisionOutcome: null }));
       }),
     },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
@@ -233,6 +235,7 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
         return ids.map((orderId) => ({ orderId, status: "decided", decisionOutcome: "no_refund" }));
       }),
     },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
@@ -334,6 +337,7 @@ it("holds a session whose only case is in a status nobody has classified (row 72
         return ids.map((orderId) => ({ orderId, status: "archived", decisionOutcome: "full_refund" }));
       }),
     },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),

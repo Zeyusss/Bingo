@@ -144,6 +144,7 @@ const makeDeps = (overrides: any = {}) => {
     // The unverified transition appends an event in the same transaction as its
     // column write, so the double has to carry the log - otherwise this file is
     // asserting against a fake that could not run the real path.
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.
@@ -1027,7 +1028,6 @@ describe("an unverified refund", () => {
           refundNote: UNVERIFIED_REFUND_NOTE,
           // The writer's own two fields: the row moves under a stateVersion claim and
           // records when its last event was.
-          stateVersion: { increment: 1 },
           stateProjection: expect.anything(),
           lastEventAt: expect.any(Date),
         },

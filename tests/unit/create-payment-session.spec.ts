@@ -169,12 +169,30 @@ beforeEach(() => {
   db.stock_reservations.findMany.mockResolvedValue([]);
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.$runCommandRaw.mockImplementation(async (command: any) =>
-    command.update ? { n: 1, nModified: 1, ok: 1 } : { cursor: { firstBatch: [] } },
+    command.findAndModify
+      // The version move: the row it moved, as the server answers it.
+      ? { value: { stateVersion: 1 }, ok: 1 }
+      : command.update
+        ? { n: 1, nModified: 1, ok: 1 }
+        : { cursor: { firstBatch: [] } },
   );
   mockedRedis.get.mockResolvedValue(null);
   mockedRedis.setex.mockResolvedValue("OK");
   mockedResolveCart.mockResolvedValue({ cart, subtotal: 130 });
 });
+
+/**
+ * The stock release's raw writes, and only them.
+ *
+ * The give-back is a pipeline update against `products`. The version move is a `findAndModify`
+ * against `orders`, and it shares this mock, so a bare `not.toHaveBeenCalled()` would answer
+ * "nothing was released" about a write that was not a release. Identified by the collection the
+ * command updates, which is what the command does rather than a field it happens to carry.
+ */
+const releaseCommands = (db: any) =>
+  db.$runCommandRaw.mock.calls
+    .map((call: any[]) => call[0])
+    .filter((command: any) => command?.update === "products");
 
 describe("createPaymentSession", () => {
   it("reserves the stock and creates every shop's order in one transaction", async () => {
@@ -649,10 +667,9 @@ describe("createPaymentSession", () => {
     // Each give-back is one conditional raw write, and its filter is what decides
     // whether the counter covers the row or is not there at all.
     expect(
-      db.$runCommandRaw.mock.calls
-        .map((call: any[]) => call[0])
-        .filter((command: any) => command.update)
-        .map((command: any) => command.updates[0].q),
+      // The positive control for the filtered assertion below: a case where the release does
+      // happen, so the list is not empty and these two filters are the ones that would fail.
+      releaseCommands(db).map((command: any) => command.updates[0].q),
     ).toEqual([
       { _id: { $oid: "product-a" }, $or: [{ reservedStock: null }, { reservedStock: { $gte: 2 } }] },
       { _id: { $oid: "product-b" }, $or: [{ reservedStock: null }, { reservedStock: { $gte: 1 } }] },
@@ -1193,7 +1210,7 @@ describe("createPaymentSession", () => {
     expect(arms).toContainEqual({ needsReconciliationAt: { isSet: false } });
     // Nothing was released for its units, and nothing was abandoned: the sweep
     // that stamped it already gave the units back.
-    expect(db.$runCommandRaw).not.toHaveBeenCalled();
+    expect(releaseCommands(db)).toEqual([]);
   });
 
   it("leaves an old order alone while its intent is already moving money", async () => {
@@ -1319,6 +1336,7 @@ describe("createPaymentSession", () => {
       // command too: the filter it sends is the one that decides whether a counter
       // covers the row or is absent, and the pipeline is what moves both numbers.
       db.$runCommandRaw.mockImplementation(async (command: any) => {
+        if (command.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
         if (!command.update) return { cursor: { firstBatch: [] } };
         const update = command.updates[0];
         const book = products[update.q._id.$oid];

@@ -25,6 +25,7 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis 
 
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
     // The cancel route now reads the order's log (order-cancel-refund-on-record.ts). These fixtures
     // carry no events, so an empty log is the answer a real empty log gives.

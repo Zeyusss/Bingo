@@ -34,6 +34,9 @@ const makeTx = (state: State = {}) => ({
     ),
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
+// A row carrying the version the write lands on. An empty `{ value: {} }` is a row with no
+// version - the state the write exists to remove - and the writer now refuses it.
+  $runCommandRaw: async () => ({ value: { stateVersion: 1 } }),
   order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

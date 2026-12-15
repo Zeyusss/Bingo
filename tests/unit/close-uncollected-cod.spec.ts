@@ -52,6 +52,7 @@ jest.mock("@packages/libs/prisma", () => {
       }),
       findMany: jest.fn(async () => []),
     },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
       findUnique: jest.fn(async (args: any) =>
         EVENTS.find((event) => event.idempotencyKey === args?.where?.idempotencyKey) ?? null,

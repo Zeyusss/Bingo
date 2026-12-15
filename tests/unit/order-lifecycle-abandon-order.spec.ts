@@ -9,6 +9,7 @@ jest.mock("node-cron", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
     order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
@@ -82,6 +83,7 @@ const makePrisma = () => {
       // The read-back that turns the claim into the event's seq.
       findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
     },
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.
@@ -114,7 +116,6 @@ describe("abandonOrder", () => {
     expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
       data: { status: "abandoned",
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
@@ -492,7 +493,6 @@ describe("sweepAbandonedOrders", () => {
       where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
       data: {
         status: "abandoned",
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
@@ -832,7 +832,6 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
         AND: [unset("needsReconciliationAt"), { refundStatus: "refunded" }],
       },
       data: { status: "Cancelled",
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
@@ -850,7 +849,6 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
     expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
       data: { status: "abandoned",
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
@@ -879,7 +877,6 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
       data: {
         status: "Cancelled",
         updatedAt: expect.any(Date),
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },

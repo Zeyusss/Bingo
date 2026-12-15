@@ -125,7 +125,9 @@ beforeEach(() => {
   // The release's two writes: the row is claimed and the counter moves.
   db.stock_reservations.updateMany.mockResolvedValue({ count: 1 });
   db.products.findUnique.mockResolvedValue({ id: "p1" });
-  db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, cursor: { firstBatch: [] } });
+  // Every command answers a row carrying a version: the version write refuses an empty `{ value: {} }`,
+  // which is a row with no version - the state that write exists to remove.
+  db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, value: { stateVersion: 1 }, cursor: { firstBatch: [] } });
   db.$transaction.mockImplementation(async (fn: any) => fn(db));
   // No expiry queue row for these orders: the close matches nothing and the order's own close is
   // what the cases are about.

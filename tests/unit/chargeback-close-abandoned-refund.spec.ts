@@ -15,6 +15,7 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     // The close writes the loss onto the order's own log, in the same transaction as the
     // columns. These cases assert on the columns, so the fake answers a fresh append.
@@ -101,12 +102,12 @@ const closeOnce = async (order: any) => {
       // assigns from the marker. No case rows here, so the count is zero and the guard
       // does not refuse; the refusing case lives in lost-chargeback-close.spec.ts.
       order_cases: { aggregateRaw: caseRowsAggregateRaw([]), count: jest.fn().mockResolvedValue(0) },
+      $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
       order_events: {
       findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]),
         findUnique: jest.fn(async () => null),
         create: jest.fn(async (args: any) => args?.data ?? {}),
       },
-      $runCommandRaw: jest.fn(),
     }),
   );
   refundStateAtProvider.mockResolvedValue("none");

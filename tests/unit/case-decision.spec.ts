@@ -43,6 +43,7 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

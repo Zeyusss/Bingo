@@ -14,6 +14,7 @@
 jest.mock("@packages/libs/prisma", () => {
   const db: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -101,6 +102,9 @@ const makeTx = () => {
     attempted.push({ model, args });
   };
   return {
+    // The order's version move is a raw command on the transaction handle, like the rest of
+    // this close's writes.
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     orders: {
       findUnique: jest.fn(async () => txRow),
       count: jest.fn(async (args: any) => {

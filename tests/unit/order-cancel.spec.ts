@@ -7,6 +7,7 @@ jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },} }));
 
 import { cancelOrderClaim } from "../../apps/order-service/src/utils/order-cancel";
+import { rawCommandDouble } from "../helpers/raw-command";
 
 type Call = { model: string; op: string; args: any };
 
@@ -16,6 +17,7 @@ const fakeTx = (options: { redemptions?: any[] } = {}) => {
     calls.push({ model, op, args });
   };
   const tx = {
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -248,6 +250,7 @@ const liveRow = (fields: Record<string, any>) => {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
         findMany: jest.fn().mockResolvedValue([]), findUnique: async () => null, create: async (args: any) => args?.data ?? {} },
+    $runCommandRaw: rawCommandDouble(),
     orders: {
       // recordOrderEvent reads the row's position before it claims the transition, and asks for
       // that one column: a fake that answers the whole row would let a select-shaped read pass

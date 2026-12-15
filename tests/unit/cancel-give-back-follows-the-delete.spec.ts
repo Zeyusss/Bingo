@@ -17,6 +17,7 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 
 const tx = {
+  $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
   order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

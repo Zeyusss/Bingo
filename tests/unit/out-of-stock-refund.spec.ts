@@ -86,7 +86,12 @@ beforeEach(() => {
   // An update reports how many documents its filter matched; the absence check is
   // a find that returns the product only when its counter is absent.
   db.$runCommandRaw.mockImplementation(async (command: any) =>
-    command.update ? { n: 1, nModified: 1, ok: 1 } : { cursor: { firstBatch: [] } },
+    command.findAndModify
+      // The order's version move: the row it moved, as the server answers it.
+      ? { value: { stateVersion: 1 }, ok: 1 }
+      : command.update
+        ? { n: 1, nModified: 1, ok: 1 }
+        : { cursor: { firstBatch: [] } },
   );
   db.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "z@example.com" });
   // No obligation unless a test writes one: an obligation is what makes a
@@ -149,7 +154,6 @@ describe("handlePaidOrderCannotComplete", () => {
         // order's total with the status. Nothing had settled on the row before.
         refundSettledMinor: 120_00,
         refundSettledAt: expect.any(Date),
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),     },
     });
@@ -165,7 +169,6 @@ describe("handlePaidOrderCannotComplete", () => {
         paymentIntentId: "pi_1",
         refundSettledMinor: 80_00,
         refundSettledAt: expect.any(Date),
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),     },
     });

@@ -79,6 +79,9 @@ const db = prisma as any;
 // The transaction handle is its own object so a case can tell a write that went through the
 // transaction from one that reached prisma directly. The clear's refund arm must use the first.
 const txClient = {
+  // The version move is a raw command on the handle the write went through, like every other
+  // statement in this transaction.
+  $runCommandRaw: jest.fn(async (command: any) => (command?.findAndModify ? { value: { stateVersion: 2 }, ok: 1 } : { cursor: { firstBatch: [] }, ok: 1 })),
   order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
   reconciliation_work_items: { updateMany: jest.fn() },
@@ -144,7 +147,7 @@ beforeEach(() => {
   db.stock_reservations.updateMany.mockResolvedValue({ count: 1 });
   db.products.findUnique.mockResolvedValue({ id: "p1" });
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
-  db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, cursor: { firstBatch: [] } });
+  db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, value: { stateVersion: 1 }, cursor: { firstBatch: [] } });
   db.$transaction.mockImplementation(async (fn: any) => fn(txClient));
   txClient.orders.updateMany.mockResolvedValue({ count: 1 });
   // No expiry row for these fixtures unless a case says so: a case that expects a close sets the
@@ -240,7 +243,7 @@ describe("clearing a row whose completion was refused", () => {
       db.stock_reservations.updateMany.mockResolvedValue({ count: 1 });
       db.products.findUnique.mockResolvedValue({ id: "p1" });
       db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
-      db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, cursor: { firstBatch: [] } });
+      db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, value: { stateVersion: 1 }, cursor: { firstBatch: [] } });
       db.$transaction.mockImplementation(async (fn: any) => fn(txClient));
       completeOrders.mockImplementation(async (orders: any[]) => orders);
 

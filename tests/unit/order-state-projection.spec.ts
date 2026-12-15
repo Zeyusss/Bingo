@@ -19,6 +19,7 @@ import {
 } from "../../packages/utils/order-state";
 import { recordOrderEvent } from "../../apps/order-service/src/utils/order-events";
 import { findProjectionDrift } from "../../apps/order-service/src/utils/order-events-replay";
+import { rawCommandDouble } from "../helpers/raw-command";
 
 const placed = { orderId: "order-1", seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01"), data: null };
 const packed = { orderId: "order-1", seq: 2, kind: "packed", actorType: "seller", at: new Date("2026-12-02"), data: null };
@@ -208,6 +209,7 @@ describe("what a screen gets", () => {
 const writerDb = (row: any, log: any[] = []) => {
   const writes: any[] = [];
   const db = {
+    $runCommandRaw: rawCommandDouble(),
     order_events: {
       // The row's own log, which the writer reads when its snapshot is a shape this build
       // cannot read. Empty unless a case says otherwise: a row with no events has no
@@ -243,11 +245,18 @@ describe("the writer", () => {
       data: { deliveryStatus: "Packed" },
     });
 
-    // One write: the claim, the caller's columns, the snapshot and the increment. A
-    // snapshot written in a second statement is a snapshot that can disagree with the
-    // version it claims to have been taken at.
+    // One typed write carries the claim, the caller's columns and the snapshot; the version
+    // column moves in one server-side statement of its own, because the expression that makes it
+    // total - `$add [{ $ifNull: ["$stateVersion", 0] }, 1]` - cannot be written through the typed
+    // client. What the snapshot claims to have been taken at is still the number the event took,
+    // asserted below, and this is the positive control that exactly one version move was issued.
     expect(writes).toHaveLength(1);
-    expect(writes[0].data.stateVersion).toEqual({ increment: 1 });
+    expect(writes[0].data.stateVersion).toBeUndefined();
+    expect(
+      db.$runCommandRaw.mock.calls
+        .map((call: any[]) => call[0])
+        .filter((command: any) => command?.findAndModify === "orders"),
+    ).toHaveLength(1);
     expect(writes[0].data.stateProjection).toEqual({
       ...EMPTY_ORDER_STATE,
       status: "pending_payment",
@@ -299,6 +308,7 @@ describe("the writer", () => {
 
 const replayDb = (orders: any[], events: any[]) => ({
   orders: { findMany: jest.fn(async () => orders) },
+  $runCommandRaw: rawCommandDouble(),
   order_events: { findMany: jest.fn(async () => events) },
 });
 

@@ -5,6 +5,7 @@ jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

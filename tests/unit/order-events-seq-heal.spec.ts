@@ -16,6 +16,7 @@
 // lastEventAt. The register has no row for it yet, and a bare "row N" here would read as one.
 import { recordOrderEvent, recordOrderEventOnly, SEQ_HEALED_KIND } from "../../apps/order-service/src/utils/order-events";
 import { summariseReplayFindings } from "../../apps/order-service/src/utils/order-events-replay";
+import { rawCommandDouble } from "../helpers/raw-command";
 
 const writer = (log: { seq: number }[], version: number | null, lastEventAt: Date | null = null) => {
   const created: any[] = [];
@@ -38,6 +39,7 @@ const writer = (log: { seq: number }[], version: number | null, lastEventAt: Dat
         return { count: 1 };
       },
     },
+    $runCommandRaw: rawCommandDouble(),
     order_events: {
       // The writer asks for the log newest-first; the double answers in that order.
       findMany: async () => log,
@@ -92,7 +94,16 @@ it("keeps the ordinary append exactly as it was: the increment's own number, no 
 
   const out = await append(db);
 
-  expect(updates[0].data.stateVersion).toEqual({ increment: 1 });
+  // The claim no longer carries the version: it moves in its own raw statement, on the server,
+  // where `$ifNull` can make a missing one count as zero. The number the event took is the
+  // projection's own version, asserted below, and this is the positive control for the raw
+  // command being issued exactly once on an ordinary append.
+  expect(updates[0].data.stateVersion).toBeUndefined();
+  expect(
+    db.$runCommandRaw.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((command: any) => command?.findAndModify === "orders"),
+  ).toHaveLength(1);
   expect(updates[0].data.stateProjection.version).toBe(2);
   expect(updates[0].where).toEqual({ id: "o1", deliveryStatus: "Ordered" });
   expect(out).toEqual({ count: 1, seq: 2 });
@@ -181,6 +192,7 @@ it("writes through a claim that is actually applied to the row it will match", a
         return { count: 1 };
       },
     },
+    $runCommandRaw: rawCommandDouble(),
     order_events: {
       findMany: async () => [{ seq: 1 }],
       findUnique: async () => null,
@@ -262,6 +274,7 @@ it("misses rather than overwrites when the row's lastEventAt moved between the r
         return { count: 1 };
       },
     },
+    $runCommandRaw: rawCommandDouble(),
     order_events: {
       findMany: async () => [{ seq: 1 }],
       findUnique: async () => null,
@@ -337,6 +350,7 @@ const stored = (row: { id: string; deliveryStatus?: string; lastEventAt?: Date |
         return { count: matches(args.where) ? 1 : 0 };
       },
     },
+    $runCommandRaw: rawCommandDouble(),
     order_events: {
       findMany: async () => [{ seq: 3 }],
       findUnique: async () => null,
@@ -450,6 +464,7 @@ const creationWriter = (log: { seq: number }[], version: number | null, lastEven
         return { count: 1 };
       },
     },
+    $runCommandRaw: rawCommandDouble(),
     order_events: {
       findMany: async () => log,
       findUnique: async () => null,

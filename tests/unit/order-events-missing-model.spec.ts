@@ -18,6 +18,7 @@ const event = {
 };
 
 const completeDouble = () => ({
+  $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
   order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.

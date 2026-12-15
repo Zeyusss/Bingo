@@ -25,6 +25,7 @@ jest.mock("@packages/libs/prisma", () => {
     // The order's log. The decision appends its refund event in this transaction, so the
     // fake answers the writer's two reads honestly: a row is claimable once, and findUnique
     // answers only after a create has stored it.
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

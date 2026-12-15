@@ -106,6 +106,7 @@ const harness = (order: Record<string, any>, auditFails: boolean) => {
   const tx: any = new Proxy(
     {
       order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+      $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
       orders: { updateMany: jest.fn(writeOrder) , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
       audit_logs: { create: jest.fn(auditCreate) },
     },

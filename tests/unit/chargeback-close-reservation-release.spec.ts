@@ -26,6 +26,7 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     // The close writes the loss onto the order's own log, in the same transaction as the
     // columns. These cases assert on the columns, so the fake answers a fresh append.
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -179,6 +180,8 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
     }),
   };
   const tx: any = {
+    // The version move is a raw command on this handle, like every other write the close makes.
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     orders,
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     // The abandoned arm's holding-cases read, answered by the pipeline double: no case rows

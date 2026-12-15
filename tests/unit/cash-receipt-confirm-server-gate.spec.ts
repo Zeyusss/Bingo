@@ -14,10 +14,23 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), error: jest.fn(), warning: jest.fn(), debug: jest.fn() }),
 }));
+// The raw commands this client was asked to run. The version write is one `findAndModify` with a
+// `$ifNull` pipeline, which is the only way to make a row with no `stateVersion` come out holding
+// one; a client that does not answer it makes the writer throw inside the transaction and the
+// caller turn that into a refusal, so every case below would pass on the missing method rather than
+// on the code under test.
+const mockRawCommands: any[] = [];
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    $runCommandRaw: jest.fn(async (command: any) => {
+      mockRawCommands.push(command);
+      // A row carrying the version the write lands on, not an empty object: the empty one is a row
+      // with no version, which is the state the write exists to remove.
+      if (command?.findAndModify === "orders") return { value: { stateVersion: 1 } };
+      throw new Error(`the double does not model the raw command ${JSON.stringify(command)}`);
+    }),
     order_events: {
       findMany: jest.fn(async () => []),
       findUnique: jest.fn(async () => null),
@@ -81,6 +94,21 @@ describe("the receipt confirmation accepts the state the page offers it for", ()
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("moves the version through the raw command, so the write is not the double's silence", async () => {
+    mockRawCommands.length = 0;
+    const { res, next } = await confirm(order({ status: "Confirmed" }));
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The command itself, not the absence of a throw: this case reds when the client stops
+    // answering (nothing is recorded, the writer throws, the buyer gets a refusal) and when the
+    // reply carries no row (the command is recorded and the writer still throws).
+    const writes = mockRawCommands.filter((command) => command?.findAndModify === "orders");
+    expect(writes).toHaveLength(1);
+    expect(JSON.stringify(writes[0].update)).toContain("$ifNull");
+    expect(writes[0].query).toEqual({ _id: { $oid: ORDER_ID } });
   });
 
   it("claims the row on the absence of a receipt, not on the status word", async () => {

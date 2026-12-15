@@ -706,6 +706,28 @@ export const prismaDouble = (
   const rootClient: any = build("root");
   const txClient: any = build("tx");
 
+  // The version move is a raw command, because the expression that makes it total -
+  // `$set stateVersion to $add [{ $ifNull: ["$stateVersion", 0] }, 1]` - cannot be written through
+  // the typed client. Prisma's own `{ increment: 1 }` compiles to `$add` alone, and `$add` on a
+  // missing or null field yields null, so a row with no version would come out of the write still
+  // empty. This answers the command against the same row store, so a double shows the behaviour
+  // the writer is being changed for rather than a canned reply: a versionless row comes out holding
+  // one, and a suite that asserts the number sees the number.
+  for (const handle of [rootClient, txClient]) {
+    handle.$runCommandRaw = async (command: any) => {
+      if (command?.findAndModify === "orders") {
+        const id = command?.query?._id?.$oid;
+        const row = (rows.orders ?? []).find((one: any) => String(one?.id ?? one?._id) === String(id));
+        if (!row) return { value: null, ok: 1 };
+        row.stateVersion = (typeof row.stateVersion === "number" ? row.stateVersion : 0) + 1;
+        return { value: clone(row), ok: 1 };
+      }
+      // The stock release's pipeline update, and every read that answers a cursor.
+      if (command?.updates) return { n: 1, nModified: 1, ok: 1 };
+      return { cursor: { firstBatch: [] }, ok: 1 };
+    };
+  }
+
   if (withTransaction) {
     rootClient.$transaction = async (fnOrOps: any, ...rest: any[]) => {
       depth += 1;

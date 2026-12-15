@@ -5,6 +5,9 @@ jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 
 const tx = {
+// A row carrying the version the write lands on. An empty `{ value: {} }` is a row with no
+// version - the state the write exists to remove - and the writer now refuses it.
+  $runCommandRaw: async () => ({ value: { stateVersion: 1 } }),
   order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -37,6 +40,9 @@ jest.mock("@packages/libs/prisma", () => ({
     notifications: { create: jest.fn().mockResolvedValue({}) },
     // The cancel route now reads the order's log (order-cancel-refund-on-record.ts). These fixtures
     // carry no events, so an empty log is the answer a real empty log gives.
+  // A row carrying the version the write lands on. An empty `{ value: {} }` is a row with no
+// version - the state the write exists to remove - and the writer now refuses it.
+  $runCommandRaw: async () => ({ value: { stateVersion: 1 } }),
     order_events: { findMany: jest.fn().mockResolvedValue([]) },
 
     order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },

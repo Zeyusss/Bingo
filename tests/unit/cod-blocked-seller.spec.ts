@@ -84,7 +84,11 @@ beforeEach(() => {
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.$runCommandRaw.mockImplementation(async (command: any) =>
-    command.update ? { n: 1, nModified: 1, ok: 1 } : { cursor: { firstBatch: [] } },
+    command.findAndModify
+      ? { value: { stateVersion: 1 }, ok: 1 }
+      : command.update
+        ? { n: 1, nModified: 1, ok: 1 }
+        : { cursor: { firstBatch: [] } },
   );
   completeOrders.mockResolvedValue([{ id: "o1" }]);
   process.env.ENABLE_COD = "true";
@@ -114,7 +118,6 @@ describe("cash on delivery with a blocked or deleted seller", () => {
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "o1", sessionId: "session-1", userId: "user-1", status: "pending_payment" },
       data: { status: "Cancelled", updatedAt: expect.any(Date),
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },

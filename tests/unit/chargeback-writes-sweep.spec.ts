@@ -34,6 +34,7 @@ jest.mock("@packages/libs/prisma", () => ({
     },
     // The decision is a fact on the order's own log now, so the double needs the model the
     // writer reaches for.
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

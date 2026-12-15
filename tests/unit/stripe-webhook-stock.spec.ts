@@ -16,6 +16,10 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
+    // The version write answers with a row carrying the version it lands on. An empty `{ value: {} }`
+    // is a row with no version - the state the write exists to remove - and it was a passing reply
+    // until the writer started reading the number out of it.
+    $runCommandRaw: async () => ({ value: { stateVersion: 1 } }),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -165,7 +169,6 @@ describe("payment_intent.succeeded webhook", () => {
       // The method is written here too: checkout leaves it empty and this is
       // the first place that knows how the buyer paid.
       data: { status: "Paid", paymentIntentId: "pi_1", paymentMethod: "Credit Card",
-        stateVersion: { increment: 1 },
         lastEventAt: expect.any(Date),
         // The fold's snapshot lands in the same write that moves the column, stamped with
         // the version it will be read at. Without it a paid order has no snapshot and every

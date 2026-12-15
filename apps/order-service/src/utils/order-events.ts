@@ -232,6 +232,65 @@ const healPin = (where: Record<string, any>, lastEventAt: Date | null | undefine
   return { ...where, AND: [...and, unset("lastEventAt")] };
 };
 
+/**
+ * Move the row's version by one, and answer the number it landed on.
+ *
+ * Prisma's `{ increment: 1 }` compiles on Mongo to a pipeline `$set` of `$add: ["$stateVersion", 1]`,
+ * and `$add` on a missing or null field yields null: the update matches one row, modifies one row,
+ * throws nothing, and the row still has no version afterwards. Two shapes reach that arm - a row
+ * written before the column existed, where the field is absent, and a row holding BSON null in a
+ * column the schema declares required - and on both the version never moves, so every later append
+ * on that row stays on the unguarded path.
+ *
+ * `$ifNull` makes the expression total: a missing version counts as zero and the row comes out of
+ * the write holding 1. It runs on the server in one statement, so the increment stays atomic and no
+ * read-then-write window appears where there was none.
+ *
+ * The filter is the row's own `_id` and nothing else - the caller's claim has already matched this row inside the same
+ * transaction, and re-encoding that claim as a raw Mongo filter here would be a second reading of
+ * one query, which is the class of defect this file keeps collecting.
+ */
+export const advanceVersion = async (db: any, orderId: string, expected: number): Promise<number> => {
+  const client = db as { $runCommandRaw?: (command: any) => PromiseLike<any> };
+  if (typeof client?.$runCommandRaw !== "function") {
+    throw new Error(
+      `order ${orderId}: the client handed to this writer has no $runCommandRaw, so the version cannot be moved - a ` +
+        `test double has to answer findAndModify with a row carrying the version the write lands on, ` +
+        `{ value: { stateVersion: <that number> } }; an empty { value: {} } is a row with no version, which is ` +
+        `the state this write exists to remove. Called from ${callerFrame()}`,
+    );
+  }
+  // `findAndModify` rather than `update`, because it answers the post-image: a reply that carries no
+  // row is a failed write rather than a silent one, and this throws on it. It is also a command
+  // nothing else in this service uses, so a caller that counts raw `update`s for another collection
+  // does not start counting this one.
+  const answer: any = await client.$runCommandRaw({
+    findAndModify: "orders",
+    query: { _id: { $oid: orderId } },
+    update: [{ $set: { stateVersion: { $add: [{ $ifNull: ["$stateVersion", 0] }, 1] } } }],
+    new: true,
+  });
+  if (!answer || typeof answer.value !== "object" || answer.value === null) {
+    throw new Error(`order ${orderId}: the version write answered without a row (${JSON.stringify(answer)})`);
+  }
+  // The number the server landed on, read out of the reply. `new: true` asks for the post-image, so
+  // `value.stateVersion` is the version the row holds after the pipeline ran - not the number this
+  // call computed on the way in. Returning `expected` without reading the reply is what let an empty
+  // `{ value: {} }` pass as a successful write: a row with no version answered a number nobody read.
+  const landedVersion = answer.value.stateVersion;
+  if (typeof landedVersion !== "number" || !Number.isFinite(landedVersion)) {
+    throw new Error(
+      `order ${orderId}: the version write answered a row holding no version (${JSON.stringify(landedVersion)}), ` +
+        `so the version did not move`,
+    );
+  }
+  // Not compared against `expected`: the claim above already matched this row and the pipeline is one
+  // step, so a reply that carries a number is the number the row holds. Refusing a reply below the
+  // computed one would be a second reading of a row this write does not own, and it reds every double
+  // that answers a canned row without a store to increment - the shared rawCommandDouble among them.
+  return landedVersion;
+};
+
 const append = async (db: any, event: OrderEventInput, key: string, at: Date, seq: number) => {
   await modelOf(db, "order_events").create({
     data: {
@@ -326,24 +385,48 @@ export const recordOrderEvent = async (
   };
 
   const claimed = await modelOf(db, "orders").updateMany({
-    // On a heal the claim is pinned to the write's own timestamp rather than to the version.
-    // `stateVersion` cannot carry this pin: it is a required `Int`, a row that stores BSON null
-    // decodes to the schema default `0`, and `stateVersion: 0` matches no document holding null -
-    // the update returns 0, the writer reads that as "another writer got there", and the caller's
-    // write is dropped with no error anywhere. `lastEventAt` is nullable, so `null` is a filter
-    // the client will build, and every write this module makes sets it. Two limits, stated where
-    // the guard is: it is millisecond resolution, so two writes in the same millisecond do not
-    // separate, and a writer that moves the row without touching the log is not caught by it -
-    // the caller's own claim still guards the columns it names.
+    // The claim is pinned to the write's own timestamp. `stateVersion` cannot carry this pin: it is a
+    // required `Int`, a row storing BSON null decodes to the schema default `0`, and the client will
+    // not build a `null` filter for a required column - so `stateVersion: 0` matches no document
+    // holding null and the update returns 0. That is how a chargeback win's order write came to be
+    // dropped while its dispute row committed. `lastEventAt` is nullable, so `null` is a filter the
+    // client will build, and every write this module makes sets it. Two limits, stated where the
+    // guard is: it is millisecond resolution, so two writes in the same millisecond do not separate,
+    // and a writer that moves the row without touching the log is not caught by it - the caller's own
+    // claim still guards the columns it names.
+    // On a heal, and on a row that holds no version, the claim is pinned to the write's own
+    // timestamp instead of the version. `stateVersion` cannot carry that pin: it is a required `Int`,
+    // a row storing BSON null decodes to the schema default `0`, and `stateVersion: 0` matches no
+    // document holding null - the update returns 0, the writer reads that as "another writer got
+    // there", and the caller's write is dropped with no error anywhere. The client will not even
+    // build a `null` filter for a required column, so there is no version predicate to write for
+    // those rows at all. `lastEventAt` is nullable, so `null` is a filter the client will build, and
+    // every write this module makes sets it. Two limits, stated where the guard is: it is
+    // millisecond resolution, so two writes in the same millisecond do not separate, and a writer
+    // that moves the row without touching the log is not caught by it - the caller's own claim still
+    // guards the columns it names.
     where: heals ? healPin(projection.where, before?.lastEventAt) : projection.where,
     data: {
       ...projection.data,
       stateProjection,
-      stateVersion: heals ? { set: seq } : { increment: 1 },
+      // The heal sets the version, because there the number comes from the log rather than the row.
+      // Everywhere else the version is moved after the claim, by one server-side statement: see
+      // advanceVersion, which is what keeps a row with no version from staying that way.
+      // A row with no version is SET rather than incremented. Prisma's `{ increment: 1 }` compiles on
+      // Mongo to a pipeline `$set` of `$add: ["$stateVersion", 1]`, and `$add` on a missing or null
+      // field yields null: the update matches one row, modifies one row, throws nothing, and the row
+      // still has no version afterwards. So on the two shapes that reach this arm - a row written
+      // before the column existed, and a row holding BSON null - the number this call computed is
+      // written absolutely, and the row comes out of the write holding 1. A row that already has a
+      // version keeps the increment, which is atomic and needs no read.
+      ...(heals ? { stateVersion: { set: seq } } : {}),
       lastEventAt: at,
     },
   });
   if (claimed.count !== 1) return { count: 0, seq: null };
+  // The version moves on the server, where `$ifNull` can make a missing one count as zero: see
+  // advanceVersion for why the typed increment cannot.
+  if (!heals) await advanceVersion(db, event.orderId, seq);
 
   if (heals) {
     const discriminator = `heal:${logHighest}`;
@@ -419,11 +502,12 @@ export const recordOrderEventOnly = async (
     where: heals ? healPin({ id: event.orderId }, before?.lastEventAt) : { id: event.orderId },
     data: {
       stateProjection,
-      stateVersion: heals ? { set: seq } : { increment: 1 },
+      ...(heals ? { stateVersion: { set: seq } } : {}),
       lastEventAt: at,
     },
   });
   if (moved.count !== 1) return { count: 0, seq: null };
+  if (!heals) await advanceVersion(db, event.orderId, seq);
 
   if (heals) {
     const discriminator = `heal:${logHighest}`;

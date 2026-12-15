@@ -28,6 +28,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -361,7 +362,6 @@ describe("confirmCashOnDelivery", () => {
         ],
       },
       data: { status: "Pending", paymentMethod: "Cash on Delivery",
-        stateVersion: { increment: 1 },
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },

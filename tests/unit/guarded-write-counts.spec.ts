@@ -25,6 +25,7 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis 
 
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     orders: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
@@ -226,6 +227,7 @@ const SCHEMA = {
     "sweepGaveUpAt", "escalatedAt", "escalatedReason", "escalationLeaseUntil", "sellerAnsweredAt",
     "sellerMessagedAt", "sweepGaveUpReason", "updatedAt"
   ],
+  $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
   order_events: [
     "id", "orderId", "seq", "at", "kind", "actorType", "actorId", "idempotencyKey", "data"
   ],

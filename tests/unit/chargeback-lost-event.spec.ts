@@ -26,6 +26,7 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { count: jest.fn().mockResolvedValue(0) },
     // On the base client too, so a writer that reaches for the wrong one is caught by the
     // assertion on which client was called, not by a missing model.
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.
@@ -39,6 +40,7 @@ jest.mock("@packages/libs/prisma", () => {
     chargeback_disputes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     order_cases: { count: jest.fn().mockResolvedValue(0) },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.

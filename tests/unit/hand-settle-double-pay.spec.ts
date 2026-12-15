@@ -22,6 +22,12 @@ jest.mock("node-cron", () => ({
 const mockRedis = { get: jest.fn(), set: jest.fn(), del: jest.fn(), ttl: jest.fn() };
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis }));
 
+// The raw commands this client was asked to run. The version write is one `findAndModify` with a
+// `$ifNull` pipeline, which is the only way a row with no `stateVersion` comes out holding one. A
+// client that does not answer it makes the writer throw inside the transaction and the cancel path's
+// catch turn that into the refusal these cases assert - green on the missing method rather than on
+// the code under test. The pin at the end of this file is what keeps that visible.
+const mockRawCommands: any[] = [];
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
     // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
@@ -50,6 +56,14 @@ jest.mock("@packages/libs/prisma", () => {
     coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
     coupon_user_usage: { updateMany: jest.fn() },
     discount_codes: { updateMany: jest.fn(), findUnique: jest.fn() },
+    $runCommandRaw: jest.fn(async (command: any) => {
+      mockRawCommands.push(command);
+      // A row carrying the version the write lands on, not an empty object: the empty one is a row
+      // with no version, which is the state the write exists to remove, and nothing here reads it -
+      // so a double that answered {} would let a broken chain pass.
+      if (command?.findAndModify === "orders") return { value: { stateVersion: 1 } };
+      throw new Error(`the double does not model the raw command ${JSON.stringify(command)}`);
+    }),
   };
   // The transaction gets its own drift double rather than the same one, because the two reads this
   // route makes are distinguished by which client they go through and by nothing else: the guard
@@ -254,6 +268,7 @@ describe("the amount a person still has to send", () => {
 
 describe("the cancel path, the day-old sweep and the hand settle", () => {
   it("no longer turns a settled row into a second full payout", async () => {
+    mockRawCommands.length = 0;
     // 1. A paid 300 order whose whole amount is committed: 200 settled, 100 not moved.
     const { state, apply } = rowStore(paidOrder());
     db.orders.findUnique.mockResolvedValue({ ...state.row });
@@ -323,6 +338,16 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
     const ledger = db.ledger_entries.create.mock.calls.map((c: any[]) => c[0].data);
     expect(ledger).toHaveLength(1);
     expect(ledger[0].amountMinor).toBe(10000);
+
+    // And the version moved, which is a side effect the guard cannot produce: it returns before
+    // issuing any command, so a client that cannot answer the write leaves this empty while every
+    // assertion above still reads the same. Without this line the case is green on a refusal it
+    // cannot tell apart from the write it claims to test.
+    expect(mockRawCommands.filter((command) => command?.findAndModify === "orders").length).toBeGreaterThan(0);
+    // And the refusal this case asserts is not the guard's: the guard's sentence names the missing
+    // method, so if that sentence was logged the refusal above is the double failing rather than the
+    // payout being refused.
+    expect(JSON.stringify((deps as any).logger.error.mock.calls)).not.toContain("$runCommandRaw");
   });
 
   it("takes a settlement that landed after the row was queued off the cap", async () => {
@@ -763,5 +788,23 @@ describe("a drift on the payment, asked outside the transaction and again inside
     expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE });
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
     expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+});
+
+// The client the writer is handed has to answer the version write, and this is the case that says so.
+// Delete the answer and the two cases above go back to passing on the writer's throw: the cancel
+// path's catch turns it into a refusal, so nothing they assert changes.
+describe("the client the writer is handed", () => {
+  it("answers the version write with the row it wrote", async () => {
+    mockRawCommands.length = 0;
+    const answer: any = await (prisma as any).$runCommandRaw({
+      findAndModify: "orders",
+      query: { _id: { $oid: "0123456789abcdef01234599" } },
+      update: [{ $set: { stateVersion: { $add: [{ $ifNull: ["$stateVersion", 0] }, 1] } } }],
+      new: true,
+    });
+
+    expect(answer.value.stateVersion).toBe(1);
+    expect(mockRawCommands).toHaveLength(1);
   });
 });
