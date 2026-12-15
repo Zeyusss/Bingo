@@ -1395,11 +1395,28 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
           refusal: { code: "CASE_NOT_REOPENABLE", message: `A case that is ${orderCase.status} cannot be reopened.` },
         };
       } else {
-        const refusal = await reopenRefusalOf(prisma as any, orderCase, new Date());
-        reopen = {
-          available: refusal === null,
-          refusal: refusal ? { code: refusal.code, message: reopenRefusalMessage(refusal) } : null,
-        };
+        // `reopenRefusalOf` is the POST's own refusal function, and it reads the shop's balance
+        // itself - so the throw that would make the POST answer "a wallet figure could not be read"
+        // also failed this read, and the operator got "this order's case could not be read" instead
+        // of the sentence that says why. The copy #1870 added was reachable only by catching a race
+        // between this read and the click.
+        //
+        // Caught for that error alone. Every other failure still fails the read, which is what the
+        // notice is for: a case whose rows cannot be read is not a case to paint a panel about.
+        try {
+          const refusal = await reopenRefusalOf(prisma as any, orderCase, new Date());
+          reopen = {
+            available: refusal === null,
+            refusal: refusal ? { code: refusal.code, message: reopenRefusalMessage(refusal) } : null,
+          };
+        } catch (error) {
+          if ((error as any)?.code !== "WALLET_FIGURES_UNREADABLE") throw error;
+          // The guard's own sentence, so the screen and the route answer with one wording.
+          reopen = {
+            available: false,
+            refusal: { code: "WALLET_FIGURES_UNREADABLE", message: String((error as Error).message) },
+          };
+        }
       }
     }
     // The buyer's photos, as signed URLs minted for this read and for this reader. The
