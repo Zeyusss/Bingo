@@ -1,5 +1,5 @@
 'use client';
-import { appendSearchFilters, filtersDifferFromDefaults } from "apps/user-ui/src/utils/search-params";
+import { appendSearchFilters, countFiltersDiffering, filtersDifferFromDefaults } from "apps/user-ui/src/utils/search-params";
 
 import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -133,6 +133,11 @@ const SearchPage: React.FC = () => {
     params.set('page', '1');
 
     const finalFilters = searchFilters || filters;
+    // The state follows what was applied. Without this the URL moved and the effect's own
+    // dependencies did not, so a filter-only apply from the header's drawer pushed
+    // `?categories=pottery` and issued no search at all - a URL that claims a filter the grid
+    // never applied, which a buyer can then share.
+    setFilters(finalFilters);
     appendSearchFilters(params, finalFilters);
 
     router.push(`/search?${params.toString()}`);
@@ -403,6 +408,7 @@ const SearchPage: React.FC = () => {
         filters={filters}
         onFiltersChange={handleFiltersChange}
         onApplyFilters={handleApplyFilters}
+        activeCount={countFiltersDiffering(filters, openedWith.current)}
       />
     </div>
   );

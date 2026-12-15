@@ -1,5 +1,9 @@
 "use client";
-import { appendSearchFilters, hasChosenFilter } from "apps/user-ui/src/utils/search-params";
+import {
+  appendSearchFilters,
+  countFiltersDiffering,
+  filtersDifferFromDefaults,
+} from "apps/user-ui/src/utils/search-params";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Search, Mic, X, Clock, TrendingUp, Filter } from "lucide-react";
@@ -63,6 +67,11 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
     inStock: true,
     sortBy: "relevance",
   });
+  // The filters this bar mounted with, which is what "changed since arrival" is measured against.
+  // Seeded from the first render's `filters` rather than set in an effect, so a bar mounted with
+  // filters already chosen starts with a snapshot equal to them - nothing has changed at birth, which
+  // is what the standalone branch must say. Not updated by a search: this is a fact about arrival.
+  const openedWith = useRef<any>(filters);
 
   const router = useRouter();
 
@@ -180,12 +189,17 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
     const finalQuery = searchQuery || query;
     const finalFilters = selectedFilters || filters;
 
-    // A filter with no search text is still a search. This used to return here, which is why
-    // picking a category in the filter modal and pressing Apply closed the modal and did nothing:
-    // no URL, no request. The search page searches on mount whatever the URL carries - it is the
-    // browse page when nothing is set - so this guard is the bar's own question and not the page's:
-    // is a filter-only change worth a navigation? A filter is, and nothing at all is not.
-    if (!finalQuery.trim() && !hasChosenFilter(finalFilters)) return;
+    // A filter with no search text is still a search, and a filter-only change the buyer made since
+    // this bar mounted is a change worth navigating for.
+    //
+    // Which question that is depends on who is listening. With an `onSearch` prop the page owns the
+    // answer: it knows the state the page opened in, and it decides whether Apply does anything - so
+    // this bar does not ask at all, it hands the filters over. Asking here instead is what made
+    // unticking "in stock only" in this drawer a no-op: `hasChosenFilter` ignores `inStock` on
+    // purpose, because that defaults to true, so the untick read as nothing chosen while the drawer's
+    // own badge counted it. Standalone - no `onSearch` - the bar answers for itself, with the same
+    // predicate the page uses and its own arrival snapshot.
+    if (!onSearch && !finalQuery.trim() && !filtersDifferFromDefaults(finalFilters, openedWith.current)) return;
 
     // Only text is a recent search. The guard above lets a filter-only apply through, and the
     // write used to sit under it unconditionally: the empty string went into the list, the list
@@ -514,6 +528,7 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
           setShowFiltersModal(false);
           handleSearch();
         }}
+        activeCount={countFiltersDiffering(filters, openedWith.current)}
       />
     </div>
   );

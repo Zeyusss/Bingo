@@ -16,6 +16,7 @@ import AdvancedSearchBar from "../components/search/AdvancedSearchBar";
 import NotificationDropdown from "../components/notifications/NotificationDropdown";
 import UserProfileDropdown from "../components/profile/UserProfileDropdown";
 import { useRouter } from "next/navigation";
+import { appendSearchFilters } from "../../utils/search-params";
 
 const Header = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -41,19 +42,12 @@ const Header = () => {
   const handleSearch = (query: string, filters?: any) => {
     const params = new URLSearchParams();
     if (query) params.set('q', query);
-    if (filters) {
-      Object.entries(filters).forEach(([key, value]) => {
-        if (value && value !== '' && value !== 'relevance') {
-          if (Array.isArray(value) && value.length > 0) {
-            params.set(key, value.join(','));
-          } else if (typeof value === 'boolean') {
-            params.set(key, value.toString());
-          } else {
-            params.set(key, value.toString());
-          }
-        }
-      });
-    }
+    // One URL builder for every door into /search. This handler used to carry its own loop, and the
+    // loop tested truthiness: `inStock: false` was skipped as if nothing had been chosen, and an empty
+    // `tags` array was written as `tags=` - so the header's Apply produced a URL claiming a category
+    // the grid never applied, which is the defect `appendSearchFilters` was written to fix, still
+    // sitting in the one caller that built its own URL.
+    appendSearchFilters(params, filters ?? {});
     router.push(`/search?${params.toString()}`);
   };
 

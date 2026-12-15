@@ -47,6 +47,12 @@ interface SearchFiltersModalProps {
   filters: any;
   onFiltersChange: (filters: any) => void;
   onApplyFilters: () => void;
+  /**
+   * How many filters Apply would act on, computed by the drawer's owner with the same predicate the
+   * Apply path uses. Passed in rather than counted here, so the badge cannot count something the
+   * button beside it will discard.
+   */
+  activeCount: number;
 }
 
 const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
@@ -54,7 +60,8 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   onClose,
   filters,
   onFiltersChange,
-  onApplyFilters
+  onApplyFilters,
+  activeCount
 }) => {
   const [filterData, setFilterData] = useState<FilterData>({
     categories: [],
@@ -122,16 +129,6 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
     });
   };
 
-  const getActiveFiltersCount = () => {
-    let count = 0;
-    if (filters.categories && filters.categories !== 'All') count++;
-    if (filters.minPrice || filters.maxPrice) count++;
-    if (filters.tags && filters.tags.length > 0) count++;
-    if (!filters.inStock) count++;
-    if (filters.sortBy && filters.sortBy !== 'relevance') count++;
-    return count;
-  };
-
   if (!isOpen) return null;
 
   return (
@@ -147,9 +144,9 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
             <div className="flex items-center space-x-2">
               <Filter size={20} className="text-gray-600" />
               <h2 className="text-lg font-semibold text-gray-900">Filters</h2>
-              {getActiveFiltersCount() > 0 && (
+              {activeCount > 0 && (
                 <span className="bg-blue-100 text-blue-800 text-xs font-medium px-2 py-1 rounded-full">
-                  {getActiveFiltersCount()}
+                  {activeCount}
                 </span>
               )}
             </div>

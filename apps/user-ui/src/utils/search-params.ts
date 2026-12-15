@@ -52,8 +52,8 @@ export const appendSearchFilters = <T extends object>(
  * The comparison is against the state the page opened in rather than against the last search, because
  * arriving at `?inStock=false` and pressing Apply without touching anything is still nothing changed.
  */
-export const filtersDifferFromDefaults = <T extends object>(filters: T, openedWith: T): boolean =>
-  (Object.keys(openedWith) as (keyof T)[]).some((key) => {
+export const countFiltersDiffering = <T extends object>(filters: T, openedWith: T): number =>
+  (Object.keys(openedWith) as (keyof T)[]).filter((key) => {
     const next = filters[key];
     const base = openedWith[key];
     // A list compares by its contents: `[]` and `[]` are the same choice, two different arrays.
@@ -61,7 +61,16 @@ export const filtersDifferFromDefaults = <T extends object>(filters: T, openedWi
       return JSON.stringify(next ?? []) !== JSON.stringify(base ?? []);
     }
     return (next ?? "") !== (base ?? "");
-  });
+  }).length;
+
+/**
+ * The same question as a boolean, because two callers ask it: Apply decides whether to act on a
+ * change, and a drawer's badge counts the changes Apply would act on. One implementation, so a badge
+ * cannot disagree with the button beside it - which is exactly what the header drawer did when its
+ * badge counted `inStock` while the guard it applied ignored `inStock`.
+ */
+export const filtersDifferFromDefaults = <T extends object>(filters: T, openedWith: T): boolean =>
+  countFiltersDiffering(filters, openedWith) > 0;
 
 export const hasChosenFilter = (filters: Record<string, any> = {}): boolean =>
   Boolean(
