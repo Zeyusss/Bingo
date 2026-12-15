@@ -5,7 +5,7 @@
 // read settled with nobody paid. The old answer was to refuse the rows the sweep's window could
 // not reach; the answer now is to call the ledger for the row and finish it.
 import { feeRepairRefusal, splitFeeRepairWrites } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
-import { repairFeeShare } from "../../apps/order-service/src/utils/platform-fee-repair-write";
+import { classifyFeeRepair, repairFeeShare } from "../../apps/order-service/src/utils/platform-fee-repair-write";
 
 const NOW = new Date("2026-12-15T10:00:00Z");
 
@@ -68,6 +68,47 @@ describe("the fee repair earns the row it repairs", () => {
     expect(result.feeWritten).toBe(false);
     expect(result.earning).toBeNull();
     expect(sync).not.toHaveBeenCalled();
+  });
+
+  it("counts a destination charge as complete, not as a missing earning", () => {
+    // The ledger writes nothing for a row the seller was paid for at capture, and an empty
+    // `written` is not a miss. Reporting it as one made every run touching a destination charge
+    // exit 2 with a blank reason, which teaches an operator to ignore the exit code.
+    const outcome = classifyFeeRepair({
+      fundsHeldBy: "seller",
+      earning: { written: [], skipped: "" },
+      earningAlreadyHeld: false,
+    });
+    expect(outcome).toEqual({ outcome: "nothing-to-earn", reason: null });
+  });
+
+  it("counts a row whose earning the ledger already holds as complete", () => {
+    const outcome = classifyFeeRepair({
+      fundsHeldBy: "platform",
+      earning: { written: [], skipped: "" },
+      earningAlreadyHeld: true,
+    });
+    expect(outcome).toEqual({ outcome: "already-earned", reason: null });
+  });
+
+  it("names a real miss, and never prints an empty reason", () => {
+    const noShop = classifyFeeRepair({
+      fundsHeldBy: "platform",
+      earning: { written: [], skipped: "order-has-no-shop" },
+      earningAlreadyHeld: false,
+    });
+    expect(noShop).toEqual({ outcome: "missing", reason: "order-has-no-shop" });
+    // A platform row with nothing written and no reason is still a miss, and it has to say
+    // something rather than nothing.
+    const blank = classifyFeeRepair({
+      fundsHeldBy: "platform",
+      earning: { written: [], skipped: "" },
+      earningAlreadyHeld: false,
+    });
+    expect(blank.outcome).toBe("missing");
+    expect(blank.reason).toBeTruthy();
+    // And a dropped movement is a miss whatever else is in the answer.
+    expect(classifyFeeRepair({ fundsHeldBy: "platform", earning: { written: [], dropped: { why: "x" } }, earningAlreadyHeld: true }).outcome).toBe("missing");
   });
 
   it("reports the fee-without-earning shape rather than claiming success", async () => {

@@ -45,7 +45,7 @@
 // and the write is left alone, a row written before the marker column shipped is never
 // overwritten, and a second run writes nothing.
 
-import { repairFeeShare } from "../apps/order-service/src/utils/platform-fee-repair-write";
+import { classifyFeeRepair, repairFeeShare } from "../apps/order-service/src/utils/platform-fee-repair-write";
 import { PrismaClient } from "@prisma/client";
 import { planFeeRepair } from "../packages/utils/platform-fee";
 // The one test for "is this cash on delivery", shared with the paths that decide whether
@@ -219,17 +219,27 @@ const main = async () => {
       });
       written += repaired.feeWritten ? 1 : 0;
       if (!repaired.feeWritten) continue;
-      const earning = repaired.earning;
-      const earningKeys = earning?.written ?? [];
-      if (earningKeys.length > 0) {
-        earned += 1;
-        console.log(`  ${share.id}: fee recorded, earning written (${earningKeys.join(", ")})`);
+      // What came of the seller's side, classified rather than read off an empty list: a
+      // destination charge and a row the ledger already earned both answer with nothing written
+      // and both are complete. Only a named refusal, a dropped movement or a platform row with
+      // no earning at all is a miss.
+      const outcome = classifyFeeRepair({
+        fundsHeldBy: plan.fundsHeldBy,
+        isCash: isCashOnDelivery(intentRows.find((row) => row.id === share.id)?.paymentMethod),
+        earning: repaired.earning,
+        earningAlreadyHeld: repaired.earningAlreadyHeld,
+      });
+      if (outcome.outcome === "missing") {
+        earnedMissing.push({ id: share.id, why: outcome.reason || "the ledger wrote nothing" });
+        console.log(`  ${share.id}: fee recorded, NO earning - ${outcome.reason || "the ledger wrote nothing"}`);
       } else {
-        // The fee landed and the seller's side did not. Named loudly and counted into the
-        // exit code, because a run that reported only "fee written" would be the state this
-        // row is about.
-        earnedMissing.push({ id: share.id, why: earning?.skipped ?? "the ledger wrote nothing" });
-        console.log(`  ${share.id}: fee recorded, NO earning - ${earning?.skipped ?? "the ledger wrote nothing"}`);
+        earned += 1;
+        const said = outcome.outcome === "earned"
+          ? `earning written (${(repaired.earning?.written ?? []).join(", ")})`
+          : outcome.outcome === "already-earned"
+            ? "earning already in the ledger"
+            : "nothing to earn on this row";
+        console.log(`  ${share.id}: fee recorded, ${said}`);
       }
     }
   }
