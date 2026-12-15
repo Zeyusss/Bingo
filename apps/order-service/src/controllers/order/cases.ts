@@ -58,7 +58,7 @@ import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
-import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
+import { SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
 import { refundStillOwedMinor } from "@packages/utils/order-status";
@@ -1722,7 +1722,11 @@ export const reopenRefusalOf = async (
     let takeBackMinor = 0;
     for (const row of ledgerRows as any[]) {
       if (String(row?.orderId ?? "") !== String(orderCase.orderId)) continue;
-      const amount = Math.round(Number(row?.amountMinor) || 0);
+      // This order's own rows: an amount that cannot be read refuses, rather than reading as zero
+      // and letting the re-hold through on a take-back that is smaller than the money there.
+      // The balance read above walks the same rows and refuses first, so this is the second net and
+      // no case reaches it past that one - said here rather than dressed up as measured.
+      const amount = rowAmountMinor(row?.amountMinor, "reopenTakeBackMinor");
       // Signed by direction, the way walletBalanceOf signs every row. Reading the
       // amount alone treats a debit as a credit: a debit earning - the shape row
       // 1053's writer produces when the fee share comes out negative - would be

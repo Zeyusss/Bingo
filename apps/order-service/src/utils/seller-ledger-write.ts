@@ -40,7 +40,7 @@ import {
   legacyChargebackWonKeyOf,
   ledgerDirectionOf,
   reversalEntryFor,
-  ledgerRowAmount,
+  rowAmountMinor,
   sellerEarningMinorOf,
   type OrderForLedger,
   type PlannedEntry,
@@ -1169,7 +1169,7 @@ export const heldMinorForShop = async (
   for (const row of rows) {
     const orderId = String(row.orderId ?? "");
     if (!orderId) continue;
-    const amount = ledgerRowAmount(row.amountMinor, "heldMinorForShop");
+    const amount = rowAmountMinor(row.amountMinor, "heldMinorForShop");
     // The row's own direction, not its type. An earning is a debit when a coupon took
     // the order's charge to zero and left it owing the platform's fee, so a reader that
     // added every sale_earning row would add the fee the shop owes - reporting a hold on
@@ -1260,13 +1260,13 @@ export const reservedRefundHoldMinorForShop = async (
       .reduce((total, row) => {
         const at = row.availableAt ? new Date(row.availableAt).getTime() : null;
         if (at === null || Number.isNaN(at) || at > now) return total;
-        return total + ledgerRowAmount(row.amountMinor, "reservedRefundHoldMinorForShop");
+        return total + rowAmountMinor(row.amountMinor, "reservedRefundHoldMinorForShop");
       }, 0);
     const reversed = mine
       .filter((row) => row.entryType === SELLER_ENTRY.reversal && row.direction === "debit")
       .reduce(
         (total, row) =>
-          total + ledgerRowAmount(row.amountMinor, "reservedRefundHoldMinorForShop"),
+          total + rowAmountMinor(row.amountMinor, "reservedRefundHoldMinorForShop"),
         0,
       );
     const recordedNet = credited - reversed;

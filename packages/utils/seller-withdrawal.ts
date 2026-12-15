@@ -14,6 +14,8 @@
 // they came from rather than left to a screen to remember.
 
 /** The seven issuers the rail accepts, in its own spelling. */
+import { rowAmountMinor } from "./seller-ledger";
+
 export const PAYOUT_ISSUERS = [
   "vodafone",
   "etisalat",
@@ -429,7 +431,12 @@ export const withdrawalWaitSplitOf = (
     ) {
       continue;
     }
-    const amount = Math.max(0, Math.round(Number(row?.amountMinor) || 0));
+    // The clamp stays, because this sum is a magnitude: it is subtracted from what a seller may
+    // withdraw. The read refuses an amount that is not there, which is the case the clamp cannot
+    // answer - `Math.max(0, Math.round(Number(row?.amountMinor) || 0))` turned an unreadable row
+    // into a request of nothing, and a pending request counted as nothing overstates the balance
+    // and understates what the rail has already been asked for.
+    const amount = Math.max(0, rowAmountMinor(row?.amountMinor, "withdrawalWaitSplitOf"));
     countedTowardCapsMinor += amount;
     const wait = WITHDRAWAL_WAIT[String(row?.status ?? "") as WithdrawalStatus];
     if (wait === "awaiting_decision") awaitingDecisionMinor += amount;

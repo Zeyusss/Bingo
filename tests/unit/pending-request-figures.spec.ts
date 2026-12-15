@@ -1,0 +1,69 @@
+// The pending-request term of the wallet subtraction, in the places it is summed.
+//
+// `walletBalanceOf` subtracts four terms. #1805 made the hold and the reserved refund refuse an
+// unreadable row; this is the fourth, and it is summed in five places rather than built once. The
+// direction that costs money is the same in every one: a pending request read as zero is subtracted
+// as nothing, so it OVERSTATES what the seller may ask for, and in the cap sums it UNDERSTATES what
+// the rail has already been asked for - which is how a second request passes a limit the first one
+// used up.
+//
+// The case that matters is the absent amount. A stated zero is a request for nothing, which the
+// request route refuses to create, so the zero cases below are controls: they prove the fix did not
+// turn a readable zero into a refusal.
+jest.mock("@packages/libs/prisma", () => {
+  const client = { withdrawal_requests: { findMany: jest.fn(async () => []) } };
+  return { __esModule: true, default: client, prisma: client };
+});
+
+import { WalletFiguresUnreadable } from "@packages/utils/seller-ledger";
+import { withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
+import { sumCountedTowardCaps } from "../../apps/order-service/src/utils/withdrawal-caps";
+
+const clientOf = (rows: Array<Record<string, unknown>>) => ({
+  withdrawal_requests: { findMany: jest.fn(async () => rows) },
+});
+
+describe("withdrawalWaitSplitOf, the figure the wallet, the admin row and the pay guard subtract", () => {
+  it("refuses a pending request whose amount was not read", () => {
+    let thrown: any = null;
+    try {
+      withdrawalWaitSplitOf([{ id: "w1", status: "pending" }]);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(WalletFiguresUnreadable);
+    expect(thrown.detail).toContain("withdrawalWaitSplitOf");
+  });
+
+  it("still counts a request that states zero", () => {
+    const split = withdrawalWaitSplitOf([{ id: "w1", status: "pending", amountMinor: 0 }]);
+
+    expect(split.countedTowardCapsMinor).toBe(0);
+    expect(split.awaitingDecisionMinor).toBe(0);
+  });
+
+  it("reads an amount that arrives as a numeric string", () => {
+    // A legacy row: Mongo can hand a number back as a string, and the amount is perfectly readable.
+    // Refusing it would take a whole balance down over a row nothing is wrong with.
+    const split = withdrawalWaitSplitOf([{ id: "w1", status: "pending", amountMinor: "9000" }]);
+
+    expect(split.countedTowardCapsMinor).toBe(9000);
+    expect(split.awaitingDecisionMinor).toBe(9000);
+  });
+});
+
+describe("sumCountedTowardCaps, the rail's own counter", () => {
+  it("refuses a row whose amount was not read", async () => {
+    const client = clientOf([{ amountMinor: undefined }]);
+    const error = await sumCountedTowardCaps("hash", new Date(), client as any).catch((thrown) => thrown);
+
+    expect(error).toBeInstanceOf(WalletFiguresUnreadable);
+    expect(error.detail).toContain("sumCountedTowardCaps");
+  });
+
+  it("still sums rows that state their amounts", async () => {
+    const client = clientOf([{ amountMinor: 5000 }, { amountMinor: 2500 }]);
+    await expect(sumCountedTowardCaps("hash", new Date(), client as any)).resolves.toBe(7500);
+  });
+});

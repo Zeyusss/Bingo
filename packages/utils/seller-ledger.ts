@@ -742,7 +742,13 @@ export class WalletFiguresUnreadable extends Error {
     // pendingRequestMinor and refundReservedMinor. `pendingReleaseMinor` is computed from the rows
     // and is not an option on this function, so it can never be the argument - an earlier comment
     // here said it could, which was wrong.
-    super("Part of your balance could not be read, so we cannot price a withdrawal.");
+    // The sentence says what a person can act on, and the second half is the part that was
+    // missing: the first version invited a retry, and a retry cannot clear a record that is
+    // broken. The same shape the withdrawals panel uses for an unreadable row.
+    super(
+      "Part of your balance could not be read, so we cannot price a withdrawal. Trying again " +
+        "will not clear it: a record behind this balance has to be repaired, so please contact support.",
+    );
     this.name = "WalletFiguresUnreadable";
     this.where = where;
   }
@@ -754,7 +760,7 @@ export class WalletFiguresUnreadable extends Error {
 }
 
 /**
- * A ledger row's own amount, or a refusal.
+ * A money row's own amount, or a refusal.
  *
  * The direction it shares with `figureRead` is the one that matters: absence refuses instead of
  * becoming zero. A row whose amount cannot be read is a broken row, not a movement of nothing, and
@@ -768,7 +774,7 @@ export class WalletFiguresUnreadable extends Error {
  * `figureRead` does: those three figures are magnitudes subtracted from a total, while a row's sign is
  * carried by its own `direction`, so a negative amount here is corruption that a clamp would hide.
  */
-export const ledgerRowAmount = (value: unknown, where: string): number => {
+export const rowAmountMinor = (value: unknown, where: string): number => {
   const amount =
     typeof value === "number"
       ? value
@@ -776,7 +782,7 @@ export const ledgerRowAmount = (value: unknown, where: string): number => {
         ? Number(value)
         : Number.NaN;
   if (!Number.isFinite(amount)) {
-    throw new WalletFiguresUnreadable("a ledger row's amountMinor", where);
+    throw new WalletFiguresUnreadable("a row's amountMinor", where);
   }
   return Math.round(amount);
 };
@@ -809,7 +815,7 @@ export const walletBalanceOf = (
   for (const row of rows) {
     // The same reader the hold sums use: a row whose amount cannot be read refuses here too, rather
     // than counting as nothing in the figure a payout is priced against.
-    const amount = ledgerRowAmount(row.amountMinor, "walletBalanceOf");
+    const amount = rowAmountMinor(row.amountMinor, "walletBalanceOf");
     const orderId = row.orderId ? String(row.orderId) : null;
     // A direction that is there and is neither of the two is not a row this reader can
     // classify, so it counts in neither total: not a credit, because a row the platform
