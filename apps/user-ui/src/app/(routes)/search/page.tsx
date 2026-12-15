@@ -1,7 +1,7 @@
 'use client';
-import { appendSearchFilters } from "apps/user-ui/src/utils/search-params";
+import { appendSearchFilters, filtersDifferFromDefaults } from "apps/user-ui/src/utils/search-params";
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Grid, List, Filter } from 'lucide-react';
 import AdvancedSearchBar from '../../../shared/components/search/AdvancedSearchBar';
@@ -142,7 +142,18 @@ const SearchPage: React.FC = () => {
     setFilters(newFilters);
   };
 
+  // The state the page opened in, which is what "nothing changed" is measured against. A ref rather
+  // than a constant because the page opens on whatever the URL already said: arriving at
+  // `?inStock=false` and pressing Apply without touching anything is still nothing changed. It is
+  // deliberately not updated by a search - this is a fact about arrival, not about the last apply.
+  const openedWith = useRef<any>(filters);
+
   const handleApplyFilters = () => {
+    // Apply asks the page's question, which is not the bar's: has the buyer changed anything since
+    // this page opened? Without this the handler navigated unconditionally, so Apply with nothing
+    // changed took the buyer from /search to /search?page=1&inStock=true with the same grid and no
+    // search issued.
+    if (!query.trim() && !filtersDifferFromDefaults(filters, openedWith.current)) return;
     handleSearch(query, filters);
   };
 

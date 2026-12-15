@@ -38,6 +38,31 @@ export const appendSearchFilters = <T extends object>(
  * anything was chosen. A buyer who turns "in stock only" off reaches this by unchecking it inside a
  * search, not by arriving at a URL that carries nothing else.
  */
+/**
+ * Whether the buyer changed a filter from the state the page opened in.
+ *
+ * This is the page's Apply question, and it is a different question from `hasChosenFilter`, which the
+ * bar asks. The bar wants to know whether a filter is worth a navigation on its own, so its predicate
+ * deliberately ignores `inStock` - that defaults to true, and a guard built on a value that is always
+ * present would always pass. Apply wants to know whether pressing it would do anything at all, and
+ * unticking "in stock only" is something the buyer did even though the bar's predicate does not count
+ * it. Asking the bar's question here made that untick a no-op: the modal closed, the URL never moved,
+ * and the filter the buyer set never reached the page.
+ *
+ * The comparison is against the state the page opened in rather than against the last search, because
+ * arriving at `?inStock=false` and pressing Apply without touching anything is still nothing changed.
+ */
+export const filtersDifferFromDefaults = <T extends object>(filters: T, openedWith: T): boolean =>
+  (Object.keys(openedWith) as (keyof T)[]).some((key) => {
+    const next = filters[key];
+    const base = openedWith[key];
+    // A list compares by its contents: `[]` and `[]` are the same choice, two different arrays.
+    if (Array.isArray(next) || Array.isArray(base)) {
+      return JSON.stringify(next ?? []) !== JSON.stringify(base ?? []);
+    }
+    return (next ?? "") !== (base ?? "");
+  });
+
 export const hasChosenFilter = (filters: Record<string, any> = {}): boolean =>
   Boolean(
     filters.categories ||
