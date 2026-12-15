@@ -43,8 +43,61 @@ import {
  * and the record disagrees.
  */
 
-type CaseRow = {
-  id: string;
+/**
+ * A case id, branded.
+ *
+ * Two ids are in scope in this panel and they are not interchangeable: the reads take the order
+ * id and every write addresses the case. The row parameter makes a bare string unrepresentable,
+ * but `CaseRow.id` was a plain `string`, so `caseWrite({ id: orderId }, "decision")` still
+ * compiled - the object literal satisfied `Pick<CaseRow, "id">` because an order id is a string
+ * too. The only thing standing between that shape and a wrong write was an executed case whose
+ * fixture separates the two ids, which a seventh action added through this helper need not have.
+ *
+ * The brand is what closes it: an id that came from an order is not a `CaseId`, so the call is a
+ * compile error rather than a missing fixture. It costs nothing at runtime - it is a string with
+ * a phantom field - and no URL changes, which is why it lands on its own.
+ */
+export type CaseId = string & { readonly __caseId: unique symbol };
+
+/**
+ * The one way a case id enters this panel: the row the read returns.
+ *
+ * **Compile-time only.** The brand is a phantom field, so it is erased at runtime: nothing here
+ * throws, refuses or checks anything in a browser, and a row carrying an order id would still
+ * render and still post. What the brand buys is that the wrong id cannot be written in this file
+ * - `caseWrite({ id: orderId }, "decision")` does not compile - and that is the whole of it. Read
+ * it as a type guarantee and not as a guard, because the next handler to arrive will trust
+ * whatever this comment says.
+ *
+ * Kept a named function rather than a cast at each assignment so there is a single place to look
+ * at when the question is "where does a case id come from", and so a future read that returns a
+ * different id shape has one line to change.
+ */
+export const asCaseId = (value: string): CaseId => value as CaseId;
+
+/**
+ * A row from the panel's own read, with its id branded at that boundary.
+ *
+ * The read's payload is `any` - axios - so the brand cannot reach into it on its own; this is the
+ * one place it is applied, and every server row the panel stores goes through it. A payload that
+ * is not a row - null, not an object, or an id that is missing, blank or not a string - stays or
+ * becomes null, so the refresh paths that write `caseRowOf(next) ?? row` keep the row they had
+ * rather than replacing it with an empty one.
+ */
+export const caseRowOf = (payload: any): CaseRow | null => {
+  if (!payload || typeof payload !== "object") return null;
+  const id = (payload as { id?: unknown }).id;
+  // Payload shape only. A row is usable when it carries a non-empty string id; a missing, blank
+  // or non-string one is not a row, and branding it would invent a case id out of nothing - a
+  // blank string is a `CaseId` to the compiler and no case to the server. This is not a check
+  // that the string belongs to a case: that is the brand's compile-time job and nothing here can
+  // establish it at runtime.
+  if (typeof id !== "string" || id.trim() === "") return null;
+  return { ...payload, id: asCaseId(id) };
+};
+
+export type CaseRow = {
+  id: CaseId;
   refundStatus?: string | null;
   // The case's own facts, which the panel reads to say what it is looking at before
   // it offers a control. A decided case and an undecided one are the same component
@@ -188,11 +241,11 @@ const CASE_REASONS = [
  *
  * What closes it is the row parameter: `Pick<CaseRow, "id">` makes the wrong id unrepresentable as
  * a bare string, so `caseWrite(orderId, ...)` does not compile, and every call site passes `row`,
- * which is only ever set from the case read. The type alone is weaker than it looks and should not
- * be trusted for more: `CaseRow.id` is a plain `string` with no brand, so
- * `caseWrite({ id: orderId }, "decision")` compiles, and the spec's executed case is what catches
- * that shape. This is also the only place in the panel that builds a case URL, and a raw
- * `axiosInstance` write anywhere else in the file is a red case in the spec.
+ * which is only ever set from the case read. `CaseRow.id` is a branded `CaseId`, so the weaker
+ * shape that used to compile - `caseWrite({ id: orderId }, "decision")`, an object literal whose
+ * id is an order id - is a compile error now rather than something only an executed case caught.
+ * This is also the only place in the panel that builds a case URL, and a raw `axiosInstance`
+ * write anywhere else in the file is a red case in the spec.
  */
 const caseWrite = (row: Pick<CaseRow, "id">, action: string, body: any = {}, options?: any) =>
   // The third argument only when there is one: `post(url, body, undefined)` is a different call
@@ -329,7 +382,7 @@ export default function CaseRefundPanel({
       try {
         const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
         if (live) {
-          setRow(res?.data?.case ?? null);
+          setRow(caseRowOf(res?.data?.case));
           setEvents(Array.isArray(res?.data?.events) ? res.data.events : []);
           setPhotos(Array.isArray(res?.data?.photos) ? res.data.photos : []);
           setBlocked(res?.data?.handPayoutBlocked ?? null);
@@ -596,7 +649,7 @@ export default function CaseRefundPanel({
       // that fails must not be reported as a payout that was not recorded.
       try {
         const fresh = await axiosInstance.get(`/order/api/cases/${orderId}`);
-        setRow(fresh?.data?.case ?? row);
+        setRow(caseRowOf(fresh?.data?.case) ?? row);
         setBlocked(fresh?.data?.handPayoutBlocked ?? null);
         setReopen(fresh?.data?.reopen ?? null);
         setSettledMinor(readMinor(fresh?.data?.refundSettledMinor));
@@ -640,7 +693,7 @@ export default function CaseRefundPanel({
     try {
       await caseWrite(row, "decision", { outcome });
       const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
-      setRow(res?.data?.case ?? row);
+      setRow(caseRowOf(res?.data?.case) ?? row);
       setOrderStamp(res?.data?.orderStamp ?? null);
       setCloseNote(
         outcome === "no_refund"
@@ -669,7 +722,7 @@ export default function CaseRefundPanel({
     try {
       await caseWrite(row, "reopen");
       const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
-      const next = res?.data?.case ?? row;
+      const next = caseRowOf(res?.data?.case) ?? row;
       const stamp = res?.data?.orderStamp ?? null;
       setRow(next);
       setReopen(res?.data?.reopen ?? null);
@@ -752,7 +805,7 @@ export default function CaseRefundPanel({
       for (let attempt = 0; attempt < SETTLE_POLL.attempts; attempt += 1) {
         const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
         const data = res?.data ?? {};
-        caseRow = data.case ?? caseRow;
+        caseRow = caseRowOf(data.case) ?? caseRow;
         setRow(caseRow);
         setOrderStamp(data.orderStamp ?? null);
         setOrderRefundStatus(data.orderRefundStatus ?? null);

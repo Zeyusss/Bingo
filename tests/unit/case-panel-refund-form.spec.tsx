@@ -25,7 +25,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   },
 }));
 
-import CaseRefundPanel from "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel";
+import CaseRefundPanel, { asCaseId, caseRowOf, type CaseRow } from "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel";
 import { formatEgp } from "../../apps/admin-ui/src/utils/format-currency";
 import { orderTotalMinorOf } from "../../apps/admin-ui/src/utils/order-total-minor";
 
@@ -290,4 +290,60 @@ describe("a case the route will not decide", () => {
     expect(screen.queryByText(NOTHING_TO_REFUND.refunded, { exact: false })).toBeNull();
     expect(screen.queryByText(NOTHING_TO_REFUND.zero, { exact: false })).toBeNull();
   });
+});
+
+// ---------------------------------------------------------------------------
+// The case id is branded, and this is where a gate can see it.
+//
+// `caseWrite` takes `Pick<CaseRow, "id">`. That made a bare string unrepresentable, but
+// `CaseRow.id` was a plain `string`, so `caseWrite({ id: orderId }, "decision")` compiled: an
+// order id is a string too. The only thing catching that shape was an executed case whose
+// fixture separates the two ids, which a seventh action added through the helper need not have.
+// With `CaseRow.id` branded a `CaseId`, the object literal is a compile error.
+//
+// ts-jest runs with `isolatedModules` and does not typecheck, so these two lines are held by the
+// specs typecheck rather than by jest: remove the brand and the `@ts-expect-error` becomes
+// unused, which that gate refuses.
+// ---------------------------------------------------------------------------
+// @ts-expect-error an order id is a string, and a string is not a CaseId
+const rowFromAnOrderId: Pick<CaseRow, "id"> = { id: "order-1" };
+const rowFromACaseId: Pick<CaseRow, "id"> = { id: asCaseId("case-1") };
+
+it("brands the case id, so an order id in a case slot does not compile", () => {
+  expect(rowFromACaseId.id).toBe("case-1");
+  // The line above exists only to be refused. If it ever compiles, the specs typecheck reds on
+  // the unused `@ts-expect-error` rather than this assertion mattering.
+  expect(rowFromAnOrderId.id).toBe("order-1");
+});
+
+it("brands the id at the panel's read, and the brand is compile-time only", () => {
+  // The read's payload is `any`, so the brand cannot reach into it on its own: caseRowOf is the
+  // one place it is applied, and every server row the panel stores goes through it. What it does
+  // at runtime is exactly nothing - the id comes back as the same string - which is the honest
+  // statement of what this cut buys: the wrong id cannot be *written* in this file, and nothing
+  // here refuses one at runtime.
+  const row = caseRowOf({ id: "case-1", status: "open" });
+  expect(row?.id).toBe("case-1");
+  expect(typeof row?.id).toBe("string");
+  expect(row?.status).toBe("open");
+  // A payload that is not a row is not one: null, a non-object, or an id that is missing, blank
+  // or not a string. Branding any of those would invent a case id out of nothing.
+  expect(caseRowOf(null)).toBeNull();
+  expect(caseRowOf(undefined)).toBeNull();
+  expect(caseRowOf("case-1")).toBeNull();
+  expect(caseRowOf({ status: "open" })).toBeNull();
+  expect(caseRowOf({ id: "   ", status: "open" })).toBeNull();
+  expect(caseRowOf({ id: "", status: "open" })).toBeNull();
+  expect(caseRowOf({ id: 123, status: "open" })).toBeNull();
+  expect(caseRowOf({ id: { $oid: "case-1" }, status: "open" })).toBeNull();
+});
+
+it("keeps the row it had when a refresh answers with something that is not a row", () => {
+  // The refresh paths write `caseRowOf(next) ?? row`, so a rejected payload has to fall back to
+  // the row on screen rather than clear it: a poll that answers a shape this panel cannot read
+  // is not evidence that the case is gone.
+  const current = caseRowOf({ id: "case-1", status: "open" });
+  expect(caseRowOf({ id: "" }) ?? current).toBe(current);
+  expect(caseRowOf(null) ?? current).toBe(current);
+  expect(caseRowOf({ id: "case-1", status: "decided" }) ?? current).not.toBe(current);
 });
