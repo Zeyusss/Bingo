@@ -2401,10 +2401,23 @@ function checkRouteGuards(
   //
   // The rule read the seller mount only until 2026-12-14, which is why the same shape
   // survived on the admin console and the buyer flow for two more days: twenty-nine
-  // routes in order.routes.ts. The admin one is the worst of them - the bucket is keyed
-  // on the admin account, an admin is one person, and an admin is the only person who
-  // can settle a case, so burning the bucket locks the money console for the person who
-  // works it. The buyer bucket costs a sale instead.
+  // routes in order.routes.ts, closed by a later cut. It read seller and order only
+  // until 2026-12-15, so the admin mount was outside it the whole time: thirty-six
+  // chains in admin.routes.ts ran adminWriteLimiter before adminCsrf or userCsrf.
+  // Every mount is read now, so a route added anywhere is in the census rather than
+  // outside a snapshot.
+  //
+  // What the admin bucket is keyed on, checked rather than assumed: the client
+  // address, not the admin account (apps/admin-service/src/middleware/write-limiter.ts:14,
+  // ipKeyGenerator over req.ip || req.socket.remoteAddress || "anonymous", with a
+  // comment defending one allowance per address shared across replicas and routes).
+  // So the lockout is narrower here than on the seller mount: a forged page cannot
+  // spend an admin's allowance from another machine, only from the admin's own address
+  // - their office, their NAT, their VPN exit. The cost the rule removes is still real:
+  // a forged request on that address spends a slot before the token check refuses it,
+  // and the admin behind it then has no allowance left for the write they needed. The
+  // admin-chat-read limiter in the same mount does key on the account; the mount
+  // carries both kinds, which is why this message names neither as universal.
   //
   // What counts as the limiter here: a limiter-shaped name AFTER the route's
   // identity guard. A limiter in front of the guard is left alone - the close-cash
@@ -2414,7 +2427,7 @@ function checkRouteGuards(
   const isIdentityGuard = (name) => Boolean(GUARDS[name]);
   for (const route of routes) {
     if (route.base) continue;
-    if (!/(?:^|\/)(?:seller|order)\//.test(String(route.path ?? ""))) continue;
+    if (!/(?:^|\/)(?:seller|order|admin|blog|product|auth|chatting|recommendation)\//.test(String(route.path ?? ""))) continue;
     if (!CSRF_WRITE_METHODS.includes(route.method)) continue;
     const middleware = route.middleware ?? [];
     const csrfAt = middleware.findIndex(isCsrfGuard);
@@ -2430,7 +2443,7 @@ function checkRouteGuards(
       route,
       message: `${route.method} ${route.path} runs ${limiterBeforeCsrf
         .map(({ name }) => name)
-        .join(", ")} before its CSRF check; the limiter's key is the account, so a forged request that fails the CSRF check still spends the account's own allowance - put the CSRF guard first`,
+        .join(", ")} before its CSRF check; a forged request that fails the CSRF check still spends a slot of the allowance the caller's key shares - the account on the seller and order mounts, the client address on the admin console - so put the CSRF guard first`,
     });
   }
 
