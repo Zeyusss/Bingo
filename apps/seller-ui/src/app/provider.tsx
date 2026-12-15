@@ -36,7 +36,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
 // request also stopped looking like a signed-out visitor to the UI run.
 const PUBLIC_ROUTES = ["/login", "/signup", "/forgot-password"];
 
-const ProvidersWithWebSocket = ({
+export const ProvidersWithWebSocket = ({
   children,
 }: {
   children: React.ReactNode;
@@ -46,13 +46,13 @@ const ProvidersWithWebSocket = ({
   // past the list and the probe comes back on the sign-in screen.
   const route = (pathname ?? "").replace(/\/+$/, "") || "/";
   const { seller } = useSeller({ enabled: !PUBLIC_ROUTES.includes(route) });
-  
-  return (
-    <>
-      {seller && <WebSocketProvider seller={seller}>{children}</WebSocketProvider>}
-      {!seller && children}
-    </>
-  );
+
+  // Rendered on every render, with or without a session: switching between a bare
+  // fragment and the provider once the seller resolved changed the element type at
+  // the root of `children`, so React unmounted the subtree and mounted a new one and
+  // every page's mount effects ran twice. The provider does not build a socket
+  // without a seller, so nothing is traded for it.
+  return <WebSocketProvider seller={seller}>{children}</WebSocketProvider>;
 };
 
 
