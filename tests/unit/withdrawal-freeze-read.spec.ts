@@ -58,12 +58,122 @@ describe("the withdrawal freeze read guard", () => {
   // inline. A declaration is a number, and a number that stops matching its reads is the
   // failure, whether it grew or shrank.
   it("fails when an entry declares more or fewer reads than it covers", () => {
-    const result = scan(materialise("inline"), [
-      { match: `${SCOPE}/destination.ts`, exempts: 2, reason: "declared twice by mistake" },
+    const tree = materialise("inline");
+    const [call] = scan(tree).calls;
+    const result = scan(tree, [
+      {
+        file: call.file,
+        fn: call.fn,
+        operation: call.operation,
+        status: call.status,
+        exempts: 2,
+        reason: "declared twice by mistake",
+      },
     ]);
     expect(
       result.violations.some((violation: any) => /declares 2 exempt read\(s\) and covers 1/.test(violation.why)),
     ).toBe(true);
+  });
+
+  // The re-key, both directions, because both are the claim. An entry used to name a line,
+  // so any cut that inserted lines above an exempted read left the entry pointing at nothing:
+  // #1773, #1777 and #1805 each went red on a manifest nobody had touched. The key now names
+  // the read - file, enclosing function, operation, status clause - so a line that moves keeps
+  // matching and a read that is replaced stops. If the second case stops failing, the key is
+  // positional again in disguise and the whole change is decoration.
+  describe("an entry keys the read, not the position that used to hold it", () => {
+    const READ =
+      '  const rows = await client.withdrawal_requests.findMany({ where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } } });';
+    const source = (body: string) =>
+      `export const pendingMinorFor = async (client: any, shopId: string) => {\n${body}\n  return rows;\n};\n`;
+    const tree = (body: string) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "withdrawal-freeze-key-"));
+      const file = `${SCOPE}/utils/scratch.ts`;
+      fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), source(body));
+      return { root, file };
+    };
+    const entry = (file: string) => [
+      {
+        file,
+        fn: "pendingMinorFor",
+        operation: "findMany",
+        status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
+        exempts: 1,
+        reason: "the read this case is about",
+      },
+    ];
+
+    it("keeps matching when lines are inserted above the read", () => {
+      const { root, file } = tree(READ);
+      expect(scan(root, entry(file)).violations).toEqual([]);
+
+      // The shape of every cut that paid for the old key: an import, a comment and a field
+      // above the read, and nothing about the read itself changed.
+      fs.writeFileSync(
+        path.join(root, file),
+        source(`// an import would sit here\n// and a comment\n// and a field\n${READ}`),
+      );
+      expect(scan(root, entry(file)).violations).toEqual([]);
+    });
+
+    it("stops matching when the operation changes on the same line", () => {
+      // findMany and count ask different questions of the same rows, and an entry's reason is
+      // written about one of them. The operation is part of the key for that reason.
+      const { root, file } = tree(READ);
+      fs.writeFileSync(
+        path.join(root, file),
+        source(READ.replace("withdrawal_requests.findMany(", "withdrawal_requests.count(")),
+      );
+
+      expect(scan(root, entry(file)).violations.some((violation: any) => /covers 0/.test(violation.why))).toBe(
+        true,
+      );
+    });
+
+    it("stops matching when the same read appears in another file", () => {
+      // An entry is about one read in one place: the same function name, operation and status
+      // clause in a different file is a different read, and a key that ignored the file would
+      // let one exemption cover both.
+      const { root, file } = tree(READ);
+      const other = `${SCOPE}/utils/scratch-copy.ts`;
+      fs.writeFileSync(path.join(root, other), source(READ));
+
+      const result = scan(root, entry(file));
+      expect(result.violations.some((violation: any) => /cannot see a state nobody has classified/.test(violation.why))).toBe(true);
+      expect(result.violations.some((violation: any) => /covers 1/.test(violation.why))).toBe(false);
+    });
+
+    it("stops matching when the read moves into another function", () => {
+      // The other half of "names the read": a read that is cut out of one function and
+      // pasted into another is not the same read, even with the same status clause, because
+      // the entry's reason is about what that function does with the rows.
+      const { root, file } = tree(READ);
+      fs.writeFileSync(
+        path.join(root, file),
+        source(READ).replace("export const pendingMinorFor", "export const pendingMinorForRenamed"),
+      );
+
+      expect(scan(root, entry(file)).violations.some((violation: any) => /covers 0/.test(violation.why))).toBe(
+        true,
+      );
+    });
+
+    it("stops matching when the read is replaced on the same line", () => {
+      const { root, file } = tree(READ);
+      fs.writeFileSync(
+        path.join(root, file),
+        source(READ.replace('status: { in: [...COUNTED_TOWARD_CAPS] }', 'status: { in: ["pending"] }')),
+      );
+
+      const result = scan(root, entry(file));
+      expect(result.violations.some((violation: any) => /covers 0/.test(violation.why))).toBe(true);
+      expect(
+        result.violations.some((violation: any) =>
+          /cannot see a state nobody has classified/.test(violation.why),
+        ),
+      ).toBe(true);
+    });
   });
 
   it("walks the whole order service, because the caps sums it watches live outside the controllers", () => {
