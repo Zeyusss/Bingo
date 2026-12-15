@@ -572,7 +572,11 @@ model orders {
 
   shopId                  String        @db.ObjectId
   userId                  String        @db.ObjectId
-  user                    users         @relation(fields: [userId], references: [id])
+  // Optional because MongoDB cannot enforce a required relation: the declaration said a buyer
+  // must be there, and a row whose buyer is absent made eight reads throw instead of answering.
+  // Optional is the honest shape - a read that needs the buyer handles null rather than trusting
+  // a constraint the database never checked.
+  user                    users?        @relation(fields: [userId], references: [id])
   products                String[]
   total                   Float
   status                  String        @default("pending_payment")
