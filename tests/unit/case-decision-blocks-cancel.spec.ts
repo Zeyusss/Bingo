@@ -14,7 +14,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import {
   cancelRefusedByDecisionSentence,
-  cancelRefusedUnverifiedSentence,
+  cancelRefusedUnreadableCaseSentence,
 } from "../../apps/order-service/src/utils/case-rules";
 import { standingDecisionRefusal } from "../../apps/order-service/src/utils/order-cancel-decision";
 import { caseRowsAggregateRaw, encodeCaseRow } from "./helpers/order-case-rows-double";
@@ -82,9 +82,12 @@ it("refuses a row nothing can classify, though a payout is recorded against it",
     [decided({ status: "archived", decisionOutcome: "full_refund" })],
     [payout("case-refund-case-1")],
   );
+  // What a buyer actually reads. The read-failed sentence would be false twice over here - the
+  // row was read, and retrying reads the same row for ever - and it would leave nobody told that
+  // a person has to look at the case.
   expect(await standingDecisionRefusal(unreadableStatus, ORDER_ID)).toEqual({
     caseId: "case-1",
-    message: cancelRefusedUnverifiedSentence(),
+    message: cancelRefusedUnreadableCaseSentence(),
   });
   // The same shape one field over: a decided row whose outcome is not one of DECISION_OUTCOMES.
   const unreadableOutcome = client(

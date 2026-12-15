@@ -27,6 +27,7 @@ import {
   caseRefundKey,
   caseStanding,
   cancelRefusedByDecisionSentence,
+  cancelRefusedUnreadableCaseSentence,
   cancelRefusedUnverifiedSentence,
 } from "./case-rules";
 import { readDecidedCases } from "./order-case-rows";
@@ -165,7 +166,7 @@ export const standingDecisionRefusal = async (
     // The sentence is the unverified one, because that is the true statement - this route could
     // not establish what the case says, and it is not going to guess in the direction that pays.
     if (standing.unclassified) {
-      return { message: cancelRefusedUnverifiedSentence(), caseId: String(orderCase.id) };
+      return { message: cancelRefusedUnreadableCaseSentence(), caseId: String(orderCase.id) };
     }
     // `no_refund` kept the order's money and `replacement` owes goods instead of money: a debit
     // proves something was recorded, never that a full refund is permitted now. So these block on

@@ -156,6 +156,18 @@ export const cancelRefusedByDecisionSentence = (outcome?: string | null): string
 export const cancelRefusedUnverifiedSentence = (): string =>
   "We could not check whether a case on this order has been decided, so it cannot be cancelled right now. Nothing has changed on the order; try again in a moment.";
 
+/**
+ * The refusal when a case on the order was read, and nothing here can say what it means.
+ *
+ * Not the read-failed sentence above: that one says the check could not be made and invites a
+ * retry, and both halves of that would be false here. The row was read, and reading it again
+ * answers the same thing for ever. What is true is that a person has to look at the case, so the
+ * sentence says that, and the reassurance about the order - which is true, the route refuses
+ * before it moves anything - stays.
+ */
+export const cancelRefusedUnreadableCaseSentence = (): string =>
+  "A case on this order is in a state we cannot read, so the order cannot be cancelled until someone looks at it. Nothing has changed on the order.";
+
 // The vocabulary and the clause text live in @packages/utils/refund-copy, which is the
 // module the buyer's page also reads: it cannot import from apps, and the page must not
 // drag this service's mongo dependency into the browser bundle to read four strings.
