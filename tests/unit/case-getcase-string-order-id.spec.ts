@@ -104,3 +104,49 @@ it("still answers 404 when the id question finds nothing", async () => {
   expect(body.message).toBe("No case is open for this order.");
   expect(db.order_cases.findFirst).not.toHaveBeenCalled();
 });
+
+it("refuses an order id that is not an ObjectId before it reads anything", async () => {
+  // The both-types match hands the id to the driver as `{ $oid }`, which only parses for 24 hex
+  // characters. Anything else is a parse error at the database, and the route's catch would
+  // answer 500 about a request the caller can see is malformed - which is also indistinguishable
+  // from a read that failed on a valid id, and that one has to stay a failure.
+  const malformed = [
+    "not-an-id",
+    "123",
+    ORDER_ID.slice(0, 23),
+    `${ORDER_ID}0`,
+    "64b7f0f0f0f0f0f0f0f0f0fz",
+    "",
+  ];
+
+  for (const orderId of malformed) {
+    const res = makeRes();
+    const next = jest.fn();
+    await getCase({ params: { orderId }, user: { id: "buyer-1" } } as any, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json.mock.calls[0][0].message).toBe("That is not an order id.");
+    expect(next).not.toHaveBeenCalled();
+    // Nothing was read: the refusal happens before the data layer, which is what makes this a
+    // guard rather than a try/catch around a driver error.
+    expect(db.order_cases.aggregateRaw).not.toHaveBeenCalled();
+    expect(db.order_cases.findFirst).not.toHaveBeenCalled();
+    expect(db.case_events.findMany).not.toHaveBeenCalled();
+    expect(db.shops.findUnique).not.toHaveBeenCalled();
+  }
+});
+
+it("still answers a read that fails on a valid id as a failure, not as no case", async () => {
+  // The other half of the distinction: a valid id whose read cannot answer is not "No case is
+  // open for this order." It goes to the error handler, which is the only answer that says the
+  // page does not know.
+  db.order_cases.aggregateRaw.mockRejectedValue(new Error("the database reply was not a list of rows"));
+
+  const { res, next } = await read();
+
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(next.mock.calls[0][0]).toBeInstanceOf(Error);
+  expect(res.status).not.toHaveBeenCalledWith(404);
+  expect(res.status).not.toHaveBeenCalledWith(200);
+  expect(db.order_cases.findFirst).not.toHaveBeenCalled();
+});

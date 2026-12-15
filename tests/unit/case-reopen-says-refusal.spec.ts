@@ -3,6 +3,10 @@
 // answer before the click, and the sentence in it has to be the route's own: these
 // cases ask the SAME state through both and compare the two sentences, so a copy of
 // the wording written into the read would fail the day either side is edited.
+// A real ObjectId string: `getCase` refuses an order id the driver could not parse, and a
+// fixture id that is not one would be testing the refusal instead of the case.
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
@@ -49,11 +53,11 @@ const res = () => {
 };
 const DAY = 24 * 60 * 60 * 1000;
 const decidedCase = {
-  id: "case-1", orderId: "order-1", userId: "buyer-1", shopId: "shop-1", status: "decided",
+  id: "case-1", orderId: ORDER_ID, userId: "buyer-1", shopId: "shop-1", status: "decided",
   decidedAt: new Date(), refundStatus: null, decisionAmountMinor: null,
 };
-const baseOrder = { id: "order-1", shopId: "shop-1", status: "paid", refundedMinor: 0, refundStatus: null };
-const earning = { orderId: "order-1", entryType: "sale_earning", direction: "credit", amountMinor: 90_00, availableAt: new Date(Date.now() - 9 * DAY) };
+const baseOrder = { id: ORDER_ID, shopId: "shop-1", status: "paid", refundedMinor: 0, refundStatus: null };
+const earning = { orderId: ORDER_ID, entryType: "sale_earning", direction: "credit", amountMinor: 90_00, availableAt: new Date(Date.now() - 9 * DAY) };
 const withdrawal = { orderId: null, entryType: "withdrawal_paid", direction: "debit", amountMinor: 90_00, availableAt: null };
 
 const arrange = (order: any, ledger: any[]) => {
@@ -69,7 +73,7 @@ const arrange = (order: any, ledger: any[]) => {
 };
 const read = async (user: any) => {
   const r = res();
-  await getCase({ params: { orderId: "order-1" }, user } as any, r, jest.fn());
+  await getCase({ params: { orderId: ORDER_ID }, user } as any, r, jest.fn());
   return r.json.mock.calls[0][0];
 };
 const reopenMessage = async () => {

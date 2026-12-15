@@ -1246,6 +1246,21 @@ const byDecidedAtDesc = (a: { decidedAt?: Date | string | null }, b: { decidedAt
 /** One case with its log. The buyer sees their own, the seller their shop's, an admin any. */
 export const getCase = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    // An order id that is not an ObjectId is refused here, before anything is read. The
+    // both-types match below hands the id to the driver as `{ $oid }`, which only parses for 24
+    // hex characters - anything else is a parse error, and the catch would answer 500 about a
+    // request the caller can see is malformed. The route in this file that takes a case id
+    // already answers it this way, for the same reason; this is the same check, one parameter
+    // over.
+    //
+    // What this deliberately does not do is turn a failed read into an answer. A valid id that
+    // the database cannot answer still throws, and the catch answers a failure: the 404 below is
+    // only for a read that answered "no case", which is a different thing from a read that did
+    // not answer at all.
+    const orderId = String(req.params.orderId);
+    if (!/^[0-9a-f]{24}$/i.test(orderId)) {
+      return sendApiError(res, 400, "That is not an order id.");
+    }
     // isAuthenticated puts a seller on req.seller and leaves req.user to a buyer
     // (or an admin), so reading req.user alone compared a shop's sellerId against
     // "undefined" and refused the shop its own case.
@@ -1255,7 +1270,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // readAnyOrderCase gives: the column is @db.ObjectId and six live rows hold a plain
     // string, so a typed filter answers "no case" about a case that exists. The typed read
     // that follows is by `id`, which is an ObjectId in every row.
-    const caseId = await findOrderCaseId(String(req.params.orderId));
+    const caseId = await findOrderCaseId(orderId);
     if (!caseId) return sendApiError(res, 404, "No case is open for this order.");
     const orderCase = await prisma.order_cases.findFirst({
       where: { id: caseId },

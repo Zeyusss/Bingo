@@ -10,6 +10,10 @@ import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order
 import { stripeWebhookOrderPaymentMethod } from "../helpers/stripe-order-payment-method";
 import { walletBalanceOf } from "../../packages/utils/seller-ledger";
 
+// A real ObjectId string: `getCase` refuses an order id the driver could not parse, and a
+// fixture id that is not one would be testing the refusal instead of the case.
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
 // The append's handle is the PR's claim ("in this transaction"), and nothing else asserts it: a
 // handle that was the plain client would still pass every case in this file, because the plain
 // client's mock has no order_events model to write to. So the real writer stays real and a spy
@@ -201,7 +205,7 @@ const expectClaimReleased = () => {
 
 const openCase = {
   id: "case-1",
-  orderId: "order-1",
+  orderId: ORDER_ID,
   userId: "buyer-1",
   status: "awaiting_seller",
   decidedAt: null,
@@ -209,7 +213,7 @@ const openCase = {
   refundStatus: null,
   autoDecidedAt: null,
 };
-const order = { id: "order-1", total: 80, paymentMethod: "Cash on Delivery", paymentIntentId: null };
+const order = { id: ORDER_ID, total: 80, paymentMethod: "Cash on Delivery", paymentIntentId: null };
 
 // The exact guarded where the decision writes with: the row it read, still
 // undecided, and the generation it read when the case had been reopened. Written
@@ -264,7 +268,7 @@ beforeEach(() => {
   // read below is keyed on, so a double that answered nothing would let every case refund
   // as though it were the order's first decision.
   prisma.order_cases.aggregateRaw.mockImplementation(
-    caseRowsAggregateRaw([{ id: "case-1", orderId: "order-1" }]),
+    caseRowsAggregateRaw([{ id: "case-1", orderId: ORDER_ID }]),
   );
   prisma.case_events.findMany.mockResolvedValue([]);
   // the guarded increment reads the order inside the transaction
@@ -455,7 +459,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     // The order carries the reason the queue row exists for, written with the
     // status in the same transaction.
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: orderMarkClearWhere("order-1", "case-1"),
+      where: orderMarkClearWhere(ORDER_ID, "case-1"),
       data: expect.objectContaining({
         refundStatus: "manual_pending",
         refundNote: expect.stringContaining("has not been finished"),
@@ -473,7 +477,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
-    const orderRow: Record<string, any> = { id: "order-1", status: "pending_payment", refundOwedMinor: null, refundSettledBaseMinor: null };
+    const orderRow: Record<string, any> = { id: ORDER_ID, status: "pending_payment", refundOwedMinor: null, refundSettledBaseMinor: null };
     // The decision's own order write, chosen by the obligation it carries rather than
     // by position: the release attempt that runs in this same transaction writes the
     // order too, so the last updateMany is not always the decision's.
@@ -648,7 +652,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       // The figures the correction was computed from, so two settles cannot race it.
       where: {
-        id: "order-1",
+        id: ORDER_ID,
         refundStatus: "manual_pending",
         refundedMinor: 80_00,
         OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
@@ -922,7 +926,7 @@ describe("a cash refund holds its amount from the decision", () => {
     // an order with no amount on record takes the value outright; the write is
     // still one write, and the second one below is what must not happen
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      where: { id: ORDER_ID, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
       data: expect.objectContaining({ refundedMinor: 80_00 }),
     });
 
@@ -1094,7 +1098,7 @@ describe("a cash refund holds its amount from the decision", () => {
     // reservation half of the predicate: drop that half and the count is zero, the settle
     // proceeds, and the refusal below never happens.
     prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
-      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "decided", refundStatus: "manual_pending" }])
+      caseRowsAggregateRaw([{ id: "case-2", orderId: ORDER_ID, status: "decided", refundStatus: "manual_pending" }])
     );
 
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
@@ -1132,7 +1136,7 @@ describe("a cash refund holds its amount from the decision", () => {
     // The other case on this order is open and carries no reservation, so it must not count:
     // a predicate that asked about the status as well would refuse this row.
     prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
-      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "open" }])
+      caseRowsAggregateRaw([{ id: "case-2", orderId: ORDER_ID, status: "open" }])
     );
 
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
@@ -1331,7 +1335,7 @@ describe("an admin is told when a refund attempt ends without a confirmed payout
     expect(mine).toHaveLength(1);
     // Whose problem it is, and what can be done: the case can be decided again, and nothing counts
     // as refunded until the provider confirms.
-    expect(mine[0].message).toContain("not received case for order order-1");
+    expect(mine[0].message).toContain(`not received case for order ${ORDER_ID}`);
     expect(mine[0].message).toContain("could not be confirmed");
     expect(mine[0].message).toContain("can be decided again");
     expect(mine[0].redirect_link).toBe("/dashboard/cases");
@@ -1345,7 +1349,7 @@ describe("an admin is told when a refund attempt ends without a confirmed payout
       { OR: [{ refundOutcomeNotifiedAt: null }, { refundOutcomeNotifiedAt: { isSet: false } }] },
     ]);
     // The sentence names the order, so the row is findable in the queue the link lands on.
-    expect(mine[0].message).toContain("order order-1");
+    expect(mine[0].message).toContain(`order ${ORDER_ID}`);
   });
 
   it("says nothing when the claim finds the stamp already set", async () => {
@@ -1485,9 +1489,9 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     // that wrote the columns and appended nothing left the page saying nothing came back.
     expect(prisma.__tx.order_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        orderId: "order-1",
+        orderId: ORDER_ID,
         kind: "refund_settled",
-        idempotencyKey: "refund_settled:order-1:case-decision:case-1",
+        idempotencyKey: `refund_settled:${ORDER_ID}:case-decision:case-1`,
         data: expect.objectContaining({ amountMinor: 80_00, full: true, caseId: "case-1" }),
       }),
     });
@@ -1520,7 +1524,7 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     expect(result).toMatchObject({ ok: true, amountMinor: 30_00, refundStatus: "refunded" });
     expect(prisma.__tx.order_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        orderId: "order-1",
+        orderId: ORDER_ID,
         kind: "refund_settled",
         data: expect.objectContaining({ amountMinor: 30_00, full: false, caseId: "case-1" }),
       }),
@@ -1610,14 +1614,14 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        orderId: "order-1",
+        orderId: ORDER_ID,
         caseId: "case-1",
         amountMinor: 80_00,
         idempotencyKey: "case-refund-case-1",
       }),
     });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: orderMarkClearWhere("order-1", "case-1"),
+      where: orderMarkClearWhere(ORDER_ID, "case-1"),
       data: expect.objectContaining({
         fundsFrozenAt: null,
         openCaseId: null,
@@ -1626,7 +1630,7 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     });
     // the amount is added by the one writer, never assigned here
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      where: { id: ORDER_ID, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
       data: { refundedMinor: 80_00, refundSettledMinor: 80_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     expect(redis.set).toHaveBeenLastCalledWith("case-decision:case-1", "decided", "EX", 86400);
@@ -1639,7 +1643,7 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
         title: refundedCashTitle(),
         message: expect.stringContaining("A refund of 80.00 EGP was agreed for this order"),
         receiverId: "buyer-1",
-        redirect_link: "/order/order-1",
+        redirect_link: `/order/${ORDER_ID}`,
       }),
     });
   });
@@ -1805,7 +1809,7 @@ describe("a refunding decision refuses money that already moved outside the case
     const closed = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
     expect(closed).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 0 });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: orderMarkClearWhere("order-1", "case-1"),
+      where: orderMarkClearWhere(ORDER_ID, "case-1"),
       data: { fundsFrozenAt: null, openCaseId: null      },
     });
   });
@@ -1917,7 +1921,7 @@ describe("a refunding decision refuses money that already moved outside the case
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundedMinor: 300_00 },
+      where: { id: ORDER_ID, refundedMinor: 300_00 },
       data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     // and the number it computed before the provider call was never assigned
@@ -1953,7 +1957,7 @@ describe("a refunding decision refuses money that already moved outside the case
       .filter(([arg]: any) => "refundedMinor" in (arg?.data ?? {}))
       .pop();
     expect(lastReservation?.[0]).toEqual({
-      where: { id: "order-1", refundedMinor: 300_00 },
+      where: { id: ORDER_ID, refundedMinor: 300_00 },
       data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
     });
   });
@@ -1977,7 +1981,7 @@ describe("a refunding decision refuses money that already moved outside the case
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundedMinor: 600_00 },
+      where: { id: ORDER_ID, refundedMinor: 600_00 },
       data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
   });
@@ -1992,11 +1996,11 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(result).toMatchObject({ ok: true, amountMinor: 50_00, refundStatus: "refunded" });
     // the amount is an increment guarded on what the transaction read
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundedMinor: 30_00 },
+      where: { id: ORDER_ID, refundedMinor: 30_00 },
       data: { refundedMinor: { increment: 50_00 }, refundSettledMinor: 50_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: orderMarkClearWhere("order-1", "case-1"),
+      where: orderMarkClearWhere(ORDER_ID, "case-1"),
       data: expect.objectContaining({ refundStatus: "refunded" }),
     });
   });
@@ -2005,7 +2009,7 @@ describe("a refunding decision refuses money that already moved outside the case
 describe("the freeze has one writer", () => {
   it("writes the order and the case together", async () => {
     prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
-    await setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: true });
+    await setFundsFrozen({ orderId: ORDER_ID, caseId: "case-1", frozen: true });
     expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
       where: { id: "case-1" },
       data: expect.objectContaining({ fundsFrozenAt: expect.any(Date), fundsReleasedAt: null }),
@@ -2015,7 +2019,7 @@ describe("the freeze has one writer", () => {
     // landed first leaves an order no case may take the money of.
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: {
-        ...orderMarkClearWhere("order-1", "case-1"),
+        ...orderMarkClearWhere(ORDER_ID, "case-1"),
         AND: [
           { status: { not: "Cancelled" } },
           {
@@ -2036,7 +2040,7 @@ describe("the freeze has one writer", () => {
     // cases on one order (row B, found reviewing 573). The throw is what rolls the
     // case write back inside the caller's transaction; this mock does not model that.
     prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(0));
-    await expect(setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: true })).rejects.toMatchObject({
+    await expect(setFundsFrozen({ orderId: ORDER_ID, caseId: "case-1", frozen: true })).rejects.toMatchObject({
       code: "CASE_ORDER_HELD",
     });
   });
@@ -2047,7 +2051,7 @@ describe("the freeze has one writer", () => {
     // order's mark after a reopen had landed (row A, found reviewing 573).
     prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
     prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
-    await expect(setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: false })).resolves.toBe(true);
+    await expect(setFundsFrozen({ orderId: ORDER_ID, caseId: "case-1", frozen: false })).resolves.toBe(true);
     expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
       where: {
         id: "case-1",
@@ -2056,14 +2060,14 @@ describe("the freeze has one writer", () => {
       data: { fundsReleasedAt: expect.any(Date) },
     });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: orderMarkClearWhere("order-1", "case-1"),
+      where: orderMarkClearWhere(ORDER_ID, "case-1"),
       data: { fundsFrozenAt: null, openCaseId: null      },
     });
   });
 
   it("leaves the order's mark alone when the case is open again", async () => {
     prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
-    await expect(setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: false })).resolves.toBe(false);
+    await expect(setFundsFrozen({ orderId: ORDER_ID, caseId: "case-1", frozen: false })).resolves.toBe(false);
     // The order is untouched, not merely untouched by the clearing write.
     expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.orders.update).not.toHaveBeenCalled();
@@ -2191,14 +2195,14 @@ describe("the decision clears the order's mark only while it is still this case'
   const frozen = new Date("2026-03-01T00:00:00Z");
 
   it("pins the order's own mark, and clears it while it still holds this case", async () => {
-    const row = orderStore({ id: "order-1", openCaseId: "case-1", fundsFrozenAt: frozen });
+    const row = orderStore({ id: ORDER_ID, openCaseId: "case-1", fundsFrozenAt: frozen });
 
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
 
     // orders.openCaseId, written by setFundsFrozen as the case's id - not a field on
     // the case row, which is where an empty guard came from once already.
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: orderMarkClearWhere("order-1", "case-1"),
+      where: orderMarkClearWhere(ORDER_ID, "case-1"),
       data: { fundsFrozenAt: null, openCaseId: null      },
     });
     expect(row.openCaseId).toBeNull();
@@ -2224,7 +2228,7 @@ describe("the decision clears the order's mark only while it is still this case'
   it("leaves a mark that belongs to another case alone", async () => {
     // The order's mark moved to another case between the decision's read and this
     // write, which is the interleaving the pin is for.
-    const row = orderStore({ id: "order-1", openCaseId: "case-2", fundsFrozenAt: frozen });
+    const row = orderStore({ id: ORDER_ID, openCaseId: "case-2", fundsFrozenAt: frozen });
 
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
 
@@ -2235,7 +2239,7 @@ describe("the decision clears the order's mark only while it is still this case'
 
   it("still clears an order that carries no mark, so an older case does not leave it frozen", async () => {
     // A case opened before the order claim existed: fundsFrozenAt set, no openCaseId.
-    const row = orderStore({ id: "order-1", fundsFrozenAt: frozen });
+    const row = orderStore({ id: ORDER_ID, fundsFrozenAt: frozen });
 
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
 
@@ -2523,7 +2527,7 @@ describe("a case whose refund the provider paid first", () => {
     // A case on this order already carries the hand-settled marker, which is the only thing
     // this refusal asks about.
     prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
-      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "decided", refundStatus: "manual_settled" }])
+      caseRowsAggregateRaw([{ id: "case-2", orderId: ORDER_ID, status: "decided", refundStatus: "manual_settled" }])
     );
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
@@ -2553,7 +2557,7 @@ describe("a case whose refund the provider paid first", () => {
     // The seller's own COD settlement is on the seller account, so the read has to be
     // the platform one or every cash order would read as paid by hand.
     expect(prisma.__tx.ledger_entries.findFirst).toHaveBeenCalledWith({
-      where: { orderId: "order-1", account: "platform", entryType: "cod_settlement", direction: "debit" },
+      where: { orderId: ORDER_ID, account: "platform", entryType: "cod_settlement", direction: "debit" },
       select: { id: true },
     });
     const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
@@ -2665,7 +2669,7 @@ describe("a case whose dispute the bank decided against the shop", () => {
     // The reservation is gone from the order, by the amount the decision reserved.
     const release = prisma.__tx.orders.updateMany.mock.calls[0][0];
     expect(release.data.refundedMinor).toBe(0);
-    expect(release.where).toMatchObject({ id: "order-1", refundedMinor: 80_00 });
+    expect(release.where).toMatchObject({ id: ORDER_ID, refundedMinor: 80_00 });
     // Nothing was paid by hand, so no payout row.
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
@@ -2692,7 +2696,7 @@ describe("a case whose dispute the bank decided against the shop", () => {
     // A closed case that still carries a reservation: the arm the OR exists for, since its
     // status alone would not count it.
     prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
-      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "closed", refundStatus: "manual_pending" }])
+      caseRowsAggregateRaw([{ id: "case-2", orderId: ORDER_ID, status: "closed", refundStatus: "manual_pending" }])
     );
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
@@ -2729,7 +2733,7 @@ describe("a case whose dispute the bank decided against the shop", () => {
       chargebackLostAt: lostAt,
     });
     prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
-      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "open" }])
+      caseRowsAggregateRaw([{ id: "case-2", orderId: ORDER_ID, status: "open" }])
     );
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
@@ -2782,14 +2786,14 @@ describe("row 729: a case decided with the money kept completes the order it lea
   it("completes it, so the sale stands and the seller is paid", async () => {
     orderReads(freshOrder({ paymentMethod: "Credit Card", paymentIntentId: "pi_1" }));
     prisma.users.findUnique.mockResolvedValue(buyer);
-    completeOrders.mockResolvedValue([{ id: "order-1" }]);
+    completeOrders.mockResolvedValue([{ id: ORDER_ID }]);
 
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
 
     expect(result).toMatchObject({ ok: true, alreadyDecided: false });
     expect(completeOrders).toHaveBeenCalledTimes(1);
     const [orders, user, update] = completeOrders.mock.calls[0];
-    expect(orders.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(orders.map((o: any) => o.id)).toEqual([ORDER_ID]);
     expect(user).toEqual(buyer);
     // Completion's own claim: it takes the stock, increments totalSales and
     // writes Paid. A bare status write from the decision would mark a sale whose
@@ -2869,7 +2873,7 @@ describe("row 729: a case decided with the money kept completes the order it lea
     orderReads(freshOrder({ paymentMethod: "Credit Card", paymentIntentId: null }));
     prisma.users.findUnique.mockResolvedValue(buyer);
     // Completion's own shape: it answers with the orders its claim took.
-    completeOrders.mockResolvedValue([{ id: "order-1" }]);
+    completeOrders.mockResolvedValue([{ id: ORDER_ID }]);
 
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
 
@@ -3164,7 +3168,7 @@ describe("a chargeback outranks a hand payout", () => {
 describe("the seller's loss on a lost chargeback", () => {
   const ORDER = {
     ...order,
-    id: "order-1",
+    id: ORDER_ID,
     total: 800,
     paymentMethod: "Credit Card",
     shopId: "shop-1",
@@ -3223,12 +3227,12 @@ describe("the seller's loss on a lost chargeback", () => {
       // The order earned at delivery, before anything went wrong: 800 charged, 200 of
       // commission recorded, 600 the seller's.
       {
-        orderId: "order-1",
+        orderId: ORDER_ID,
         account: "seller",
         entryType: "sale_earning",
         direction: "credit",
         amountMinor: 60_000,
-        idempotencyKey: "order:order-1:earning",
+        idempotencyKey: `order:${ORDER_ID}:earning`,
       },
     ];
     installLedger(prisma.__tx);
@@ -3266,7 +3270,7 @@ describe("the seller's loss on a lost chargeback", () => {
     expect(chargebacks()[0]).toMatchObject({
       direction: "debit",
       amountMinor: 60_000,
-      idempotencyKey: "order:order-1:chargeback",
+      idempotencyKey: `order:${ORDER_ID}:chargeback`,
     });
     expect(balance()).toBe(0);
     // No won-dispute credit on this path: the marker says the dispute was lost, and a
@@ -3280,12 +3284,12 @@ describe("the seller's loss on a lost chargeback", () => {
     // so the handler marked the order "disputed" and synced it. The close has to find
     // that row and add nothing.
     rows.push({
-      orderId: "order-1",
+      orderId: ORDER_ID,
       account: "seller",
       entryType: "chargeback_loss",
       direction: "debit",
       amountMinor: 60_000,
-      idempotencyKey: "order:order-1:chargeback",
+      idempotencyKey: `order:${ORDER_ID}:chargeback`,
     });
 
     const result = await close();
@@ -3295,7 +3299,7 @@ describe("the seller's loss on a lost chargeback", () => {
     // The row it found is the one the handler wrote, under the same key this arm would
     // write: that is what makes it "once". It is the per-order key, the shape the writer uses
     // whenever the order has no dispute row yet, so the two writers agree on it.
-    expect(chargebacks()[0].idempotencyKey).toBe("order:order-1:chargeback");
+    expect(chargebacks()[0].idempotencyKey).toBe(`order:${ORDER_ID}:chargeback`);
     expect(balance()).toBe(0);
   });
 
@@ -3304,7 +3308,7 @@ describe("the seller's loss on a lost chargeback", () => {
     await close();
 
     expect(chargebacks()).toHaveLength(1);
-    expect(chargebacks()[0].idempotencyKey).toBe("order:order-1:chargeback");
+    expect(chargebacks()[0].idempotencyKey).toBe(`order:${ORDER_ID}:chargeback`);
     expect(balance()).toBe(0);
   });
 });
@@ -3385,7 +3389,7 @@ describe("a chargeback outranks a refunding decision", () => {
     // paths that close a case without a payout cannot be told apart by the seller's card.
     expect(caseWrite.data.refundCloseReason).toBe("chargeback_closed_without_payout");
     // The seller's debit is asked for in the transaction that closed the case.
-    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith("order-1", prisma.__tx, {
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith(ORDER_ID, prisma.__tx, {
       refundEventId: "chargeback-lost",
     });
   });
@@ -3412,7 +3416,7 @@ describe("a chargeback outranks a refunding decision", () => {
     // Another case on the order is still holding money in the same pooled figure: closed, with
     // a reservation on it.
     prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
-      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "closed", refundStatus: "manual_pending" }])
+      caseRowsAggregateRaw([{ id: "case-2", orderId: ORDER_ID, status: "closed", refundStatus: "manual_pending" }])
     );
     const refund = jest.fn();
     provider(refund);
@@ -3451,7 +3455,7 @@ describe("a chargeback outranks a refunding decision", () => {
       refundStatus: "manual_pending",
     });
     prisma.__tx.order_cases.aggregateRaw.mockImplementationOnce(
-      caseRowsAggregateRaw([{ id: "case-2", orderId: "order-1", status: "open" }])
+      caseRowsAggregateRaw([{ id: "case-2", orderId: ORDER_ID, status: "open" }])
     );
     const refund = jest.fn();
     provider(refund);
@@ -3571,11 +3575,11 @@ describe("the lost-chargeback close reads the count of every write it guards", (
     const clearWrite = prisma.__tx.orders.updateMany.mock.calls
       .map((c: any[]) => c[0])
       .find((w: any) => w.data?.refundStatus === null);
-    expect(clearWrite?.where).toEqual({ id: "order-1", refundStatus: stored });
+    expect(clearWrite?.where).toEqual({ id: ORDER_ID, refundStatus: stored });
     // And the rest of the close ran on the back of it: a clear that refused would have
     // rolled the transaction back before either of these.
     expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledTimes(1);
-    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith("order-1", prisma.__tx, {
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith(ORDER_ID, prisma.__tx, {
       refundEventId: "chargeback-lost",
     });
   });
@@ -3600,7 +3604,7 @@ describe("a hand refund tells both sides at the decision", () => {
     const admin = notices.find((notice: any) => notice.receiverId === "admin-1");
     expect(admin).toBeTruthy();
     expect(admin.title).toBe("Cancelled order refund needs manual settling");
-    expect(admin.message).toContain("order-1");
+    expect(admin.message).toContain(ORDER_ID);
     // Nothing in it claims the money moved: the decision recorded what is owed and sent
     // nothing to the provider, so the admin is asked to pay it, not told it was paid.
     expect(`${admin.title} ${admin.message}`).not.toMatch(/was refunded|has been refunded|issued to your payment method/i);
@@ -3614,7 +3618,7 @@ describe("a hand refund tells both sides at the decision", () => {
     // for the conflict a cancel needs, and an index would point at whichever write ran last.
     const claim = prisma.orders.updateMany.mock.calls
       .map((call: any[]) => call[0])
-      .find((args: any) => JSON.stringify(args?.where) === JSON.stringify(manualRefundNoticeClaimWhere("order-1")));
+      .find((args: any) => JSON.stringify(args?.where) === JSON.stringify(manualRefundNoticeClaimWhere(ORDER_ID)));
     expect(claim).toBeTruthy();
     expect(claim.data).toHaveProperty("refundNotifiedAt");
     expect(claim.data).not.toHaveProperty("refundStatus");
@@ -3707,7 +3711,7 @@ describe("a refund that leaves the buyer with nothing gives the coupon use back 
 
     expect(result).toMatchObject({ ok: true });
     expect(tables.findMany).toHaveBeenCalledWith({
-      where: { orderId: "order-1", userId: "buyer-1" },
+      where: { orderId: ORDER_ID, userId: "buyer-1" },
       select: { id: true, couponId: true, createdAt: true },
     });
     expect(tables.deleteMany).toHaveBeenCalledWith({ where: { id: "r1" } });
@@ -3794,7 +3798,7 @@ describe("a release never lowers a refunded row (row 2035)", () => {
   // The order as the row is stored, and a write that honours the clause the way the database
   // will: a status outside the set matches nothing, and so does a stale figure.
   const storedOrder = (over: Record<string, any> = {}) => ({
-    id: "order-1",
+    id: ORDER_ID,
     total: 800,
     refundedMinor: 80_00,
     refundStatus: "manual_pending",
@@ -3906,7 +3910,7 @@ describe("a release never lowers a refunded row (row 2035)", () => {
   });
 
   it("refuses the helper's release on a refunded row too, so the helper is not the way round it", async () => {
-    const row = { id: "order-1", refundedMinor: 80_000, refundStatus: "refunded" };
+    const row = { id: ORDER_ID, refundedMinor: 80_000, refundStatus: "refunded" };
     const tx = {
       orders: {
         findUnique: async () => ({ refundedMinor: row.refundedMinor, refundStatus: row.refundStatus }),

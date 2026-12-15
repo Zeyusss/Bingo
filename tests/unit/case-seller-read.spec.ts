@@ -34,11 +34,15 @@ jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
 import prisma from "@packages/libs/prisma";
 import { getCase } from "../../apps/order-service/src/controllers/order/cases";
 
+// A real ObjectId string: `getCase` refuses an order id the driver could not parse, and a
+// fixture id that is not one would be testing the refusal instead of the case.
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
 const db = prisma as any;
 
 const theCase = {
   id: "case-1",
-  orderId: "order-1",
+  orderId: ORDER_ID,
   shopId: "shop-1",
   userId: "buyer-1",
   status: "open",
@@ -70,7 +74,7 @@ const makeRes = () => {
 const read = async (identity: { user?: any; seller?: any }) => {
   const res = makeRes();
   const next = jest.fn();
-  await getCase({ params: { orderId: "order-1" }, ...identity } as any, res, next);
+  await getCase({ params: { orderId: ORDER_ID }, ...identity } as any, res, next);
   return { res, next, body: res.json.mock.calls[0]?.[0] };
 };
 
@@ -171,7 +175,7 @@ describe("the hand payout the panel must not offer", () => {
 
     expect(db.orders.findUnique).toHaveBeenCalledTimes(1);
     const [call] = db.orders.findUnique.mock.calls[0];
-    expect(call.where).toEqual({ id: "order-1" });
+    expect(call.where).toEqual({ id: ORDER_ID });
     expect(call.select).toEqual({
       // Row 1302: the order's own status rides with the stamp, for the screen that
       // closes a case without a payout. Still no money column.
