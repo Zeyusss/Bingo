@@ -141,6 +141,41 @@ const SellerPayments = () => {
         },
       },
       {
+        // What came back on this payment (row 913). The buyer's order page already prints
+        // this figure - it reads the order's `refundedMinor` - so the seller's table prints
+        // the same column instead of a net that hides it. A dash when nothing went back:
+        // "0.00 refunded" on every paid row is a claim about the order, not a quiet default.
+        header: 'Refunded',
+        cell: ({ row }: any) => {
+          const refundedMinor = Number(row.original.refundedMinor ?? 0);
+          if (!(refundedMinor > 0)) return <span className="text-gray-400">-</span>;
+          return (
+            <span className="text-amber-700 font-semibold">
+              {formatEgp(refundedMinor / 100)}
+            </span>
+          );
+        },
+      },
+      // Only when some row actually still owes one. "What went back" and "what is still owed
+      // back" are different questions, so they never share a cell: a seller who reads one for
+      // the other either thinks the money has gone or thinks it is gone twice.
+      ...(payments.some((payment: any) => Number(payment.refundOwedMinor ?? 0) > 0)
+        ? [
+            {
+              header: 'Still owed back',
+              cell: ({ row }: any) => {
+                const owedMinor = Number(row.original.refundOwedMinor ?? 0);
+                if (!(owedMinor > 0)) return <span className="text-gray-400">-</span>;
+                return (
+                  <span className="text-gray-700 font-semibold">
+                    {formatEgp(owedMinor / 100)}
+                  </span>
+                );
+              },
+            },
+          ]
+        : []),
+      {
         // The word the server sent, not the raw collection status. `status` is "Paid" on a
         // row whose money has gone back and on one whose refund the provider has not
         // confirmed, so printing it put a green "Paid" under a pill counting exactly those
@@ -177,7 +212,7 @@ const SellerPayments = () => {
         },
       },
     ],
-    []
+    [payments]
   );
 
   const table = useReactTable({
