@@ -2,6 +2,17 @@
   "extends": "./tsconfig.base.json",
   "compileOnSave": false,
   "files": [],
+  // ts-node runs the scripts in scripts/ straight from the repo root, and those files import
+  // across apps/ and packages/. TypeScript 6 defaults rootDir to the tsconfig folder, so the
+  // inference lands on the repo root and the documented command works; on a toolchain where
+  // rootDir is inferred from the input files instead, the same command dies with TS5011,
+  // "common source dir './scripts'". Pinning it here makes the documented command work on
+  // both, and `tsc` ignores this section entirely.
+  "ts-node": {
+    "compilerOptions": {
+      "rootDir": "."
+    }
+  },
   "references": [
     {
       "path": "./apps/auth-service"
