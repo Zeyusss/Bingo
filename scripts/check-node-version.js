@@ -12,8 +12,19 @@
 // are on, and the command that installs the pinned one - and it can be overridden
 // with ALLOW_UNSUPPORTED_NODE=1 when you meant it.
 //
-// It cannot help a checkout with no node_modules (npm ci has to run first), and
-// it guards `npm run test:unit` only: `npx jest` bypasses it.
+// It cannot help a checkout with no node_modules (npm ci has to run first).
+//
+// It guards two entry points, and they read the same decision: this file's own
+// `node scripts/check-node-version.js`, which `npm run test:unit` starts with, and
+// `scripts/jest-node-floor.js`, which `scripts/jest-syntactic-transform.js` calls once
+// per process. The second one exists because the first covered only the npm wrapper:
+// `npx jest` bypassed it, so a spec run by hand on a Node the repository does not target
+// reported green with nothing saying otherwise.
+//
+// It does not reach every jest project. `apps/auth-service` runs its specs through
+// @swc/jest under jest.preset.js and loads neither the transform nor this file, so a spec
+// there would run on any Node; that project has no specs today, and the gap is a queue
+// row rather than something this comment can promise away.
 const fs = require("fs");
 const path = require("path");
 
@@ -66,17 +77,23 @@ const mismatch = ({ required, actual, allowOverride = false }) => {
   );
 };
 
-const main = () => {
-  const message = mismatch({
+// The refusal for the Node running this process, or null. Both entry points call this,
+// so the floor and the wording live here and nowhere else; `actual` is a parameter only
+// so a test can drive every answer without changing the process.
+const refusalForThisNode = (actual = process.versions.node) =>
+  mismatch({
     required: readRequirement(),
-    actual: process.versions.node,
+    actual,
     allowOverride: process.env.ALLOW_UNSUPPORTED_NODE === "1",
   });
+
+const main = () => {
+  const message = refusalForThisNode();
   if (!message) return;
   console.error(`\n${message}\n`);
   process.exit(1);
 };
 
-module.exports = { mismatch, readRequirement, parseVersion, JEST_ESM_MIN };
+module.exports = { mismatch, refusalForThisNode, readRequirement, parseVersion, JEST_ESM_MIN };
 
 if (require.main === module) main();

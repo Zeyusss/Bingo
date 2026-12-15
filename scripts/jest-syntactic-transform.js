@@ -16,6 +16,23 @@
 //
 // Cost: one parse per file with the TypeScript parser, no type checker. 762ms for
 // all 489 files under tests/.
+// The Node floor, checked here because this is the one place every spec passes through.
+// `npm run test:unit` guards itself in scripts/check-node-version.js, but `npx jest` and a
+// single spec run by hand did not, so a green report could come from a runtime CI does not
+// use. A jest `globalSetup` would be the tidier home for it and does not work in this
+// repository - any globalSetup breaks the .tsx transform here, measured on master with an
+// empty one - so the check rides the transform instead.
+//
+// Memoised on purpose: the transform is called once per file, and re-reading .nvmrc and
+// re-parsing a version for every file would be waste in a hot path. The first file decides
+// for the process; the answer cannot change while it runs.
+const { refuseIfUnsupported } = require("./jest-node-floor");
+let nodeFloorChecked = false;
+if (!nodeFloorChecked) {
+  nodeFloorChecked = true;
+  refuseIfUnsupported();
+}
+
 const ts = require("typescript");
 const { TsJestTransformer } = require("ts-jest");
 
