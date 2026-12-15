@@ -89,7 +89,7 @@ const cellsOf = (rowIndex = 0): string[] => {
   return Array.from(body.querySelectorAll("td")).map((td) => td.textContent?.trim() ?? "");
 };
 // Column order on the table: Order ID, Buyer, Seller Earning, Platform Fee, Refunded,
-// Still owed back, Status, Date.
+// Owed back, Status, Date.
 const REFUNDED = 4;
 const OWED = 5;
 
@@ -99,8 +99,10 @@ describe("the refund amount on the seller's payments table", () => {
     // money the provider moved, and it is what the buyer's page and the row's own earning
     // are read from. A row whose cap is 500.00 with 200.00 settled must not tell the seller
     // 500.00 went back.
+    // A status that does not claim the money went back, so the settled figure is the answer:
+    // a refunded row answers with the cap even when the marker is smaller (see the case below).
     http.get.mockResolvedValue(
-      payload([row("a", { refundedMinor: 50000, refundSettledMinor: 20000, refundStatus: "refunded" })])
+      payload([row("a", { refundedMinor: 50000, refundSettledMinor: 20000, refundStatus: "manual" })])
     );
     renderPage();
     await waitFor(() => expect(text()).toContain("450.00"));
@@ -138,6 +140,36 @@ describe("the refund amount on the seller's payments table", () => {
     await waitFor(() => expect(text()).toContain("450.00"));
     expect(cellsOf()[REFUNDED]).toContain("200.00");
     expect(cellsOf()[OWED]).toContain("300.00");
+  });
+
+  it("prints the cap on a row whose status says refunded, so the row agrees with itself", async () => {
+    // A refunded row with no settled marker. The status says the money went back,
+    // netRevenueOf subtracts the cap for that status whatever the marker says, and the
+    // earning under it was netted from that same figure - so a dash under Refunded makes the
+    // row contradict the status beside it. The cap answers for this row and no other: a
+    // committed-but-unsent refund on a status that does not claim to be refunded stays out.
+    http.get.mockResolvedValue(
+      payload([
+        row("h", {
+          // 220.00 earned + 50.00 refunded + 30.00 fee = the 300.00 order. A dash under
+          // Refunded would leave the row visibly short of its own total.
+          total: 300,
+          platformFee: 30,
+          sellerEarning: 220,
+          refundedMinor: 5000,
+          refundSettledMinor: null,
+          refundOwedMinor: 0,
+          refundStatus: "refunded",
+          paymentWord: "Refund issued",
+        }),
+      ])
+    );
+    renderPage();
+    await waitFor(() => expect(text()).toContain("220.00"));
+    expect(cellsOf()[REFUNDED]).toContain("50.00");
+    // The row adds up: earning + refunded + fee is the order.
+    expect(cellsOf()[2]).toContain("220.00");
+    expect(cellsOf()[3]).toContain("30.00");
   });
 
   it("names an unpriceable debt and one the provider has not confirmed, instead of a dash", async () => {
