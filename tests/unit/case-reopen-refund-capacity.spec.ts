@@ -410,6 +410,34 @@ describe("the money window a decision commits", () => {
   });
 });
 
+describe("a decision asked twice", () => {
+  it("appends one commitment, not one per ask", async () => {
+    // The idempotency key is a function of the decision, not of the attempt: a retried decision that
+    // appends twice is the shape that becomes a doubled refund later. The early return for an
+    // already-decided case sits above the append, so this cannot red by deleting the append - it
+    // reds when that return moves below it, which is the mutation this case exists for.
+    const first = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(first).toMatchObject({ ok: true, alreadyDecided: false, refundStatus: "manual_pending" });
+
+    const again = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(again).toMatchObject({ ok: true, alreadyDecided: true });
+
+    const commitments = store.order_events.filter((row: any) => row.kind === "refund_committed");
+    expect(commitments).toHaveLength(1);
+  });
+
+  it("appends no settlement at commit", async () => {
+    // `refundedMinor` doubles as the over-total cap, so a `refund_settled` written at commit does
+    // two wrong things at once: it tells every reader the money moved, and it eats cap a later
+    // refund needs. The commitment is the promise; the settlement is the money.
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    const kinds = store.order_events.map((row: any) => row.kind);
+    expect(kinds).toContain("refund_committed");
+    expect(kinds).not.toContain("refund_settled");
+  });
+});
+
 describe("the commitment reaches the money axis", () => {
   // End to end rather than at each seam: three assertions at three seams would each be true about a
   // chain broken between them. So the decision runs, the log it wrote is folded with the real fold,

@@ -136,6 +136,33 @@ it("reads one headline on the list and on the order's own page", async () => {
   expect(listed.orderHeadline.label).not.toBe(orderStatusLabel(row.status));
 });
 
+it("reads the log's pending refund, not the column's Paid, on both screens", async () => {
+  // The pair where the column would win if the shared rule regressed: the log carries a
+  // `refund_committed`, so the fold says the money is promised and not paid, and the status column
+  // still says Paid because nothing moved it. `refundWordInsteadOfPaid` speaks only when the column
+  // word is "Paid" and the view has something to say, and `refundViewOf` reads the fold when the
+  // payload carries one - which is the rule this case holds.
+  const row = () => orderRow({ status: "Paid", refundStatus: null, refundSettledMinor: null });
+  const committed = {
+    orderId: OID,
+    seq: 2,
+    kind: "refund_committed",
+    actorType: "admin",
+    at: new Date("2026-12-02T10:00:00Z"),
+    data: { amountMinor: 30_000, window: "manual_pending" },
+  };
+
+  const listed = await listOnce(row(), [placedEvent, committed]);
+  const page = await detailOnce(row(), [placedEvent, committed]);
+
+  // Both screens say the same thing about it, and neither says the column's word: the column is
+  // "Paid" and the money is promised, not paid.
+  expect(orderStatusLabel(row().status)).toBe("Paid");
+  expect(listed.orderHeadline).toEqual(page.orderHeadline);
+  expect(listed.orderHeadline.label).not.toBe("Paid");
+  expect(listed.orderHeadline.label.toLowerCase()).toContain("refund");
+});
+
 it("answers a silent log the same way on both screens", async () => {
   // No log rows, no cached fold, and the row's own delivery column silent too: there is
   // nothing to say about this order, so both screens say the constant rather than a guess.
