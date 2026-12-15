@@ -216,7 +216,15 @@ const UnreadableCasesPanel = () => {
               className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
             >
               <AlertTriangle size={16} className="mt-0.5 shrink-0" />
-              <span>{refusals[incident.id]}</span>
+              <span>
+                {/* The row, named first. An assertive announcement interrupts, and one that names no
+                    row leaves the listener holding the sentence and remembering which row had focus.
+                    The identifier is the one this row shows above, not the incident id, because a
+                    listener matching the announcement to a row can only use what the list says too.
+                    The server's sentence follows unchanged - a colon, then exactly what it sent, so
+                    the panel still repeats the refusal rather than paraphrasing it. */}
+                Case {incident.caseId}: {refusals[incident.id]}
+              </span>
             </div>
           ) : null}
         </div>

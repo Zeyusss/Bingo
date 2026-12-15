@@ -168,3 +168,35 @@ it("reloads after a recorded repair, so the row leaves because the server closed
   await waitFor(() => expect(http.get).toHaveBeenCalledTimes(2));
   expect(http.post).toHaveBeenCalledWith("/order/api/cases/case-1/repair", { note: "restored it" });
 });
+
+it("names the case in the alert, because an interruption has to say which row it is about", async () => {
+  // The reviewer's finding on the #1868 delta: the polite line names the case it closed, and the
+  // assertive one named nothing. An operator working down the list hears a refusal interrupt and then
+  // has to remember which row had focus. The identifier comes first, and it is the one the row shows -
+  // `case-1`, not the incident id `incident-1`, which appears nowhere on the screen and so could not
+  // be matched to a row by anyone listening.
+  http.post.mockRejectedValue({
+    response: { data: { message: "the case still does not convert, so there is nothing verified to record" } },
+  });
+  const { findByRole, findByText, getByPlaceholderText } = render(
+    React.createElement(UnreadableCasesPanel),
+  );
+
+  fireEvent.change(await waitFor(() => getByPlaceholderText(/restored the help request id/)), {
+    target: { value: "restored it" },
+  });
+  fireEvent.click(await findByText("Record the repair"));
+
+  const alert = await findByRole("alert");
+  expect(alert.textContent).toContain("Case case-1:");
+  // The server's sentence, whole and unedited, after the identifier: nothing appended to it, nothing
+  // summarised, because the page repeating it verbatim is the point of the line.
+  expect(alert.textContent?.trim().endsWith(
+    "the case still does not convert, so there is nothing verified to record",
+  )).toBe(true);
+  // The identifier the row shows, not the incident id.
+  expect(alert.textContent).not.toContain("incident-1");
+  // Still assertive: the prefix is content, and the announcement is still an alert rather than folded
+  // into the polite status line, which would make a refusal quiet.
+  expect(alert.getAttribute("role")).toBe("alert");
+});
