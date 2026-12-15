@@ -226,6 +226,8 @@ const main = async () => {
       const outcome = classifyFeeRepair({
         fundsHeldBy: plan.fundsHeldBy,
         isCash: isCashOnDelivery(intentRows.find((row) => row.id === share.id)?.paymentMethod),
+        status: intentRows.find((row) => row.id === share.id)?.status,
+        deliveryStatus: intentRows.find((row) => row.id === share.id)?.deliveryStatus,
         earning: repaired.earning,
         earningAlreadyHeld: repaired.earningAlreadyHeld,
       });
@@ -238,7 +240,9 @@ const main = async () => {
           ? `earning written (${(repaired.earning?.written ?? []).join(", ")})`
           : outcome.outcome === "already-earned"
             ? "earning already in the ledger"
-            : "nothing to earn on this row";
+            : outcome.outcome === "waiting-for-delivery"
+              ? "no earning yet: it earns at its delivery transition"
+              : "nothing to earn on this row";
         console.log(`  ${share.id}: fee recorded, ${said}`);
       }
     }

@@ -82,6 +82,56 @@ describe("the fee repair earns the row it repairs", () => {
     expect(outcome).toEqual({ outcome: "nothing-to-earn", reason: null });
   });
 
+  it("reports an undelivered row as waiting for its delivery transition, not as a miss", () => {
+    // The candidates this repair reads have no delivery arm, so an order not delivered yet is
+    // repairable: it earns at its delivery transition. The ledger is right to write nothing, and
+    // reporting that as "settled with nobody paid" was wrong in both directions.
+    const outcome = classifyFeeRepair({
+      fundsHeldBy: "platform",
+      earning: { written: [], skipped: "", earningWhy: "not-delivered-yet" },
+      earningAlreadyHeld: false,
+    });
+    expect(outcome).toEqual({ outcome: "waiting-for-delivery", reason: null });
+  });
+
+  it("reports an undelivered platform share as waiting, from the row alone, and writes its fee", async () => {
+    // The repair exists to fee a row ahead of delivery, so this is the arm that matters most: the
+    // ledger writes nothing because the row has not earned yet, and that is a wait, not a miss.
+    // The classification answers from the row's own delivery state, so it does not depend on the
+    // ledger having been asked for a reason.
+    const client = {
+      orders: { updateMany: jest.fn(async () => ({ count: 1 })) },
+      ledger_entries: { findFirst: jest.fn(async () => null) },
+    };
+    const repaired = await repairFeeShare({
+      orderId: "o9",
+      feeMinor: 0,
+      fundsHeldBy: "platform",
+      client,
+      now: NOW,
+      sync: async () => ({ written: [], skipped: "" }),
+    });
+    expect(repaired.feeWritten).toBe(true);
+    const outcome = classifyFeeRepair({
+      fundsHeldBy: "platform",
+      status: "Paid",
+      deliveryStatus: "Processing",
+      earning: repaired.earning,
+      earningAlreadyHeld: repaired.earningAlreadyHeld,
+    });
+    expect(outcome).toEqual({ outcome: "waiting-for-delivery", reason: null });
+    // And the same row once it is delivered is a miss, so the arm is not a blanket excuse.
+    expect(
+      classifyFeeRepair({
+        fundsHeldBy: "platform",
+        status: "Paid",
+        deliveryStatus: "Delivered",
+        earning: { written: [], skipped: "" },
+        earningAlreadyHeld: false,
+      }).outcome,
+    ).toBe("missing");
+  });
+
   it("counts a row whose earning the ledger already holds as complete", () => {
     const outcome = classifyFeeRepair({
       fundsHeldBy: "platform",

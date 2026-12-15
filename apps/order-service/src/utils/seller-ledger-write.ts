@@ -231,6 +231,14 @@ export type SyncResult = {
   written: string[];
   skipped: string;
   /**
+   * Why there is no earning row, when there is none. An empty `written` list used to be the only
+   * answer this could give, and a caller could not tell "the row cannot earn yet" from "the row
+   * cannot earn at all" from "something refused" - which is how a repair reported an undelivered
+   * order as an order that reads settled with nobody paid (row 1073). Null means an earning was
+   * written, or the order already carried one.
+   */
+  earningWhy?: "not-delivered-yet" | "destination-charge" | "cash-not-remitted" | "no-earning-to-write" | null;
+  /**
    * Movements this order owes that the ledger could not compute or write, each one
    * also written to `ledger_refusals`. Never a silent skip: the whole reason the
    * wallet's number went wrong before was a movement nobody could see was missing.
@@ -404,6 +412,27 @@ export const syncSellerLedgerForOrder = async (
       ? await releaseDelayDaysForShop(shopId, client)
       : DEFAULT_RELEASE_DELAY_DAYS,
   });
+  // The named reason this order has no earning row, so a caller can say "waiting for its
+  // delivery transition" instead of reporting a miss. The order is the same order the earning
+  // was built from, so the two cannot disagree.
+  let earningWhy: SyncResult["earningWhy"] = null;
+  if (!earning) {
+    if (isCashOnDelivery(order.paymentMethod)) {
+      earningWhy = order.cashRemittedAt ? "no-earning-to-write" : "cash-not-remitted";
+    } else if (order.fundsHeldBy !== "platform") {
+      earningWhy = "destination-charge";
+    } else if (order.status !== "Paid" || order.deliveryStatus !== "Delivered") {
+      // Not a miss: the row earns at its delivery transition, and the ledger reads the fee by
+      // then.
+      earningWhy = "not-delivered-yet";
+    } else if (!order.deliveredAt) {
+      // Delivered with no date: the release cannot be dated, so nothing can be written until a
+      // person or a backfill gives it one.
+      earningWhy = "no-earning-to-write";
+    } else {
+      earningWhy = "no-earning-to-write";
+    }
+  }
   if (earning) {
     // Read first only so a row that is already there is not offered again. The index is
     // still the guard - the insert below is what refuses a second credit - but a duplicate
@@ -995,7 +1024,7 @@ export const syncSellerLedgerForOrder = async (
     );
   }
 
-  return { written, skipped: "", dropped, refusals };
+  return { written, skipped: "", earningWhy, dropped, refusals };
 };
 
 /**
