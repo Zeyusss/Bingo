@@ -36,6 +36,10 @@ const RETRYABLE_STATUSES = [408];
  * when retrying is the right thing, so the class is named here and every predicate asks it
  * before it asks anything about prose.
  */
+// The package's own catch-all sentences, imported rather than copied: this file asks whether a
+// code is one of them, and the list of four lives in the module that owns those sentences.
+import { isGenericServerMessage } from "@packages/error-handler/generic-messages";
+
 export const UPSTREAM_UNREACHABLE_CODE = "upstream_unreachable";
 export const UPSTREAM_TIMEOUT_CODE = "upstream_timeout";
 
@@ -62,6 +66,14 @@ export type HttpErrorLike =
 /**
  * Whether this failure is a route's decision about the request rather than a blip.
  *
+ * Three readers ask this, and they are asking the same question about the same failure: the retry
+ * rule below, which sends the request again or does not; `breakerCountsFailure` in the seller
+ * console's request manager, which decides whether the failure counts toward the pause; and
+ * `mayRetryQuery` below, which decides whether a query client spends another attempt on it. A
+ * failure that is a decision gets no retry, no pause and no second attempt - asking again, or
+ * waiting, cannot change an answer - so a change here moves all three, and they are read
+ * together.
+ *
  * The marker is the body's `code`, not its prose. A route that decided something writes one -
  * `RECORD_UNREADABLE`, `WALLET_FIGURES_UNREADABLE`, `HAND_PAYOUT_REFERENCE_REQUIRED` - and a
  * gateway failure writes one too, which is why that class is asked about first and escapes to
@@ -78,7 +90,15 @@ export type HttpErrorLike =
  */
 export const hasRouteCode = (error?: HttpErrorLike): boolean => {
   const code = error?.response?.data?.code;
-  return typeof code === "string" && code.trim() !== "";
+  if (typeof code !== "string" || code.trim() === "") return false;
+  // A code that is one of the package's own catch-all sentences is not a marker either. The
+  // prose rule already exempted them - "Internal Server Error" says nothing a reader can act on,
+  // so it stays retryable - and a code carrying the same words is the same non-answer arriving
+  // through the other field. Read as a marker it would end the retry and stop the breaker
+  // learning anything, which is the pair the catch-alls exist to prevent: a generic message with
+  // a dead end. Exact match, through the package's own predicate, because the list of four lives
+  // there and a second copy of it is how two readers come apart.
+  return !isGenericServerMessage(code);
 };
 
 export const isUpstreamFailure = (error?: HttpErrorLike): boolean => {
@@ -122,7 +142,8 @@ export const isRetryableRequest = (
   // whose own sentence then replaced the route's answer. The package's four catch-alls
   // ("Internal Server Error", "Internal server error", "Database error", "Service
   // unavailable") are not a route's answer: they say nothing a reader can act on, so they
-  // stay retryable and are the transient class this rule leaves alone.
+  // stay retryable - and they are no longer left alone: the breaker counts them, which is the
+  // remedy for a blip that repeats.
   // The gateway saying the service is down outranks the marker: its body carries a code, and a
   // retry is exactly what that failure wants.
   if (isUpstreamFailure(error)) return true;

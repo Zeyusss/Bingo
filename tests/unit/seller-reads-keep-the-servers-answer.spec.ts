@@ -143,6 +143,11 @@ describe("what the request manager counts and what it hands back", () => {
     expect(breakerCountsFailure({ response: { status: 503 } })).toBe(true);
     expect(breakerCountsFailure({ response: { status: 409, data: { message: "A case owns this refund." } } })).toBe(false);
     expect(breakerCountsFailure({ response: { status: 429, data: { message: "You have tried to withdraw ten times this hour." } } })).toBe(false);
+    // A code that is one of the package's four catch-all sentences is not a decision either, so it
+    // counts toward the pause: a pause is the remedy for a blip, and reading that sentence as a
+    // marker left the breaker with nothing to count for the failures it exists for. This is the
+    // breaker half of the retry rule's exemption, in the spec that pins the breaker.
+    expect(breakerCountsFailure({ response: { status: 500, data: { code: "Database error" } } })).toBe(true);
   });
 
   it("still counts the failures a breaker exists for", () => {
