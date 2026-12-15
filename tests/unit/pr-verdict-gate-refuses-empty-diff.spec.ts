@@ -1,0 +1,139 @@
+// The verdict gate is the control that refuses a pull request whose body carries no verdict for
+// the content being landed. It caught a real mistake on 2026-12-15: a replay was built from a
+// worktree that still held the previous landing's tree, the patch never applied, and the commit
+// that came out was empty - the same tree as its parent. The gate refused it because there was no
+// patch-id to recompute, and that refusal is the reason a wrong commit never reached master.
+//
+// A control that has saved us once is worth pinning, because the next person to touch it will not
+// know it did. Both directions are asserted here: the empty commit must be refused, and a real cut
+// whose patch-id matches the body must pass. The second case is not optional - a gate that refused
+// everything would satisfy the first one, which is the same vacuity we remove from the rest of the
+// suite.
+//
+// It runs the gate as a subprocess rather than importing it, because the exit code is what the
+// landing procedure depends on. Importing would test a function nobody calls.
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const gate = path.resolve(__dirname, "../../scripts/pr-verdict-gate.mjs");
+const fabricated = "1111111111111111111111111111111111111111";
+
+const git = (cwd: string, args: string[], input?: string): string =>
+  execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+  }).trim();
+
+const patchIdOf = (cwd: string, base: string, head: string): string => {
+  const diff = execFileSync("git", ["diff", base, head], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const out = execFileSync("git", ["patch-id", "--stable"], {
+    cwd,
+    encoding: "utf8",
+    input: diff,
+  }).trim();
+  return out.split(/\s+/)[0] ?? "";
+};
+
+const scratchRepo = (): string => {
+  const dir = mkdtempSync(path.join(tmpdir(), "verdict-gate-"));
+  git(dir, ["init", "-q"]);
+  git(dir, ["config", "user.email", "gate-spec@example.invalid"]);
+  git(dir, ["config", "user.name", "Gate Spec"]);
+  git(dir, ["config", "commit.gpgsign", "false"]);
+  writeFileSync(path.join(dir, "file.txt"), "one\n");
+  git(dir, ["add", "file.txt"]);
+  git(dir, ["commit", "-q", "-m", "base"]);
+  return dir;
+};
+
+const runGate = (
+  cwd: string,
+  bodyFile: string,
+  head: string,
+  base: string,
+  commitsFile: string
+) => {
+  const headTree = git(cwd, ["rev-parse", `${head}^{tree}`]);
+  return spawnSync(
+    process.execPath,
+    [
+      gate,
+      "--body-file",
+      bodyFile,
+      "--head",
+      head,
+      "--head-tree",
+      headTree,
+      "--base",
+      base,
+      "--commits-file",
+      commitsFile,
+    ],
+    { cwd, encoding: "utf8" }
+  );
+};
+
+const writeBody = (dir: string, line: string): string => {
+  const file = path.join(dir, "body.txt");
+  writeFileSync(file, `${line}\n`);
+  return file;
+};
+
+const writeCommits = (dir: string, shas: string[]): string => {
+  const file = path.join(dir, "commits.txt");
+  writeFileSync(file, `${shas.join("\n")}\n`);
+  return file;
+};
+
+describe("the verdict gate", () => {
+  it("refuses a commit with no patch-id to recompute, which is what caught the empty replay", () => {
+    const dir = scratchRepo();
+    const base = git(dir, ["rev-parse", "HEAD"]);
+    // The empty commit: the same tree as its parent, which is what a replay built from a dirty
+    // worktree produced. It has no diff, so it has no patch-id, so no verdict about it can be
+    // checked.
+    const empty = git(dir, [
+      "commit-tree",
+      git(dir, ["rev-parse", `${base}^{tree}`]),
+      "-p",
+      base,
+      "-m",
+      "empty commit",
+    ]);
+    const bodyFile = writeBody(dir, `Reviewed-by: independent-reviewer, patch-id ${fabricated}`);
+    const commitsFile = writeCommits(dir, [empty]);
+
+    const result = runGate(dir, bodyFile, empty, base, commitsFile);
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("could not be recomputed");
+    expect(result.stderr).toContain("there is no patch-id to compare");
+  });
+
+  it("passes a one-commit cut whose body names the patch-id the gate recomputes", () => {
+    const dir = scratchRepo();
+    const base = git(dir, ["rev-parse", "HEAD"]);
+    writeFileSync(path.join(dir, "file.txt"), "one\ntwo\n");
+    git(dir, ["add", "file.txt"]);
+    git(dir, ["commit", "-q", "-m", "the cut"]);
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    const patchId = patchIdOf(dir, base, head);
+    expect(patchId).toMatch(/^[0-9a-f]{40}$/);
+
+    const bodyFile = writeBody(dir, `Reviewed-by: independent-reviewer, patch-id ${patchId}`);
+    const commitsFile = writeCommits(dir, [head]);
+
+    const result = runGate(dir, bodyFile, head, base, commitsFile);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+  });
+});
