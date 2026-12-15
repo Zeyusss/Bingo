@@ -35,6 +35,7 @@
 import { applyOrderEvent, EMPTY_ORDER_STATE, projectOrderState, readOrderStateProjection } from "@packages/utils/order-state";
 import type { OrderEventActor, OrderEventKind, OrderStateFields } from "@packages/utils/order-state";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { unset } from "@packages/libs/mongo/unset";
 
 export type OrderEventInput = {
   orderId: string;
@@ -218,6 +219,27 @@ const highestSeqInLog = async (db: any, orderId: string): Promise<number> => {
 /** The kind the writer records when it moves a row's version up to its log's own next number. */
 export const SEQ_HEALED_KIND = "log_seq_healed";
 
+/**
+ * The heal's compare-and-set on the timestamp the read saw, with an absent field as its own case.
+ *
+ * `lastEventAt` is nullable and the heal pins on it, because `stateVersion` cannot carry the pin
+ * (it is a required `Int`, a row storing BSON null decodes to the schema default 0, and `0`
+ * matches nothing). The pin has the same problem one field over, and it had it silently: on a
+ * row whose `lastEventAt` was never written the field is ABSENT, Prisma sends `null` as a match
+ * on the BSON null, and absent is not null - so the guarded update matched nothing, sent no
+ * update at all, and the caller's write was dropped while it recorded that it had happened
+ * (lane note: the heal pin on an absent lastEventAt; measured: two aggregates in the query log and no update).
+ *
+ * `unset()` is this repository's answer to exactly that shape, and it goes in the AND list so it
+ * cannot collide with an OR the caller's own terms already carry. A field that does hold a value
+ * is pinned to that value, unchanged.
+ */
+const healPin = (where: Record<string, any>, lastEventAt: Date | null | undefined) => {
+  if (lastEventAt !== null && lastEventAt !== undefined) return { ...where, lastEventAt };
+  const and = where.AND ? (Array.isArray(where.AND) ? where.AND : [where.AND]) : [];
+  return { ...where, AND: [...and, unset("lastEventAt")] };
+};
+
 const append = async (db: any, event: OrderEventInput, key: string, at: Date, seq: number) => {
   await modelOf(db, "order_events").create({
     data: {
@@ -321,7 +343,7 @@ export const recordOrderEvent = async (
     // the guard is: it is millisecond resolution, so two writes in the same millisecond do not
     // separate, and a writer that moves the row without touching the log is not caught by it -
     // the caller's own claim still guards the columns it names.
-    where: heals ? { ...projection.where, lastEventAt: before?.lastEventAt ?? null } : projection.where,
+    where: heals ? healPin(projection.where, before?.lastEventAt) : projection.where,
     data: {
       ...projection.data,
       stateProjection,
@@ -371,7 +393,12 @@ export const recordOrderEventOnly = async (
   // says so and there is no snapshot to fold from but the identity.
   const before = await modelOf(db, "orders").findUnique({
     where: { id: event.orderId },
-    select: { stateVersion: true, stateProjection: true },
+    // `lastEventAt` is here because the heal below pins on it, and a read that did not select it
+    // leaves it undefined - which the pin reads as "absent" whatever the row holds, so a heal on
+    // a row that does carry one would match nothing and drop the write. No caller reaches the
+    // heal today (the order's creation is the only one, and its row carries no timestamp and an
+    // empty log), which is exactly why this is a word now rather than a cut later.
+    select: { stateVersion: true, stateProjection: true, lastEventAt: true },
   });
   // The same two numbers `recordOrderEvent` takes, for the same reason: the log's next number
   // wins when a row arrives carrying a log its version never caught up with.
@@ -397,7 +424,7 @@ export const recordOrderEventOnly = async (
 
   const moved = await modelOf(db, "orders").updateMany({
     // The same pin as `recordOrderEvent`, for the same reason.
-    where: heals ? { id: event.orderId, lastEventAt: before?.lastEventAt ?? null } : { id: event.orderId },
+    where: heals ? healPin({ id: event.orderId }, before?.lastEventAt) : { id: event.orderId },
     data: {
       stateProjection,
       stateVersion: heals ? { set: seq } : { increment: 1 },
