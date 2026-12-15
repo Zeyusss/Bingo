@@ -2407,17 +2407,15 @@ function checkRouteGuards(
   // Every mount is read now, so a route added anywhere is in the census rather than
   // outside a snapshot.
   //
-  // What the admin bucket is keyed on, checked rather than assumed: the client
-  // address, not the admin account (apps/admin-service/src/middleware/write-limiter.ts:14,
-  // ipKeyGenerator over req.ip || req.socket.remoteAddress || "anonymous", with a
-  // comment defending one allowance per address shared across replicas and routes).
-  // So the lockout is narrower here than on the seller mount: a forged page cannot
-  // spend an admin's allowance from another machine, only from the admin's own address
-  // - their office, their NAT, their VPN exit. The cost the rule removes is still real:
-  // a forged request on that address spends a slot before the token check refuses it,
-  // and the admin behind it then has no allowance left for the write they needed. The
-  // admin-chat-read limiter in the same mount does key on the account; the mount
-  // carries both kinds, which is why this message names neither as universal.
+  // What the admin bucket is keyed on, checked rather than assumed: the admin account
+  // (apps/admin-service/src/middleware/write-limiter.ts, adminWriteKey over
+  // req.user?.id ?? req.admin?.id, with the client address only as the fallback for a
+  // request that reaches the limiter with no account on it). It was the address until
+  // the rekey landed, which is why this rule used to name the two mounts separately:
+  // every mount with an account now keys on it, and the address is what a limiter
+  // placed in front of the identity guards would key on - the shape this rule leaves
+  // alone on purpose. The admin-chat-read limiter in the same mount has always keyed
+  // on the account, so the mount no longer carries two kinds.
   //
   // What counts as the limiter here: a limiter-shaped name AFTER the route's
   // identity guard. A limiter in front of the guard is left alone - the close-cash
@@ -2443,7 +2441,7 @@ function checkRouteGuards(
       route,
       message: `${route.method} ${route.path} runs ${limiterBeforeCsrf
         .map(({ name }) => name)
-        .join(", ")} before its CSRF check; a forged request that fails the CSRF check still spends a slot of the allowance the caller's key shares - the account on the seller and order mounts, the client address on the admin console - so put the CSRF guard first`,
+        .join(", ")} before its CSRF check; a forged request that fails the CSRF check still spends a slot of the allowance the caller's key shares - the account, on every mount that has one, and the client address only where no account is set - so put the CSRF guard first`,
     });
   }
 
