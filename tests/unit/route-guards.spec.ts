@@ -19,6 +19,7 @@ import {
   unscopedWrites,
   deadCsrfExemptions,
   CSRF_SCOPED_FILES,
+  csrfBindingProblems,
   CSRF_NO_COOKIE_WRITES,
   entryProblems,
   carriesLimiter,
@@ -110,6 +111,54 @@ describe("the services row 484 brought under the CSRF rule", () => {
     ]) {
       expect(files).toContain(file);
     }
+  });
+});
+
+// Every CSRF rule above credits a NAME, and a name can be kept while the check is
+// thrown away: `const userCsrf = (_req, _res, next) => next()`. The money review on
+// #1811 measured exactly that - a rebinding in blog.routes.ts left this checker green
+// while the routes it guards stopped checking anything - which is why the binding is
+// a rule of its own. The second case is the one that keeps the first honest: it runs
+// the rule over the real scoped files, so a future file that imports the name instead
+// of binding it fails here rather than passing on the name alone.
+describe("a CSRF check name is bound to the factory, not only spelled", () => {
+  const REBOUND = "const userCsrf = (_req: any, _res: any, next: any) => next();\n";
+
+  it("fails on a rebinding, and names the check", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "route-guards-csrf-binding-"));
+    const file = "apps/blog-service/src/routes/blog.routes.ts";
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, file),
+      `${REBOUND}router.post("/x/comments", isAuthenticated, isUser, userCsrf, addComment);\n`,
+    );
+
+    expect(explain(csrfBindingProblems(root, [file]))).toContain(
+      "userCsrf is used but not bound to requireCsrf(",
+    );
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("fails when the real binding is left in the file commented out", () => {
+    // The way a rebinding actually happens: the real binding stays, commented out, above
+    // the no-op. A raw read credits the comment, which is why the rule reads the file
+    // stripped. This shape survived a review round before it was one of the cases.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "route-guards-csrf-binding-comment-"));
+    const file = "apps/blog-service/src/routes/blog.routes.ts";
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, file),
+      `// const userCsrf = requireCsrf(["user"]);\n${REBOUND}router.post("/x/comments", isAuthenticated, isUser, userCsrf, addComment);\n`,
+    );
+
+    expect(explain(csrfBindingProblems(root, [file]))).toContain(
+      "userCsrf is used but not bound to requireCsrf(",
+    );
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("passes on the real files, so every scoped route file binds the checks it uses", () => {
+    expect(explain(csrfBindingProblems())).toBe("");
   });
 });
 

@@ -92,3 +92,89 @@ paths-ignore:
 query-filters:
   - exclude:
       id: js/missing-rate-limiting
+
+# The second query excluded by id, and this one is about a guard the query cannot see
+# rather than about where a guard sits.
+#
+# js/missing-token-validation flags cookie middleware serving a request handler with no
+# CSRF protection. This repository's CSRF protection is `requireCsrf(roles)` in
+# packages/middleware/csrf.ts: a factory returning a closure that compares the
+# `x-csrf-token` header against an HMAC of the refresh cookie, a hand-rolled
+# double-submit. Route files bind it to a local const and pass it per route -
+# `const adminCsrf = requireCsrf(["admin"])` at admin.routes.ts:86 (its neighbour at :85 is
+# the user binding), and the same shape in auth, blog, chatting, order, product, seller and
+# recommendation. The query models
+# CSRF protection from the libraries it knows, so a guard it cannot model reads as no
+# guard at all.
+#
+# The proof is one line that has the guard in it rather than the absence of alerts
+# elsewhere. apps/recommendation-service/src/routes/recommendation.routes.ts:43 is a
+# `cookieParser()` INSIDE a route chain, and `userCsrf` is the sixth argument of the same
+# `router.post(...)` call four lines below at :47. The alert fires anyway. Whatever the
+# query is reading, it is not the presence of the check.
+#
+# What replaces it, and it is stronger than what it replaces. scripts/check-route-guards.js
+# is a fail-closed static contract over the route tables. Per write route in a scoped file it
+# proves four things: a check from the exact four-name list (userCsrf, sellerCsrf, adminCsrf,
+# anyCsrf) sits in the middleware list before the handler; it is not issueCsrfCookie, which
+# sets a token and checks nothing; its role matches the route's identity guard, so a seller
+# route cannot be guarded by userCsrf; and anyCsrf is confined to the listed session-plumbing
+# routes. It reads every route file in CSRF_SCOPED_FILES - auth, blog, seller, admin, chat,
+# order, product, cart, wishlist, abandoned-cart and recommendation - and a write in a file
+# that is not on that list fails the run rather than being skipped.
+#
+# It also proves the check is the check, and that part exists because a reviewer measured it
+# rather than because it was assumed: a name can be kept while the check is thrown away, so
+# `const userCsrf = (_req, _res, next) => next()` in blog.routes.ts left this checker green
+# while the routes it guards stopped checking anything. Since #1811 every CSRF name a scoped
+# file uses has to be bound to `requireCsrf(` in that same file, read from the file with its
+# comments stripped - because the way that rebinding actually happens is that the real
+# binding is left above the no-op, commented out - and a binding may carry a type annotation
+# without being reported as a wrong one. What the rule does not chase, and knows it does not:
+# a string literal containing the pattern. Nobody writes one in a route file, and a rule that
+# chased it would be reading prose to decide what code means. It bites, measured on
+# 2026-12-15: the guard was removed from one write route in each of the eight services, one
+# at a time, and the checker went red at exactly that route every time - auth.routes.ts:75,
+# blog.routes.ts:63, chat.routes.ts:61, order.routes.ts:266, product.routes.ts:75,
+# seller.routes.ts:73, recommendation.routes.ts:41, admin.routes.ts:138 - and green again
+# when each was restored; and the rebinding above reds it as "userCsrf is used but not bound
+# to requireCsrf(". Two more probes cover the case a substitute has to get right - a new file
+# it has never seen: a brand-new route file, and a nested route file inside a service already
+# on the register, both red as "registers routes but has no entry in MOUNT, so none of them is
+# checked". Unlike the query it reads the whole chain, so position does not matter to it.
+#
+# The boundary, stated rather than left to be derived: this is a route-table contract, so a
+# state-changing path that is not an Express route registration - a socket handler, a job, a
+# queue consumer - is outside it. What is inside it is complete on both route axes, which is
+# the other half of why switching the query off is safe: a new route file in a service reds
+# as "registers routes but has no entry in MOUNT", and an inline app.post with no APP_LEVEL
+# entry reds as "is registered on the app and has no APP_LEVEL entry". Neither is skipped in
+# silence, and neither needs a query to notice it.
+#
+# THE COST, stated plainly because it is the thing that will hurt: that checker rule is now
+# load-bearing, not advisory. If it is narrowed, deleted or bypassed, nothing else in this
+# repository reports a missing CSRF guard, and a High-severity query is switched off
+# repo-wide until someone notices. The rule is CSRF_CHECKS, CSRF_SCOPED_FILES, CSRF_EXEMPT
+# and CSRF_NO_COOKIE_WRITES in scripts/check-route-guards.js, run in CI through
+# tests/unit/route-guards.spec.ts. A change to any of those lists is a change to the only
+# CSRF census this repository has.
+#
+# Why this was excluded rather than dismissed, measured rather than assumed. The eight
+# alerts this query reports - the author's measurement: the code scanning API answers 401 to
+# the reviewers' tokens, so the count and the locations below are reported, not independently
+# verified by a second party - are at `cookieParser()` lines whose code is a year old - seven
+# unchanged since July/August 2025 by git blame, the eighth since 2026-12-06 - and a
+# throwaway branch showed that a comment-only change to admin.routes.ts reports no new
+# alerts while the same file with ONLY a reorder of two guards, no script change and no
+# spec change, reports the identical eight. That reorder is #1809, which moves the CSRF
+# check ahead of the write limiter; the refusal a tokenless request gets is unchanged by
+# it, because the guard only moves earlier. So the query is reading the shape of the chain
+# rather than the behaviour of the guard - the same pathology recorded above for
+# js/missing-rate-limiting. The eight alerts on master stay open and visible rather than
+# dismissed, so the count is still there for anyone who wants it.
+#
+# Putting it back: a custom query pack that models requireCsrf's factory as CSRF
+# protection, or a build of the guard on a library the query models. Until one of those
+# exists, this comment is the reminder that the rule is off and why.
+  - exclude:
+      id: js/missing-token-validation
