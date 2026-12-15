@@ -110,10 +110,23 @@ describe("every list that enumerates refund statuses", () => {
     // spreads `DISPUTE_SETTLED_OR_OWED_STATES`, so the words it carries are the set's, and the
     // assertion below is what keeps that true - a literal creeping back in is caught here
     // rather than only by the case that compares the guard to the set.
-    expect(notInLists.length).toBe(2);
+    // One literal now, not two: the partial-refund promotion stopped writing its list out
+    // and passes the shared one instead, because the write that moves the figure under it
+    // has to carry the same exclusion (row 888). The list it passes is pinned below.
+    expect(notInLists.length).toBe(1);
     expect(setLists.length).toBe(1);
     expect(text).toMatch(/refundStatus:\s*\{\s*notIn:\s*\[\.\.\.DISPUTE_SETTLED_OR_OWED_STATES\]/);
     for (const list of [...notInLists, ...setLists]) expect(list).toContain('"unverified"');
+    // The two allocation lists moved into named constants so one write cannot drift from
+    // the other. The figure list names the population; the promotion's list is that list
+    // plus "refunded", so a state dropped from one is dropped from both.
+    const figureList = text.match(/const REFUND_FIGURE_OWNED_BY_ANOTHER_WRITER = \[([^\]]*)\]/);
+    expect(figureList).not.toBeNull();
+    expect(figureList![1]).toContain('"manual_pending"');
+    expect(figureList![1]).toContain('"unverified"');
+    expect(text).toMatch(
+      /const REFUND_PROMOTION_OWNED_BY_ANOTHER_WRITER = \[\s*"refunded",\s*\.\.\.REFUND_FIGURE_OWNED_BY_ANOTHER_WRITER,?\s*\]/,
+    );
   });
 
   it("keeps unverified in the admin screen's label list, which is now the shared one", () => {

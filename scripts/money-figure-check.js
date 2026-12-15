@@ -137,16 +137,6 @@ const ALLOW = [
     reason: "No function owns the total of the sale_reversal rows for one order, and the assertion above it already names the rows it sums. The reduction restates that list, so a reversal written under a new entry type would be visible in the list assertion and the sum is a restatement rather than the only witness.",
   },
   {
-    fnHash: "523832399703924b",
-    rule: "M1",
-    file: "tests/unit/case-decision.spec.ts",
-    fn: "balance",
-    stmt: "() => rows.filter((row) => row.direction === \"credit\").reduce((sum, row) => sum + row.amountMinor, 0) - rows.filter((row) => row.direction === \"debit\").reduce((sum, row) => sum + row.amountMinor, 0)",
-    knownDefect: true,
-    shouldCall: "walletBalanceOf (packages/utils/seller-ledger.ts)",
-    reason: "Known defect, not an argued exception. balance() derives the figure itself rather than obtaining it from walletBalanceOf (packages/utils/seller-ledger.ts), which is what that function is for. A flat credit-minus-debit sum treats every credit as available: a credit whose money is still pending release, and an unremitted cash credit, both count in full, and walletBalanceOf splits exactly those two with availableAt. This entry keeps the build green until balance() calls it; editing balance() makes the entry stale.",
-  },
-  {
     fnHash: "eab9074870807c7f",
     rule: "M1",
     file: "tests/unit/sale-order-figures.spec.ts",

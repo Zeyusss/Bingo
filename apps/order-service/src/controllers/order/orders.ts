@@ -174,6 +174,37 @@ const asAllocatableRefund = (refund: any): AllocatableRefund => ({
 const keepRefunds = (list: any[]): AllocatableRefund[] =>
   list.filter(countsAsRefunded).map(asAllocatableRefund);
 
+// The refund states whose FIGURE belongs to another writer, so a provider refund records
+// nothing on them: a case's own ("manual_pending"), a hand settlement's ("manual"), a
+// chargeback's ("disputed"), and a committed refund whose answer has not been read
+// ("unverified"). A case's row is the one this was written for (row 888): the write raised
+// refundedMinor under a case that was mid-settlement, and the case's own compare-and-set
+// then ran against a number the provider had moved.
+//
+// "pending" and "refunded" are deliberately absent. "pending" is the state this handler
+// parks a cancelled order in for the sweep, so refusing it would leave every
+// refunded-in-full order waiting for a sweep that then finds the money already recorded.
+// "refunded" is the state money that already came back leaves the row in, and a later
+// refund on the same payment still has to be recorded there - a false hold otherwise.
+const REFUND_FIGURE_OWNED_BY_ANOTHER_WRITER = ["disputed", "manual", "manual_pending", "unverified"];
+
+// What the promotion refuses: the same rows, plus one already refunded, because promoting
+// it says nothing new. The promotion closes a row rather than moving a figure, which is why
+// its list is the longer one.
+const REFUND_PROMOTION_OWNED_BY_ANOTHER_WRITER = [
+  "refunded",
+  ...REFUND_FIGURE_OWNED_BY_ANOTHER_WRITER,
+];
+
+/** The status clause both writes carry: not a row another writer owns, absent included. */
+const notOwnedByAnotherWriter = (states: string[]) => ({
+  OR: [
+    { refundStatus: { notIn: [...states] } },
+    // Prisma on Mongo does not match `notIn` against a field that was never set.
+    { refundStatus: { isSet: false } },
+  ],
+});
+
 /**
  * The refund list's money on one order, for an allocation that adds no figure.
  *
@@ -2883,21 +2914,34 @@ export const createOrder = async (
                   return claimedIds.some((id: string) => settledIds.includes(id) || failedIds.includes(id));
                 })();
                 if (alreadyClaimed) continue;
+                // Whether this write moves the figure at all. An allocation that adds
+                // nothing is here for the marker alone: the money is already on the row as
+                // a reservation a case wrote, and the marker is what says it has since left.
+                // That write must reach a case's row - it is how the hand payout is priced
+                // as covered - so only the write that moves the figure is kept off rows
+                // another writer owns.
+                const movesTheFigure = allocation.addedMinor > 0;
+                const figureWhere =
+                  allocation.alreadyMinor === 0
+                    ? {
+                        // Prisma on Mongo does not match a plain 0 against a field that was
+                        // never set, so an order with no figure on record needs its own arms.
+                        OR: [
+                          { refundedMinor: null },
+                          { refundedMinor: { isSet: false } },
+                          { refundedMinor: 0 },
+                        ],
+                      }
+                    : { refundedMinor: allocation.alreadyMinor };
                 const written = await tx.orders.updateMany({
                   where: {
-                    ...(allocation.alreadyMinor === 0
-                      ? {
-                          id: allocation.orderId,
-                          // Prisma on Mongo does not match a plain 0 against a field
-                          // that was never set, so an order with no figure on record
-                          // needs its own arms.
-                          OR: [
-                            { refundedMinor: null },
-                            { refundedMinor: { isSet: false } },
-                            { refundedMinor: 0 },
-                          ],
-                        }
-                      : { id: allocation.orderId, refundedMinor: allocation.alreadyMinor }),
+                    id: allocation.orderId,
+                    // Two questions, each with its own OR, so they are joined rather than
+                    // written as one key: the figure the plan was built from, and whether
+                    // this row is another writer's to close (row 888).
+                    ...(movesTheFigure
+                      ? { AND: [figureWhere, notOwnedByAnotherWriter(REFUND_FIGURE_OWNED_BY_ANOTHER_WRITER)] }
+                      : figureWhere),
                     // The claim, on the ids this allocation placed and the provider says moved:
                     // an id already counted or already failed cannot be counted again, which is
                     // what makes a redelivered charge.refunded write nothing.
@@ -2962,10 +3006,7 @@ export const createOrder = async (
                     where: {
                       id: allocation.orderId,
                       refundedMinor: allocation.targetMinor,
-                      OR: [
-                        { refundStatus: { notIn: ["refunded", "disputed", "manual_pending", "unverified"] } },
-                        { refundStatus: { isSet: false } },
-                      ],
+                      ...notOwnedByAnotherWriter(REFUND_PROMOTION_OWNED_BY_ANOTHER_WRITER),
                     },
                     data: promotion,
                   });

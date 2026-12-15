@@ -8,6 +8,7 @@ import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order
 // movement.
 
 import { stripeWebhookOrderPaymentMethod } from "../helpers/stripe-order-payment-method";
+import { walletBalanceOf } from "../../packages/utils/seller-ledger";
 
 // The append's handle is the PR's claim ("in this transaction"), and nothing else asserts it: a
 // handle that was the plain client would still pass every case in this file, because the plain
@@ -3190,9 +3191,18 @@ describe("the seller's loss on a lost chargeback", () => {
   // undoes a debit was invisible to it, so a chargeback_won row cancelling a
   // chargeback_loss row read as zero movement and passed. Summing what is there is the
   // only shape that cannot answer a narrower question than the one asked.
+  // The production rule, not a second copy of it: the balance these cases assert is what
+  // the wallet reports, so a change to how a debit is netted shows up here instead of
+  // leaving this file agreeing with the arithmetic it wrote itself. `grossEarnedMinor` is
+  // the net-movement figure - every credit less the reversals and chargebacks that took
+  // part of it back - which is the question these four assertions ask.
   const balance = () =>
-    rows.filter((row) => row.direction === "credit").reduce((sum, row) => sum + row.amountMinor, 0) -
-    rows.filter((row) => row.direction === "debit").reduce((sum, row) => sum + row.amountMinor, 0);
+    walletBalanceOf(rows, {
+      now: new Date("2026-12-15T12:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+      refundReservedMinor: 0,
+    }).grossEarnedMinor;
   const installLedger = (client: any) => {
     client.ledger_entries.findMany = jest.fn(async (args: any) =>
       rows.filter(
