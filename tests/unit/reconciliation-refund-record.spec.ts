@@ -15,7 +15,7 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "507f1f77bcf86cd799439011": 1, "order-1": 1 }),
     order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn() },

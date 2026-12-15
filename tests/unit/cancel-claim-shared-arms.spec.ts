@@ -34,7 +34,7 @@ const order = {
 const claimWith = async (options: Record<string, any>) => {
   const calls: any[] = [];
   const tx = {
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "order-1": 1 }),
     order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       updateMany: async (args: any) => {

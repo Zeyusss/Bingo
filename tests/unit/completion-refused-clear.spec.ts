@@ -75,13 +75,24 @@ import {
 } from "@packages/utils/reconciliation-reason";
 import { clearReconciliation } from "../../apps/order-service/src/controllers/order/reconciliation";
 
+// The version the order's row moves to, kept per order: the row carries 1, so the write lands on
+// 2, and a second write in the same case lands on the next number. Keyed by the order the command
+// names, so two orders in one case do not share a number.
+const orderVersions = new Map<string, number>();
+const versionMove = (command: any) => {
+  const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+  const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+  orderVersions.set(String(orderId), next);
+  return { value: { stateVersion: next }, ok: 1 };
+};
+
 const db = prisma as any;
 // The transaction handle is its own object so a case can tell a write that went through the
 // transaction from one that reached prisma directly. The clear's refund arm must use the first.
 const txClient = {
   // The version move is a raw command on the handle the write went through, like every other
   // statement in this transaction.
-  $runCommandRaw: jest.fn(async (command: any) => (command?.findAndModify ? { value: { stateVersion: 2 }, ok: 1 } : { cursor: { firstBatch: [] }, ok: 1 })),
+  $runCommandRaw: jest.fn(async (command: any) => (command?.findAndModify ? versionMove(command) : { cursor: { firstBatch: [] }, ok: 1 })),
   order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
   reconciliation_work_items: { updateMany: jest.fn() },

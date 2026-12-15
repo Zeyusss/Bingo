@@ -28,7 +28,7 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis 
 
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "64b7f0f0f0f0f0f0f0f0f0f0": 1 }),
     order_events: {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),

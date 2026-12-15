@@ -17,12 +17,21 @@ const ROOT = path.join(__dirname, "..", "..");
 /** A transaction whose order row and event log live in memory, so a second claim sees the first. */
 const liveTx = (row: any) => {
   const events: any[] = [];
+  // The version the order's row moves to: the row carries 1, so the write lands on 2, and a second
+  // write in the same case lands on the next number. Keyed by the order the command names.
+  const orderVersions = new Map<string, number>();
+  const versionMove = (command: any) => {
+    const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+    const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+    orderVersions.set(String(orderId), next);
+    return { value: { stateVersion: next }, ok: 1 };
+  };
   const tx = {
     // The cancel claim asks the order's decided cases and the ledger whether one still stands
     // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
     order_cases: { aggregateRaw: jest.fn(async () => []), findMany: async () => [] },
     ledger_entries: { findFirst: async () => null },
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    $runCommandRaw: jest.fn(async (command: any) => versionMove(command)),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.

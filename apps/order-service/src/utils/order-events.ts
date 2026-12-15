@@ -284,10 +284,22 @@ export const advanceVersion = async (db: any, orderId: string, expected: number)
         `so the version did not move`,
     );
   }
-  // Not compared against `expected`: the claim above already matched this row and the pipeline is one
-  // step, so a reply that carries a number is the number the row holds. Refusing a reply below the
-  // computed one would be a second reading of a row this write does not own, and it reds every double
-  // that answers a canned row without a store to increment - the shared rawCommandDouble among them.
+  // Refused below the number this call computed. The claim matched the row and the pipeline is one
+  // step, so the row the write touched held at least the version the claim was made against, and a
+  // reply under that number means the reply is not the post-image of this write: a stale read, or a
+  // double answering a canned number instead of the one its row moved to. Returning it would tell the
+  // caller a version the row does not hold, which is the same class of mistake as the empty
+  // `{ value: {} }` - a number nobody read reported as a write that landed.
+  //
+  // Above is not refused, and cannot be: a row already ahead of this caller lands ahead of it, and the
+  // number to report is the one in the reply, not the one computed here.
+  if (landedVersion < expected) {
+    throw new Error(
+      `order ${orderId}: the version write answered ${landedVersion}, below the ${expected} this call ` +
+        `computed, so the reply is not the row this write landed on - refusing to report a version the ` +
+        `row does not hold`,
+    );
+  }
   return landedVersion;
 };
 

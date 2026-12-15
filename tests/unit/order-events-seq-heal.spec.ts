@@ -21,6 +21,9 @@ import { rawCommandDouble } from "../helpers/raw-command";
 const writer = (log: { seq: number }[], version: number | null, lastEventAt: Date | null = null) => {
   const created: any[] = [];
   const updates: any[] = [];
+  // One number per order: the row carries `version`, so the write lands on the next one, and the
+  // writer compares its reply against the row it claimed.
+  const orderVersions = new Map<string, number>();
   const db: any = {
     orders: {
       // The select is honoured, because it is the thing being measured: a double that returned
@@ -39,7 +42,12 @@ const writer = (log: { seq: number }[], version: number | null, lastEventAt: Dat
         return { count: 1 };
       },
     },
-    $runCommandRaw: rawCommandDouble(),
+    $runCommandRaw: jest.fn(async (command: any) => {
+      const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+      const next = (orderVersions.get(String(orderId)) ?? Number(version ?? 0)) + 1;
+      orderVersions.set(String(orderId), next);
+      return { value: { stateVersion: next }, ok: 1 };
+    }),
     order_events: {
       // The writer asks for the log newest-first; the double answers in that order.
       findMany: async () => log,

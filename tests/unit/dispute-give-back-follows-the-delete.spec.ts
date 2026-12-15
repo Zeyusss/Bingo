@@ -10,8 +10,17 @@ jest.mock("@packages/libs/redis", () => ({
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
 }));
 jest.mock("@packages/libs/prisma", () => {
+  // The version the order's row moves to: the row carries 1, so the write lands on 2, and a second
+  // write in the same case lands on the next number. Keyed by the order the command names.
+  const orderVersions = new Map<string, number>();
+  const versionMove = (command: any) => {
+    const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+    const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+    orderVersions.set(String(orderId), next);
+    return { value: { stateVersion: next }, ok: 1 };
+  };
   const client: any = {
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    $runCommandRaw: jest.fn(async (command: any) => versionMove(command)),
     order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
     order_items: { findMany: jest.fn() },

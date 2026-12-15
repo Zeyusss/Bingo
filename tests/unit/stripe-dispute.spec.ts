@@ -5,7 +5,18 @@ jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hget: jest.fn(), hset: jest.fn(), eval: jest.fn() },
 }));
-jest.mock("@packages/libs/prisma", () => ({
+jest.mock("@packages/libs/prisma", () => {
+  // The version the order's row moves to: the row carries 1, so the write lands on 2, and a second
+  // write in the same case lands on the next number. The mock answers from this store rather than a
+  // canned 1, which is the number the writer compares a reply against.
+  const orderVersions = new Map<string, number>();
+  const versionMove = (command: any) => {
+    const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+    const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+    orderVersions.set(String(orderId), next);
+    return { value: { stateVersion: next }, ok: 1 };
+  };
+  return {
   __esModule: true,
   default: {
     orders: {
@@ -18,7 +29,7 @@ jest.mock("@packages/libs/prisma", () => ({
     // The dispute open is a fact on the order's own log now, so the double needs the model
     // the writer reaches for: without it the writer throws by name rather than the case
     // passing on a mock that agrees with itself.
-    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
+    $runCommandRaw: jest.fn(async (command: any) => versionMove(command)),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.
@@ -51,7 +62,8 @@ jest.mock("@packages/libs/prisma", () => ({
     // handler reads these rows back before it says the debit was reversed.
     ledger_entries: { findMany: jest.fn() },
   },
-}));
+  };
+});
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },

@@ -135,6 +135,15 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 }));
 
 const makeDeps = (overrides: any = {}) => {
+  // The row carries 2, so the version write lands on 3 - the number the writer compares a reply
+  // against. Its own store, because each case builds its own client.
+  const rowVersions = new Map<string, number>();
+  const moveVersion = (command: any) => {
+    const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+    const next = (rowVersions.get(String(orderId)) ?? 2) + 1;
+    rowVersions.set(String(orderId), next);
+    return { value: { stateVersion: next }, ok: 1 };
+  };
   const prisma: any = {
     orders: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -144,7 +153,7 @@ const makeDeps = (overrides: any = {}) => {
     // The unverified transition appends an event in the same transaction as its
     // column write, so the double has to carry the log - otherwise this file is
     // asserting against a fake that could not run the real path.
-    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
+    $runCommandRaw: jest.fn(async (command: any) => moveVersion(command)),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.

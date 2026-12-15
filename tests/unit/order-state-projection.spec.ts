@@ -208,8 +208,18 @@ describe("what a screen gets", () => {
 
 const writerDb = (row: any, log: any[] = []) => {
   const writes: any[] = [];
+  // The version the write lands on: the row's own, plus one. Seeded from `row.stateVersion`, because
+  // the cases here build rows at 0, 3 and 4 and the writer compares its reply against the number the
+  // row it claimed carries.
+  const orderVersions = new Map<string, number>();
+  const versionMove = (command: any) => {
+    const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+    const next = (orderVersions.get(String(orderId)) ?? Number(row.stateVersion ?? 0)) + 1;
+    orderVersions.set(String(orderId), next);
+    return { value: { stateVersion: next }, ok: 1 };
+  };
   const db = {
-    $runCommandRaw: rawCommandDouble(),
+    $runCommandRaw: jest.fn(async (command: any) => versionMove(command)),
     order_events: {
       // The row's own log, which the writer reads when its snapshot is a shape this build
       // cannot read. Empty unless a case says otherwise: a row with no events has no

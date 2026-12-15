@@ -35,7 +35,7 @@ const paidOrder = {
 const noteWrittenFor = async (options: Record<string, any>, order: Record<string, any> = paidOrder) => {
   const calls: any[] = [];
   const tx = {
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "66f1a2b3c4d5e6f708091234": 1, "order-1": 1 }),
     order_events: {
       findMany: jest.fn(async () => []),
       findUnique: jest.fn().mockResolvedValue(null),

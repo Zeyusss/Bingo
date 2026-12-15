@@ -12,11 +12,11 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
-    // The order's version move is a raw command like the coupon counter's, so the default
-    // answers both shapes: a test that overrides this still gets the version move for free.
-    $runCommandRaw: jest.fn(async (command: any) =>
-      command?.findAndModify ? { value: { stateVersion: 1 }, ok: 1 } : { cursor: { firstBatch: [] }, ok: 1 },
-    ),
+    // The order's version move is a raw command like the coupon counter's, so the default answers
+    // both shapes: a test that overrides this still gets the version move for free. It answers from a
+    // store starting at the version this fixture's row carries (1), so the write lands on 2 - the
+    // number the row really moves to, and the number the writer compares a reply against.
+    $runCommandRaw: jest.fn(async (command: any) => (command?.findAndModify ? versionMove(command) : { cursor: { firstBatch: [] }, ok: 1 })),
     order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { updateMany: jest.fn(), findMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
     products: { updateMany: jest.fn(), findMany: jest.fn() },
@@ -46,6 +46,17 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 });
 
 import prisma from "@packages/libs/prisma";
+
+// The version the order's row moves to, kept per order: the row carries 1, so the write lands on
+// 2, and a second write in the same case lands on the next number. Keyed by the order the command
+// names, so two orders in one case do not share a number.
+const orderVersions = new Map<string, number>();
+const versionMove = (command: any) => {
+  const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+  const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+  orderVersions.set(String(orderId), next);
+  return { value: { stateVersion: next }, ok: 1 };
+};
 import { completeOrders, CouponCapReachedError } from "../../apps/order-service/src/controllers/order/shared";
 import { reconcileCouponUsage } from "../../apps/order-service/src/utils/coupon-usage-reconcile";
 
@@ -294,7 +305,7 @@ describe("a coupon row written before usedCount existed", () => {
     });
     db.$runCommandRaw.mockImplementation(async (command: any) => {
       // The order's version move shares this mock with the coupon counter's raw writes.
-      if (command?.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+      if (command?.findAndModify) return versionMove(command);
       if (command?.aggregate === "discount_codes") {
         // The absence question, answered the way the server answers it.
         return { cursor: { firstBatch: row.usedCount === undefined ? [{ n: 1 }] : [] }, ok: 1 };
@@ -349,7 +360,7 @@ describe("a coupon row written before usedCount existed", () => {
     const row = absentCounter();
     db.$runCommandRaw.mockImplementation(async (command: any) => {
       // The order's version move shares this mock with the coupon counter's raw writes.
-      if (command?.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+      if (command?.findAndModify) return versionMove(command);
       if (command?.aggregate === "discount_codes") {
         return { cursor: { firstBatch: [{ n: 1 }] }, ok: 1 };
       }
@@ -519,7 +530,7 @@ describe("a missing-counter check that cannot answer", () => {
     // to read it as "the counter is present" - which is the throw this path is about.
     db.$runCommandRaw.mockImplementation(async (command: any) => {
       // The order's version move shares this mock with the coupon counter's raw writes.
-      if (command?.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+      if (command?.findAndModify) return versionMove(command);
       if (command?.aggregate === "discount_codes") return { ok: 1 };
       if (command?.aggregate === "coupon_redemptions") {
         return { cursor: { firstBatch: [] }, ok: 1 };
@@ -604,7 +615,7 @@ describe("a missing-counter check that cannot answer", () => {
     db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
     db.$runCommandRaw.mockImplementation(async (command: any) => {
       // The order's version move shares this mock with the coupon counter's raw writes.
-      if (command?.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+      if (command?.findAndModify) return versionMove(command);
       if (command?.aggregate === "discount_codes") return { ok: 1 };
       if (command?.aggregate === "coupon_redemptions") {
         return { cursor: { firstBatch: [] }, ok: 1 };
@@ -645,7 +656,7 @@ describe("a missing-counter check that cannot answer", () => {
     db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
     db.$runCommandRaw.mockImplementation(async (command: any) => {
       // The order's version move shares this mock with the coupon counter's raw writes.
-      if (command?.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+      if (command?.findAndModify) return versionMove(command);
       // The absence question answers true here: the row has no counter.
       if (command?.aggregate === "discount_codes") {
         return { cursor: { firstBatch: [{ n: 1 }] }, ok: 1 };
@@ -683,7 +694,7 @@ describe("a missing-counter check that cannot answer", () => {
     db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
     db.$runCommandRaw.mockImplementation(async (command: any) => {
       // The order's version move shares this mock with the coupon counter's raw writes.
-      if (command?.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+      if (command?.findAndModify) return versionMove(command);
       if (command?.aggregate === "discount_codes") return { ok: 1 };
       if (command?.aggregate === "coupon_redemptions") {
         return { cursor: { firstBatch: [] }, ok: 1 };
@@ -775,7 +786,7 @@ describe("a missing-counter check that cannot answer", () => {
     let counts = 0;
     db.$runCommandRaw.mockImplementation(async (command: any) => {
       // The order's version move shares this mock with the coupon counter's raw writes.
-      if (command?.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+      if (command?.findAndModify) return versionMove(command);
       // The absence question could not answer: the aggregate came back without a cursor.
       if (command?.aggregate === "discount_codes") return { ok: 1 };
       if (command?.aggregate === "coupon_redemptions") {

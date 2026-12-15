@@ -37,7 +37,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
 const tx = {
-  $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+  $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "64b7f0f0f0f0f0f0f0f0f0f0": 1 }),
   order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
   help_requests: { updateMany: jest.fn() },

@@ -47,6 +47,17 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order/checkout";
 
+// The version the order's row moves to, kept per order: the row carries 1, so the write lands on
+// 2, and a second write in the same case lands on the next number. Keyed by the order the command
+// names, so two orders in one case do not share a number.
+const orderVersions = new Map<string, number>();
+const versionMove = (command: any) => {
+  const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+  const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+  orderVersions.set(String(orderId), next);
+  return { value: { stateVersion: next }, ok: 1 };
+};
+
 const db = prisma as any;
 const cache = redis as any;
 
@@ -85,7 +96,7 @@ beforeEach(() => {
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.$runCommandRaw.mockImplementation(async (command: any) =>
     command.findAndModify
-      ? { value: { stateVersion: 1 }, ok: 1 }
+      ? versionMove(command)
       : command.update
         ? { n: 1, nModified: 1, ok: 1 }
         : { cursor: { firstBatch: [] } },

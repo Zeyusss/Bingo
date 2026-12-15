@@ -121,6 +121,17 @@ import * as stockReservation from "../../apps/order-service/src/utils/stock-rese
 import { resolveCartFromDb } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
 
+// The version the order's row moves to, kept per order: the row carries 1, so the write lands on
+// 2, and a second write in the same case lands on the next number. Keyed by the order the command
+// names, so two orders in one case do not share a number.
+const orderVersions = new Map<string, number>();
+const versionMove = (command: any) => {
+  const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+  const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+  orderVersions.set(String(orderId), next);
+  return { value: { stateVersion: next }, ok: 1 };
+};
+
 const db = prisma as any;
 const mockedRedis = redis as any;
 const mockedResolveCart = resolveCartFromDb as jest.Mock;
@@ -171,7 +182,7 @@ beforeEach(() => {
   db.$runCommandRaw.mockImplementation(async (command: any) =>
     command.findAndModify
       // The version move: the row it moved, as the server answers it.
-      ? { value: { stateVersion: 1 }, ok: 1 }
+      ? versionMove(command)
       : command.update
         ? { n: 1, nModified: 1, ok: 1 }
         : { cursor: { firstBatch: [] } },
@@ -1336,7 +1347,7 @@ describe("createPaymentSession", () => {
       // command too: the filter it sends is the one that decides whether a counter
       // covers the row or is absent, and the pipeline is what moves both numbers.
       db.$runCommandRaw.mockImplementation(async (command: any) => {
-        if (command.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+        if (command.findAndModify) return versionMove(command);
         if (!command.update) return { cursor: { firstBatch: [] } };
         const update = command.updates[0];
         const book = products[update.q._id.$oid];

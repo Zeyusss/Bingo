@@ -6,10 +6,21 @@ jest.mock("node-cron", () => ({
   default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
 }));
 
-jest.mock("@packages/libs/prisma", () => ({
+jest.mock("@packages/libs/prisma", () => {
+  // The version the order's row moves to: the row carries 1, so the write lands on 2, and a second
+  // write in the same case lands on the next number. The mock answers from this store rather than a
+  // canned 1, which is the number the writer compares a reply against.
+  const orderVersions = new Map<string, number>();
+  const versionMove = (command: any) => {
+    const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+    const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+    orderVersions.set(String(orderId), next);
+    return { value: { stateVersion: next }, ok: 1 };
+  };
+  return {
   __esModule: true,
   default: {
-    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
+    $runCommandRaw: jest.fn(async (command: any) => versionMove(command)),
     order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
@@ -21,7 +32,8 @@ jest.mock("@packages/libs/prisma", () => ({
     reconciliation_work_items: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
   },
-}));
+  };
+});
 
 jest.mock("@packages/libs/cron-lock", () => ({
   acquireCronLock: jest.fn().mockResolvedValue(true),
@@ -76,6 +88,15 @@ const order = {
 // The state write runs inside a transaction, so the double has to hand one back:
 // `withOrderEvent` opens it and the callback receives the client it writes with.
 const makePrisma = () => {
+  // The row carries 1, so the version write lands on 2 - the number the writer compares a reply
+  // against. Its own store, because this client is built per case and the module's is the factory's.
+  const rowVersions = new Map<string, number>();
+  const moveVersion = (command: any) => {
+    const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
+    const next = (rowVersions.get(String(orderId)) ?? 1) + 1;
+    rowVersions.set(String(orderId), next);
+    return { value: { stateVersion: next }, ok: 1 };
+  };
   const db: any = {
     orders: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -83,7 +104,7 @@ const makePrisma = () => {
       // The read-back that turns the claim into the event's seq.
       findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
     },
-    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
+    $runCommandRaw: jest.fn(async (command: any) => moveVersion(command)),
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.
