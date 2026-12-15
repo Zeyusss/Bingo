@@ -3,7 +3,7 @@
 // consoles use this one predicate instead of each keeping its own copy.
 import fs from "fs";
 import path from "path";
-import { canRetryMethod, isRetryableRequest } from "@packages/utils/http/retry-policy";
+import { canRetryMethod, isRetryableRequest, mayRetryQuery } from "@packages/utils/http/retry-policy";
 
 const status = (code: number) => ({ response: { status: code } });
 const noResponse = () => new Error("socket hang up");
@@ -113,5 +113,37 @@ describe("the buyer app does not send a refused request again", () => {
     instance.defaults.adapter = counter.adapter;
     await expect(instance.post("/order/api/create-order", {})).rejects.toBeTruthy();
     expect(counter.calls()).toBe(1);
+  });
+});
+
+describe("a code that is one of the package's catch-all sentences is not a marker", () => {
+  // The prose rule already exempted the four catch-alls: they say nothing a reader can act on, so
+  // a 5xx carrying one stays retryable. A code carrying the same words is the same non-answer in
+  // the other field, and read as a marker it ends the retry and leaves the breaker with nothing
+  // to count - a generic message with a dead end, which is the pair these sentences exist to
+  // prevent.
+  const withCode = (code: string) => ({ response: { status: 500, data: { code } } });
+  it.each([
+    ["Internal Server Error", true],
+    ["Internal server error", true],
+    ["Database error", true],
+    ["Service unavailable", true],
+    ["RECORD_UNREADABLE", false],
+    // The gateway's own code is the exception the rule already carries: a service that is down is
+    // exactly what a retry wants, and that class is asked about before the code is read.
+    ["upstream_unreachable", true],
+  ])("a 500 whose code is %s is retryable: %s", (code, retryable) => {
+    expect(isRetryableRequest(withCode(code), { method: "GET" })).toBe(retryable);
+  });
+
+  it("and the query layer spends an attempt on it too, which is the third reader", () => {
+    // mayRetryQuery asks the same predicate, so the exemption moves the query path as well: a
+    // catch-all code is no longer a reason to refuse a second attempt, and the budget is what
+    // decides. Without this row the change to that path had nothing watching it.
+    expect(mayRetryQuery(0, withCode("Database error"), 3)).toBe(true);
+    // The budget still decides: exhausted means no attempt, whatever the code.
+    expect(mayRetryQuery(3, withCode("Database error"), 3)).toBe(false);
+    // And a real route code is still a decision at this layer, budget or no budget.
+    expect(mayRetryQuery(0, withCode("RECORD_UNREADABLE"), 3)).toBe(false);
   });
 });
