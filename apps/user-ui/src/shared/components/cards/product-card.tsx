@@ -419,7 +419,7 @@ const ProductCard = ({
         </div>
 
         {open && typeof window !== 'undefined' && createPortal(
-          <ProductDetailsCard data={product} setOpen={setOpen} />,
+          <ProductDetailsCard data={product} setOpen={setOpen} isOpen={open} />,
           document.body
         )}
       </div>
@@ -639,7 +639,7 @@ const ProductCard = ({
       </div>
 
       {open && typeof window !== 'undefined' && createPortal(
-        <ProductDetailsCard data={product} setOpen={setOpen} />,
+        <ProductDetailsCard data={product} setOpen={setOpen} isOpen={open} />,
         document.body
       )}
     </div>

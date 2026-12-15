@@ -13,15 +13,18 @@ import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { isProtected } from "apps/user-ui/src/utils/protected";
 import { formatEgp } from "@packages/utils/currency";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
+import { useEscapeToClose } from "apps/user-ui/src/hooks/useEscapeToClose";
 
 
 
 const ProductDetailsCard = ({
   data,
   setOpen,
+  isOpen,
 }: {
   data: any;
   setOpen: (open: boolean) => void;
+  isOpen: boolean;
 }) => {
   const [activeImage, setActiveImage] = useState(0);
   const [isSelected, setIsSelected] = useState(data?.colors?.[0] || "");
@@ -38,13 +41,16 @@ const ProductDetailsCard = ({
   const showPersonalizationPrompt = useStore((state: any) => state.showPersonalizationPrompt);
   const { showChatLoginPrompt } = useStore();
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [setOpen]);
+  // Escape closes the modal, from the hook the three off-canvas panels use. This component
+  // carried its own copy of that handler until this cut, and two things were wrong with it: it
+  // carried no `isOpen` guard, and it was the fourth copy of a handler three panels already
+  // share. The missing guard never fired in the app - neither call site can render a closed
+  // modal, because both mount this component inside `{open && createPortal(...)}` - so what it
+  // cost today was a hazard for the first caller that renders it unconditionally. `isOpen` is a
+  // required prop so that caller states the condition instead of inheriting it from the mount.
+  // The old copy also listened on `window` where the hook listens on `document`; that was not a
+  // defect, and moving it is consistency - all four handlers now share one target.
+  useEscapeToClose(isOpen, () => setOpen(false));
 
 
   useEffect(() => {
