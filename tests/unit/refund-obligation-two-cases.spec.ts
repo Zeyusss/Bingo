@@ -7,7 +7,8 @@
 // updateMany returns whatever the test says and cannot tell a missing clause from
 // a present one, which is how the version that closed case-2's order passed its
 // own suite.
-import { caseOwnsTheOrder, drainRefundObligation } from "../../apps/order-service/src/utils/refund-obligations";
+import { caseStanding } from "../../apps/order-service/src/utils/case-rules";
+import { drainRefundObligation } from "../../apps/order-service/src/utils/refund-obligations";
 
 type Row = Record<string, any>;
 
@@ -186,10 +187,14 @@ it("closes an order whose only case was closed without a decision (row 726)", as
   // status-only close, which sends nothing; the queued write is the one that carries refundStatus
   // "pending", so pinning it here is what makes this case assert the half it names.
   expect(closed).toContain("o1");
+  // The queued write, not only the id: settle-pending-refund selects Cancelled + refundStatus
+  // "pending", so a close that wrote the status and not the refund status would send nothing and
+  // this case would still pass. The note is the record of who queued it.
   expect(rows.find((r) => r.id === "o1")).toMatchObject({
     status: "Cancelled",
     refundStatus: "pending",
   });
+  expect(String(rows.find((r) => r.id === "o1")!.refundNote)).toContain("refund is queued");
 });
 
 it("leaves an order whose case decided to keep the money (row 726)", async () => {
@@ -245,21 +250,110 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
   expect(result.outcome).toBe("nothing_owed");
 });
 
-it("owns every status that can still hold the order, and a closed case only when it kept the money (row 726)", () => {
-  // "closed" is a decided status in this repo (DECIDED in order-cancel-decision.ts), so a closed
-  // case with a kept-money outcome owns its row exactly as a "decided" one does. The version that
-  // asked only `status === "decided"` would have queued a refund against that decision.
-  expect(caseOwnsTheOrder({ status: "closed", decisionOutcome: "no_refund" })).toBe(true);
-  expect(caseOwnsTheOrder({ status: "closed", decisionOutcome: "replacement" })).toBe(true);
-  expect(caseOwnsTheOrder({ status: "decided", decisionOutcome: "no_refund" })).toBe(true);
-  // A closed case that decided to refund, or that never decided, holds nothing.
-  expect(caseOwnsTheOrder({ status: "closed", decisionOutcome: "refund" })).toBe(false);
-  expect(caseOwnsTheOrder({ status: "closed", decisionOutcome: null })).toBe(false);
+it("reads one case row the same way for every money reader (row 726)", () => {
+  // "closed" is a decided status here, so a closed case with a kept-money outcome stands on its
+  // order exactly as a "decided" one does. The drain once asked only `status === "decided"` while
+  // the cancel path asked both, and the difference was a refund queued against a decision.
+  expect(caseStanding({ status: "closed", decisionOutcome: "no_refund" })).toMatchObject({
+    decided: true,
+    keepsMoney: true,
+    owns: true,
+  });
+  expect(caseStanding({ status: "closed", decisionOutcome: "replacement" }).owns).toBe(true);
+  expect(caseStanding({ status: "decided", decisionOutcome: "no_refund" }).owns).toBe(true);
+  // A closed case that decided to refund, or that never decided, holds nothing. The refunding
+  // outcome is the one that is reachable in production, and it is the whole of row 726.
+  expect(caseStanding({ status: "closed", decisionOutcome: "full_refund" })).toMatchObject({
+    decided: true,
+    keepsMoney: false,
+    owns: false,
+  });
+  expect(caseStanding({ status: "decided", decisionOutcome: "full_refund" }).owns).toBe(false);
+  expect(caseStanding({ status: "decided", decisionOutcome: "partial_refund" }).owns).toBe(false);
+  expect(caseStanding({ status: "closed", decisionOutcome: null }).owns).toBe(false);
   // In flight, and a reopened case comes back as "open".
-  expect(caseOwnsTheOrder({ status: "open" })).toBe(true);
-  expect(caseOwnsTheOrder({ status: "awaiting_seller" })).toBe(true);
-  // Anything unclassified owns: a delayed refund is the safe error, sending money against a
-  // decision is not.
-  expect(caseOwnsTheOrder({})).toBe(true);
-  expect(caseOwnsTheOrder({ status: "some_future_status" })).toBe(true);
+  expect(caseStanding({ status: "open" })).toMatchObject({ holding: true, owns: true });
+  expect(caseStanding({ status: "awaiting_seller" }).owns).toBe(true);
+  // Nothing here can say what an unknown status or an unreadable outcome means, so it owns: the
+  // safe error is the row left where it is, not money sent against a decision nobody read.
+  expect(caseStanding({})).toMatchObject({ unclassified: true, owns: true });
+  expect(caseStanding({ status: "some_future_status" }).unclassified).toBe(true);
+  // "refund" is not one of DECISION_OUTCOMES either - the stored refunding outcomes are
+  // full_refund and partial_refund - so a row carrying it is read as unreadable, not as a
+  // decision that refunded.
+  expect(caseStanding({ status: "decided", decisionOutcome: "refund" }).owns).toBe(true);
+  expect(caseStanding({ status: "decided", decisionOutcome: "some_future_outcome" })).toMatchObject({
+    decided: true,
+    keepsMoney: false,
+    unclassified: true,
+    owns: true,
+  });
+});
+
+it("holds a session whose only case is in a status nobody has classified (row 726)", async () => {
+  // A decided case whose status is outside both pairs, with the order's mark already cleared -
+  // which is the shape a decision writes (case-decision.ts writes fundsFrozenAt: null and
+  // openCaseId: null), so it is the one that happens. The drain owns the row and closes nothing;
+  // it used to compute the answer from the order row instead, find no mark, and settle the
+  // obligation `drained` with drainOutcome nothing_owed and the refund never sent. The row now
+  // stays held and the answer says it could not be read, so the caller names it for a person
+  // (shared.ts takes unrecognised_status to an operator instead of acking).
+  const rows: Row[] = [
+    { id: "o0", sessionId: "sess-1", status: "Paid", openCaseId: null },
+    { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
+  ];
+  const closed: string[] = [];
+  const stamps: any[] = [];
+  const tx = {
+    orders: {
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = rows.find((r) => r.id === where.id);
+        return row ? { sessionId: row.sessionId, stateVersion: 0 } : null;
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const matched = applyWhere(rows, where);
+        matched.forEach((row) => {
+          closed.push(row.id);
+          Object.assign(row, data);
+        });
+        return { count: matched.length };
+      }),
+      findMany: jest.fn(async ({ where, select }: any) => {
+        const matched = applyWhere(rows, where);
+        return select && select.id
+          ? matched.map((row) => ({ id: row.id, refundStatus: row.refundStatus }))
+          : matched.map((row) => ({ openCaseId: row.openCaseId, fundsFrozenAt: row.fundsFrozenAt }));
+      }),
+    },
+    order_cases: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids: string[] = where?.orderId?.in ?? [];
+        // Decided, but in a status this code does not classify. Nothing can say what it means.
+        return ids.map((orderId) => ({ orderId, status: "archived", decisionOutcome: "full_refund" }));
+      }),
+    },
+    order_events: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    refund_obligations: {
+      findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
+      updateMany: jest.fn(async (args: any) => {
+        stamps.push(args);
+        return { count: 1 };
+      }),
+    },
+  };
+
+  const result = await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
+
+  expect(closed).toEqual([]);
+  expect(result.outcome).toBe("unrecognised_status");
+  // The stamp after the claim: held, not settled, and the answer recorded as unread rather than
+  // as nothing owed.
+  expect(stamps.at(-1)).toMatchObject({
+    data: { status: "held", drainOutcome: "unrecognised_status" },
+  });
+  expect(stamps.at(-1).data.drainedAt).toBeNull();
 });

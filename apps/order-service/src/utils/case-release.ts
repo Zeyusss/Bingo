@@ -26,6 +26,7 @@
 // fee marker is what separates a waived commission from a fee write that never
 // landed.
 import { unset } from "@packages/libs/mongo/unset";
+import { HOLDING_CASE_STATUSES } from "./case-rules";
 import { orderMoneyOf } from "@packages/utils/order-money";
 // The tokens the admin queue turns into sentences, imported rather than repeated:
 // two spellings of one reason is how a screen and the record start disagreeing.
@@ -49,8 +50,10 @@ export type ReleaseOutcome =
         | "attempt_failed";
     };
 
-/** The two case statuses that mean a case is still holding the order. */
-export const HOLDING_CASE_STATUSES = ["open", "awaiting_seller"] as const;
+// The two case statuses that mean a case is still holding the order. Defined in case-rules.ts,
+// beside the transition table they have to agree with, and re-exported here because this module
+// is where five readers import them from; the definition is what they need, not this path.
+export { HOLDING_CASE_STATUSES } from "./case-rules";
 
 /**
  * The case refund statuses that mean a case has money reserved on the order.

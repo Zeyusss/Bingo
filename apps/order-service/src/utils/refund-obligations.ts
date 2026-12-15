@@ -29,10 +29,9 @@
 // closed the session's orders and queued their refund. "nothing_owed" is a
 // decision with nothing to drain, and "held" is money that stays where it is
 // because another case still holds an order of the session.
-import { noCaseHoldsTheMoney } from "./case-rules";
+import { caseStanding, noCaseHoldsTheMoney } from "./case-rules";
 import { REFUND_DECIDED_STATES } from "./reconciliation-money";
 import { recordOrderEventIn } from "./order-events";
-import { DECIDED, PROTECTED_OUTCOMES } from "./order-cancel-decision";
 
 // Row 1133. "unrecognised_status" is not a drain and not a hold: the obligation records a
 // status nobody has classified, so nothing may be read from it. It is separate from "held"
@@ -118,36 +117,6 @@ export const refundDecidedAtAll = {
     { refundStatus: { notIn: [...REFUND_DECIDED_STATES] } },
     { refundStatus: { isSet: false } },
   ],
-};
-
-/**
- * Whether a case still owns its order, for the drain that must not close another writer's row.
- *
- * Open and awaiting the seller both hold the money: the case may yet decide to refund, and a
- * drain that closed the order would queue a refund the case then has to undo. Decided owns it
- * only when the decision kept the money - `PROTECTED_OUTCOMES`, the same two a cancel is refused
- * on, so the two readers cannot disagree about which outcomes are the seller's to keep. A case
- * that closed without a decision owns nothing: nobody is holding that order, and leaving it out
- * of the drain left its obligation settling with the refund never sent (row 726).
- */
-export const caseOwnsTheOrder = (row: {
-  status?: string | null;
-  decisionOutcome?: string | null;
-}): boolean => {
-  const status = String(row.status ?? "");
-  // A case still in flight holds the money: it may yet decide to refund, and a drain that closed
-  // the order would queue a refund the case then has to undo. A reopened case comes back as
-  // "open", so it lands here too and nothing special is needed for it.
-  if (status === "open" || status === "awaiting_seller") return true;
-  // Decided - and "closed" is a decided status, which is the whole reason DECIDED is imported
-  // rather than spelled again - owns the row only when the decision kept the money.
-  if ((DECIDED as readonly string[]).includes(status)) {
-    return (PROTECTED_OUTCOMES as readonly string[]).includes(String(row.decisionOutcome ?? ""));
-  }
-  // Anything else owns it too. For a reader deciding whether to send money the safe default is
-  // the one that costs a delayed refund, not the one that can send a refund against a decision:
-  // an absent or unknown status is not evidence that nobody holds the order.
-  return true;
 };
 
 export const drainRefundObligationBySession = async (
@@ -238,11 +207,11 @@ export const drainRefundObligationBySession = async (
   });
   const candidateIds: string[] = (candidates ?? []).map((row: any) => row.id);
   // The cases that still own their order, not every order a case was ever opened on. The
-  // blanket version excluded a row for good: a help request opened and then closed without a
-  // decision left its order invisible to this drain for ever, so the obligation settled
-  // `drained` while the refund was never sent (row 726). A case owns the row while it is open,
-  // and after a decision only when that decision kept the money - the two outcomes a cancel is
-  // refused on. A closed case with no decision owns nothing.
+  // blanket version excluded a row for good, whatever the case had decided, so an order whose
+  // case decided to refund stayed invisible to this drain for ever and the obligation settled
+  // `drained` with the refund never sent (row 726). `caseStanding` answers it once for this
+  // drain, the cancel path and the reopen path: in flight owns, decided owns only when the
+  // decision kept the money, and a row nobody has classified owns too.
   const caseRows: Array<{ orderId: string; status?: string | null; decisionOutcome?: string | null }> =
     candidateIds.length
       ? await db.order_cases.findMany({
@@ -250,7 +219,12 @@ export const drainRefundObligationBySession = async (
           select: { orderId: true, status: true, decisionOutcome: true },
         })
       : [];
-  const ownedByACase = new Set(caseRows.filter(caseOwnsTheOrder).map((row) => String(row.orderId)));
+  const standings = caseRows.map((row) => ({ orderId: String(row.orderId), ...caseStanding(row) }));
+  const ownedByACase = new Set(standings.filter((s) => s.owns).map((s) => s.orderId));
+  // A case nobody has classified stands between its order and this close, and this drain cannot
+  // say what it means. The row is left alone and the answer says so below, rather than settling
+  // the session as if the money had been dealt with.
+  const unclassifiedHolds = standings.some((s) => s.unclassified);
   const toClose = candidateIds.filter((id) => !ownedByACase.has(id));
 
   // A refund that is already queued or already back needs the order cancelled
@@ -347,13 +321,21 @@ export const drainRefundObligationBySession = async (
     },
     select: { openCaseId: true, fundsFrozenAt: true },
   });
-  const stillHeld = (left ?? []).some((row: any) => row.openCaseId || row.fundsFrozenAt);
+  // Two ways a session is still held: an order whose own marks say a case holds it, and a case
+  // row this drain could not read. The second is why the obligation is left `held` rather than
+  // stamped settled - the decision that wrote it already cleared the order's marks
+  // (case-decision.ts clears fundsFrozenAt and openCaseId), so the marks alone would call the
+  // session settled while the refund was never sent.
+  const stillHeld =
+    unclassifiedHolds || (left ?? []).some((row: any) => row.openCaseId || row.fundsFrozenAt);
 
-  const outcome: DrainOutcome = stillHeld
-    ? "held"
-    : closed?.count > 0
-      ? "drained"
-      : "nothing_owed";
+  const outcome: DrainOutcome = unclassifiedHolds
+    ? "unrecognised_status"
+    : stillHeld
+      ? "held"
+      : closed?.count > 0
+        ? "drained"
+        : "nothing_owed";
   const stamped = await db.refund_obligations.updateMany({
     where: { id: obligation.id },
     // A row that is waiting again must not read as though it was drained by

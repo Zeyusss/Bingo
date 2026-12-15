@@ -121,7 +121,17 @@ export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
  * about the same refusal, and it would fire only if the refund status were missing, which is
  * a different fault.
  */
-export const DECISION_OUTCOMES_THAT_BLOCK_CANCEL = ["no_refund", "replacement"] as const;
+export const PROTECTED_OUTCOMES = ["no_refund", "replacement"] as const;
+
+/**
+ * The same two, under the name the cancel route's copy gave them.
+ *
+ * No caller reads this name; the two values are the ones `PROTECTED_OUTCOMES` above defines, and
+ * the copy that spelled them out again is exactly how two readers come apart. Kept as an alias
+ * so this consolidation deletes nothing a caller might be reaching for; deleting the dead name
+ * itself is its own row.
+ */
+export const DECISION_OUTCOMES_THAT_BLOCK_CANCEL = PROTECTED_OUTCOMES;
 
 /** Whether a decision's outcome keeps the order's money where it is. */
 export const decisionBlocksCancel = (outcome?: string | null): boolean =>
@@ -866,6 +876,82 @@ export const allocateDecisionLines = (input: {
       amountMinor: split.get(line.id) ?? 0,
     })),
   };
+};
+
+// ---------------------------------------------------------------------------
+// What a case's status and its outcome mean to a reader deciding about money.
+//
+// One reading, in the module that owns the statuses and the table below. Three readers ask it:
+// the cancel path (order-cancel-decision.ts, whether a decided case still refuses a cancel), the
+// drain that closes a session's orders unattended (refund-obligations.ts), and the reopen path
+// that gives a cleared loss its refund back (refund-obligation-reopen.ts). Each of them used to
+// spell a pair for itself, and the pairs came apart: the drain asked `status === "decided"` while
+// the cancel path asked both decided statuses (row 726).
+// ---------------------------------------------------------------------------
+
+/** The two statuses that mean a case is still holding its order. */
+export const HOLDING_CASE_STATUSES = ["open", "awaiting_seller"] as const;
+
+/**
+ * The two statuses that mean a case has reached a decision.
+ *
+ * `closed` is a decided status: the table below lets a decided case move to it, and CASE_STATUSES
+ * carries it. Nothing in this tree writes it - the table, CASE_STATUSES and read queries are the
+ * only places it appears, and `canTransition` is never called with it - so a row in it could only
+ * come from outside this code. It is read as decided anyway: a reader deciding whether to send
+ * money cannot treat a status it recognises as "no decision yet".
+ */
+export const DECIDED_CASE_STATUSES = ["decided", "closed"] as const;
+
+export type CaseStanding = {
+  /** Still being worked: it may yet decide, so no unattended close may take its order. */
+  holding: boolean;
+  /** A decision has been reached, under either decided status. */
+  decided: boolean;
+  /** The decision kept the money (`no_refund`, `replacement`). False unless `decided`. */
+  keepsMoney: boolean;
+  /** Nothing here can say what this row is doing: an unknown status, or an unreadable outcome. */
+  unclassified: boolean;
+  /** Whether the case stands between its order and an unattended close. */
+  owns: boolean;
+};
+
+/**
+ * What one case row means, asked once so the three money readers cannot disagree.
+ *
+ * A case owns its order while it is in flight, and after a decision only when that decision kept
+ * the money: `no_refund` kept the sale's money and `replacement` owes goods, so a close that
+ * ignored either would queue the refund the decision refused. A case that decided to refund does
+ * not own its order - the refund is the thing that has to go out - and neither does one that
+ * closed with no decision recorded, because nobody is holding that order.
+ *
+ * A row nobody has classified owns it too: a status outside both pairs, or a decided row whose
+ * outcome is not one of DECISION_OUTCOMES. For a reader deciding whether to send money the safe
+ * error is the one that leaves the row where it is, not the one that pays a buyer against a
+ * decision nobody read. The callers say `unclassified` out loud rather than settling such a row
+ * as though they knew (the drain answers `unrecognised_status` and names it for a person).
+ *
+ * What is reachable in production: a decided case with `full_refund` or `partial_refund` - that
+ * case no longer holds the order, so the order's own refund is what settles it. The
+ * closed-without-decision shape is a trap rather than a state this code makes; it reads as not
+ * owning because that is what a closed case with no decision means if one ever appears.
+ */
+export const caseStanding = (row: {
+  status?: string | null;
+  decisionOutcome?: string | null;
+}): CaseStanding => {
+  const status = String(row.status ?? "");
+  const outcome = String(row.decisionOutcome ?? "");
+  const holding = (HOLDING_CASE_STATUSES as readonly string[]).includes(status);
+  const decided = (DECIDED_CASE_STATUSES as readonly string[]).includes(status);
+  const keepsMoney = decided && (PROTECTED_OUTCOMES as readonly string[]).includes(outcome);
+  // An empty outcome is a decision that recorded none, which the callers treat as "no decision
+  // kept the money". A non-empty outcome outside DECISION_OUTCOMES is a row written by something
+  // that did not use validateDecision, and nothing can say what it means.
+  const unreadableOutcome =
+    decided && outcome !== "" && !(DECISION_OUTCOMES as readonly string[]).includes(outcome);
+  const unclassified = (!holding && !decided) || unreadableOutcome;
+  return { holding, decided, keepsMoney, unclassified, owns: holding || keepsMoney || unclassified };
 };
 
 const TRANSITIONS: Record<CaseStatus, CaseStatus[]> = {

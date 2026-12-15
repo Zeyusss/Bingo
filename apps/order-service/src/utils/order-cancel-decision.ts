@@ -25,6 +25,7 @@ import type { Prisma } from "@prisma/client";
 import {
   caseGeneration,
   caseRefundKey,
+  caseStanding,
   cancelRefusedByDecisionSentence,
   cancelRefusedUnverifiedSentence,
 } from "./case-rules";
@@ -35,22 +36,9 @@ export type StandingDecisionRefusal = { message: string; caseId: string } | null
 
 type Readable = Pick<Prisma.TransactionClient, "order_cases" | "ledger_entries">;
 
-/**
- * The two statuses that mean a case has been decided. Exported so a second reader cannot invent
- * the pair from memory: the drain in refund-obligations.ts once asked `status === "decided"` and
- * would have closed a "closed" case's order, which is a refund queued against a decision that
- * kept the money (row 726).
- */
-export const DECIDED = ["decided", "closed"] as const;
-
-/**
- * The outcomes a cancel may never overrule, whatever the ledger says.
- *
- * `no_refund` kept the order's money and `replacement` owes goods instead of money: a debit
- * proves something was recorded, never that a full refund is permitted now. So these block on
- * the outcome alone, and no payout can talk them out of it.
- */
-export const PROTECTED_OUTCOMES = ["no_refund", "replacement"] as const;
+// The pair this route asks, and the outcomes it may never overrule, are both read from
+// case-rules.ts: `caseStanding` is the one place a case row is read, so the drain in
+// refund-obligations.ts and this route cannot come apart on what a decided case means (row 726).
 
 /**
  * The decision's own key, the one its payout is recorded under.
@@ -145,9 +133,7 @@ export const standingDecisionRefusal = async (
     // predicate is here and the match is not.
     // The rows carry these fields; the reader hands back the row as the database returned it,
     // so the shape is asserted here rather than narrowed field by field in the reader.
-    cases = (await readDecidedCases(client, orderId, (row) =>
-      (DECIDED as readonly string[]).includes(String(row.status)),
-    )) as Array<{
+    cases = (await readDecidedCases(client, orderId, (row) => caseStanding(row).decided)) as Array<{
       id: string;
       status: string;
       decisionOutcome?: string | null;
@@ -163,9 +149,10 @@ export const standingDecisionRefusal = async (
     return { message: cancelRefusedUnverifiedSentence(), caseId: "" };
   }
   for (const orderCase of cases) {
-    const protectedOutcome = (PROTECTED_OUTCOMES as readonly string[]).includes(
-      String(orderCase.decisionOutcome ?? ""),
-    );
+    // `no_refund` kept the order's money and `replacement` owes goods instead of money: a debit
+    // proves something was recorded, never that a full refund is permitted now. So these block on
+    // the outcome alone, and no payout can talk them out of it.
+    const protectedOutcome = caseStanding(orderCase).keepsMoney;
     if (protectedOutcome) {
       return { message: cancelRefusedByDecisionSentence(orderCase.decisionOutcome), caseId: String(orderCase.id) };
     }
