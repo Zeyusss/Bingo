@@ -69,12 +69,13 @@ it("closes only the order no case holds, and leaves the obligation for the other
           : matched.map((row) => ({ openCaseId: row.openCaseId, fundsFrozenAt: row.fundsFrozenAt }));
       }),
     },
-    // Every order a case has been opened on, which is what keeps a decided case's
-    // order out of a later drain's close.
+    // The cases still holding an order, with the state that decides it: an open case owns its
+    // row, and so does a decided one that kept the money. A closed case owns nothing, which is
+    // what row 726 is about.
     order_cases: {
       findMany: jest.fn(async ({ where }: any) => {
         const ids: string[] = where?.orderId?.in ?? [];
-        return ids.filter((id) => caseRows[id]).map((orderId) => ({ orderId }));
+        return ids.filter((id) => caseRows[id]).map((orderId) => ({ orderId, status: "open", decisionOutcome: null }));
       }),
     },
     // The close appends one event per order it closes, in this same transaction.
@@ -128,4 +129,113 @@ it("closes only the order no case holds, and leaves the obligation for the other
   expect(closed).toEqual(["o3"]);
   expect(second.outcome).toBe("nothing_owed");
   expect(obligation).toMatchObject({ status: "drained", drainOutcome: "nothing_owed" });
+});
+
+it("closes an order whose only case was closed without a decision (row 726)", async () => {
+  // The blanket exclusion treated every order a case was ever opened on as another writer's for
+  // good. A help request opened and then closed with no decision left its order out of every
+  // later drain, so the obligation settled drained while the refund was never sent.
+  // o0 is the order the case being decided owns, so the drain excludes it by id; o1 is the row
+  // whose only case closed with no decision, and that is the one this row is about.
+  const rows: Row[] = [
+    { id: "o0", sessionId: "sess-1", status: "Paid", openCaseId: null },
+    { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
+  ];
+  const closed: string[] = [];
+  const tx = {
+    orders: {
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = rows.find((r) => r.id === where.id);
+        return row ? { sessionId: row.sessionId, stateVersion: 0 } : null;
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const matched = applyWhere(rows, where);
+        matched.forEach((row) => {
+          closed.push(row.id);
+          Object.assign(row, data);
+        });
+        return { count: matched.length };
+      }),
+      findMany: jest.fn(async ({ where, select }: any) => {
+        const matched = applyWhere(rows, where);
+        return select && select.id
+          ? matched.map((row) => ({ id: row.id, refundStatus: row.refundStatus }))
+          : matched.map((row) => ({ openCaseId: row.openCaseId, fundsFrozenAt: row.fundsFrozenAt }));
+      }),
+    },
+    order_cases: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids: string[] = where?.orderId?.in ?? [];
+        // A closed case with no decision: nobody holds this order any more.
+        return ids.map((orderId) => ({ orderId, status: "closed", decisionOutcome: null }));
+      }),
+    },
+    order_events: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    refund_obligations: {
+      findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+  };
+  await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
+
+  // The order is closed and queued for its refund, so the obligation ends drained with the money
+  // on its way rather than drained with nothing sent.
+  expect(closed).toContain("o1");
+});
+
+it("leaves an order whose case decided to keep the money (row 726)", async () => {
+  // The other half of the rule: a decided no_refund is that decision's to settle, and a drain
+  // that closed the order would queue a refund the decision refused. The exclusion is not gone,
+  // it is narrowed.
+  const rows: Row[] = [
+    { id: "o0", sessionId: "sess-1", status: "Paid", openCaseId: null },
+    { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
+  ];
+  const closed: string[] = [];
+  const tx = {
+    orders: {
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = rows.find((r) => r.id === where.id);
+        return row ? { sessionId: row.sessionId, stateVersion: 0 } : null;
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const matched = applyWhere(rows, where);
+        matched.forEach((row) => {
+          closed.push(row.id);
+          Object.assign(row, data);
+        });
+        return { count: matched.length };
+      }),
+      findMany: jest.fn(async ({ where, select }: any) => {
+        const matched = applyWhere(rows, where);
+        return select && select.id
+          ? matched.map((row) => ({ id: row.id, refundStatus: row.refundStatus }))
+          : matched.map((row) => ({ openCaseId: row.openCaseId, fundsFrozenAt: row.fundsFrozenAt }));
+      }),
+    },
+    order_cases: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids: string[] = where?.orderId?.in ?? [];
+        return ids.map((orderId) => ({ orderId, status: "decided", decisionOutcome: "no_refund" }));
+      }),
+    },
+    order_events: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    refund_obligations: {
+      findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+  };
+
+  const result = await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-8" });
+
+  expect(closed).toEqual([]);
+  expect(result.outcome).toBe("nothing_owed");
 });

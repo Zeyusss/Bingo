@@ -32,6 +32,7 @@
 import { noCaseHoldsTheMoney } from "./case-rules";
 import { REFUND_DECIDED_STATES } from "./reconciliation-money";
 import { recordOrderEventIn } from "./order-events";
+import { PROTECTED_OUTCOMES } from "./order-cancel-decision";
 
 // Row 1133. "unrecognised_status" is not a drain and not a hold: the obligation records a
 // status nobody has classified, so nothing may be read from it. It is separate from "held"
@@ -117,6 +118,26 @@ export const refundDecidedAtAll = {
     { refundStatus: { notIn: [...REFUND_DECIDED_STATES] } },
     { refundStatus: { isSet: false } },
   ],
+};
+
+/**
+ * Whether a case still owns its order, for the drain that must not close another writer's row.
+ *
+ * Open and awaiting the seller both hold the money: the case may yet decide to refund, and a
+ * drain that closed the order would queue a refund the case then has to undo. Decided owns it
+ * only when the decision kept the money - `PROTECTED_OUTCOMES`, the same two a cancel is refused
+ * on, so the two readers cannot disagree about which outcomes are the seller's to keep. A case
+ * that closed without a decision owns nothing: nobody is holding that order, and leaving it out
+ * of the drain left its obligation settling with the refund never sent (row 726).
+ */
+export const caseOwnsTheOrder = (row: {
+  status?: string | null;
+  decisionOutcome?: string | null;
+}): boolean => {
+  const status = String(row.status ?? "");
+  if (status === "open" || status === "awaiting_seller") return true;
+  if (status === "decided") return (PROTECTED_OUTCOMES as readonly string[]).includes(String(row.decisionOutcome ?? ""));
+  return false;
 };
 
 export const drainRefundObligationBySession = async (
@@ -206,15 +227,21 @@ export const drainRefundObligationBySession = async (
     select: { id: true, refundStatus: true },
   });
   const candidateIds: string[] = (candidates ?? []).map((row: any) => row.id);
-  const everCased: string[] = candidateIds.length
-    ? (
-        await db.order_cases.findMany({
+  // The cases that still own their order, not every order a case was ever opened on. The
+  // blanket version excluded a row for good: a help request opened and then closed without a
+  // decision left its order invisible to this drain for ever, so the obligation settled
+  // `drained` while the refund was never sent (row 726). A case owns the row while it is open,
+  // and after a decision only when that decision kept the money - the two outcomes a cancel is
+  // refused on. A closed case with no decision owns nothing.
+  const caseRows: Array<{ orderId: string; status?: string | null; decisionOutcome?: string | null }> =
+    candidateIds.length
+      ? await db.order_cases.findMany({
           where: { orderId: { in: candidateIds } },
-          select: { orderId: true },
+          select: { orderId: true, status: true, decisionOutcome: true },
         })
-      ).map((row: any) => row.orderId)
-    : [];
-  const toClose = candidateIds.filter((id) => !everCased.includes(id));
+      : [];
+  const ownedByACase = new Set(caseRows.filter(caseOwnsTheOrder).map((row) => String(row.orderId)));
+  const toClose = candidateIds.filter((id) => !ownedByACase.has(id));
 
   // A refund that is already queued or already back needs the order cancelled
   // and nothing else: the status-only write leaves its refundStatus and its note

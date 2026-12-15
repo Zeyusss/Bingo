@@ -44,7 +44,7 @@ const DECIDED = ["decided", "closed"] as const;
  * proves something was recorded, never that a full refund is permitted now. So these block on
  * the outcome alone, and no payout can talk them out of it.
  */
-const PROTECTED_OUTCOMES = ["no_refund", "replacement"] as const;
+export const PROTECTED_OUTCOMES = ["no_refund", "replacement"] as const;
 
 /**
  * The decision's own key, the one its payout is recorded under.
