@@ -308,3 +308,38 @@ describe("a reopened case and the lines its abandoned round took", () => {
     expect(over).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
   });
 });
+
+describe("the money window a decision commits", () => {
+  // The other half of the same fact. The decision appends `refund_committed` because the fold has
+  // read that kind since it was written and nothing wrote it; what it must NOT append is
+  // `refund_settled`, which is the money actually moving. A commit and a settlement on one decision
+  // would tell every reader that a promise had been paid, and the window would never be visible at
+  // all - which is the state the product was in before this cut, one event later.
+  it("appends the commitment and not the settlement", async () => {
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    const kinds = store.order_events.map((row: any) => row.kind);
+    expect(kinds.filter((kind: string) => kind === "refund_committed")).toHaveLength(1);
+    expect(kinds).not.toContain("refund_settled");
+
+    const committed = store.order_events.find((row: any) => row.kind === "refund_committed");
+    // Which window the money is in travels with the commitment: the provider has it, or a person
+    // owes it. Without it a reader cannot tell the two apart.
+    expect(committed.data.window).toBe("manual_pending");
+    // The key is the decision's, so a retried transaction cannot append a second commitment for one
+    // promise of money.
+    expect(String(committed.idempotencyKey ?? committed.discriminator ?? "")).toContain(":committed");
+  });
+
+  it("writes no commitment at all when the decision does not refund", async () => {
+    // The guard's other arm: a rejected decision decides the case and moves no money, so a
+    // commitment here would promise a refund nobody approved.
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+    expect(decided).toMatchObject({ ok: true });
+
+    const kinds = store.order_events.map((row: any) => row.kind);
+    expect(kinds).not.toContain("refund_committed");
+    expect(kinds).not.toContain("refund_settled");
+  });
+});
