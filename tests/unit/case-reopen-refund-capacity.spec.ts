@@ -210,7 +210,7 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { resolveProvider } from "../../apps/order-service/src/utils/payment-provider";
 import { decideCase } from "../../apps/order-service/src/utils/case-decision";
-import { deriveOrderState } from "@packages/utils/order-state";
+import { deriveOrderState, orderStateForScreen } from "@packages/utils/order-state";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { PAYMENT_FIGURE_LABEL } from "@packages/utils/payment-copy";
 import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
@@ -383,5 +383,34 @@ describe("the commitment reaches the money axis", () => {
     // The mapping has to be a mapping and not a constant: without this, "refund_pending gives owed"
     // would pass just as well on an arm that answered owed to everything.
     expect(moneyOutcomeOf({ moneyState: "paid", refundStatus: null }).kind).toBe("with_the_shop");
+  });
+});
+
+describe("the screen's money state comes from the log, not the row's status column", () => {
+  // The other half of the same claim, and the reason the two cases above are enough for the buyer's
+  // screen: `getOrderDetails` reads `order_events`, maps them with `storedHeadlineEvent` and derives
+  // with `orderStateForScreen` (orders.ts:4672 and :4679), so the state the screen shows is the fold's
+  // and never the `status` column. A decision leaves that column at Paid; the log is what moved.
+  //
+  // Stated about the derivation rather than about the endpoint, because the derivation is what a later
+  // "fix" would break: someone making the screen read the row would red this, where a case that drove
+  // the whole endpoint could pass while the row's column happened to agree.
+  it("derives refund_pending for a row whose status column still says Paid", async () => {
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    // The row as the decision left it: the money did not move, so the column is untouched.
+    expect(store.orders[0].status).toBe("Paid");
+
+    const events = store.order_events.map((row: any, index: number) => ({
+      ...row,
+      seq: row.seq ?? index + 1,
+      orderId: "order-1",
+    }));
+    // No usable projection: the screen falls back to the log, which is the arm that has to be right.
+    const state = orderStateForScreen(null, null, events);
+
+    expect(state?.moneyState).toBe("refund_pending");
+    expect(moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: null }).kind).toBe("owed");
   });
 });
