@@ -400,3 +400,57 @@ describe("the register in the tree", () => {
     }
   });
 });
+
+describe("the boundary the reader stops at", () => {
+  // A body is only as good as the function it is read inside, and which declaration that is
+  // cannot be answered by proximity. The reader used to take the nearest UNINDENTED declaration
+  // above a body as its boundary, so a function declared two spaces in was no boundary at all and
+  // the walk fell back to the top of the file: a body inside `second` printing `${order.id}` was
+  // credited with `first`'s read, as a prisma-read carrying the number, when `order` is not
+  // declared in `second` at all. The nearest indented declaration is no better - a helper
+  // declared above the body in the same function is nearer than the function itself, and taking
+  // it cuts the window below the read that feeds the body. A reader that resolves a body by
+  // proximity is the same defect as one that resolves it by an anchor, pointed the other way, so
+  // the boundary is the innermost declaration whose brace range actually contains the body line.
+  it("does not credit a body with a read from the function above it", () => {
+    const source = [
+      "async function first(prisma: any) {",
+      "  const order = await prisma.orders.findUnique({ where: { id: 1 } });",
+      "  return order;",
+      "}",
+      "",
+      "  async function second(req: any, res: any) {",
+      create("`Order ${order.id}`"),
+      "  }",
+    ].join("\n");
+    const [body] = oneFile(source);
+    // `order` is not declared in `second`, so nothing here says the row carries a number.
+    expect(body.resolved).toBe(false);
+    expect(body.provenance[0].kind).toBe("unknown");
+  });
+
+  it("still reads a body from a read inside the same indented function", () => {
+    const source = [
+      "  async function second(prisma: any) {",
+      "    const order = await prisma.orders.findUnique({ where: { id: 1 }, select: { id: true, orderNumber: true } });",
+      create("`Order ${orderReferenceOf(order)} was closed.`"),
+      "  }",
+    ].join("\n");
+    const [body] = oneFile(source);
+    expect(body.resolved).toBe(true);
+    expect(body.provenance[0].kind).toBe("prisma-read");
+  });
+
+  it("is not cut off by a helper declared above the body in the same function", () => {
+    const source = [
+      "async function handler(prisma: any) {",
+      "  const order = await prisma.orders.findUnique({ where: { id: 1 }, select: { id: true, orderNumber: true } });",
+      "  const build = async (x: any) => { return x; };",
+      create("`Order ${orderReferenceOf(order)} was closed.`"),
+      "}",
+    ].join("\n");
+    const [body] = oneFile(source);
+    expect(body.resolved).toBe(true);
+    expect(body.provenance[0].kind).toBe("prisma-read");
+  });
+});
