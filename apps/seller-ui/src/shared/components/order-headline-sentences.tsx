@@ -3,11 +3,11 @@
 // the status column from md up, and on the row's own line below md, because a money sentence that
 // has to wrap seven times inside a narrow cell is a sentence nobody reads.
 //
-// Bounded, but not by cutting the sentence. A two-line clamp over the whole thing was tried here and
-// cut the timing off the end of it: these sentences end by naming how long a bank takes,
-// -webkit-line-clamp cuts by character, and the window came out as "5 to 10 business". The window is
-// the part a person acts on, so it moved out of the bound instead - the free text is clamped to two
-// lines and the clause that names the window prints on its own line below it, whole.
+// Bounded, but not by cutting the sentence. A clamp over the whole thing was tried here and cut the
+// timing off the end of it: these sentences end by naming how long a bank takes, -webkit-line-clamp
+// cuts by character, and the window came out as "5 to 10 business". The window is the part a person
+// acts on, so it moved out of the bound instead - the free text is clamped and the clause that names
+// the window prints on its own line below it, whole.
 //
 // The words are the buyer's. `splitRefundSentence` cuts the sentence at that clause and the two
 // parts concatenate to exactly the sentence, so this row and the buyer's page cannot disagree about
@@ -49,10 +49,26 @@ const Sentence = ({
         // clause is never clamped at all: there is nothing to preserve outside the bound, so
         // bounding it only removes meaning.
         //
-        // Three lines, not two. At 1280 the column is 409px and the module's longest sentence - the
-        // agreed-scope card line, 118 characters - needs three, so a two-line bound cut the third and
-        // ended mid-word. The bound was chosen before the longest sentence was measured against the
-        // column; the measurement is what corrected it, and three still bounds the row.
+        // Three lines. Measured on the live stack at 1280: the sentence element is 342px wide, and a
+        // three-line bound holds roughly 110-120 characters of this copy. That 342 is measured with a
+        // browser and a fixture, not reasoned about; the 409 this comment used to carry was nobody's
+        // measurement. A two-line bound cut the third line mid-word at "your provider complet", which
+        // is what corrected the count.
+        //
+        // The bound reaches only the sentences that carry a waiting clause, and those are not the
+        // longest ones. The longest the record produces - the unrecorded-amount line at 118
+        // characters and the unconfirmed-refund line at 128, both measured on the same run - carry no
+        // clause and are therefore never clamped at all; the one sentence the bound actually holds is
+        // the shortest, the settled line's 63-character body, using two of its three lines. That is
+        // deliberate: the clamp exists to keep the deadline outside the cut, and a sentence with no
+        // clause has no deadline to keep outside it. A bound on those would only remove meaning, and
+        // deciding to bound them anyway is a product decision about row heights rather than this
+        // component's.
+        //
+        // It is not inert, and calling it that would be the wrong thing to leave behind. The longest
+        // body the bound actually holds is 112 characters, and three lines holds roughly 110-120 at the
+        // measured width - so it fits today with very little margin. The next person who lengthens a
+        // sentence by a few words is the one who makes it bite, and they should know that.
         <span data-testid={testId} className={parts ? "xl:line-clamp-3" : undefined}>
           {body}
         </span>
