@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronUp } from "lucide-react";
 import { usePathname } from "next/navigation";
+import { LAYER } from "@packages/utils/layers";
 
 // The inbox card is fixed-height and fills the page; scrolling the page moves the whole
 // conversation, so there is nothing above it worth returning to. The circle also covers the
@@ -52,7 +53,8 @@ const ScrollToTopButton = () => {
   return (
 <button
   onClick={scrollToTop}
-  className={`fixed bottom-24 right-6 z-50 w-12 h-12 flex items-center justify-center rounded-full bg-white shadow-md transition-opacity duration-300 hover:bg-gray-50 ${
+  style={{ zIndex: LAYER.popover }}
+  className={`fixed bottom-24 right-6 w-12 h-12 flex items-center justify-center rounded-full bg-white shadow-md transition-opacity duration-300 hover:bg-gray-50 ${
     isVisible ? "opacity-100" : "opacity-0 pointer-events-none"
   }`}
   aria-label="Scroll to top"

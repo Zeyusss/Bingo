@@ -4,6 +4,7 @@ import React from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useComparisonRecovery } from '../../../hooks/useComparisonRecovery';
 import AbandonmentRecoveryPrompt from './AbandonmentRecoveryPrompt';
+import { LAYER } from "@packages/utils/layers";
 
 interface ComparisonNotificationsProps {
   className?: string;
@@ -30,7 +31,7 @@ const ComparisonNotifications: React.FC<ComparisonNotificationsProps> = ({ class
         />
       )}
       {expiringCount > 0 && (
-        <div className={`fixed z-[9999] max-w-xs ${
+        <div style={{ zIndex: LAYER.toast }} className={`fixed max-w-xs ${
           shouldShowPrompt ? 'top-16 right-4' : 'top-20 right-4'
         }`}>
           <div className="bg-amber-50 border-2 border-amber-300 rounded-lg p-3 shadow-xl animate-pulse">

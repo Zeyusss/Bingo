@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Clock, ShoppingCart, Eye, Trash2 } from 'lucide-react';
 import { useComparisonStore } from '../../../store/comparisonStore';
 import { useRouter } from 'next/navigation';
+import { LAYER } from "@packages/utils/layers";
 
 interface AbandonmentRecoveryPromptProps {
   onDismiss?: () => void;
@@ -100,7 +101,8 @@ const AbandonmentRecoveryPrompt: React.FC<AbandonmentRecoveryPromptProps> = ({ o
   const hasExpiring = expiringItems.length > 0;
 
   return (
-    <div className="fixed bottom-4 right-4 z-[9999] max-w-sm">
+    // A notice that floats over whatever is on screen: toast layer, so no panel can cover it.
+    <div className="fixed bottom-4 right-4 max-w-sm" style={{ zIndex: LAYER.toast }}>
       <div className="bg-white rounded-lg shadow-2xl border border-gray-200 p-4 animate-slide-up">
         <div className="flex items-start justify-between mb-3">
           <div className="flex items-center space-x-2">

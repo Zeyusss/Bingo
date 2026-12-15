@@ -8,6 +8,7 @@ import { useComparisonStore } from "../../../store/comparisonStore";
 import useUser from "apps/user-ui/src/hooks/useUser";
 import useLocationTracking from "apps/user-ui/src/hooks/useLocationTracking";
 import useDeviceTracking from "apps/user-ui/src/hooks/useDeviceTracking";
+import { LAYER } from "@packages/utils/layers";
 import { formatEgp } from "@packages/utils/currency";
 
 const getColorCode = (color: string): string => {
@@ -309,7 +310,10 @@ const ProductCard = ({
                           style={{ backgroundColor: colorCode }}
                           onMouseEnter={(e) => {
                             const tooltip = document.createElement('div');
-                            tooltip.className = 'fixed bg-gray-900 text-white text-xs px-2 py-1 rounded shadow-lg z-[9999] pointer-events-none';
+                            tooltip.className = 'fixed bg-gray-900 text-white text-xs px-2 py-1 rounded shadow-lg pointer-events-none';
+                            // The layer by name: a tooltip is the top of the ladder, and two cards
+                            // building one from the same string is how they stayed in step.
+                            tooltip.style.zIndex = String(LAYER.tooltip);
                             tooltip.textContent = colorName;
                             tooltip.id = `tooltip-${idx}`;
                             document.body.appendChild(tooltip);
@@ -528,7 +532,10 @@ const ProductCard = ({
                     onMouseEnter={(e) => {
                      
                       const tooltip = document.createElement('div');
-                      tooltip.className = 'fixed bg-gray-900 text-white text-xs px-2 py-1 rounded shadow-lg z-[9999] pointer-events-none';
+                      tooltip.className = 'fixed bg-gray-900 text-white text-xs px-2 py-1 rounded shadow-lg pointer-events-none';
+                      // The layer by name: a tooltip is the top of the ladder, and two cards
+                      // building one from the same string is how they stayed in step.
+                      tooltip.style.zIndex = String(LAYER.tooltip);
                       tooltip.textContent = colorName;
                       tooltip.id = `tooltip-${idx}`;
                       document.body.appendChild(tooltip);

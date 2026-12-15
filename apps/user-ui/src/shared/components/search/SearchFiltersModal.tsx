@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Filter, ChevronDown, ChevronUp } from 'lucide-react';
 import axiosInstance from '../../../utils/axiosInstance';
 import { formatEgp } from "@packages/utils/currency";
+import { LAYER } from "@packages/utils/layers";
 
 interface FilterOption {
   name: string;
@@ -132,7 +133,10 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[9999] overflow-hidden">
+    // One element holds the scrim and the panel, so it takes one rung for both: a modal above the
+    // drawer rung, and the scrim goes with the panel it belongs to rather than being left behind at
+    // the backdrop rung with the panel floating above it.
+    <div className="fixed inset-0 overflow-hidden" style={{ zIndex: LAYER.modal }}>
       <div 
         className="absolute inset-0 bg-black bg-opacity-50"
         onClick={onClose}

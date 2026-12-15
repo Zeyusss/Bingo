@@ -37,10 +37,11 @@ import { render, fireEvent, screen } from "@testing-library/react";
 import Header from "../../apps/user-ui/src/shared/widgets/Header";
 
 const APP = join(__dirname, "../..", "apps/user-ui/src/app");
+// Located by the layer it declares, not by a class that styles it: this spec is about whether the
+// drawer opens, and it went red when a layering change moved the panel's z-index from a Tailwind
+// class onto `style`. `data-layer` names the surface, so no styling change can move it again.
 const drawer = (container: HTMLElement) =>
-  Array.from(container.querySelectorAll("div")).find((node) =>
-    String(node.className).includes("z-[9999]"),
-  ) as HTMLElement | undefined;
+  container.querySelector('[data-layer="drawer"]') as HTMLElement | null;
 
 it("opens the panel when the menu button is clicked", () => {
   const { container } = render(React.createElement(Header));
@@ -144,9 +145,9 @@ it("keeps a closed panel out of the page, not just off its edge", () => {
   // that. And with nothing open there is no backdrop over the page.
   expect(drawer(container)!.className).toContain("invisible");
   expect(drawer(container)!.getAttribute("aria-hidden")).toBe("true");
-  expect(
-    Array.from(container.querySelectorAll("div")).some((node) => String(node.className).includes("z-[9998]")),
-  ).toBe(false);
+  // The backdrop is the surface that must not be on the page while the drawer is closed. Asked by
+  // its layer rather than by the old z-index class, which a layering change would silently satisfy.
+  expect(container.querySelector('[data-layer="drawer-backdrop"]')).toBeNull();
 });
 
 it("points every drawer destination at a route that exists", () => {
@@ -172,22 +173,18 @@ it("points every drawer destination at a route that exists", () => {
 it("draws a backdrop while the drawer is open, and not while it is closed", () => {
   const { container } = render(React.createElement(Header));
   const backdrop = () =>
-    Array.from(container.querySelectorAll("div")).find((node) =>
-      String(node.className).includes("bg-black/40"),
-    ) as HTMLElement | undefined;
+    container.querySelector('[data-layer="drawer-backdrop"]') as HTMLElement | null;
 
-  expect(backdrop()).toBeUndefined();
+  expect(backdrop()).toBeNull();
   fireEvent.click(container.querySelector("svg.lucide-menu")!);
-  expect(backdrop()).toBeDefined();
+  expect(backdrop()).not.toBeNull();
 });
 
 it("closes the drawer when the backdrop is tapped", () => {
   const { container } = render(React.createElement(Header));
   fireEvent.click(container.querySelector("svg.lucide-menu")!);
-  const backdrop = Array.from(container.querySelectorAll("div")).find((node) =>
-    String(node.className).includes("bg-black/40"),
-  ) as HTMLElement;
-  expect(backdrop).toBeDefined();
+  const backdrop = container.querySelector('[data-layer="drawer-backdrop"]') as HTMLElement;
+  expect(backdrop).not.toBeNull();
 
   fireEvent.click(backdrop);
   expect(drawer(container)!.className).toContain("-translate-x-full");
