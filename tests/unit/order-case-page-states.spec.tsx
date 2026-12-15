@@ -405,6 +405,89 @@ it("prints the shared manual-refund sentence on the case page", async () => {
   );
 });
 
+// The window, on the screen one tap from the order page. `manual_pending` means a person owes the
+// money, and both windows fold to `refund_pending`, so the case page printed the provider sentence -
+// "We have not been able to confirm this refund yet..." - for a card buyer whose refund is being paid
+// back by hand. The order page stopped doing that in #1904; this screen is the other half.
+it("prints the hand sentence for a card order in the hand-paid window, not the provider one", async () => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      refundStatus: "manual_pending",
+      openedAt: "2026-12-03T10:00:00Z",
+    },
+    // The row says a person owes it while the fold says a refund is in flight. `refundStatusOf` reads
+    // the log first, so this is the shape that answered "pending" and printed the provider sentence.
+    {
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundStatus: "manual_pending",
+      state: { moneyState: "refund_pending" },
+    }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText(`Refund: ${refundLineFor("manual_pending")}`)
+    ).toBeTruthy()
+  );
+  // And not the provider sentence, which is what a method-blind read of the fold produced.
+  expect(screen.queryByText(new RegExp(refundLineFor("pending").slice(0, 40)))).toBeNull();
+});
+
+// The other hand window, on the same screen: the case says a person paid it back. Before this the row
+// fell through `refundStatusOf`, which does not voice `manual_settled` from the column, and a card buyer
+// whose money had come back by hand read no refund line at all.
+it("prints the settled hand sentence for a card order the case says was paid back by hand", async () => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      refundStatus: "manual_settled",
+      openedAt: "2026-12-03T10:00:00Z",
+    },
+    // The order carries no refund status at all: the case row is the only place the payout is
+    // described, and `refundStatusOf` voices `manual_settled` only from the column.
+    { status: "Paid", paymentMethod: "Credit Card", refundStatus: null }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(`Refund: ${refundLineFor("manual_settled")}`)).toBeTruthy()
+  );
+});
+
+// The control: a card refund the provider is still working on keeps the provider sentence, so the fix
+// is a window and not a replacement of every card sentence on the page.
+it("keeps the provider sentence for a card order outside the hand-paid window", async () => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      refundStatus: "pending",
+      openedAt: "2026-12-03T10:00:00Z",
+    },
+    { status: "Paid", paymentMethod: "Credit Card", refundStatus: "pending" }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(`Refund: ${refundLineFor("pending")}`)).toBeTruthy()
+  );
+  expect(screen.queryByText(`Refund: ${refundLineFor("manual_pending")}`)).toBeNull();
+});
+
 it("reads the case row's own refund status for a cash order, and walks all four", async () => {
   // refundStatusOf answers null for a cash order, so the order says nothing about
   // the money and the case row is the only place it is described. The case row

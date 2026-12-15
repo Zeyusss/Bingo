@@ -10,6 +10,7 @@
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import { refundLine, refundStatusOf, type RefundStatus } from "apps/user-ui/src/shared/refund-status";
+import { refundLineFor } from "@packages/utils/refund-copy";
 // The case row's refund words are not the order's, and a cash order has no order
 // refund status at all, so the cash money line is read from the copy module that
 // owns both vocabularies rather than mapped across here.
@@ -329,7 +330,23 @@ const page = () => {
   // either describes a mechanism a cash order never went through.
   const cashRefundLine =
     order && isCashOnDelivery(order.paymentMethod) ? caseCashRefundLineFor(caseRefundStatus) : null;
-  const refundSentence: string | null = cashRefundLine ?? (refundState ? refundLine(refundState) : null);
+  // The window the order page reads, read the same way here. Both windows fold to `refund_pending`,
+  // and the one where a person owes the money is `manual_pending` on the row or on the case - so a
+  // card row in that window was printing the provider sentence, one screen away from the order page
+  // that had just stopped doing it. The sentences come from the copy module's own arms rather than a
+  // second mapping: `manual_pending` is the owed hand sentence, `manual_settled` the settled one.
+  const refundHandPaid =
+    order?.refundStatus === "manual_pending" || caseRefundStatus === "manual_pending";
+  const refundSettledByHand = caseRefundStatus === "manual_settled";
+  const refundSentence: string | null =
+    cashRefundLine ??
+    (refundHandPaid
+      ? refundLineFor("manual_pending")
+      : refundSettledByHand
+        ? refundLineFor("manual_settled")
+        : refundState
+          ? refundLine(refundState)
+          : null);
 
   // The reason the case carries is the one the buyer chose when they messaged the seller;
   // the open route copies it off the request. The photo rule keys on it, and the rule is
