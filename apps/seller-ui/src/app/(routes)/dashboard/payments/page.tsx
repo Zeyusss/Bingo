@@ -146,7 +146,12 @@ const SellerPayments = () => {
         // rather than the committed cap. `refundedMinor` is a cap: it carries a case's
         // reservation before any money leaves, so printing it here would show a seller money
         // that has not moved and contradict the earning beside it, which is netted by settled.
-        // The buyer's order page reads the same column, so the two screens agree.
+        // The buyer's order page reads the same settled column, so the two screens agree
+        // wherever the money moved. They part on a row whose marker is null and whose cap is
+        // set: the buyer's page falls back to the committed cap and prints a figure, and this
+        // row prints a dash. Settled-only is the seller's rule on purpose - a reservation is
+        // not money that came back - and that fallback on the buyer's side is its own row, not
+        // a reason to show a seller a figure nothing has moved.
         header: 'Refunded',
         cell: ({ row }: any) => {
           const settledMinor = Number(row.original.refundSettledMinor ?? 0);
