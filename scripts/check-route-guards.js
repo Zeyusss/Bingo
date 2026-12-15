@@ -2936,11 +2936,34 @@ module.exports = {
   PATH_RULES,
 };
 
+// The census CodeQL #469 was settled against: of the handlers this run read, how
+// many change something, how many of those read the auth cookies, and how many of
+// those carry a CSRF check. It is computed from `routes` - the same read the rules
+// above judged - rather than from a second walk of the tree, so the number cannot
+// disagree with the rules that ran. Printed on success as well as on failure: a
+// count that only appears when something is wrong cannot be cited as evidence that
+// nothing is.
+const csrfCensus = (routes) => {
+  const isCsrfGuard = (name) => /Csrf$/.test(name);
+  const isIdentityGuard = (name) => Boolean(GUARDS[name]);
+  const writes = routes.filter((route) => CSRF_WRITE_METHODS.includes(route.method));
+  const cookieAuth = writes.filter((route) => (route.middleware ?? []).some(isIdentityGuard));
+  const withCsrf = cookieAuth.filter((route) => (route.middleware ?? []).some(isCsrfGuard));
+  const publicWrites = writes.filter(
+    (route) => !(route.middleware ?? []).some(isIdentityGuard) && !(route.middleware ?? []).some(isCsrfGuard),
+  );
+  return { writes: writes.length, cookieAuth: cookieAuth.length, withCsrf: withCsrf.length, publicWrites: publicWrites.length };
+};
+
 if (require.main === module) {
   const { routes, violations } = checkRouteGuards();
   const notFound = checkNotFoundHandlers();
   const all = [...violations.map((v) => `${v.route.file}:${v.route.line} ${v.message}`), ...notFound.map((v) => `${v.file} ${v.message}`)];
+  const census = csrfCensus(routes);
   console.log(`route guards: ${routes.length} handlers read, ${ALLOWED.length} public entries`);
+  console.log(
+    `csrf census: ${census.writes} mutating, ${census.cookieAuth} with an identity guard on the registration, ${census.withCsrf} of those also carrying a CSRF check, ${census.publicWrites} with neither (each in the public allowlist above)`,
+  );
   console.log(`limiter register: ${LIMITER_BASELINE.length} routes with no limiter of their own, ${gatewayLimiterMounts().length} limited mounts at the edge`);
   console.log(`audit register: ${UNAUDITED_SELLER_WRITES.length} seller writes with no audit line of their own`);
   console.log(`not-found contract: ${SERVICES.length} services checked`);
