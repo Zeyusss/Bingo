@@ -20,9 +20,10 @@
 // Comments are stripped before the scan: a comment that records what was removed is the point of
 // the exercise, and a guard that reds on the history would push the next person to delete the
 // reason instead of the sentence.
-import { readFileSync, readdirSync, statSync } from "fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
 import * as ts from "typescript";
 import { join } from "path";
+import { tmpdir } from "os";
 import React from "react";
 import { render } from "@testing-library/react";
 
@@ -88,17 +89,18 @@ const all = pages(POLICIES).map((file) => ({ file: file.slice(POLICIES.length + 
  * scoped to those pages - so the same sentence re-added on a product page, a help page or the
  * footer stayed green. A promise is a promise wherever it is printed, and the scan reads one tree.
  *
- * One exclusion, and it is not copy: `assets/svgs` holds vector paths, where `365` is a coordinate
- * in a `d=` attribute rather than a promise to a buyer. Nothing else is excluded - a page that
- * genuinely needs one of these words has to be named here with the reason beside it, not dropped
- * silently, because a scan that goes green by excluding its tree is this defect one step later.
+ * Nothing is excluded. A directory exclusion is the thing that grows, and this one would have hidden
+ * more than the coordinate it was written for: an SVG can carry buyer-visible prose in a `<title>`
+ * or `<desc>`, and `assets/svgs` would have been skipped whole. The single collision - `365` inside a
+ * path coordinate in `title-border.tsx` - is answered by the rule itself, which is a boundary, so
+ * the asset is read like every other file and the number in it does not match.
  */
 const USER_UI = join(__dirname, "../..", "apps/user-ui/src");
-const VECTOR_ASSETS = /^assets\/svgs\//;
 
-const everyPage = pages(USER_UI)
-  .map((file) => ({ file: file.slice(USER_UI.length + 1), text: liveCopy(file) }))
-  .filter((page) => !VECTOR_ASSETS.test(page.file));
+const everyPage = pages(USER_UI).map((file) => ({
+  file: file.slice(USER_UI.length + 1),
+  text: liveCopy(file),
+}));
 
 const offenders = (pattern: RegExp): string[] =>
   everyPage.filter((page) => pattern.test(page.text)).map((page) => page.file);
@@ -118,7 +120,9 @@ describe("the policy pages promise nothing the product does not do", () => {
   });
 
   it("promises no 365-day rule", () => {
-    expect(offenders(/365/)).toEqual([]);
+    // A boundary, not a bare number: `365` inside a longer number or a decimal is not the rule.
+    // `title-border.tsx` holds `-7.36586` in an SVG path and the bare number read it as the promise.
+    expect(offenders(/(?<![\d.])365(?![\d])/)).toEqual([]);
   });
 
   it("names no payment method or payment product the checkout does not have", () => {
@@ -156,18 +160,43 @@ describe("the guard reads the whole user UI, not only the policies tree", () => 
     expect(offenders(/Bingo/)).toContain("app/(routes)/products/page.tsx");
   });
 
-  it("excludes only the vector assets, where a number is a coordinate", () => {
-    // The exclusion is pinned to what it is for. `title-border.tsx` holds `-7.36586` in a path,
-    // which the 365 rule would otherwise read as a promise.
-    const excluded = pages(USER_UI)
-      .map((file) => file.slice(USER_UI.length + 1))
-      .filter((file) => VECTOR_ASSETS.test(file));
-    expect(excluded.length).toBeGreaterThan(0);
-    expect(excluded.every((file) => file.startsWith("assets/svgs/"))).toBe(true);
-    // The one that would otherwise red the 365 rule, so the exclusion carries its reason rather
-    // than standing in for a promise somebody did not want to remove.
-    expect(excluded).toContain("assets/svgs/title-border.tsx");
+  it("reads the vector assets and does not mistake a path coordinate for the rule", () => {
+    // The rule is a boundary, not a directory exclusion. `title-border.tsx` holds `-7.36586` in a
+    // path, which the bare number matched and a boundary does not - and an exclusion would have
+    // grown to cover whatever else landed under that directory, including an svg carrying
+    // buyer-visible prose in a `<title>` or `<desc>`.
+    const files = everyPage.map((page) => page.file);
+    expect(files).toContain("assets/svgs/title-border.tsx");
     expect(liveCopy(join(USER_UI, "assets/svgs/title-border.tsx"))).toMatch(/365/);
+    expect(offenders(/(?<![\d.])365(?![\d])/)).toEqual([]);
+    // Nothing is filtered out of the scan now that the exclusion is gone: the set is every file
+    // under the tree, not a subset of it.
+    expect(everyPage.length).toBe(pages(USER_UI).length);
+  });
+
+  it("catches a 365 sentence printed on a page, and not the same sentence in a comment", () => {
+    // The rule is asserted through the scan rather than against a string: a page that prints the
+    // sentence is an offender, and a page whose comment records it is not - which is the pair the
+    // guard exists to tell apart. Written to a temporary directory so the check cannot be satisfied
+    // by the sentence living in this file.
+    const dir = mkdtempSync(join(tmpdir(), "promise-scan-"));
+    const printed = join(dir, "printed-page.tsx");
+    const commented = join(dir, "commented-page.tsx");
+    writeFileSync(
+      printed,
+      'export default () => <p>A case unresolved for more than 365 days is a late delivery.</p>;\n',
+    );
+    writeFileSync(
+      commented,
+      "// A case unresolved for more than 365 days is a late delivery.\nexport default () => <p>ok</p>;\n",
+    );
+    const rule = /(?<![\d.])365(?![\d])/;
+    try {
+      expect(rule.test(liveCopy(printed))).toBe(true);
+      expect(rule.test(liveCopy(commented))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
