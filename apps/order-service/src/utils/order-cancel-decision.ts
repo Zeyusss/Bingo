@@ -163,8 +163,9 @@ export const standingDecisionRefusal = async (
     const standing = caseStanding(orderCase);
     // A row nothing can read decides nothing: `keepsMoney` is false for it by construction, so
     // asked any other way this row would fall through to the payout check and allow the cancel.
-    // The sentence is the unverified one, because that is the true statement - this route could
-    // not establish what the case says, and it is not going to guess in the direction that pays.
+    // The sentence says a person has to look at the case, not that the check failed: the row was
+    // read, and reading it again answers the same thing for ever. The order has not moved - this
+    // route refuses before it writes anything - so the reassurance stays.
     if (standing.unclassified) {
       return { message: cancelRefusedUnreadableCaseSentence(), caseId: String(orderCase.id) };
     }
