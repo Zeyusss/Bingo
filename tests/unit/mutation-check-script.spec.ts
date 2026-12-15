@@ -53,6 +53,12 @@ it("passes a dry plan whose anchor is real and unique", () => {
 
   expect(status).toBe(0);
   expect(out).toContain("anchor ok");
+  // The closing line is what a person reads when they run --dry, and it is the difference between
+  // "the plan is well formed" and "the guard catches the bug". The old sentence claimed every case
+  // was red when no spec had run at all, and nothing pinned either version.
+  expect(out).toContain(
+    "mutation-check: 1 anchor(s) resolve and 1 write(s) change bytes; no spec was run, so nothing here says a case would red",
+  );
 });
 
 it("runs the spec, and holds it to the case it names", () => {
@@ -70,6 +76,10 @@ it("runs the spec, and holds it to the case it names", () => {
 
   expect(status).toBe(0);
   expect(out).toContain("red on the case");
+  // The run's own closing line, pinned the same way: a plan that ran and found nothing red says so
+  // in one sentence, and a case that only reads the per-mutation status leaves the summary free to
+  // drift away from what happened.
+  expect(out).toContain("mutation-check: 1 mutation(s), every anchor matched and every case red");
 });
 
 it("calls a red on the wrong case a finding", () => {
