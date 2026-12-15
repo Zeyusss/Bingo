@@ -36,5 +36,8 @@
  // else compiles them, ts-jest transpiles without diagnostics, and a spec the
  // compiler rejects runs green. They are compared by scripts/typecheck-specs.js,
  // not merely counted.
- "include": ["unit/**/*.ts", "unit/**/*.tsx", "integration/**/*.ts"]
+ // tests/helpers is included as well as compared: a helper no spec imports is otherwise never
+ // compiled by this config, so adding it to the check's scopes alone would cover only the
+ // helpers a spec happens to pull in - the gap the scopes change is meant to close.
+ "include": ["unit/**/*.ts", "unit/**/*.tsx", "integration/**/*.ts", "helpers/**/*.ts"]
 }

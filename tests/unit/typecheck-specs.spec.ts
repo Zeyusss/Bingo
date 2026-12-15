@@ -140,6 +140,43 @@ describe("audit", () => {
   });
 });
 
+describe("the scope a helper error falls in", () => {
+  it("compares a tests/helpers error instead of counting it as outside", () => {
+    // The gap this closes: the config compiles the helpers, and every gate filtered their
+    // errors out as somebody else's comparison when there was nobody else. prisma-double.ts
+    // carried four TS2345 errors while every check in the repository said clean.
+    const output = `${asTscOutput(baseline.errors)}\ntests/helpers/prisma-double.ts(12,3): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.`;
+    const result = audit({ rootDir: ROOT, output, status: 2 });
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].file).toBe("tests/helpers/prisma-double.ts");
+    expect(result.outside).toBe(0);
+  });
+});
+
+describe("the config the check reads", () => {
+  it("lists every helper on disk as a root of the program, not only as something a spec dragged in", () => {
+    // The include's whole job: tests/helpers is compiled even when nothing imports it. A spec
+    // that imports a helper pulls it into the program anyway, so the scope change alone covers
+    // every helper that is imported - the include is what covers the directory regardless of
+    // who imports what, and a coverage that depends on which specs happen to import which
+    // helper is invisible to everyone. This resolves the real config through tsc's own reader
+    // rather than parsing the JSON here, and it asserts on the program's roots: trim the include
+    // and the helper is no longer a root, so this case reds rather than passing on the import.
+    const ts = require("typescript");
+    const configPath = path.join(ROOT, "tests/tsconfig.specs.json");
+    const read = ts.readConfigFile(configPath, ts.sys.readFile);
+    expect(read.error).toBeUndefined();
+    const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(configPath));
+    const roots = parsed.fileNames.map((file: string) => path.relative(ROOT, file).split(path.sep).join("/"));
+    // Every helper on disk, not one of them: naming a single file pins that file and not the
+    // directory, so narrowing the glob to helpers/prisma-double.ts would drop the other helpers
+    // out of the program without a red - which is the thing the include exists to prevent.
+    const onDisk = fs.readdirSync(path.join(ROOT, "tests/helpers")).filter((file: string) => file.endsWith(".ts"));
+    expect(onDisk.length).toBeGreaterThan(1);
+    for (const file of onDisk) expect(roots).toContain(`tests/helpers/${file}`);
+  });
+});
+
 describe("report", () => {
   const withOneOutside = () =>
     audit({

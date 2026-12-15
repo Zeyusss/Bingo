@@ -79,7 +79,12 @@ const BASELINE = "tests/typecheck/spec-errors.baseline.json";
 // integration spec that did not compile ran green in the suite and left the gate
 // green too. Widening the include without widening this would only have moved
 // those errors from "not compiled" to "compiled and ignored".
-const SCOPES = ["tests/unit/", "tests/integration/"];
+// tests/helpers is here for the same reason tests/integration was: this config compiles
+// those files - every spec that imports a double pulls it into the program - and there is no
+// other job that compares them. The comment above the outside count says an out-of-scope
+// error is somebody else's comparison; for a helper there is no somebody else, so a type
+// error in one was invisible to every gate in the repository.
+const SCOPES = ["tests/unit/", "tests/integration/", "tests/helpers/"];
 const SCOPE_LABEL = SCOPES.join(" and ");
 const isInScope = (file) => SCOPES.some((scope) => file.startsWith(scope));
 
