@@ -182,9 +182,14 @@ it("closes an order whose only case was closed without a decision (row 726)", as
   };
   await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
 
-  // The order is closed and queued for its refund, so the obligation ends drained with the money
-  // on its way rather than drained with nothing sent.
+  // The order is closed *and queued for its refund*. The id alone would be satisfied by the
+  // status-only close, which sends nothing; the queued write is the one that carries refundStatus
+  // "pending", so pinning it here is what makes this case assert the half it names.
   expect(closed).toContain("o1");
+  expect(rows.find((r) => r.id === "o1")).toMatchObject({
+    status: "Cancelled",
+    refundStatus: "pending",
+  });
 });
 
 it("leaves an order whose case decided to keep the money (row 726)", async () => {
