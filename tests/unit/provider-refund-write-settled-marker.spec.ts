@@ -18,17 +18,11 @@
 // duplicate of case 1.
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { orders: {} } }));
 
+// The wrapper lives in tests/helpers now, once, so this file and the filters spec cannot drift apart.
+// The raw writer stays imported: two cases below read its refusal arm directly, and the wrapper is
+// supposed to throw on exactly that arm.
 import { providerRefundWrite as providerRefundWriteRaw } from "../../apps/order-service/src/utils/reconciliation-refund-write";
-
-// The writer answers with a union: a write, or a refusal when the row already carries one of the
-// refunds this write would count. Every case here that is not about the refusal wants the write,
-// and wants a refusal to fail loudly rather than to be read as an absent field.
-type LandedWrite = Extract<ReturnType<typeof providerRefundWriteRaw>, { recordsMoney: boolean }>;
-const providerRefundWrite = (input: Parameters<typeof providerRefundWriteRaw>[0]): LandedWrite => {
-  const write = providerRefundWriteRaw(input);
-  if ("refused" in write) throw new Error(`expected a landed write, got a refusal (${write.refused})`);
-  return write;
-};
+import { providerRefundWrite } from "../helpers/provider-refund-write";
 import { prismaDouble } from "../helpers/prisma-double";
 
 const SCHEMA = {

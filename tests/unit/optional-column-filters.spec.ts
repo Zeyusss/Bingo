@@ -67,17 +67,9 @@ import {
   disputeWritesLegacyWhere,
   disputeWritesSweepWhere,
 } from "../../apps/order-service/src/utils/chargeback-writes-sweep";
-import { providerRefundWrite as providerRefundWriteRaw } from "../../apps/order-service/src/utils/reconciliation-refund-write";
-
-// A refusal is a separate arm of the writer's return type, and none of the cases below is about
-// it: they read the where and the data of a write that landed, so a refusal has to fail here
-// rather than be read as a write with absent fields.
-type LandedWrite = Extract<ReturnType<typeof providerRefundWriteRaw>, { recordsMoney: boolean }>;
-const providerRefundWrite = (input: Parameters<typeof providerRefundWriteRaw>[0]): LandedWrite => {
-  const write = providerRefundWriteRaw(input);
-  if ("refused" in write) throw new Error(`expected a landed write, got a refusal (${write.refused})`);
-  return write;
-};
+// One copy of the wrapper, in tests/helpers: a refusal has to fail here rather than be read as a write
+// with absent fields, and that property is pinned beside the helper.
+import { providerRefundWrite } from "../helpers/provider-refund-write";
 import { cancelRefundPriceArms } from "../../apps/order-service/src/utils/order-cancel";
 import {
   refundRecordWhere,
