@@ -80,3 +80,74 @@ export const caseRowsAggregateRaw = (rows: CaseRowFixture[], options: { strictOb
       .map(encodeCaseRow)
       .sort((a, b) => String((b._id as { $oid: string }).$oid).localeCompare(String((a._id as { $oid: string }).$oid)));
   });
+
+/**
+ * A double for the waiting-case read: it applies the match, the limit and the projection the
+ * reader sends, and refuses a pipeline it does not recognise.
+ *
+ * The read is the one whose zero is a permission - the seller-answer route records an answer
+ * when nothing is waiting - so the double has to be able to fail on each condition the reader
+ * could drop: a row on another shop, a row at another status, a row carrying a decision stamp,
+ * and the two arms of a stamp that is null versus absent. It answers ids in the projected
+ * shape (`{ _id: { $oid } }`) rather than whole rows, because a reader that widened the
+ * projection would be answered by nothing here.
+ *
+ * `rows` may be a getter, for a spec whose store is reassigned between cases.
+ */
+export const waitingCasesAggregateRaw = (
+  rows: CaseRowFixture[] | (() => CaseRowFixture[]),
+  options: { answer?: () => unknown; ignoreLimit?: boolean } = {},
+) =>
+  jest.fn(async (args: { pipeline?: unknown[] }) => {
+    const pipeline = args?.pipeline;
+    if (!Array.isArray(pipeline) || pipeline.length !== 4) {
+      throw new Error(
+        `order_cases.aggregateRaw double: expected a four-stage waiting read, got ${JSON.stringify(pipeline)}`,
+      );
+    }
+    const [match, sort, limit, project] = pipeline as any[];
+    if (!match?.$match || !sort?.$sort || typeof limit?.$limit !== "number" || !project?.$project) {
+      throw new Error(`order_cases.aggregateRaw double: unexpected pipeline ${JSON.stringify(pipeline)}`);
+    }
+    if (JSON.stringify(project.$project) !== JSON.stringify({ _id: 1 })) {
+      throw new Error(
+        `order_cases.aggregateRaw double: the projection is not the id-only one this read asks for: ${JSON.stringify(project.$project)}`,
+      );
+    }
+    // `answer` is a function so a case can return the shapes a reply must not have - a null, an
+    // undefined, a non-list - rather than only the ones a value can spell.
+    if (options.answer) return options.answer();
+    const m = match.$match;
+    const arms = (condition: any, field: string) => {
+      const inList = condition?.$in;
+      if (!Array.isArray(inList)) {
+        throw new Error(
+          `order_cases.aggregateRaw double: ${field} is not the both-types match: ${JSON.stringify(condition)}`,
+        );
+      }
+      return inList.map((value: any) =>
+        value && typeof value === "object" && "$oid" in value
+          ? { oid: String(value.$oid) }
+          : { plain: String(value) },
+      );
+    };
+    const orderArms = arms(m.orderId, "orderId");
+    const shopArms = arms(m.shopId, "shopId");
+    // The arms stay apart, as in the reader: a row whose column holds a plain string matches
+    // only the string arm, so a reader that spelled only `{ $oid }` finds none of these rows.
+    const hit = (row: CaseRowFixture, list: { oid?: string; plain?: string }[], field: "orderId" | "shopId") => {
+      const value = row[field];
+      const oid = value && typeof value === "object" && "$oid" in value ? String((value as { $oid: string }).$oid) : null;
+      return list.some((arm) => (oid !== null ? arm.oid === oid : arm.plain === String(value)));
+    };
+    const source = typeof rows === "function" ? rows() : rows;
+    const waiting = source.filter(
+      (row) =>
+        hit(row, orderArms, "orderId") &&
+        hit(row, shopArms, "shopId") &&
+        (m.status === undefined || row.status === m.status) &&
+        (m.decidedAt === null ? row.decidedAt === null || row.decidedAt === undefined : true),
+    );
+    const answered = options.ignoreLimit ? waiting : waiting.slice(0, limit.$limit);
+    return answered.map((row) => ({ _id: { $oid: row.id } }));
+  });

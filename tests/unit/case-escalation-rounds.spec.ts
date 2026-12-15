@@ -98,6 +98,45 @@ const notifications = { create: jest.fn(async () => ({ id: "note" })) };
 const caseEvents = { create: jest.fn(async () => ({ id: "event" })) };
 
 const orderCases = {
+  // The answer route's waiting read asks the raw pipeline one bounded question - both id columns
+  // in both types, this shop, awaiting_seller, no decision stamp, at most two candidates - so the
+  // store answers that pipeline rather than a typed `where`: a fake that answered only the typed
+  // form would leave the route reading "no case waiting" and this spec would go green about a
+  // case that never moved. The arms stay apart, as the reader sends them, so a reader that asked
+  // only for `{ $oid }` finds none of these rows.
+  aggregateRaw: jest.fn(async ({ pipeline }: any) => {
+    const [match, , limit, project] = pipeline ?? [];
+    const m = match?.$match;
+    if (!m || typeof limit?.$limit !== "number" || JSON.stringify(project?.$project) !== JSON.stringify({ _id: 1 })) {
+      throw new Error(`order_cases.aggregateRaw: not the waiting read: ${JSON.stringify(pipeline)}`);
+    }
+    const arms = (condition: any, field: string) => {
+      const inList = condition?.$in;
+      if (!Array.isArray(inList)) throw new Error(`order_cases.aggregateRaw: ${field} is not the both-types match`);
+      return inList.map((value: any) =>
+        value && typeof value === "object" && "$oid" in value
+          ? { oid: String(value.$oid) }
+          : { plain: String(value) },
+      );
+    };
+    const orderArms = arms(m.orderId, "orderId");
+    const shopArms = arms(m.shopId, "shopId");
+    const hit = (row: any, list: { oid?: string; plain?: string }[], field: string) => {
+      const value = row[field];
+      const oid = value && typeof value === "object" && "$oid" in value ? String(value.$oid) : null;
+      return list.some((arm) => (oid !== null ? arm.oid === oid : arm.plain === String(value)));
+    };
+    return store.cases
+      .filter(
+        (row) =>
+          hit(row, orderArms, "orderId") &&
+          hit(row, shopArms, "shopId") &&
+          row.status === m.status &&
+          (row.decidedAt === null || row.decidedAt === undefined),
+      )
+      .slice(0, limit.$limit)
+      .map((row) => ({ _id: { $oid: row.id } }));
+  }),
   findFirst: jest.fn(async ({ where }: any) => store.cases.find((row) => matches(row, where)) ?? null),
   findUnique: jest.fn(async ({ where }: any) => store.cases.find((row) => matches(row, where)) ?? null),
   findMany: jest.fn(async ({ where }: any) => store.cases.filter((row) => matches(row, where))),
@@ -169,8 +208,12 @@ const adminNotices = () =>
 const due = new Date("2026-03-03T09:00:00Z");
 const afterDue = new Date("2026-03-05T09:00:00Z");
 
+// Real ObjectId strings: the answer route's waiting read hands its ids to a typed `where: { id }`.
+const CASE_A = "65f1a2b3c4d5e6f7a8b9c0e1";
+const CASE_B = "65f1a2b3c4d5e6f7a8b9c0e2";
+
 const caseRow = (over: Record<string, any> = {}) => ({
-  id: "case-1",
+  id: CASE_A,
   orderId: "65f1a2b3c4d5e6f7a8b9c0d1",
   helpRequestId: "req-1",
   userId: "buyer-1",
@@ -238,7 +281,7 @@ it("puts a re-chased case back in front of a person when its new clock runs out"
 
   // The admin chases the seller again: a fresh 48 hours, and a new round.
   const res = makeRes();
-  await requestSellerAnswer({ params: { id: "case-1" }, user: { id: "admin-1" }, body: { note: "any news?" } } as any, res, next);
+  await requestSellerAnswer({ params: { id: CASE_A }, user: { id: "admin-1" }, body: { note: "any news?" } } as any, res, next);
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
   expect(store.cases[0].escalatedAt).toBeNull();
@@ -272,7 +315,7 @@ it("reopens a case with the previous round's stamp and answer cleared", async ()
   ];
 
   const res = makeRes();
-  await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: { note: "new facts" } } as any, res, next);
+  await reopenCase({ params: { id: CASE_A }, user: { id: "admin-1" }, body: { note: "new facts" } } as any, res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
@@ -307,7 +350,7 @@ it("reaches a case the old sweep gave up on, instead of leaving it on a page no 
   // On the base commit this is 0 notices and an empty page: the stamp excluded it
   // from the only query that reads these cases, and nothing writes the stamp any
   // more, so the set of abandoned cases was frozen and invisible.
-  expect(result.escalated).toEqual(["case-1"]);
+  expect(result.escalated).toEqual([CASE_A]);
   expect(adminNotices()).toHaveLength(1);
   expect(adminNotices()[0].message).toContain("reached the end of the seller's 48 hours");
 });
@@ -338,7 +381,7 @@ it("claims only the case it read, not every case the where would match", async (
   // one row cannot see.
   store.cases = [
     caseRow(),
-    caseRow({ id: "case-2", helpRequestId: "req-2" }),
+    caseRow({ id: CASE_B, helpRequestId: "req-2" }),
   ];
 
   const result = await escalateCaseToAdmin({ db: prisma, orderCase: store.cases[0], now: afterDue, runId: "sweep two rows" });

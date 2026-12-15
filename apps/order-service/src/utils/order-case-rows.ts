@@ -25,6 +25,10 @@ export type CaseRowsClient = {
 /**
  * The `orderId` match, in both types the column can hold.
  *
+ * Named for the column that needed it first, and the shape is the same for every
+ * `@db.ObjectId` column on this table: `shopId` holds those two types as well, so the
+ * waiting read below matches it with this rather than spelling a second copy.
+ *
  * Exported because it is the one line that must never drift: a copy of it that spells only
  * `{ $oid }` is a filter that answers "no case" about a case that exists.
  *
@@ -194,4 +198,95 @@ const decidedAtMillis = (row: Record<string, any>): number | null => {
   if (value === null || value === undefined) return null;
   const millis = value instanceof Date ? value.getTime() : new Date(value).getTime();
   return Number.isNaN(millis) ? null : millis;
+};
+
+/**
+ * How many waiting cases a caller can act on: one, and the second that proves it is not one.
+ *
+ * At most one case on an order is open or awaiting_seller - that is what makes a second ask
+ * impossible while one is - so a third row would change no answer, only the cost of reading
+ * it. The read below stops at two, and a reply that carries more is a failed read rather than
+ * a longer list.
+ */
+const WAITING_CASE_LIMIT = 2;
+
+/** An ObjectId in the only form the typed client accepts for an `@db.ObjectId` id. */
+const OBJECT_ID_HEX = /^[0-9a-fA-F]{24}$/;
+
+/**
+ * The id a projected row carries, in one of the two shapes the driver answers with: `{ $oid }`
+ * or a bare string.
+ *
+ * **Validated, not coerced.** The callers hand this value to a typed `where: { id }`, so it has
+ * to be something that client can consume - a 24-character hex string, which is the only string
+ * form Prisma accepts for an `@db.ObjectId` id. `String()` on whatever arrived would turn a
+ * number, a boolean, a nested wrapper, an array or a plain object into a candidate: the row
+ * would count as a waiting case and the update that follows would be handed an id the client
+ * refuses, or one that quietly matches nothing. A value that is not an ObjectId string is a
+ * failed read, not a row.
+ */
+export const caseIdFromProjectedRow = (row: unknown, orderId: string): string => {
+  const raw = typeof row === "object" && row !== null ? (row as { _id?: unknown })._id : undefined;
+  const value =
+    typeof raw === "object" && raw !== null && !Array.isArray(raw)
+      ? (raw as { $oid?: unknown }).$oid
+      : raw;
+  if (typeof value !== "string" || !OBJECT_ID_HEX.test(value)) {
+    throw new Error(
+      `order cases for order ${orderId}: a row's id is not an ObjectId the typed client can use`,
+    );
+  }
+  return value;
+};
+
+/**
+ * The cases on one order waiting for this shop's seller to answer, as ids, at most two.
+ *
+ * This is a question with a fixed shape, not a slice of the order's history, so it is asked as
+ * one: the match is in the pipeline - both id columns in both types they can hold, this shop,
+ * `awaiting_seller`, no decision stamp - and the pipeline stops at the two candidates the
+ * callers can act on. Filtering a whole order's cases in the caller would read every row the
+ * order ever had to answer a question about at most one of them, and would put the conditions
+ * somewhere a reader of the query cannot see them.
+ *
+ * A null stamp and an absent one are both undecided. On the raw pipeline `{decidedAt: null}`
+ * matches a null field and a missing one, which is the same pair `unset()` spells for the
+ * typed client; the two arms are the same rule, not a widened one.
+ *
+ * **The reply is validated, because a zero here is a permission.** The seller-answer route
+ * records an answer when nothing is waiting, so an unreadable reply read as empty is an answer
+ * recorded on a case that was waiting for it. A reply that is not a list, a row whose id does
+ * not resolve, and more rows than the limit are each a failed read. This deliberately does not
+ * inherit `readOrderCases`' null-is-empty arm: that reader's callers read empty as "this order
+ * has no case", and here empty means "record the answer".
+ */
+export const readWaitingCaseIds = async (
+  client: CaseRowsClient,
+  orderId: string,
+  shopId: string,
+): Promise<string[]> => {
+  const answer = await client.order_cases.aggregateRaw({
+    pipeline: [
+      {
+        $match: {
+          orderId: orderIdEitherType(orderId),
+          shopId: orderIdEitherType(shopId),
+          status: "awaiting_seller",
+          decidedAt: null,
+        },
+      },
+      { $sort: { _id: -1 } },
+      { $limit: WAITING_CASE_LIMIT },
+      { $project: { _id: 1 } },
+    ],
+  });
+  if (!Array.isArray(answer)) {
+    throw new Error(`order cases for order ${orderId}: the database reply was not a list of rows`);
+  }
+  if (answer.length > WAITING_CASE_LIMIT) {
+    throw new Error(
+      `order cases for order ${orderId}: the database answered ${answer.length} rows for a read limited to ${WAITING_CASE_LIMIT}`,
+    );
+  }
+  return answer.map((row) => caseIdFromProjectedRow(row, orderId));
 };

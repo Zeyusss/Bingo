@@ -24,6 +24,7 @@ import {
   buyerReasonSentence,
 } from "../../utils/case-rules";
 import { findOrderCaseId, findOrderCasesWithStatus, helpRequestRefusal, orderReturnWindowDays } from "../../utils/order-support";
+import { readWaitingCaseIds } from "../../utils/order-case-rows";
 export { orderReturnWindowDays } from "../../utils/order-support";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
@@ -439,25 +440,21 @@ const handCaseBackAfterAnswer = async (
   tx: any,
   input: { orderId: string; shopId: string; sellerId: string; answer: string; now: Date },
 ) => {
-  const waiting = await tx.order_cases.findMany({
-    where: {
-      orderId: input.orderId,
-      shopId: input.shopId,
-      status: "awaiting_seller",
-      AND: [unset("decidedAt")],
-    },
-    select: { id: true },
-    // Two is enough: the question is whether this is the only one.
-    take: 2,
-  });
+  // One bounded read, in the transaction this decision is made in: both id columns matched in
+  // both types they can hold, this shop, `awaiting_seller`, no decision stamp, and at most two
+  // candidates. `tx` rather than the module client, because a read outside the snapshot the
+  // write lands in answers something plausible that no test here would catch.
+  const waiting = await readWaitingCaseIds(tx, input.orderId, input.shopId);
   // At most one case on an order is open or awaiting_seller, which is what makes a
   // second ask impossible while one is. More than one here is a broken invariant,
   // and taking the first would hand an admin a case the seller may not have
-  // answered: this fails closed and leaves the case where it is instead.
-  if (!Array.isArray(waiting) || waiting.length !== 1) return;
-  const openCase = waiting[0];
+  // answered: this fails closed and leaves the case where it is instead. A reply that
+  // is not a list is a failed read rather than an empty one, and the reader throws on
+  // it, so an unreadable read cannot arrive here as "no case waiting" either.
+  if (waiting.length !== 1) return;
+  const openCaseId = waiting[0];
   const moved = await tx.order_cases.updateMany({
-    where: { id: openCase.id, status: "awaiting_seller", AND: [unset("decidedAt")] },
+    where: { id: openCaseId, status: "awaiting_seller", AND: [unset("decidedAt")] },
     // sellerAnsweredAt is what the sweep's second pass reads: open is a status its
     // due-seller pass never looks at, so an answered case has to be findable by
     // something, or it waits for an admin who was never told.
@@ -472,7 +469,7 @@ const handCaseBackAfterAnswer = async (
   if (moved.count !== 1) return;
   await tx.case_events.create({
     data: {
-      caseId: openCase.id,
+      caseId: openCaseId,
       at: input.now,
       actorType: "seller",
       actorId: input.sellerId,
@@ -527,17 +524,14 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     // arrives on, and handCaseBackAfterAnswer takes that case. More than one waiting
     // is the broken invariant both reads fail closed on - createHelpRequest refuses a
     // second ask while one is open, so an order should never have two.
-    const waitingCases = await prisma.order_cases.findMany({
-      where: {
-        orderId: helpRequest.orderId,
-        shopId: shop.id,
-        status: "awaiting_seller",
-        AND: [unset("decidedAt")],
-      },
-      select: { id: true },
-      take: 2,
-    });
-    const waitingCount = Array.isArray(waitingCases) ? waitingCases.length : 0;
+    // One bounded read that answers the question the gate asks: both id columns in both types
+    // they can hold, this shop, `awaiting_seller`, no decision stamp, and at most two candidates.
+    // A typed filter cannot see a row holding a plain string, so this gate read nothing waiting
+    // for such a case, took the branch below, and recorded an answer on the case that was
+    // waiting for exactly that answer. A reply that is not a list throws instead of counting
+    // zero, so an unreadable read cannot pass as "nothing waiting" either.
+    const waitingCount = (await readWaitingCaseIds(prisma, String(helpRequest.orderId), String(shop.id)))
+      .length;
     if (waitingCount > 1) {
       // Nothing is written: an answer that moved one of two waiting cases would hand
       // an admin a case the seller may not have answered. The sentence is the only
