@@ -80,8 +80,28 @@ const liveCopy = (file: string): string => stripComments(readFileSync(file, "utf
 
 const all = pages(POLICIES).map((file) => ({ file: file.slice(POLICIES.length + 1), text: liveCopy(file) }));
 
+/**
+ * The tree the guard reads: every page and component the buyer can see under `apps/user-ui/src`,
+ * not only the policies tree.
+ *
+ * The promises were removed from the pages that made them, and the guard that keeps them gone was
+ * scoped to those pages - so the same sentence re-added on a product page, a help page or the
+ * footer stayed green. A promise is a promise wherever it is printed, and the scan reads one tree.
+ *
+ * One exclusion, and it is not copy: `assets/svgs` holds vector paths, where `365` is a coordinate
+ * in a `d=` attribute rather than a promise to a buyer. Nothing else is excluded - a page that
+ * genuinely needs one of these words has to be named here with the reason beside it, not dropped
+ * silently, because a scan that goes green by excluding its tree is this defect one step later.
+ */
+const USER_UI = join(__dirname, "../..", "apps/user-ui/src");
+const VECTOR_ASSETS = /^assets\/svgs\//;
+
+const everyPage = pages(USER_UI)
+  .map((file) => ({ file: file.slice(USER_UI.length + 1), text: liveCopy(file) }))
+  .filter((page) => !VECTOR_ASSETS.test(page.file));
+
 const offenders = (pattern: RegExp): string[] =>
-  all.filter((page) => pattern.test(page.text)).map((page) => page.file);
+  everyPage.filter((page) => pattern.test(page.text)).map((page) => page.file);
 
 describe("the policy pages promise nothing the product does not do", () => {
   it("describes no purchase-protection programme", () => {
@@ -120,6 +140,34 @@ describe("the policy pages promise nothing the product does not do", () => {
     expect(byFile.get("cases/page.tsx")).toMatch(/taken off the seller/i);
     // The buyer page keeps the true half of the credit sentence.
     expect(byFile.get("buyer-policy/page.tsx")).toMatch(/go back to your original form of payment/i);
+  });
+});
+
+describe("the guard reads the whole user UI, not only the policies tree", () => {
+  it("scans pages and components outside the policies tree", () => {
+    const files = everyPage.map((page) => page.file);
+    // A product page and a shared component, so the widening is measured rather than assumed: a
+    // scan that quietly fell back to the policies tree would pass every case above.
+    expect(files).toContain("app/(routes)/products/page.tsx");
+    expect(files.some((file) => file.startsWith("shared/components/"))).toBe(true);
+    expect(files.length).toBeGreaterThan(all.length);
+    // And the promise cases read that set: `offenders` names a non-policy page for a word every
+    // page carries, so narrowing the scan back to the policies tree reds here rather than passing.
+    expect(offenders(/Bingo/)).toContain("app/(routes)/products/page.tsx");
+  });
+
+  it("excludes only the vector assets, where a number is a coordinate", () => {
+    // The exclusion is pinned to what it is for. `title-border.tsx` holds `-7.36586` in a path,
+    // which the 365 rule would otherwise read as a promise.
+    const excluded = pages(USER_UI)
+      .map((file) => file.slice(USER_UI.length + 1))
+      .filter((file) => VECTOR_ASSETS.test(file));
+    expect(excluded.length).toBeGreaterThan(0);
+    expect(excluded.every((file) => file.startsWith("assets/svgs/"))).toBe(true);
+    // The one that would otherwise red the 365 rule, so the exclusion carries its reason rather
+    // than standing in for a promise somebody did not want to remove.
+    expect(excluded).toContain("assets/svgs/title-border.tsx");
+    expect(liveCopy(join(USER_UI, "assets/svgs/title-border.tsx"))).toMatch(/365/);
   });
 });
 
