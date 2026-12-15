@@ -38,7 +38,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 
-const CASH_LINE = "It was handed back to you in cash, so there is nothing to wait for on a statement.";
+const CASH_LINE = "It has been paid back by our team rather than through your payment method.";
 const FAILED_LINE = "The automatic refund did not go through.";
 
 const order = (extra: Record<string, any>) => ({

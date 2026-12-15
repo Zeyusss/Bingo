@@ -802,7 +802,7 @@ describe("cancelOrder", () => {
     // promise that they would hear when it is done would be false.
     expect(buyer.title).toBe("We still owe you this refund");
     expect(buyer.message).toBe(
-      `Order ORD-1042 was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      `Order ORD-1042 was cancelled. You will still be refunded; our team has been told and will review it. Our team pays these back by hand rather than through your payment method.`,
     );
     expect(buyer.message).not.toMatch(/person is settling|on it now|you will be told/i);
     // No promise of automatic checking: the reconcile job only scans "pending",
@@ -827,7 +827,7 @@ describe("cancelOrder", () => {
       // string in the product, and a spec that writes it out again is a second copy of it.
       refunded: `${oidText} ${refundedSettledSentence()}`,
       pending: `${oidText} We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
-      manual: `${oidText} You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      manual: `${oidText} You will still be refunded; our team has been told and will review it. Our team pays these back by hand rather than through your payment method.`,
       none: `${oidText} Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
     } as const;
 

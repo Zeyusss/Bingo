@@ -1232,7 +1232,7 @@ describe("what the buyer is told about a refund", () => {
     // told - and nothing watches a case refund, so no confirmation is promised.
     expect(notice.title).toBe("Your refund is still owed");
     expect(notice.message).toBe(
-      "A refund of 80.00 EGP was agreed for this order. You will still be refunded; our team has been told and will review it. The refund is handed over in cash, so there is no payment method to watch and nothing to wait for on a statement.",
+      "A refund of 80.00 EGP was agreed for this order. You will still be refunded; our team has been told and will review it. Our team pays these back by hand rather than through your payment method.",
     );
     expect(notice.message).not.toMatch(/still confirming|will tell you|We refunded/i);
   });
@@ -1246,7 +1246,7 @@ describe("what the buyer is told about a refund", () => {
     // path uses was a false one here, and the hand-payout path is where this money
     // actually moves.
     expect(notice.message).toBe(
-      "A refund of 80.00 EGP was agreed for this order. The refund was handed back to you in cash, so there is nothing to wait for on a statement.",
+      "A refund of 80.00 EGP was agreed for this order. Our team has paid this refund back to you, rather than through your payment method.",
     );
     // A case can agree less than the payment: saying "its payment was refunded"
     // would tell the buyer of a larger order that all of it came back.

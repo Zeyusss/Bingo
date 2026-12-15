@@ -55,7 +55,12 @@ describe("the buyer's cash-refund sentence prints money the way the site does", 
     expect(sentence).not.toMatch(/\d{5,}\.\d{2}/);
   });
 
-  it("still says the money was handed back in cash", () => {
-    expect(String(cash(45000))).toContain("450.00 EGP was handed back to you in cash");
+  it("still says the money was paid back, and names no rail", () => {
+    // The record holds no rail: `method` answers from how the buyer paid, and the settle route keeps
+    // a free-text reference and nothing else, so "in cash" was a guess this sentence cannot make.
+    const sentence = String(cash(45000));
+    expect(sentence).toContain("450.00 EGP was paid back to you by our team");
+    expect(sentence).not.toContain("in cash");
+    expect(sentence).not.toContain("statement");
   });
 });

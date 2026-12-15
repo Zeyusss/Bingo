@@ -40,11 +40,6 @@ export const refundMethodFor = (order: { paymentMethod?: string | null }): "cash
 // how two different promises about one refund ended up in the same product.
 export { REFUND_WAITING_TIME };
 
-// When an unconfirmed refund stops being the buyer's wait and becomes a
-// person's job. The reconciliation job hands over after 24 hours, so this reads
-// "within a day" everywhere, never "a day or two".
-export const REFUND_HANDOVER_DEADLINE = "within a day";
-
 // The states a refund can be in. "skipped" is the job's own outcome for a row
 // another runner already took, so it is not a state a buyer is ever told about.
 export type SettleState = "refunded" | "pending" | "manual" | "skipped";
@@ -137,30 +132,39 @@ const openingClause = ({ orderId, orderNumber, by, lead }: BuyerRefundCopyOption
   return by === "operator" ? `Our team cancelled order ${reference}` : `Order ${reference} was cancelled`;
 };
 
-// A hand payout is cash handed over: no payment method took this money, no
-// statement will show it, and there is no provider timeline to wait out. It also
-// keeps the agreed/whole distinction - an agreed amount may be less than the
-// payment, so "the payment was refunded" is only true for the whole-order path -
-// and it says the amount the payout recorded when the caller knows it.
+// A hand payout is a person paying the buyer back: no payment method took this money and no refund
+// will appear on the card. The rail is not named, because the record does not hold one - the caller
+// answers `method` from how the buyer paid (`refundMethodFor`), and the settle route stores a
+// free-text reference and nothing else, so a cash-on-delivery buyer repaid by transfer is a case this
+// arm describes wrongly the moment it says "in cash". It also keeps the agreed/whole distinction -
+// an agreed amount may be less than the payment, so "the payment was refunded" is only true for the
+// whole-order path - and it says the amount the payout recorded when the caller knows it.
 const cashRefundSentence = (options: BuyerRefundCopyOptions): string => {
   if (options.scope === "agreed") {
-    return "The refund was handed back to you in cash, so there is nothing to wait for on a statement.";
+    return "Our team has paid this refund back to you, rather than through your payment method.";
   }
   const paid =
     typeof options.amountMinor === "number" && options.amountMinor > 0
       ? `${formatEgp(options.amountMinor / 100)} was`
       : "the money was";
-  return `The payment was refunded: ${paid} handed back to you in cash, so there is nothing to wait for on a statement.`;
+  return `The payment was refunded: ${paid} paid back to you by our team rather than through your payment method.`;
 };
 
-// A cash refund has no provider to accept it and no statement to appear on: it is
-// owed until a person hands it over, which is the event the hand-payout notice
-// tells the buyer about. So the cash arm promises the money the way the manual
-// copy does and names no provider, no card and no statement.
-const cashPendingSentence = (options: BuyerRefundCopyOptions): string =>
-  options.followUp === "none"
-    ? `${MANUAL_REFUND_PROMISE_BUYER} The refund is handed over in cash, so there is no payment method to watch and nothing to wait for on a statement.`
-    : `We are arranging this refund and will tell you when it is handed over in cash; if it is not settled ${REFUND_HANDOVER_DEADLINE}, our team takes over.`;
+// A hand payout has no provider to accept it and no refund to appear on the card: it is owed until a
+// person pays it, which is the event the hand-payout notice tells the buyer about. So this arm
+// promises the money the way the manual copy does and names no provider, no card and no rail - the
+// record cannot say whether the hand-back was cash or a transfer, and "in cash" is false for the
+// transfer.
+//
+// One sentence for both follow-up states. The branch that used to differ promised the buyer a
+// message when the money moved and a person taking over if it had not settled inside a stated
+// window, and nothing keeps either promise: the settle route writes no buyer notification, and the
+// window constant was read by this sentence and nothing else, so no job measures it. A promise with
+// no mechanism behind it is the defect this module exists to remove, so the words say only what is
+// true on both paths - the money is owed and a person pays it. Telling the buyer when the money
+// actually moves needs a sender, and it is its own row rather than a sentence.
+const cashPendingSentence = (_options: BuyerRefundCopyOptions): string =>
+  `${MANUAL_REFUND_PROMISE_BUYER} Our team pays these back by hand rather than through your payment method.`;
 
 // Typed as a total map over the states: a new state fails the build here rather
 // than reaching a buyer with no words.
@@ -251,7 +255,11 @@ export const buyerRefundCopy: Record<
     message:
       options.method === "cash"
         ? `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you.`
-        : `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} Once it is sent, it can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
+        : // No statement and no provider timeline: this state is the one where the automatic refund did
+          // not go through and a person pays it, so "once it is sent" describes a route nothing takes.
+          // The record cannot name the rail either - see cashRefundSentence above - so the sentence
+          // says who pays and what will not appear on the card.
+          `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} Our team pays these back by hand rather than through your payment method.`,
   }),
 
   none: (options) => ({
@@ -319,8 +327,14 @@ export const disputeRefundClause: Record<DisputeRefundState, (voice: RefundVoice
   // The buyer's promise is a sentence of its own and starts with a capital, so
   // the buyer's clause ends the failure sentence before it rather than splicing
   // it after a "so". The seller's is stored without one, to be spliced.
+  // The two voices are written out rather than one with a substitution: the buyer is told about
+  // their own money and the seller about the buyer's. What neither may carry is the provider
+  // schedule this clause used to end on - a waiting time measured from the provider sending a
+  // refund, which is a schedule over a payout no provider makes, and the record holds no rail to
+  // name in its place. The words are the owed sentence's own habitual form, spelled the same way
+  // here and in the module's manual arms, so one fact is not said two ways.
   owed: (voice) =>
     voice === "buyer"
-      ? ` and the automatic refund did not go through. ${MANUAL_REFUND_PROMISE_BUYER} Once it is sent, it ${appearsOnStatement(voice)}`
-      : ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER_CLAUSE}. Once it is sent, it ${appearsOnStatement(voice)}`,
+      ? ` and the automatic refund did not go through. ${MANUAL_REFUND_PROMISE_BUYER} Our team pays these back by hand rather than through your payment method.`
+      : ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER_CLAUSE}. Our team pays it back to the buyer by hand rather than through their payment method.`,
 };

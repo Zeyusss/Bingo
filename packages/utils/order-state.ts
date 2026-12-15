@@ -1347,7 +1347,12 @@ const moneyLineOf = (
       }
       return [
         partialRefundSentence(formatEgp(refundedMinor / 100), formatEgp(totalMinor / 100)),
-        partialRefundNote,
+        // The note names a provider and a statement, and a hand payout has neither: the money was
+        // paid back by a person, so there is no provider completing it and nothing to watch for in a
+        // bank or wallet. refund-status.ts guards the same note for a cash order
+        // (`refundMethodOf(order) === "cash" ? null : partialRefundNote`); this arm was the one place
+        // the method was ignored, and the whole-order sentence three lines above already reads it.
+        ...(ctx.refundMethod === "cash" ? [] : [partialRefundNote]),
       ];
     }
     case "refunded":

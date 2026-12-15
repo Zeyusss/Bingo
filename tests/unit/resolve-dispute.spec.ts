@@ -588,19 +588,31 @@ describe("row 668: the dispute's refund sentence agrees with the copy module", (
       .message as string;
 
   it.each([
-    ["refunded", () => mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" })],
+    ["refunded", () => mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" }), true],
     [
       "accepted and settling",
       () => mockProcessRefund.mockResolvedValue({ refunded: false, pending: true, message: "pending" }),
+      true,
     ],
-    ["not refunded, owed", () => mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" })],
-  ])("tells the buyer how long it takes when the card refund is %s", async (_name, arrange) => {
+    ["not refunded, owed", () => mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" }), false],
+  ])("agrees with the copy module when the card refund is %s", async (_name, arrange, providerHasIt) => {
     arrange();
     await run("cancel-refund", card);
 
-    expect(noticeFor("buyer-1")).toContain(REFUND_WAITING_TIME);
-    // The seller reads the same sentence, so the same time is on theirs.
-    expect(noticeFor("seller-1")).toContain(REFUND_WAITING_TIME);
+    if (providerHasIt) {
+      // A provider state: the refund is with the provider, so its own schedule is the true one.
+      expect(noticeFor("buyer-1")).toContain(REFUND_WAITING_TIME);
+      // The seller reads the same sentence, so the same time is on theirs.
+      expect(noticeFor("seller-1")).toContain(REFUND_WAITING_TIME);
+      return;
+    }
+    // The automatic refund did not go through, so a person pays it. There is no provider schedule
+    // over that payout and the record holds no rail to name in its place, so the waiting time is
+    // the promise this cut removed - from both voices, which is why both are asserted here.
+    expect(noticeFor("buyer-1")).not.toContain(REFUND_WAITING_TIME);
+    expect(noticeFor("seller-1")).not.toContain(REFUND_WAITING_TIME);
+    expect(noticeFor("buyer-1")).toContain("Our team pays these back by hand rather than through your payment method.");
+    expect(noticeFor("seller-1")).toContain("Our team pays it back to the buyer by hand rather than through their payment method.");
   });
 
   // The provider could not be read, so nothing was sent and no machine will send it: the

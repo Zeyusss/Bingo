@@ -1,4 +1,4 @@
-import { refundedCardSentence } from "../../packages/utils/refund-copy";
+import { HAND_REFUND_SETTLED_SENTENCE, refundedCardSentence } from "../../packages/utils/refund-copy";
 import {
   caseRefusedLabel,
   caseRefusedLine,
@@ -120,11 +120,15 @@ describe("the buyer-facing words", () => {
 
   it("does not promise a statement for cash handed over", () => {
     const cash = refundLine("refunded", "cash");
-    expect(cash).toBe(
-      "It was handed back to you in cash, so there is nothing to wait for on a statement.",
-    );
+    // Read from the module rather than retyped, like the card sentence below: the words live in one
+    // place and a spec that writes them out again asserts yesterday's.
+    expect(cash).toBe(HAND_REFUND_SETTLED_SENTENCE);
     expect(cash).not.toContain("5 to 10 business days");
     expect(cash).not.toContain("statement, depending on your bank");
+    // And no rail: `refundMethod` is derived from the payout row, not from what the buyer was
+    // handed, so this arm fires for a card order the team paid back by transfer as well.
+    expect(cash).not.toContain("in cash");
+    expect(cash).not.toContain("statement");
   });
 
   it("keeps the card sentence byte for byte for a card refund", () => {
@@ -189,8 +193,14 @@ describe("the buyer-facing words", () => {
   it("says a hand payout was made, rather than leaving the buyer watching a statement", () => {
     const line = refundLine("manual_settled").toLowerCase();
     expect(line).toContain("paid back by our team");
-    expect(line).toContain("nothing to wait for on a statement");
     expect(line).not.toContain("5 to 10 business days");
+    // The statement clause this case used to require is the one #1904 removed from the owed
+    // sentence: a transfer appears on the statement of the account it reached, and the record
+    // cannot say whether the hand-back was cash or a transfer. The case pins the absence so the
+    // clause cannot come back on this arm alone.
+    expect(line).not.toContain("statement");
+    expect(line).not.toContain("in cash");
+    expect(line).toBe(HAND_REFUND_SETTLED_SENTENCE.toLowerCase());
   });
 
   it("never promises a refund on a chargeback, because the bank is taking the money back", () => {

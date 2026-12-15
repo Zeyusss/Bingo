@@ -549,7 +549,7 @@ describe("settlePendingRefund", () => {
     // What the buyer IS told, in full, so the copy cannot drift into something
     // else true-sounding while the banned phrases stay absent.
     expect(buyer.message).toBe(
-      "Order ORD-1042 was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.",
+      "Order ORD-1042 was cancelled. You will still be refunded; our team has been told and will review it. Our team pays these back by hand rather than through your payment method.",
     );
     expect(buyer.message).not.toMatch(/on it now|settling it by hand|you will be told|when it is done/i);
   });

@@ -1784,7 +1784,7 @@ describe("settleManualOrderRefund", () => {
     expect(notice.message).not.toMatch(/500\.00 EGP/);
     // Cash is handed over: a statement and a bank's timeline are a mechanism this
     // money never went through.
-    expect(notice.message).toMatch(/handed back to you in cash/);
+    expect(notice.message).toMatch(/paid back to you by our team rather than through your payment method/);
     expect(notice.message).not.toMatch(/business days/);
     expect(notice.message).not.toMatch(/statement, depending on your bank/);
   });

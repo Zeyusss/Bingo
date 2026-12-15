@@ -120,10 +120,15 @@ type RefundStatesAreComplete = Exclude<RefundState, (typeof REFUND_STATES)[numbe
 export const refundStatesAreComplete: RefundStatesAreComplete extends never ? true : never = true;
 
 /**
- * The sentence for a state, with the refund's route folded in where it changes the
- * words. A card refund lands in a bank account or a wallet and a hand refund is
- * handed over, so the card sentence over cash has the buyer watching a balance for
- * money already in hand. `method` defaults to "card", which is every path where a
+ * The sentence for a state, with the refund's route folded in where it changes the words.
+ *
+ * `method` is "card" where a provider took the money and sent it back, and "cash" where a payout was
+ * recorded by hand. It is not a rail. `refundMethod` is derived (`handPaid ? "cash" : "card"`), the
+ * settle route stores a free-text reference and has no field for bank, wallet or cash, and the
+ * pay-by-hand job asks the operator for a transfer reference - so a hand payout is a transfer far
+ * more often than it is cash in hand, and "handed back in cash" was never a claim the record holds.
+ * The hand arms therefore name no rail: they say who pays and what will not appear on the card,
+ * which is true of every hand-back. `method` defaults to "card", which is every path where a
  * provider took the money.
  */
 /**
@@ -222,6 +227,22 @@ export const refundedSettledTitle = (): string => "Your refund has gone back";
  */
 export const refundedCashTitle = (): string => "Your refund was handed back";
 
+/**
+ * What a buyer is told once a hand payout has happened.
+ *
+ * One string for the two arms that reach it - an order whose `refunded` state carries a hand payout
+ * recorded against it, and a case row's `manual_settled` - because they are one fact, and two
+ * versions of one promise about one payout is the defect this module exists to prevent.
+ *
+ * It names no rail and claims nothing about a statement, for the reason the owed sentence below
+ * gives: the record cannot say whether the hand-back was cash or a transfer. "In cash" is false for
+ * a transfer, and "nothing to wait for on a statement" is false for one too, because a transfer does
+ * appear on the statement of the account it reached. #1904 cut that clause from the owed sentence;
+ * the same clause was left behind on these two, where it is the same payout one step later.
+ */
+export const HAND_REFUND_SETTLED_SENTENCE =
+  "It has been paid back by our team rather than through your payment method.";
+
 export const refundLineFor = (
   state: RefundState,
   method?: "card" | "cash" | null,
@@ -235,8 +256,11 @@ export const refundLineFor = (
   if (state === "refunded") {
     if (method === "cash") {
       // A hand payout has no provider step to be pending: the handover is the event, and the
-      // state is only written once it happened.
-      return "It was handed back to you in cash, so there is nothing to wait for on a statement.";
+      // state is only written once it happened. The words are the settled hand sentence, because
+      // what this arm is told is "a hand payout was recorded", not "the buyer was handed cash":
+      // `refundMethod` is derived from the payout row, so a card order the team paid back by
+      // transfer reaches this arm too, and "in cash" is then a rail the record never held.
+      return HAND_REFUND_SETTLED_SENTENCE;
     }
     return facts.moneyBack === true ? refundedSettledSentence() : refundedCardSentence();
   }
@@ -288,7 +312,13 @@ export const refundLineFor = (
     return "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
   }
   if (state === "manual_settled") {
-    return "It has been paid back by our team rather than through your payment method, so there is nothing to wait for on a statement.";
+    // The same sentence as a `refunded` order whose payout was recorded by hand: one payout, one
+    // promise, so the two arms cannot drift into two versions of it. The tail this used to carry -
+    // "so there is nothing to wait for on a statement" - is the clause #1904 cut from the owed
+    // sentence above, and it is false here for the same reason: the record cannot say whether the
+    // hand-back was cash or a transfer, and a transfer does appear on the statement of the account
+    // it reached.
+    return HAND_REFUND_SETTLED_SENTENCE;
   }
   if (state === "failed") {
     return "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.";
