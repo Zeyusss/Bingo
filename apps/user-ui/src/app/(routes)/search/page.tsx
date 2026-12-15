@@ -82,9 +82,17 @@ const SearchPage: React.FC = () => {
   const currentPage = parseInt(searchParams.get('page') || '1');
 
   useEffect(() => {
-    if (query || Object.values(filters).some(v => v && v !== 'relevance' && (Array.isArray(v) ? v.length > 0 : true))) {
-      performSearch();
-    }
+    // The page searches on arrival, always. With nothing chosen that is the first page of active
+    // products - `searchAdvanced` builds its where from the active status and shop visibility - which
+    // is what /search is for: the heading says Browse Products and the body lists them.
+    //
+    // This was written as a guard: `query || any filter truthy and not 'relevance'`. `inStock`
+    // defaults to true and is written into every URL this app makes, so the guard was always true -
+    // and a guard that always passes is worse than none, because it reads as a rule and the next
+    // person edits around it. The condition is gone rather than corrected: the bar's question (is a
+    // filter-only change worth a navigation) is a different question, and it is answered in the bar
+    // by `hasChosenFilter`. The page's answer is that a visitor with no filters still wants products.
+    void performSearch();
   }, [query, currentPage, filters]);
 
   const performSearch = async () => {

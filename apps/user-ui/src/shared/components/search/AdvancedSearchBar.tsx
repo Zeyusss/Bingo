@@ -1,5 +1,5 @@
 "use client";
-import { appendSearchFilters } from "apps/user-ui/src/utils/search-params";
+import { appendSearchFilters, hasChosenFilter } from "apps/user-ui/src/utils/search-params";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Search, Mic, X, Clock, TrendingUp, Filter } from "lucide-react";
@@ -32,24 +32,6 @@ interface AdvancedSearchBarProps {
   onSearch?: (query: string, filters?: any) => void;
   className?: string;
 }
-
-/**
- * Whether the buyer chose a filter worth searching for on its own.
- *
- * `inStock` is deliberately not here: it defaults to true and `appendSearchFilters` writes booleans
- * into the URL unconditionally, so it is present on every search this page has ever made and cannot
- * answer whether anything was chosen. A guard built on it would always pass, which looks like a fix
- * and is not one.
- */
-export const hasChosenFilter = (filters: Record<string, any> = {}): boolean =>
-  Boolean(
-    filters.categories ||
-      filters.brand ||
-      filters.minPrice ||
-      filters.maxPrice ||
-      (Array.isArray(filters.tags) && filters.tags.length > 0) ||
-      (filters.sortBy && filters.sortBy !== "relevance"),
-  );
 
 const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
   placeholder = "Search for handmade products...",
@@ -200,8 +182,9 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
 
     // A filter with no search text is still a search. This used to return here, which is why
     // picking a category in the filter modal and pressing Apply closed the modal and did nothing:
-    // no URL, no request. The search page already answers a filter-only URL - it runs a search
-    // when there is no `q` but a filter is set - so the only thing missing was this condition.
+    // no URL, no request. The search page searches on mount whatever the URL carries - it is the
+    // browse page when nothing is set - so this guard is the bar's own question and not the page's:
+    // is a filter-only change worth a navigation? A filter is, and nothing at all is not.
     if (!finalQuery.trim() && !hasChosenFilter(finalFilters)) return;
 
     // Only text is a recent search. The guard above lets a filter-only apply through, and the
