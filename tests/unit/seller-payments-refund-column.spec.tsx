@@ -83,49 +83,88 @@ const payload = (rows: any[]) => ({
 
 const text = () => document.body.textContent ?? "";
 
+const cellsOf = (rowIndex = 0): string[] => {
+  const body = document.querySelectorAll("tbody tr")[rowIndex];
+  if (!body) return [];
+  return Array.from(body.querySelectorAll("td")).map((td) => td.textContent?.trim() ?? "");
+};
+// Column order on the table: Order ID, Buyer, Seller Earning, Platform Fee, Refunded,
+// Still owed back, Status, Date.
+const REFUNDED = 4;
+const OWED = 5;
+
 describe("the refund amount on the seller's payments table", () => {
-  it("prints what went back on the row it went back on", async () => {
-    http.get.mockResolvedValue(payload([row("a", { refundedMinor: 50000, refundStatus: "refunded" })]));
+  it("prints what actually went back, from the settled figure", async () => {
+    // `refundedMinor` is a cap that also carries reservations; `refundSettledMinor` is the
+    // money the provider moved, and it is what the buyer's page and the row's own earning
+    // are read from. A row whose cap is 500.00 with 200.00 settled must not tell the seller
+    // 500.00 went back.
+    http.get.mockResolvedValue(
+      payload([row("a", { refundedMinor: 50000, refundSettledMinor: 20000, refundStatus: "refunded" })])
+    );
     renderPage();
-    // The row, not the header: the table renders its headings before the payment arrives.
     await waitFor(() => expect(text()).toContain("450.00"));
-    // The same figure the buyer's order page prints for this order: 500.00 back.
-    expect(text()).toContain("500.00");
-    // And the row's earning is still the number that lands, not a net with no arithmetic.
-    expect(text()).toContain("450.00");
+    expect(cellsOf()[REFUNDED]).toContain("200.00");
+    expect(cellsOf()[REFUNDED]).not.toContain("500.00");
   });
 
   it("prints a dash, not a zero, on a row where nothing went back", async () => {
-    http.get.mockResolvedValue(payload([row("b", { refundedMinor: 0 })]));
+    http.get.mockResolvedValue(payload([row("b", { refundedMinor: 0, refundSettledMinor: 0 })]));
     renderPage();
     await waitFor(() => expect(text()).toContain("450.00"));
-    // A paid row with no refund must not read "0.00" under a Refunded heading.
-    const refundedCell = Array.from(document.querySelectorAll("td")).map((td) => td.textContent ?? "");
-    expect(refundedCell).toContain("-");
-    // Not "0.00 EGP": a zero under a Refunded heading is a claim, and the dash is the answer.
-    // Checked as a prefix, because 450.00 contains "0.00" and a substring test would pass on
-    // the earning column whatever the refund cell said.
-    expect(refundedCell.some((cell) => cell.trim().startsWith("0.00"))).toBe(false);
+    expect(cellsOf()[REFUNDED]).toBe("-");
+    expect(cellsOf()[OWED]).toBe("-");
   });
 
-  it("gives what is still owed back its own column, and only when something is", async () => {
+  it("keeps a committed but unsent refund out of the Refunded column", async () => {
+    // A case reserved 200.00 and nothing has left: settled null, cap 200.00, owed 200.00.
+    // Nothing has gone back, so Refunded says nothing; what is owed has its own column.
+    http.get.mockResolvedValue(
+      payload([row("c", { refundedMinor: 20000, refundSettledMinor: null, refundOwedMinor: 20000, refundStatus: "manual" })])
+    );
+    renderPage();
+    await waitFor(() => expect(text()).toContain("450.00"));
+    expect(cellsOf()[REFUNDED]).toBe("-");
+    expect(cellsOf()[OWED]).toContain("200.00");
+  });
+
+  it("shows a partial refund in both columns, each with its own figure", async () => {
+    // 500.00 order: 200.00 settled, 300.00 still owed. Two questions, two answers, and a
+    // seller reading one for the other would think the money had gone.
+    http.get.mockResolvedValue(
+      payload([row("d", { refundedMinor: 50000, refundSettledMinor: 20000, refundOwedMinor: 30000, refundStatus: "manual" })])
+    );
+    renderPage();
+    await waitFor(() => expect(text()).toContain("450.00"));
+    expect(cellsOf()[REFUNDED]).toContain("200.00");
+    expect(cellsOf()[OWED]).toContain("300.00");
+  });
+
+  it("names an unpriceable debt and one the provider has not confirmed, instead of a dash", async () => {
+    // A dash reads as "nothing here". A row nobody could price is not nothing - the badge
+    // above the table counts it - and a row the provider has not answered for is not a debt
+    // to send either. Each gets the word the rest of the screen uses.
     http.get.mockResolvedValue(
       payload([
-        row("c", { refundedMinor: 20000, refundOwedMinor: 30000, refundStatus: "manual" }),
-        row("d", { refundedMinor: 0 }),
+        row("f", { refundedMinor: 0, refundSettledMinor: 0, refundOwedMinor: null, refundStatus: "manual" }),
+        row("g", { refundedMinor: 0, refundSettledMinor: 0, refundOwedMinor: 50000, refundStatus: "unverified" }),
       ])
     );
     renderPage();
-    await waitFor(() => expect(text()).toContain("Still owed back"));
-    // Both figures are on the page, each in its own place: 200.00 went back, 300.00 is owed.
-    expect(text()).toContain("200.00");
-    expect(text()).toContain("300.00");
+    await waitFor(() => expect(text()).toContain("450.00"));
+    expect(cellsOf(0)[OWED]).toBe("Not priced");
+    expect(cellsOf(1)[OWED]).toBe("Waiting on provider");
   });
 
-  it("leaves the owed column off the table when no row owes anything", async () => {
-    http.get.mockResolvedValue(payload([row("e", { refundedMinor: 50000, refundOwedMinor: 0 })]));
+  it("renders both columns on every table, so the table does not reflow between pages", async () => {
+    // A column that appears only when some row owes something vanishes as the seller pages
+    // or filters, which reads as a bug. The heading is always there; a row with nothing
+    // owed prints a dash under it.
+    http.get.mockResolvedValue(payload([row("e", { refundedMinor: 50000, refundSettledMinor: 50000, refundOwedMinor: 0 })]));
     renderPage();
     await waitFor(() => expect(text()).toContain("450.00"));
-    expect(text()).not.toContain("Still owed back");
+    expect(text()).toContain("Owed back");
+    expect(cellsOf()[REFUNDED]).toContain("500.00");
+    expect(cellsOf()[OWED]).toBe("-");
   });
 });
