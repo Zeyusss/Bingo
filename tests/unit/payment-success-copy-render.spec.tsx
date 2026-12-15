@@ -2,6 +2,8 @@
  * @jest-environment jsdom
  */
 import React from "react";
+import { readFileSync } from "fs";
+import { join } from "path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const push = jest.fn();
@@ -25,6 +27,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); jest.useRealTimers(); });
 
 const open = async () => { await act(async () => { render(<PaymentSuccessPage />); }); };
+
+// The sections the profile page can actually draw. It sets its active tab from `?tab=` and then
+// branches the content area on the exact labels, with no fallback, so a key outside this list is a
+// page that opens with nothing under the navigation - which is what `?tab=Orders` did to a buyer
+// who had just paid. Read from the page rather than listed here: a renamed section has to red this
+// case, and a list copied into the spec would go on agreeing with itself.
+const PROFILE_PAGE = readFileSync(
+  join(__dirname, "../../apps/user-ui/src/app/(routes)/profile/page.tsx"),
+  "utf8"
+);
+const profileTabKeys = () =>
+  Array.from(PROFILE_PAGE.matchAll(/activeTab === "([^"]+)"/g)).map((match) => match[1]);
 const support = () => expect(screen.getByRole("link", { name: "Contact support" }).getAttribute("href")).toBe("/contact");
 
 it("states the unknown payment status without blaming the bank and offers support", async () => {
@@ -52,7 +66,15 @@ it("stops polling after a minute, explains the uncertainty and keeps a support p
   expect(get).toHaveBeenCalledTimes(calls);
   expect(clearCart).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "View My Orders" }));
-  expect(push).toHaveBeenCalledWith("/profile?tab=Orders");
+  // Where it goes, and whether that place can draw anything: the key has to be one of the profile
+  // page's own section labels. This is the assertion the old one was not - it pinned the string
+  // `/profile?tab=Orders`, which is a page that exists and renders an empty content area.
+  const target = String(push.mock.calls.at(-1)?.[0] ?? "");
+  const key = (target.match(/^\/profile\?tab=(.+)$/) ?? [])[1] ?? "";
+  const keys = profileTabKeys();
+  // Non-vacuous: if the branches were renamed away, membership would pass on an empty list.
+  expect(keys).toContain("My Orders");
+  expect(keys).toContain(decodeURIComponent(key));
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check again" })); });
   expect(get).toHaveBeenCalledTimes(calls + 1);
 });

@@ -211,7 +211,13 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
         <h2 className='text-2xl font-semibold text-gray-800 mb-2'>{shown.title}</h2>
         <p className='text-sm text-gray-600 mb-6'>{shown.text}</p>
         <button
-          onClick={() => canTrack ? router.push(`/order/${orderId}`) : router.push('/profile?tab=Orders')}
+          // The tab key is one of the profile page's own labels, because that page sets its active
+          // tab from `?tab=` and branches its content area on the exact labels with no fallback
+          // (`apps/user-ui/src/app/(routes)/profile/page.tsx:160`, :691-800). `?tab=Orders` matched
+          // none of them, so a buyer who had just paid landed on a page with a blank content area.
+          // `UserProfileDropdown.tsx:59` is the caller that had it right; this is that key, not a
+          // third spelling of it.
+          onClick={() => canTrack ? router.push(`/order/${orderId}`) : router.push('/profile?tab=My Orders')}
           disabled={loading}
           className={`w-full px-6 py-2.5 rounded-xl transition duration-300 shadow-md hover:shadow-lg flex items-center justify-center gap-2 ${
             loading
