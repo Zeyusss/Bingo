@@ -13,6 +13,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   refundLineFor,
+  refundedAmountUnrecordedSentence,
   refundedCardSentence,
   refundedCardTitle,
   refundedCashTitle,
@@ -137,5 +138,75 @@ describe("the unrecorded refund", () => {
     expect(copy.title).toBe("Your refund has not been recorded yet");
     expect(copy.message).toContain("has not been recorded on the order yet");
     expect(copy.message).not.toMatch(/we will|will tell you|issued/i);
+  });
+});
+
+// The arm that survived the last sweep.
+//
+// #1745 removed the completed claim from the sentences the module produces through `refundLineFor`.
+// This sentence is not one of them - it is read directly by refund-status.ts - so it kept saying "was
+// issued" and sending the buyer to check their bank, and the assertion that guarded the others was
+// scoped to the module rather than to the tree. The check below is grep-shaped and runs over every
+// buyer-facing file for that reason: the failure was a copy surviving in a place nobody was looking.
+const buyerFacingFiles = (): string[] =>
+  sourceFiles(join(root, "packages", "utils"))
+    .concat(sourceFiles(join(root, "apps", "user-ui", "src")))
+    .concat([join(root, "apps", "order-service", "src", "utils", "buyer-refund-copy.ts")]);
+
+// Comments are stripped rather than skipped by how a line begins, and the difference is the JSX form:
+// `{/* ... */}` starts with a brace, so a filter looking at the first character missed it - and in a
+// .tsx file that is exactly where an explanation of a copy change belongs. A guard that reds on its
+// own explanation is a guard that gets relaxed, so the filter has to be at least as wide as the ways
+// this tree writes a comment: JSX comments, block comments, and a trailing `//` on a code line. The
+// `//` in a URL is not a comment, which is what the `[^:]` is for.
+const stripComments = (source: string): string =>
+  source
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+
+const codeLines = (file: string): string[] => stripComments(readFileSync(file, "utf8")).split("\n");
+
+describe("the amountless refund arm", () => {
+  it("states the recorded fact and the limit, and sends nobody to look in a bank", () => {
+    expect(refundedAmountUnrecordedSentence()).toBe(
+      "A refund is recorded on this order, but we cannot confirm it has reached your payment method yet.",
+    );
+    expect(refundedAmountUnrecordedSentence()).not.toMatch(/issued/i);
+    expect(refundedAmountUnrecordedSentence()).not.toMatch(/check your bank|bank or wallet/i);
+  });
+
+  it("is the only place in the buyer-facing tree that says a refund was issued", () => {
+    const offenders = buyerFacingFiles()
+      .filter((file) => codeLines(file).some((line) => /(?:was|has been|is being) issued/i.test(line)))
+      .map((file) => file.replace(root + "/", ""));
+    expect(offenders).toEqual([]);
+  });
+
+  it("scans each of its three roots, so a path that stops being looked at reds", () => {
+    // One assertion per path. The earlier version asserted only that the population was large and that
+    // the new sentence was found in one file, so dropping a whole root - the buyer UI, or the order
+    // service's copy - left the suite green. A scope that silently narrowed is the failure mode this
+    // scan exists to prevent, one level up.
+    const files = buyerFacingFiles().map((file) => file.replace(root + "/", ""));
+    expect(files).toContain("packages/utils/refund-copy.ts");
+    expect(files.some((file) => file.startsWith("apps/user-ui/src/"))).toBe(true);
+    expect(files).toContain("apps/order-service/src/utils/buyer-refund-copy.ts");
+  });
+
+  it("excludes the ways this tree writes a comment, including the JSX form", () => {
+    // The filter's width, pinned. A JSX comment quoting the retired sentence is the natural way to
+    // explain this change on a .tsx page, and the first version of the filter would have redded on it.
+    const quoted = [
+      '{/* The refund was issued to your payment method, and this order does not record the amount. */}',
+      "// The refund was issued to your payment method.",
+      "/** The refund was issued to your payment method. */",
+      'const label = "kept"; // was issued, in a comment',
+      'const url = "https://example.test/path";',
+    ].join("\n");
+    expect(stripComments(quoted)).not.toMatch(/(?:was|has been|is being) issued/i);
+    // And a real copy line is still found, so the stripper is not eating the code with the comments.
+    expect(stripComments('const s = "The refund was issued to your payment method.";')).toMatch(/was issued/i);
+    expect(stripComments('const url = "https://example.test/path";')).toContain("https://example.test/path");
   });
 });

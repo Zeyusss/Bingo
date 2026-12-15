@@ -237,7 +237,7 @@ it("prints the unrecorded-amount sentence for a card order's own refund status",
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
-  expect(screen.getByText(/does not record the amount, so check your bank or wallet/)).toBeTruthy();
+  expect(screen.getByText(/cannot confirm it has reached your payment method yet/)).toBeTruthy();
 });
 
 // An open, undecided case carries no refund state, and a cash order can be cancelled

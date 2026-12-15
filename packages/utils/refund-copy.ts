@@ -186,18 +186,23 @@ export const refundedSettledSentence = (scope?: "agreed" | null): string =>
 export const refundedCardTitle = (): string => "Your refund is being processed";
 
 /**
- * What a buyer is told when the record says the refund was issued and does not record how much.
+ * What a buyer is told when the record says a refund was paid out and does not record how much.
  *
  * The label above this line is "Refund issued", because that is what the column says: the provider
  * paid the refund out. The line cannot say the same thing in money terms, because this order holds
  * no figure for it - not the amount and not that all of it came back - so "the refund is complete"
  * would claim a completion nobody can size, and "the refund is being processed" would contradict
  * the column beside it. The label and the line answer different questions: the label is the
- * record's status word, the line is a claim about money. This sentence keeps both true and gives
- * the buyer the one thing they can act on.
+ * record's status word, the line is a claim about money.
+ *
+ * It used to say the refund "was issued" and then send the buyer to look in their bank - a completed
+ * claim plus an errand, which is the shape #1745 removed everywhere else. That fix was scoped to the
+ * sentences the copy module produces through `refundLineFor`, and this arm sits outside that
+ * dispatcher, so it survived. The words now state the recorded fact and the limit of what this
+ * screen knows: a refund is on the order, and nobody here can confirm it reached the buyer's method.
  */
 export const refundedAmountUnrecordedSentence = (): string =>
-  "The refund was issued to your payment method, and this order does not record the amount, so check your bank or wallet.";
+  "A refund is recorded on this order, but we cannot confirm it has reached your payment method yet.";
 
 /**
  * The headline over the completion sentence.
