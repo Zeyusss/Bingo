@@ -71,4 +71,28 @@ describe.each(apps)("%s app: a write is not repeated after a 5xx", (_name, build
     await expect(query.fetch()).rejects.toThrow("Internal Server Error");
     expect(read.mock.calls.length).toBeGreaterThan(1);
   });
+
+  it("issues exactly one attempt for a 5xx that carries a route code", async () => {
+    // The composition the retry rule exists for, at the boundary the app installs: a route that
+    // decided something writes a code, and a code is an answer, so the query layer must not
+    // spend a second attempt asking the same question. A prose-only 5xx is the case above and
+    // stays retryable; this is the other half, and without it a change that dropped the code
+    // branch from mayRetryQuery would leave every client-level case green.
+    const client = build();
+    const read = jest.fn().mockImplementation(async () => {
+      throw Object.assign(new Error("RECORD_UNREADABLE"), {
+        response: { status: 500, data: { code: "RECORD_UNREADABLE" } },
+      });
+    });
+    const query = client.getQueryCache().build(client, {
+      queryKey: ["coded-5xx-single-attempt", _name],
+      queryFn: read,
+      retry: client.getDefaultOptions().queries?.retry,
+      retryDelay: 0,
+      gcTime: 0,
+    } as any);
+
+    await expect(query.fetch()).rejects.toThrow("RECORD_UNREADABLE");
+    expect(read.mock.calls.length).toBe(1);
+  });
 });

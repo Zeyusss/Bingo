@@ -26,6 +26,10 @@ type Retry = boolean | number | ((failureCount: number, error: any) => boolean);
 
 const asFunction = (retry: Retry | undefined) => {
   if (typeof retry === "function") return retry as (f: number, e: any) => boolean;
+  // `false` retries nothing at all, so it refuses a refusal as surely as the rule above does.
+  // It is the 500 case below that such a config cannot pass, which is why the deliberate ones
+  // are named in NON_RETRYING rather than dropped from the table.
+  if (retry === false) return () => false;
   // A number or a boolean is React Query's own shorthand, and it retries whatever it is
   // handed - including a refusal. One of these in a config is the bug this case exists
   // for, so it is measured as a failure rather than skipped.
@@ -44,13 +48,44 @@ const clients: Array<{ name: string; retry: Retry | undefined }> = [
   { name: "admin default", retry: createAdminClient().getDefaultOptions().queries?.retry as Retry },
   { name: "seller default", retry: createSellerClient().getDefaultOptions().queries?.retry as Retry },
   { name: "admin dashboard provider", retry: dashboardQueryClient.getDefaultOptions().queries?.retry as Retry },
-  ...Object.entries(adminConfigs)
-    .filter(([, cfg]: [string, any]) => cfg.retry !== false && cfg.retry !== undefined)
-    .map(([name, cfg]: [string, any]) => ({ name: `admin ${name}`, retry: cfg.retry as Retry })),
-  ...Object.entries(sellerConfigs)
-    .filter(([, cfg]: [string, any]) => cfg.retry !== false && cfg.retry !== undefined)
-    .map(([name, cfg]: [string, any]) => ({ name: `seller ${name}`, retry: cfg.retry as Retry })),
+  ...Object.entries(adminConfigs).map(([name, cfg]: [string, any]) => ({
+    name: `admin ${name}`,
+    retry: (cfg.retry ?? createAdminClient().getDefaultOptions().queries?.retry) as Retry,
+  })),
+  ...Object.entries(sellerConfigs).map(([name, cfg]: [string, any]) => ({
+    name: `seller ${name}`,
+    retry: (cfg.retry ?? createSellerClient().getDefaultOptions().queries?.retry) as Retry,
+  })),
 ];
+
+/**
+ * The configs that deliberately do not retry, by the name this table gives them.
+ *
+ * Two, and both were invisible until the filter above them was removed: `admin analytics` and
+ * `seller background` set `retry: false`, and the table dropped them on that value instead of
+ * asking whether it was deliberate. Named here so the answer is in the file; anything else that
+ * sets `false` fails the 500 case below rather than leaving the table.
+ */
+const NON_RETRYING: string[] = ["admin analytics", "seller background"];
+
+describe("the table keeps every config, so an omission is named", () => {
+  it("names only configs that exist, so a stale exemption fails", () => {
+    const names = new Set(clients.map(({ name }) => name));
+    expect(NON_RETRYING.filter((name) => !names.has(name))).toEqual([]);
+  });
+});
+
+describe("the configs that do not retry are named, and say so", () => {
+  // The exemption is a claim about the config, so it is measured rather than trusted: a name in
+  // NON_RETRYING whose config started retrying would otherwise be a comment hiding a retry.
+  it.each(NON_RETRYING)("%s retries nothing at all", (name) => {
+    const entry = clients.find((client) => client.name === name);
+    expect(entry).toBeDefined();
+    const decides = asFunction(entry!.retry);
+    expect(decides(0, refusal)).toBe(false);
+    expect(decides(0, serverError)).toBe(false);
+  });
+});
 
 describe("no query client spends its retry budget on a refusal", () => {
   it.each(clients)("$name refuses a 429 at every attempt it could make", ({ retry }) => {
@@ -63,7 +98,7 @@ describe("no query client spends its retry budget on a refusal", () => {
     ]);
   });
 
-  it.each(clients)("$name still retries a 500 within its budget", ({ retry }) => {
+  it.each(clients.filter(({ name }) => !NON_RETRYING.includes(name)))("$name still retries a 500 within its budget", ({ retry }) => {
     const decides = asFunction(retry);
     // At least the first retry after a 5xx, which is the behaviour this must not take
     // away with the refusal it does take away.
