@@ -18,7 +18,7 @@ const PART_BACK_PRICED =
 const PART_BACK_UNPRICED =
   "Part of the 80.00 EGP you paid has been refunded. The rest is still owed, and our team pays these back by hand.";
 const WHOLE_ORDER_MANUAL =
-  "The automatic refund did not go through. It is still owed, and our team pays these back by hand.";
+  "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
 
 const state = (over: Record<string, any> = {}) => ({
   status: "Paid",

@@ -61,6 +61,8 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 import prisma from "@packages/libs/prisma";
 import { resolveDeliveryDispute } from "../../apps/order-service/src/controllers/order/orders";
 import { MANUAL_REFUND_PROMISE_BUYER, REFUND_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
+import { HAND_REFUND_OWED_SENTENCE } from "../../packages/utils/refund-copy";
+import { refundLine } from "../../apps/user-ui/src/shared/refund-status";
 
 const db = prisma as any;
 
@@ -210,6 +212,12 @@ describe("resolveDeliveryDispute", () => {
     expect(data.refundStatus).toBe("manual");
     expect(data.refundOwedMinor).toBe(250_00);
     expect(data.refundNote).toMatch(/cash is with the seller/i);
+    // And the sentence that status selects for the buyer. This path attempts no automatic refund -
+    // there is no card payment to reverse, which is what the note says in words - so the line may
+    // not open by claiming one did not go through.
+    const line = refundLine(data.refundStatus);
+    expect(line).toBe(HAND_REFUND_OWED_SENTENCE);
+    expect(line).not.toMatch(/did not go through/i);
   });
 
   it("tells both the buyer and the seller", async () => {

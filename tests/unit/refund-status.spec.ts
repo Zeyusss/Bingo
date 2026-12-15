@@ -3,6 +3,7 @@ import { join } from "path";
 import {
   HAND_PAYOUT_ARMS,
   HAND_PAYOUT_SENTENCES,
+  HAND_REFUND_OWED_SENTENCE,
   HAND_REFUND_SETTLED_SENTENCE,
   REFUND_STATES,
   refundedCardSentence,
@@ -33,7 +34,6 @@ const NON_SENTENCE_NAMES = ["facts", "moneyBack", "true"] as const;
 const REFUND_LINE_SENTENCES = [
   "HAND_REFUND_SETTLED_SENTENCE",
   "HAND_REFUND_OWED_SENTENCE",
-  "HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE",
   "HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE",
   "REFUND_PENDING_SENTENCE",
   "REFUND_UNVERIFIED_SENTENCE",
@@ -123,10 +123,14 @@ describe("the buyer-facing words", () => {
     expect(line).not.toContain("was refunded");
   });
 
-  it("says the manual refund is still owed and names no payment channel", () => {
-    expect(refundLine("manual")).toBe(
-      "The automatic refund did not go through. It is still owed, and our team pays these back by hand.",
-    );
+  // Re-pinned 16 Dec. The old sentence opened "The automatic refund did not go through", which is
+  // false on both writers that reach `manual`: a cash-on-delivery dispute, where there is no card
+  // payment to reverse, and a row the sweep cannot watch, whether or not an attempt failed. It said
+  // the money is owed and a person pays it, and that is what it says now.
+  it("says the manual refund is owed and a person pays it, without claiming a failed attempt", () => {
+    expect(refundLine("manual")).toBe(HAND_REFUND_OWED_SENTENCE);
+    expect(refundLine("manual")).not.toContain("did not go through");
+    expect(refundLine("manual")).not.toContain("automatic");
   });
 
   it("gives each state a distinct label for the list", () => {

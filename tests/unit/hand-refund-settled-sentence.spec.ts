@@ -70,9 +70,15 @@ it("keeps one rail-free promise across every state a hand payout passes through"
   for (const line of handStates) {
     for (const rail of RAILS) expect(line.toLowerCase()).not.toContain(rail);
   }
-  // And they are still three distinct promises, so the rule above is not satisfied by collapsing
-  // them into one sentence that says nothing about which of the three the buyer is in.
-  expect(new Set(handStates).size).toBe(3);
+  // Two distinct promises now, not three, and the difference is deliberate: `manual` and
+  // `manual_pending` are one fact at two points - the money is owed and a person pays it - and only
+  // the settled state says something further. `manual` used to open "the automatic refund did not go
+  // through", which is false on both writers that reach it: a cash-on-delivery dispute, where there is
+  // no card payment to reverse, and a row the sweep cannot watch. Sharing the owed sentence is the
+  // fix; the settled sentence is what keeps this from being one sentence for everything.
+  expect(new Set(handStates).size).toBe(2);
+  expect(refundLineFor("manual")).toBe(refundLineFor("manual_pending"));
+  expect(refundLineFor("manual_settled")).not.toBe(refundLineFor("manual"));
 });
 
 it("prints the same words on the fold path the order page renders", () => {
