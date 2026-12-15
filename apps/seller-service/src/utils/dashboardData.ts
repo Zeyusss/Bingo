@@ -14,6 +14,7 @@ import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-dri
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { splitPercentages } from "@packages/utils/percent-split";
+import { isConversionFailure } from "@packages/utils/conversion-failure";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
   USA: { lat: 37.7749, lng: -122.4194 },
@@ -212,6 +213,81 @@ export async function fetchShopRevenueData(
  * This is the only chart that may say "net of recorded chargeback losses", because it is the
  * only one where a chargeback loss is on the day it happened.
  */
+/**
+ * The shop's ledger rows in the window, and the rows Prisma could not read.
+ *
+ * The chart's own read selects `createdAt`, which the schema declares required, so a row
+ * written without one - or with a value that is not a date, or an `amountMinor` that is not a
+ * number - makes Prisma throw `P2032` before any row arrives. `if (!row.createdAt) continue`
+ * below cannot save that: it guards a row that never gets this far. On a shop that has one such
+ * row the seller's money chart answered 500, which tells them nothing and tells us nothing when
+ * they report it.
+ *
+ * So the read is guarded the way the wallet's ledger read is (`seller-ledger-malformed.ts`): the
+ * unreadable rows are named by reading ids without the columns that cannot convert, then
+ * bisecting, and the chart is built from the rest. The count and a sample travel with the series
+ * so a smaller figure has a cause on the page rather than looking like a quiet week.
+ */
+const MONEY_CHART_GAP_SAMPLE = 20;
+const MONEY_CHART_SELECT = { amountMinor: true, direction: true, createdAt: true } as const;
+type MoneyChartRow = { amountMinor?: number | null; direction?: string | null; createdAt?: Date | null };
+
+/** Ids of this shop's ledger rows whose columns cannot be deserialized, found by bisection. */
+const unreadableLedgerRows = async (shopId: string): Promise<string[]> => {
+  // Every id, without the columns that cannot convert: this read cannot fail on the row it is
+  // looking for, which is the whole reason it comes first.
+  const ids = (
+    (await prisma.ledger_entries.findMany({ where: { shopId }, select: { id: true } })) as { id: string }[]
+  ).map((row) => row.id);
+  const bad: string[] = [];
+  const probe = async (chunk: string[]): Promise<void> => {
+    if (chunk.length === 0) return;
+    try {
+      // The chart's own selection plus the id, so the probe fails on exactly what the chart
+      // fails on and not on one column of it.
+      await prisma.ledger_entries.findMany({
+        where: { shopId, id: { in: chunk } },
+        select: { id: true, ...MONEY_CHART_SELECT },
+      });
+    } catch (error) {
+      if (!isConversionFailure(error)) throw error;
+      if (chunk.length === 1) {
+        bad.push(chunk[0]);
+        return;
+      }
+      const half = Math.ceil(chunk.length / 2);
+      await probe(chunk.slice(0, half));
+      await probe(chunk.slice(half));
+    }
+  };
+  // Chunks of 200 keep a healthy ledger to a handful of reads; the bisection narrows a chunk
+  // that failed to the rows themselves.
+  for (let i = 0; i < ids.length; i += 200) await probe(ids.slice(i, i + 200));
+  return bad;
+};
+
+const ledgerRowsForChart = async (
+  shopId: string,
+  startDate: Date,
+  endDate: Date,
+): Promise<{ rows: MoneyChartRow[]; gap: { count: number; ids: string[] } }> => {
+  const where = { shopId, createdAt: { gte: startDate, lte: endDate } };
+  try {
+    const rows = (await prisma.ledger_entries.findMany({ where, select: MONEY_CHART_SELECT })) as MoneyChartRow[];
+    return { rows, gap: { count: 0, ids: [] } };
+  } catch (error) {
+    if (!isConversionFailure(error)) throw error;
+    const unreadable = await unreadableLedgerRows(shopId);
+    const rows = unreadable.length
+      ? ((await prisma.ledger_entries.findMany({
+          where: { ...where, id: { notIn: unreadable } },
+          select: MONEY_CHART_SELECT,
+        })) as MoneyChartRow[])
+      : [];
+    return { rows, gap: { count: unreadable.length, ids: unreadable } };
+  }
+};
+
 export async function fetchShopMoneyChart(
   sellerId: string,
   period: "7d" | "30d" | "90d" = "30d",
@@ -222,16 +298,24 @@ export async function fetchShopMoneyChart(
   const endDate = dataPoints[dataPoints.length - 1].end;
 
   const shop = await prisma.shops.findUnique({ where: { sellerId }, select: { id: true } });
-  if (!shop) return [{ id: "money", color: "hsl(150, 70%, 45%)", data: dataPoints.map((d) => ({ x: d.label, y: 0 })) }];
+  // No shop is no ledger, so there is nothing unreadable to report: the same shape as the
+  // charted answer, with a zero gap, so a reader never has to test for the field's presence.
+  if (!shop)
+    return [
+      {
+        id: "money",
+        color: "hsl(150, 70%, 45%)",
+        data: dataPoints.map((d) => ({ x: d.label, y: 0 })),
+        ledgerGapCount: 0,
+        ledgerGapEntryIds: [] as string[],
+      },
+    ];
 
   // Every row the shop's ledger holds in the window. The amount is in minor units and the
   // direction is the row's own field, so the sum is a subtraction rather than a sign the
   // reader has to infer: a credit adds, a debit subtracts, and anything that is neither is
   // refused by the ledger's writer rather than guessed at here.
-  const rows = (await prisma.ledger_entries.findMany({
-    where: { shopId: shop.id, createdAt: { gte: startDate, lte: endDate } },
-    select: { amountMinor: true, direction: true, createdAt: true },
-  })) as Array<{ amountMinor?: number | null; direction?: string | null; createdAt?: Date | null }>;
+  const { rows, gap } = await ledgerRowsForChart(shop.id, startDate, endDate);
 
   const byLabel = new Map(dataPoints.map((d) => [d.label, 0]));
   for (const row of rows) {
@@ -248,6 +332,13 @@ export async function fetchShopMoneyChart(
       id: "money",
       color: "hsl(150, 70%, 45%)",
       data: dataPoints.map((d) => ({ x: d.label, y: byLabel.get(d.label) || 0 })),
+      // Rows of this shop's ledger that could not be read, and are therefore in no bar above: a
+      // row with no readable date cannot be said to belong to a day, so it is left out rather
+      // than guessed in. Counted and sampled, the wallet's own shape, so the difference between
+      // this chart and a seller's arithmetic is explainable instead of a smaller number with no
+      // cause on the page.
+      ledgerGapCount: gap.count,
+      ledgerGapEntryIds: gap.ids.slice(0, MONEY_CHART_GAP_SAMPLE),
     },
   ];
 }
