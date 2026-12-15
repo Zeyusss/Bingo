@@ -401,7 +401,7 @@ it("prints the shared manual-refund sentence on the case page", async () => {
   render(<CasePage />);
 
   await waitFor(() =>
-    expect(screen.getByText("Refund: The automatic refund did not go through. It is still owed, and our team pays these back by hand.")).toBeTruthy()
+    expect(screen.getByText("Refund: The money is still owed to you. Our team pays these back by hand rather than through your payment method.")).toBeTruthy()
   );
 });
 

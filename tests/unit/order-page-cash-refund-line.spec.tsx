@@ -101,7 +101,10 @@ it("prints the shared manual-refund sentence on a card order's page", async () =
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(/The automatic refund did not go through\. It is still owed, and our team pays these back by hand\./)).toBeTruthy());
+  // The owed sentence, spelled out here rather than imported: this case pinned the refusal wording
+  // until the cut that stopped the manual arm claiming an attempt was made, and a spec that reads
+  // the constant it is testing asserts nothing about the words the buyer sees.
+  await waitFor(() => expect(screen.getByText(/The money is still owed to you\. Our team pays these back by hand rather than through your payment method\./)).toBeTruthy());
 });
 
 // The settled-to-total shape, found by rendering at master 45558495: the money block stood down

@@ -252,10 +252,6 @@ export const HAND_REFUND_SETTLED_SENTENCE =
 export const HAND_REFUND_OWED_SENTENCE =
   "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
 
-/** The same fact on a refund the provider refused and a person has to settle. */
-export const HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE =
-  "The automatic refund did not go through. It is still owed, and our team pays these back by hand.";
-
 /** A refund the provider refused and a person has to settle with the buyer directly. */
 export const HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE =
   "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.";
@@ -270,7 +266,6 @@ export const HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE =
  */
 export const HAND_PAYOUT_SENTENCES: readonly string[] = [
   HAND_REFUND_OWED_SENTENCE,
-  HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE,
   HAND_REFUND_SETTLED_SENTENCE,
   HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE,
 ];
@@ -349,7 +344,20 @@ export const refundLineFor = (
     return REFUND_UNVERIFIED_SENTENCE;
   }
   if (state === "manual") {
-    return HAND_REFUND_OWED_AFTER_REFUSAL_SENTENCE;
+    // `manual` means a person owes the money, and three writers reach it:
+    // - a cash-on-delivery dispute (orders.ts:5296-5302), where there is no card payment to reverse;
+    // - a row the sweep cannot watch (orders.ts:2729), whether or not an attempt failed;
+    // - a provider refund that came back neither paid nor pending (orders.ts:5475), which writes the
+    //   note "The payment provider did not send this refund." That is the one path here where an
+    //   automatic attempt was in fact made and did not go through.
+    //
+    // One sentence has to be true for all three, so the failure clause was dropped deliberately rather
+    // than narrowed: "the automatic refund did not go through" is false on the first two, and this arm
+    // said it once before and it was removed (row 1376). What is true on all three is that the money
+    // is still owed and a person pays it back. A sentence that named the failed attempt would be right
+    // for the third writer and wrong for the other two; if that row deserves its own words, it needs
+    // its own state, which is the state-vocabulary row and not this one.
+    return HAND_REFUND_OWED_SENTENCE;
   }
   if (state === "manual_pending") {
     // The case recorded the amount as owed, and the refund queue exists to pay it
