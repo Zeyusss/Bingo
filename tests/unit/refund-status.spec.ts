@@ -24,6 +24,12 @@ const card = { paymentMethod: "Credit Card", status: "Cancelled" };
 // Every sentence `refundLineFor` may return, by name. Adding an arm means adding a name here, which is
 // where someone decides whether the new sentence describes money a person paid back - the decision the
 // membership guard cannot make for a sentence it has never seen.
+// The names a return statement mentions that are not sentences. Declared rather than written into the
+// filter, because a filter that can grow silently is a way to make the case above pass without naming
+// the sentence it caught: the next arm that reds it could add its own name here instead of to the list
+// above, and that looks exactly like a fix. The case below pins these three.
+const NON_SENTENCE_NAMES = ["facts", "moneyBack", "true"] as const;
+
 const REFUND_LINE_SENTENCES = [
   "HAND_REFUND_SETTLED_SENTENCE",
   "HAND_REFUND_OWED_SENTENCE",
@@ -299,9 +305,15 @@ describe("the buyer-facing words", () => {
     const returned = [...body.matchAll(/return ([^;]+);/g)].flatMap((m) =>
       [...m[1].matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)]
         .map((n) => n[1])
-        .filter((name) => name !== "facts" && name !== "moneyBack" && name !== "true")
+        .filter((name) => !NON_SENTENCE_NAMES.includes(name as any))
     );
     expect([...new Set(returned)].sort()).toEqual([...REFUND_LINE_SENTENCES].sort());
+  });
+
+  // The filter the scan uses, pinned. Without this, the way out of a red is to widen the filter rather
+  // than to name the sentence, and the case above would go green having learned nothing.
+  it("filters exactly the three names that are not sentences, and nothing else", () => {
+    expect([...NON_SENTENCE_NAMES].sort()).toEqual(["facts", "moneyBack", "true"]);
   });
 
   it("has no arm in refundLineFor for a state outside the declared set", () => {
