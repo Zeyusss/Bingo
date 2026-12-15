@@ -17,6 +17,8 @@ import { formatDay } from "@packages/utils/date";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { refundedReading, refundOwedReading } from "@packages/utils/order-status";
+import { DEFAULT_RELEASE_DELAY_DAYS } from "@packages/utils/seller-ledger";
+import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "apps/seller-ui/src/shared/utils/seller-wallet";
 
 const fetchPayments = async (queryString: string) => {
   // The totals come from the server, over every order the filter matches. This
@@ -77,6 +79,31 @@ const SellerPayments = () => {
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
   const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, earningsAfterLossesTotal: 0, lossesDeductedTotal: 0, lossesExceedingEarningTotal: 0, unrecordedFeePayments: 0, atRiskTotal: 0, owedTotal: 0, owedUnknownCount: 0, owedVerifyingCount: 0 }
+
+  // The wallet, for the one figure on this page that is money in hand. Same key and same fetch
+  // as the withdrawals page, so the two screens read one balance: this page's own totals are
+  // sums over the payments the filter matched, and the wallet credits an order only when it is
+  // delivered, then releases it after the shop's delay. A seller read the earnings figure as
+  // their balance and found the withdrawal form offering something smaller.
+  const wallet = useQuery({
+    queryKey: SELLER_WALLET_QUERY_KEY,
+    queryFn: fetchSellerWallet,
+  });
+  // A number, not something that converts to one: `Number(null)` is 0 and finite, so a payload
+  // that came back without a figure would take the figure arm and print "0.00 EGP" - a balance
+  // this page does not have. The route sends a number today, and this is about the sentence being
+  // true rather than about today's producer.
+  const walletAvailable = wallet.data?.availableMinor;
+  const availableMinor =
+    typeof walletAvailable === "number" && Number.isFinite(walletAvailable) ? walletAvailable : undefined;
+  // A read that failed, or one that came back without a figure, says so. Printing 0.00 for it
+  // would state a fact about the seller's balance that this page does not have.
+  const availableText =
+    availableMinor !== undefined
+      ? `Available to withdraw: ${formatEgp(availableMinor / 100)}`
+      : wallet.isLoading
+        ? "Available to withdraw: reading your wallet"
+        : "Available to withdraw: could not be read just now";
 
   const columns = useMemo(
     () => [
@@ -253,6 +280,16 @@ const SellerPayments = () => {
           <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} payments</span>
           </div>
+          {/* The only figure here that is money in hand, and the one a seller came to this
+              page to find. Read from the wallet endpoint, never from these payments: the
+              totals below are sums over the payments the filter matched, and the wallet holds
+              what has been delivered and released. It is shop-wide, so the filters below do
+              not move it, and the sentence under these badges says so. */}
+          <div className="bg-emerald-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-emerald-200 shadow-sm">
+            <span className="text-sm text-emerald-800 font-semibold font-[Work Sans]">
+              {availableText}
+            </span>
+          </div>
           {/* The headline is earnings, not revenue.
               It used to lead with "Total Revenue (after refunds)" and print "Your
               earnings" smaller beside it, so the largest figure on the page was money
@@ -355,6 +392,12 @@ const SellerPayments = () => {
             </div>
           )}
         </div>
+        {/* Two figures that were read as one. The wallet's answer and this page's sums cover
+            different populations and different moments, so the page says which is which rather
+            than leaving a seller to subtract one from the other and call the gap a mistake. */}
+        <p className="text-sm text-gray-500 mt-1 font-[Work Sans]">
+          Available to withdraw is your wallet&apos;s figure across all your orders, and the filters below do not change it. Your earnings here count every paid order the filter matches: the wallet credits an order when it is delivered and releases it {DEFAULT_RELEASE_DELAY_DAYS} days later, so a payment can appear in this list before any of it is withdrawable. Your withdrawals page shows what is still to be released, what a case is holding, and what you have already asked for.
+        </p>
       </div>
 
       <FilterControls
