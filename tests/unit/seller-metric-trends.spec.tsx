@@ -36,6 +36,10 @@ jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
 
 import { MetricsOverview } from "../../apps/seller-ui/src/shared/components/dashboard/MetricsOverview";
 
+// The wallet reading the card is given: one balance, so a case about another card
+// is not also a case about whether the wallet answered.
+const WALLET = { state: "read", availableMinor: 150000, releaseDelayDays: 7 } as const;
+
 // Every percentage that used to be printed as a trend, in the order the file
 // listed them.
 const FABRICATED_TRENDS = [12.5, 8.2, -2.1, 15.3, 2.1, 0.2];
@@ -46,7 +50,7 @@ const percentTexts = (html: string) =>
   Array.from(html.matchAll(/>([^<>]*%)</g)).map((match) => match[1].trim());
 
 describe("seller metric strip", () => {
-  const html = renderToStaticMarkup(React.createElement(MetricsOverview));
+  const html = renderToStaticMarkup(React.createElement(MetricsOverview, { wallet: WALLET }));
 
   it("prints the values the hook returned", () => {
     expect(html).toContain(STATS.totalProducts.toLocaleString());

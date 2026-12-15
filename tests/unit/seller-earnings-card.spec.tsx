@@ -12,6 +12,10 @@
 // compute are counted rather than summed as zero, and a loss larger than its own order's
 // value is reported as not deducted, because a total whose deduction is smaller than the
 // losses recorded is otherwise a number nobody can explain.
+// The wallet reading the card is given: one balance, so a case about another card
+// is not also a case about whether the wallet answered.
+const WALLET = { state: "read", availableMinor: 150000, releaseDelayDays: 7 } as const;
+
 const state: { current: any } = { current: null };
 
 jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
@@ -52,7 +56,7 @@ beforeEach(() => cleanup());
 it("leads with earnings and keeps revenue as a named supporting row", () => {
   state.current = stats();
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("Your earnings");
   expect(text()).toContain("1,000.00 EGP");
@@ -66,7 +70,7 @@ it("leads with earnings and keeps revenue as a named supporting row", () => {
 it("says how many orders the figure leaves out, rather than summing them as zero", () => {
   state.current = stats({ unpricedCount: 2 });
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("2 orders are not in this figure: no fee was recorded, so no earning could be worked out");
 });
@@ -74,7 +78,7 @@ it("says how many orders the figure leaves out, rather than summing them as zero
 it("says when a recorded loss was larger than its own order's value", () => {
   state.current = stats({ earningsTotal: 0, lossesDeductedTotal: 450, lossesExceedingEarningTotal: 450 });
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("450.00 EGP of recorded losses found nothing left to absorb on its own order and is not deducted here");
 });
@@ -82,7 +86,7 @@ it("says when a recorded loss was larger than its own order's value", () => {
 it("says nothing about either when neither is true of this shop", () => {
   state.current = stats();
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).not.toContain("not in this figure");
   expect(text()).not.toContain("larger than its order's value");
@@ -91,7 +95,7 @@ it("says nothing about either when neither is true of this shop", () => {
 it("says the figure is below zero when refunds and losses came out of more than the shop earned", () => {
   state.current = stats({ earningsTotal: -50, refundsTotal: 400 });
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("below zero");
   expect(text()).toContain("refunds and chargebacks of 400.00 EGP");
@@ -102,7 +106,7 @@ it("names no refunds on a figure that is below zero without any", () => {
   // so the sentence must not put a 0.00 EGP refund behind it.
   state.current = stats({ earningsTotal: -50, refundsTotal: 0 });
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("below zero");
   expect(text()).not.toContain("refunds and chargebacks of 0.00 EGP");

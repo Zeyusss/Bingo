@@ -47,6 +47,10 @@ import { fetchShopStats } from "../../apps/seller-service/src/utils/dashboardDat
 import { MetricsOverview } from "../../apps/seller-ui/src/shared/components/dashboard/MetricsOverview";
 import RevenueChart from "../../apps/seller-ui/src/shared/components/dashboard/RevenueChart";
 
+// The wallet reading the card is given: one balance, so a case about another card
+// is not also a case about whether the wallet answered.
+const WALLET = { state: "read", availableMinor: 150000, releaseDelayDays: 7 } as const;
+
 const db = prisma as any;
 
 const visibleText = (html: string): string =>
@@ -67,7 +71,7 @@ const base = {
 
 const render = (overrides: Record<string, unknown> = {}): string => {
   stats = { ...base, ...overrides };
-  return visibleText(renderToStaticMarkup(React.createElement(MetricsOverview)));
+  return visibleText(renderToStaticMarkup(React.createElement(MetricsOverview, { wallet: WALLET })));
 };
 
 beforeEach(() => {

@@ -4,6 +4,10 @@
 // Row 840, the card half: what a person actually sees on the dashboard's Total
 // Revenue tile. The figures come from the server, so this renders the card with
 // the numbers the new rule produces and reads the text off the page.
+// The wallet reading the card is given: one balance, so a case about another card
+// is not also a case about whether the wallet answered.
+const WALLET = { state: "read", availableMinor: 150000, releaseDelayDays: 7 } as const;
+
 const state: { current: any } = { current: null };
 
 jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
@@ -38,7 +42,7 @@ beforeEach(() => cleanup());
 it("says nothing about risk when no chargeback is open", () => {
   state.current = stats();
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   // The card leads with earnings now (row 1820's other half), and the case's own subject is
   // unchanged: with nothing open there is no at-risk line under it.
@@ -53,7 +57,7 @@ it("names the money in open chargebacks beside the revenue, not inside it", () =
   // line under it says what the bank may still take.
   state.current = stats({ totalRevenue: 100, earningsTotal: 100, atRiskTotal: 100 });
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("100.00 EGP");
   expect(text()).toContain("100.00 EGP at risk in open chargebacks");
@@ -64,7 +68,7 @@ it("says why a negative earnings figure is negative", () => {
   // still names the revenue it came out of, rather than reading as an ordinary deduction.
   state.current = stats({ totalRevenue: -20, earningsTotal: -20, refundsTotal: 120 });
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("-20.00 EGP");
   expect(text()).toContain("below zero");

@@ -1,7 +1,7 @@
 "use client";
 import { unreadCountOf } from "@packages/utils/notification-count";
 import React, { useState } from "react";
-import { MetricsOverview } from "../../../shared/components/dashboard/MetricsOverview";
+import { MetricsOverview, type WalletReading } from "../../../shared/components/dashboard/MetricsOverview";
 import RevenueChart from "../../../shared/components/dashboard/RevenueChart";
 import RecentOrdersTable from "../../../shared/components/dashboard/RecentOrdersTable";
 import TopSellingProducts from "../../../shared/components/dashboard/TopSellingProducts";
@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import useSeller from "../../../hooks/useSeller";
 import { useQuery } from "@tanstack/react-query";
+import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "../../../shared/utils/seller-wallet";
 import enhancedAxiosInstance from "../../../utils/axiosInstance";
 import { useRouter } from "next/navigation";
 import { formatDay } from "@packages/utils/date";
@@ -186,6 +187,29 @@ function DashboardContent() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showVerifiedBanner, setShowVerifiedBanner] = useState(false);
   
+  // The wallet, for the one figure on this screen a seller can withdraw. Same key and same fetch
+  // as the payments and withdrawals pages, so all three name one balance.
+  const wallet = useQuery({
+    queryKey: SELLER_WALLET_QUERY_KEY,
+    queryFn: fetchSellerWallet,
+  });
+  const walletAvailable = wallet.data?.availableMinor;
+  // Both figures arrive as numbers or not at all: `Number(null)` is 0 and finite, so a payload that
+  // came back without one would be read as a balance of zero, or as a zero-day hold that promises
+  // money is released on delivery when the shop waits a week. A payload with no term passes none
+  // on, and the card says no term; it does not print the platform default over this shop's term.
+  const sentDelay = wallet.data?.releaseDelayDays;
+  const walletReading: WalletReading =
+    typeof walletAvailable === "number" && Number.isFinite(walletAvailable)
+      ? {
+          state: "read",
+          availableMinor: walletAvailable,
+          ...(typeof sentDelay === "number" && Number.isFinite(sentDelay) ? { releaseDelayDays: sentDelay } : {}),
+        }
+      : wallet.isLoading
+        ? { state: "reading" }
+        : { state: "unreadable" };
+
   // Fetch unread notifications count for badge
   const { data: notificationsData } = useQuery({
     queryKey: ["unread-notifications-count"],
@@ -431,7 +455,7 @@ function DashboardContent() {
                 Your shop's key metrics at a glance
               </p>
             </div>
-            <MetricsOverview />
+            <MetricsOverview wallet={walletReading} />
           </div>
 
           {/* Revenue Trends */}

@@ -31,6 +31,10 @@ import prisma from "@packages/libs/prisma";
 import { fetchShopStats } from "../../apps/seller-service/src/utils/dashboardData";
 import { MetricsOverview } from "../../apps/seller-ui/src/shared/components/dashboard/MetricsOverview";
 
+// The wallet reading the card is given: one balance, so a case about another card
+// is not also a case about whether the wallet answered.
+const WALLET = { state: "read", availableMinor: 150000, releaseDelayDays: 7 } as const;
+
 const db = prisma as any;
 
 beforeEach(() => {
@@ -96,7 +100,7 @@ describe("the revenue card names the refunds", () => {
       conversionRate: 0,
       averageRating: 0,
     };
-    const html = renderToStaticMarkup(React.createElement(MetricsOverview));
+    const html = renderToStaticMarkup(React.createElement(MetricsOverview, { wallet: WALLET }));
 
     // Both halves: the headline reads as earnings, and the deduction is named with its amount.
     // A card that says a deduction happened without saying how much has traded row 407's
@@ -116,7 +120,7 @@ describe("the revenue card names the refunds", () => {
       conversionRate: 0,
       averageRating: 0,
     };
-    const html = renderToStaticMarkup(React.createElement(MetricsOverview));
+    const html = renderToStaticMarkup(React.createElement(MetricsOverview, { wallet: WALLET }));
     const text = visibleText(html);
 
     // The behaviour this case pins is unchanged: with nothing refunded there is no amount to

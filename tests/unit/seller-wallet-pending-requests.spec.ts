@@ -12,6 +12,7 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  releaseDelayDaysForShop: jest.fn(async () => 7),
   __esModule: true,
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),

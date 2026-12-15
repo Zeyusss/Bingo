@@ -12,6 +12,10 @@
 // It has to be conditional. A line every seller sees about a thing that never happened to
 // them is how a real warning becomes wallpaper, so the case asserts the absence as well as
 // the sentence.
+// The wallet reading the card is given: one balance, so a case about another card
+// is not also a case about whether the wallet answered.
+const WALLET = { state: "read", availableMinor: 150000, releaseDelayDays: 7 } as const;
+
 const state: { current: any } = { current: null };
 
 jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
@@ -48,7 +52,7 @@ beforeEach(() => cleanup());
 it("says nothing about a connected account when no loss was taken from one", () => {
   state.current = stats();
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("Your earnings");
   expect(text()).toContain("400.00 EGP");
@@ -58,7 +62,7 @@ it("says nothing about a connected account when no loss was taken from one", () 
 it("says where the loss went when it came out of the seller's own account", () => {
   state.current = stats({ connectedAccountLossTotal: 100 });
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("400.00 EGP");
   expect(text()).toContain(
@@ -71,7 +75,7 @@ it("shows the at-risk line and the connected-account line as two statements", ()
   // bank may still take, the other is money it already took somewhere else.
   state.current = stats({ atRiskTotal: 50, connectedAccountLossTotal: 100 });
 
-  render(<MetricsOverview />);
+  render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("50.00 EGP at risk in open chargebacks");
   expect(text()).toContain("100.00 EGP of this came out of your connected account");

@@ -8,13 +8,48 @@ import {
   Star,
   Store,
   Banknote,
+  Wallet,
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
 import { Button } from "./ui/Button";
-import { formatEgp } from "@packages/utils/currency";
+import { MISSING_AMOUNT, formatEgp } from "@packages/utils/currency";
 
-export const MetricsOverview: React.FC = () => {
+/**
+ * What the wallet said, as three states rather than a number and a boolean.
+ *
+ * The card must not print a balance it does not have: a failed read, one that has not answered,
+ * and an answer with no figure are three different facts about the request, and only a number is
+ * a fact about the shop. `{ availableMinor: undefined }` would let a caller pass a reading that
+ * renders as a zero, which is the defect row 1842 removed from the revenue card.
+ */
+export type WalletReading =
+  | { state: "reading" }
+  | { state: "unreadable" }
+  | { state: "read"; availableMinor: number; releaseDelayDays?: number };
+
+/**
+ * The shop's hold, as a rule about the shop's setting rather than about the figure above it.
+ *
+ * `availableMinor` is money the ledger has already released, so the term cannot hang off the
+ * balance: "Your wallet's balance, released 7 days after delivery" tells a seller the money in
+ * front of them lands next week, and on the zero arm it promises something about the order they
+ * happen to be looking at. The balance says it is available now; the term says what the shop's
+ * rule is for money still to come.
+ *
+ * The hold is the shop's own (sellers.releaseDelayDays, honoured by the ledger), so the card names
+ * the term that applies here rather than the platform default. Zero and one are said as sentences
+ * rather than as "0 days later" and "1 days later". A reading that arrived without the term says
+ * the balance and no term at all, rather than falling back to a default this shop may not have.
+ */
+const releaseRuleOf = (days: number): string =>
+  days === 0
+    ? "Money is released as soon as an order is delivered."
+    : days === 1
+      ? "Money is released a day after delivery."
+      : `Money is released ${days} days after delivery.`;
+
+export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet }) => {
   const { data: stats, isLoading, error, refetch } = useSystemStats();
 
   if (error) {
@@ -137,6 +172,28 @@ export const MetricsOverview: React.FC = () => {
           : "",
       ].filter(Boolean),
       icon: <Banknote className="h-5 w-5" />,
+    },
+    {
+      // The figure a seller can act on, beside the one they earned. "Your earnings" above is a sum
+      // over paid orders; the wallet credits an order when it is delivered and releases it after
+      // this shop's hold - sellers.releaseDelayDays, which the ledger plans with, and the platform
+      // default only for a shop that has not set one - so a shop can have earned 2,700.00 and be
+      // able to withdraw nothing, and that larger number was the only money figure on this screen.
+      //
+      // It is read from the wallet's own endpoint, through the module the payments page reads, so
+      // the two screens cannot name different balances. A read that failed, one that has not
+      // answered and one that came back without a figure each name no figure at all: "0.00 EGP"
+      // over a failed request is a statement about the shop where the truth is a statement about
+      // the request (row 1842), and a dash is what the currency module uses for that.
+      title: "Available to withdraw",
+      value: wallet.state === "read" ? formatEgp(wallet.availableMinor / 100) : MISSING_AMOUNT,
+      description:
+        wallet.state === "read"
+          ? `Your wallet's balance, available now.${wallet.releaseDelayDays === undefined ? "" : ` ${releaseRuleOf(wallet.releaseDelayDays)}`} Your earnings above count paid orders that may not be released yet.`
+          : wallet.state === "reading"
+            ? "Reading your wallet's balance."
+            : "Your wallet could not be read just now, so there is no balance to show. Your earnings above count paid orders and are not this balance.",
+      icon: <Wallet className="h-5 w-5" />,
     },
     {
       // The denominator is unique signed-in visitors, not sessions and not

@@ -13,6 +13,7 @@ import {
   unattributedMinorForShop,
   discountMinorForShop,
   syncSellerLedgerForOrder,
+  releaseDelayDaysForShop,
 } from "../../utils/seller-ledger-write";
 import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { MALFORMED_ROW_SAMPLE } from "../../utils/seller-ledger-malformed";
@@ -91,10 +92,19 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
       refundReservedMinor,
     });
 
+    // This shop's release delay, read through the helper the ledger itself uses, so every screen
+    // that says when money becomes withdrawable names this shop's term rather than the platform
+    // default. A shop can be given a longer hold without a deploy (sellers.releaseDelayDays) and
+    // the ledger honours it; a screen printing 7 regardless describes someone else's term.
+    const releaseDelayDays = await releaseDelayDaysForShop(shopId);
+
     return res.status(200).json({
       success: true,
       wallet: {
         currency: "EGP",
+        // How long this shop's money waits after a delivery before it can be withdrawn, in days:
+        // the figure the sentence about release names, from the helper the ledger plans with.
+        releaseDelayDays,
         // Minor units, the unit the ledger and the provider both use. The screen
         // formats; it does not divide by a hundred and round on its own.
         //
