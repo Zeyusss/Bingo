@@ -4,7 +4,7 @@ import { NotFoundError } from "@packages/error-handler";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
-import { stringKeyedOrderIds, withShopScope } from "../../utils/order-support";
+import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
 import { NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf } from "@packages/utils/order-status";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";

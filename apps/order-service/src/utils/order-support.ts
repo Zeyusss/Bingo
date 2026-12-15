@@ -6,14 +6,6 @@ import type { DerivedOrderState } from "@packages/utils/order-state";
 import { refundStatusOf } from "@packages/utils/refund-status";
 import { BUYER_REASON_SENTENCES, CASE_STATUSES, caseEligibility, caseWindowClosesAtForOrder, refundLimitAtForOrder, type CaseStatus } from "./case-rules";
 import { orderIdEitherType } from "./order-case-rows";
-import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
-
-// The two arms of "this shop's orders" moved to `@packages/utils/shop-scoped-orders` when the seller
-// dashboard needed the same question answered. They are re-exported here because this module is where
-// the order service's callers already look for them; the bodies are unchanged, and the only difference
-// at a call site is the client, which a package cannot import for itself.
-export { stringKeyedOrderIds, withShopScope };
-
 // Row 221. The delivered clock counts from the product's own return window, and the order
 // does not carry it: it lives on the products the order's items point at, so the caller
 // resolves it and the rule stays pure. On a multi-item order the widest window wins,

@@ -22,7 +22,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     shops: { findUnique: jest.fn() },
     products: { count: jest.fn() },
-    orders: { count: jest.fn(), findMany: jest.fn() },
+    orders: { count: jest.fn(), findMany: jest.fn(), aggregateRaw: jest.fn() },
     shopAnalytics: { findUnique: jest.fn() },
   },
 }));
@@ -84,6 +84,10 @@ beforeEach(() => {
   });
   db.products.count.mockResolvedValue(0);
   db.orders.count.mockResolvedValue(0);
+  // The shop scope's raw read: this shop's orders are all keyed as ObjectId, so the anomalous
+  // set is empty. What a shop keyed both ways does is pinned in
+  // seller-dashboard-both-shop-key-types.spec.ts.
+  db.orders.aggregateRaw.mockResolvedValue([]);
   db.shopAnalytics.findUnique.mockResolvedValue({ totalVisitors: 0 });
 });
 

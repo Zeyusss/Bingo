@@ -14,7 +14,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     shops: { findUnique: jest.fn() },
     products: { count: jest.fn() },
-    orders: { count: jest.fn(), findMany: jest.fn() },
+    orders: { count: jest.fn(), findMany: jest.fn(), aggregateRaw: jest.fn() },
     shopAnalytics: { findUnique: jest.fn() },
   },
 }));
@@ -36,6 +36,10 @@ beforeEach(() => {
     .mockResolvedValue({ ratings: 4.5 });
   db.products.count.mockResolvedValue(5);
   db.orders.count.mockResolvedValue(1);
+  // The shop scope's raw read: this shop's orders are all keyed as ObjectId, so the anomalous
+  // set is empty. What a shop keyed both ways does is pinned in
+  // seller-dashboard-both-shop-key-types.spec.ts.
+  db.orders.aggregateRaw.mockResolvedValue([]);
   // The rows behind the revenue card. The conversion numerator is counted from
   // these, not from a second query, so the two figures cannot disagree.
   db.orders.findMany.mockResolvedValue([{ total: 1000 }]);

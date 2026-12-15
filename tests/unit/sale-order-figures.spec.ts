@@ -16,7 +16,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     shops: { findUnique: jest.fn(), findMany: jest.fn() },
     products: { findMany: jest.fn(), count: jest.fn() },
-    orders: { findMany: jest.fn(), count: jest.fn(), aggregate: jest.fn() },
+    orders: { findMany: jest.fn(), count: jest.fn(), aggregate: jest.fn(), aggregateRaw: jest.fn() },
     order_items: { findMany: jest.fn() },
     shopAnalytics: { findUnique: jest.fn() },
     users: { findUnique: jest.fn(), count: jest.fn() },
@@ -71,6 +71,10 @@ beforeEach(() => {
   db.orders.findMany.mockResolvedValue([]);
   db.orders.count.mockResolvedValue(0);
   db.orders.aggregate.mockResolvedValue({ _sum: { total: 0 } });
+  // The shop scope's raw read: this shop's orders are all keyed as ObjectId, so the anomalous
+  // set is empty. What a shop keyed both ways does is pinned in
+  // seller-dashboard-both-shop-key-types.spec.ts.
+  db.orders.aggregateRaw.mockResolvedValue([]);
   db.order_items.findMany.mockResolvedValue([
     { productId: "p1", quantity: 2, price: 100 },
   ]);
@@ -182,7 +186,11 @@ describe("seller dashboard, orders today", () => {
 
     const ordersToday = db.orders.count.mock.calls[0][0].where;
     expect(ordersToday.status).toBe("Paid");
-    expect(ordersToday.shopId).toBe("shop1");
+    // The shop scope sits in AND rather than at the top level: a second top-level arm would
+    // replace the search filter's own OR, and the scope has to sit beside it instead. This shop's
+    // rows are all keyed as ObjectId, so the anomalous branch is the bare shop id.
+    expect(ordersToday.shopId).toBeUndefined();
+    expect(ordersToday.AND).toEqual([{ shopId: "shop1" }]);
     expect(ordersToday.createdAt).toBeDefined();
   });
 });

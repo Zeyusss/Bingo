@@ -29,6 +29,10 @@ jest.mock("@packages/libs/prisma", () => {
     orders: {
       count: async () => state.rows.length,
       findMany: async () => state.rows.map((row: any) => ({ ...row })),
+      // The shop scope's raw read: this shop's orders are all keyed as ObjectId, so the anomalous
+      // set is empty. What a shop keyed both ways does is pinned in
+      // seller-dashboard-both-shop-key-types.spec.ts.
+      aggregateRaw: async () => [],
     },
     shopAnalytics: { findUnique: async () => ({ totalVisitors: 10 }) },
   };
