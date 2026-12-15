@@ -1,10 +1,11 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { X, Search, ChevronRight } from "lucide-react";
 import { CATEGORY_OPTIONS } from "@packages/libs/validation/categories";
 import { useEscapeToClose } from "../../hooks/useEscapeToClose";
+import { LAYER, setDrawerOpen } from "@packages/utils/layers";
 
 // Named by canonical slug, never by a typed label. The label comes from the same list the seller
 // form and the product filter use (packages/libs/validation/categories.ts), so it cannot drift
@@ -67,6 +68,13 @@ const SidebarMobile = ({
   // leave.
   useEscapeToClose(isOpen, onClose);
 
+  // The toaster sits above this drawer and has to clear its tab strip while the drawer is open, so
+  // the drawer tells the store rather than the provider reaching into it.
+  useEffect(() => {
+    setDrawerOpen(isOpen);
+    return () => setDrawerOpen(false);
+  }, [isOpen]);
+
   return (
     <>
       {/* Off-canvas is not the same as out of the page: a drawer parked at -280px still takes focus
@@ -74,7 +82,8 @@ const SidebarMobile = ({
           backdrop is what a reader taps to put it back. */}
       {isOpen ? (
         <div
-          className="fixed inset-0 bg-black/40 z-[9998] lg:hidden"
+          className="fixed inset-0 bg-black/40 lg:hidden"
+          style={{ zIndex: LAYER.backdrop }}
           onClick={onClose}
           aria-hidden="true"
         />
@@ -82,7 +91,8 @@ const SidebarMobile = ({
       <div
         aria-hidden={!isOpen}
         data-testid="mobile-drawer-panel"
-        className={`fixed top-0 left-0 h-full w-[280px] bg-white z-[9999] shadow transition-transform duration-300 ${
+        style={{ zIndex: LAYER.drawer }}
+        className={`fixed top-0 left-0 h-full w-[280px] bg-white shadow transition-transform duration-300 ${
           isOpen ? "translate-x-0 visible" : "-translate-x-full invisible"
         }`}
       >

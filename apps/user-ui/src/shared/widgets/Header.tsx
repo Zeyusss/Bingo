@@ -17,6 +17,7 @@ import NotificationDropdown from "../components/notifications/NotificationDropdo
 import UserProfileDropdown from "../components/profile/UserProfileDropdown";
 import { useRouter } from "next/navigation";
 import { appendSearchFilters } from "../../utils/search-params";
+import { LAYER } from "@packages/utils/layers";
 
 const Header = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -56,7 +57,12 @@ const Header = () => {
       <TopBar />
 
       <div
-        className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-4 py-3 lg:hidden border-b bg-white"
+        className="fixed top-0 left-0 right-0 flex items-center justify-between px-4 py-3 lg:hidden border-b bg-white"
+        // Sticky application chrome, so the drawer's scrim covers it: at a literal 50 it sat above the
+        // scrim at the backdrop rung, and the cart and account controls stayed lit and tappable through
+        // the drawer that was open over them. The drawer's panel ties at the same rung and only wins by
+        // document order, which is not an ordering.
+        style={{ zIndex: LAYER.chrome }}
       >
         {/* The way into the drawer, named and focusable like the way out of it. A bare icon with an
             onClick is pointer-only: no tab stop, nothing for a screen reader to announce. */}

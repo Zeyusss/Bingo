@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { formatEgp } from "@packages/utils/currency";
 import { lineKeyOf } from "../../../utils/variant-key";
 import { cartSubtotal, cartUnitPrice } from "../../../utils/cart-price";
+import { LAYER } from "@packages/utils/layers";
 
 interface SideCartProps {
   isOpen: boolean;
@@ -63,15 +64,35 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
   return (
     <>
       {(isOpen || isAnimating) && (
-        <div className="fixed inset-0 z-50 overflow-hidden">
-          <div className="absolute inset-0 overflow-hidden">
-            <div 
-              className={`absolute inset-0 bg-black transition-opacity duration-300 ${
-                isOpen ? 'bg-opacity-50' : 'bg-opacity-0'
-              }`}
-              onClick={onClose}
-            />
-            <div className={`fixed right-0 top-0 h-full w-full max-w-md transform transition-transform duration-300 ease-in-out ${
+        // Two rungs, and no positioned ancestor between either of them and the body.
+        //
+        // The scrim has to leave the app's own bars live - the menu button must still open the drawer
+        // while the cart is open - so it sits below chrome at LAYER.scrim. The panel has to be above
+        // those bars, because the header painted across its title and its close control, so it sits
+        // above chrome at LAYER.sheet and still below the drawer's scrim.
+        //
+        // The wrapper is gone on purpose. `position: fixed` creates a stacking context even at
+        // `z-index: auto`, so a fixed wrapper holding both children put their rungs inside it and the
+        // panel never competed with the header at all: measured on the stack, the panel at 35, then at
+        // 1000, then at 9999 all left the header painting over it, and only a rung on the wrapper
+        // itself moved it - which is the one number that would collapse the split again. As siblings
+        // in the root both children resolve against the header, which is the comparison that matters.
+        //
+        // What the split costs: with the scrim at 25 and the header at 30 the whole header sits above
+        // the cart's scrim, not only the menu button. On any width where the panel is narrower than
+        // the viewport every header control therefore stays live while the cart is open. That is the
+        // price of keeping the menu usable, and it is written down here rather than discovered.
+        <>
+          <div
+            className={`fixed inset-0 bg-black transition-opacity duration-300 ${
+              isOpen ? 'bg-opacity-50' : 'bg-opacity-0'
+            }`}
+            style={{ zIndex: LAYER.scrim }}
+            onClick={onClose}
+          />
+            <div
+              style={{ zIndex: LAYER.sheet }}
+              className={`fixed right-0 top-0 h-full w-full max-w-md transform transition-transform duration-300 ease-in-out ${
               isOpen ? 'translate-x-0' : 'translate-x-full'
             }`}>
               <div className="flex h-full flex-col bg-white shadow-2xl">
@@ -246,8 +267,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                 )}
               </div>
             </div>
-          </div>
-        </div>
+        </>
       )}
     </>
   );
