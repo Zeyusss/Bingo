@@ -4,9 +4,10 @@ import {
   countFiltersApplied,
   countFiltersDiffering,
   filtersDifferFromDefaults,
+  filtersFromSearchParams,
 } from "apps/user-ui/src/utils/search-params";
 
-import React, { useState, useEffect, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Grid, List, Filter } from 'lucide-react';
 import AdvancedSearchBar from '../../../shared/components/search/AdvancedSearchBar';
@@ -48,15 +49,7 @@ interface SearchResponse {
   filters: any;
 }
 
-interface SearchFilters {
-  categories: string;
-  brand: string;
-  minPrice: string;
-  maxPrice: string;
-  tags: string[];
-  inStock: boolean;
-  sortBy: string;
-}
+import type { SearchFilters } from "apps/user-ui/src/utils/search-params";
 
 const SearchPage: React.FC = () => {
   const searchParams = useSearchParams();
@@ -73,18 +66,21 @@ const SearchPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [showFilters, setShowFilters] = useState(false);
-  const [filters, setFilters] = useState<SearchFilters>({
-    categories: searchParams.get('categories') || '',
-    brand: searchParams.get('brand') || '',
-    minPrice: searchParams.get('minPrice') || '',
-    maxPrice: searchParams.get('maxPrice') || '',
-    tags: searchParams.get('tags')?.split(',').filter(Boolean) || [],
-    inStock: searchParams.get('inStock') !== 'false',
-    sortBy: searchParams.get('sortBy') || 'relevance'
-  });
-
+  // The address is the source of truth. Every writer - the header door, this page's own bar, a chip's
+  // x, the sort select, Apply - pushes a URL, and the search is what happens when that URL changes.
+  // The page used to keep its own copy in state that some handlers updated and others did not: the
+  // header's Apply pushed a correct URL, the page never learned about it, and the grid stayed
+  // unfiltered under an address that claimed the filter.
+  const address = searchParams.toString();
+  const filters = useMemo(() => filtersFromSearchParams(searchParams), [address]);
   const query = searchParams.get('q') || '';
   const currentPage = parseInt(searchParams.get('page') || '1');
+
+  // What the drawer is editing, and the one piece of filter state the page still owns. A drawer needs
+  // a draft: a price typed into it must not navigate on every keystroke, which is what it used to do
+  // because it edited the searched state directly. Seeded from the address each time it opens, so it
+  // opens on what the buyer is looking at rather than on defaults.
+  const [draftFilters, setDraftFilters] = useState<SearchFilters>(filters);
 
   useEffect(() => {
     // The page searches on arrival, always. With nothing chosen that is the first page of active
@@ -98,7 +94,7 @@ const SearchPage: React.FC = () => {
     // filter-only change worth a navigation) is a different question, and it is answered in the bar
     // by `hasChosenFilter`. The page's answer is that a visitor with no filters still wants products.
     void performSearch();
-  }, [query, currentPage, filters]);
+  }, [address]);
 
   const performSearch = async () => {
     setLoading(true);
@@ -132,39 +128,36 @@ const SearchPage: React.FC = () => {
     }
   };
 
-  const handleSearch = (searchQuery: string, searchFilters?: any) => {
+  // The one writer. A search is a URL, and the effect above is what turns a URL into a request, so no
+  // handler has to remember to call the search as well as move the address - which is how the header's
+  // Apply came to move the address and nothing else.
+  const pushSearch = (nextFilters: SearchFilters, nextQuery: string = query) => {
     const params = new URLSearchParams();
-    if (searchQuery) params.set('q', searchQuery);
+    if (nextQuery.trim()) params.set('q', nextQuery);
     params.set('page', '1');
-
-    const finalFilters = searchFilters || filters;
-    // The state follows what was applied. Without this the URL moved and the effect's own
-    // dependencies did not, so a filter-only apply from the header's drawer pushed
-    // `?categories=pottery` and issued no search at all - a URL that claims a filter the grid
-    // never applied, which a buyer can then share.
-    setFilters(finalFilters);
-    appendSearchFilters(params, finalFilters);
-
+    appendSearchFilters(params, nextFilters);
     router.push(`/search?${params.toString()}`);
   };
 
-  const handleFiltersChange = (newFilters: any) => {
-    setFilters(newFilters);
+  const handleSearch = (searchQuery: string, searchFilters?: any) => {
+    pushSearch(searchFilters || filters, searchQuery);
   };
 
-  // The state the page opened in, which is what "nothing changed" is measured against. A ref rather
-  // than a constant because the page opens on whatever the URL already said: arriving at
-  // `?inStock=false` and pressing Apply without touching anything is still nothing changed. It is
-  // deliberately not updated by a search - this is a fact about arrival, not about the last apply.
-  const openedWith = useRef<any>(filters);
+  // A chip's x and the sort select are choices the buyer made and can see; they go straight to the
+  // address. The drawer is the one surface with a draft, because it is the one where the buyer edits
+  // several fields before saying so.
+  const handleFiltersChange = (newFilters: SearchFilters) => {
+    pushSearch(newFilters);
+  };
 
   const handleApplyFilters = () => {
-    // Apply asks the page's question, which is not the bar's: has the buyer changed anything since
-    // this page opened? Without this the handler navigated unconditionally, so Apply with nothing
-    // changed took the buyer from /search to /search?page=1&inStock=true with the same grid and no
-    // search issued.
-    if (!query.trim() && !filtersDifferFromDefaults(filters, openedWith.current)) return;
-    handleSearch(query, filters);
+    setShowFilters(false);
+    // Nothing changed since the address was last written is nothing to do: Apply closes the drawer and
+    // the search on screen stays as it is. What it is measured against is the address, which is what
+    // the buyer is looking at - the page used to compare against a snapshot of its own state and
+    // navigate anyway when a query was present.
+    if (!filtersDifferFromDefaults(draftFilters, filters)) return;
+    pushSearch(draftFilters);
   };
 
   const handlePageChange = (page: number) => {
@@ -174,9 +167,7 @@ const SearchPage: React.FC = () => {
   };
 
   const handleSortChange = (sortBy: string) => {
-    const newFilters = { ...filters, sortBy };
-    setFilters(newFilters);
-    handleSearch(query, newFilters);
+    pushSearch({ ...filters, sortBy });
   };
 
   return (
@@ -236,7 +227,12 @@ const SearchPage: React.FC = () => {
               </select>
 
               <button
-                onClick={() => setShowFilters(true)}
+                onClick={() => {
+                  // Open on the address: the drawer shows the search the buyer is looking at, not the
+                  // defaults it happened to mount with.
+                  setDraftFilters(filters);
+                  setShowFilters(true);
+                }}
                 className="flex items-center space-x-2 px-4 py-2 border border-gray-300 rounded-md hover:bg-gray-50 transition-colors"
               >
                 <Filter size={20} />
@@ -402,15 +398,6 @@ const SearchPage: React.FC = () => {
             </p>
             <button
               onClick={() => {
-                setFilters({
-                  categories: '',
-                  brand: '',
-                  minPrice: '',
-                  maxPrice: '',
-                  tags: [],
-                  inStock: true,
-                  sortBy: 'relevance'
-                });
                 router.push('/search');
               }}
               className="px-6 py-3 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors"
@@ -423,10 +410,10 @@ const SearchPage: React.FC = () => {
       <SearchFiltersModal
         isOpen={showFilters}
         onClose={() => setShowFilters(false)}
-        filters={filters}
-        onFiltersChange={handleFiltersChange}
+        filters={draftFilters}
+        onFiltersChange={setDraftFilters}
         onApplyFilters={handleApplyFilters}
-        activeCount={countFiltersDiffering(filters, openedWith.current)}
+        activeCount={countFiltersDiffering(draftFilters, filters)}
       />
     </div>
   );

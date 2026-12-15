@@ -3,6 +3,8 @@ import {
   appendSearchFilters,
   countFiltersDiffering,
   filtersDifferFromDefaults,
+  filtersFromSearchParams,
+  type SearchFilters,
 } from "apps/user-ui/src/utils/search-params";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
@@ -58,7 +60,7 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
 
   const [showFiltersModal, setShowFiltersModal] = useState(false);
 
-  const [filters, setFilters] = useState({
+  const [filters, setFilters] = useState<SearchFilters>({
     categories: "",
     brand: "",
     minPrice: "",
@@ -183,6 +185,20 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
     } catch (error) {
       console.error("Error handling input change:", error);
     }
+  };
+
+  // The drawer opens on what the address says. It used to open on this bar's own state, which starts
+  // at the defaults: arriving at /search?categories=pottery with the page filtered and opening this
+  // drawer showed All Categories and "In stock only" checked - the opposite of the search behind it.
+  // Read from `window.location` rather than `useSearchParams` because this bar also renders in the
+  // header, above the page, where a search-params hook would put every route under a Suspense
+  // requirement. The badge is seeded with it, so a drawer that has just opened has nothing changed.
+  const openFiltersModal = () => {
+    const address = typeof window === "undefined" ? "" : window.location.search;
+    const seeded = filtersFromSearchParams(new URLSearchParams(address));
+    setFilters(seeded);
+    openedWith.current = seeded;
+    setShowFiltersModal(true);
   };
 
   const handleSearch = (searchQuery?: string, selectedFilters?: any) => {
@@ -334,7 +350,7 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
 
           {showFilters && (
             <button
-              onClick={() => setShowFiltersModal(true)}
+              onClick={openFiltersModal}
               className="p-1.5 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
               title="Filters"
             >

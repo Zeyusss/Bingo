@@ -3,6 +3,36 @@
 // off), and the same block was copied in three places, so a fix in one never
 // reached the others.
 
+export type SearchFilters = {
+  categories: string;
+  brand: string;
+  minPrice: string;
+  maxPrice: string;
+  tags: string[];
+  inStock: boolean;
+  sortBy: string;
+};
+
+/**
+ * The filters an address carries, as the object the page and both drawers pass around.
+ *
+ * The inverse of `appendSearchFilters`, and the reason the address can be the source of truth: the
+ * page reads the search off the URL instead of off state that some handlers update and others do not.
+ * `inStock` defaults to true, which is what `appendSearchFilters` writes into every URL this app
+ * makes, so an address that omits it means "in stock only" rather than "unknown".
+ */
+export const filtersFromSearchParams = (params: {
+  get: (key: string) => string | null;
+}): SearchFilters => ({
+  categories: params.get("categories") || "",
+  brand: params.get("brand") || "",
+  minPrice: params.get("minPrice") || "",
+  maxPrice: params.get("maxPrice") || "",
+  tags: (params.get("tags") || "").split(",").filter(Boolean),
+  inStock: params.get("inStock") !== "false",
+  sortBy: params.get("sortBy") || "relevance",
+});
+
 export const appendSearchFilters = <T extends object>(
   params: URLSearchParams,
   filters: T,

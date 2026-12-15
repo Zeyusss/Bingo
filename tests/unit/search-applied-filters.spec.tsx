@@ -15,7 +15,30 @@ import React from "react";
 import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-const push = jest.fn();
+// The page reads the address now, so a push has to land somewhere: this is the router's own
+// behaviour, one navigation later, and without it these cases would be asserting against a page
+// that was told about a URL and never shown one.
+const listeners: Array<() => void> = [];
+const push = jest.fn((url: string) => {
+  const query = String(url).includes("?") ? String(url).split("?")[1] : "";
+  (global as any).__searchParams = new URLSearchParams(query);
+  listeners.forEach((listener) => listener());
+});
+
+// A render prop rather than an element: the same element identity would let React skip the child,
+// and the page would be told the address changed without being asked to render again.
+const Address = ({ children }: { children: () => React.ReactNode }) => {
+  const [, bump] = React.useState(0);
+  React.useEffect(() => {
+    const listener = () => bump((n) => n + 1);
+    listeners.push(listener);
+    return () => {
+      const at = listeners.indexOf(listener);
+      if (at >= 0) listeners.splice(at, 1);
+    };
+  }, []);
+  return <>{children()}</>;
+};
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push, replace: jest.fn(), back: jest.fn(), prefetch: jest.fn() }),
   useSearchParams: () => (global as any).__searchParams ?? new URLSearchParams(),
@@ -52,7 +75,13 @@ afterEach(cleanup);
 
 const renderPage = () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(React.createElement(QueryClientProvider, { client }, React.createElement(SearchPage)));
+  return render(
+    React.createElement(
+      QueryClientProvider,
+      { client },
+      React.createElement(Address, { children: () => React.createElement(SearchPage) }),
+    ),
+  );
 };
 
 // The page's own Filters button - the text one. The header bar's funnel carries the same accessible
