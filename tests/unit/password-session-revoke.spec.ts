@@ -18,8 +18,8 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    users: { findUnique: jest.fn(), update: jest.fn() },
-    sellers: { findUnique: jest.fn(), update: jest.fn() },
+    users: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    sellers: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
   },
 }));
 jest.mock("../../apps/auth-service/src/utils/auth.helper", () => ({
@@ -71,7 +71,7 @@ it("revokeAllRefreshTokens deletes only this account's keys", async () => {
 });
 
 it("userResetPassword ends all user sessions", async () => {
-  db.users.findUnique.mockResolvedValue({ id: "u1", password: "old" });
+  db.users.findMany.mockResolvedValue([{ id: "u1", password: "old" }]);
   liveKeys.add("refresh:user:u1:a");
   await userResetPassword(
     { body: { email: "e@x.com", newPassword: "N3wpass!!" } } as any,
@@ -87,16 +87,16 @@ it("userResetPassword ends all user sessions", async () => {
 });
 
 it("a reset or change asks the store for the next version rather than computing it", async () => {
-  db.users.findUnique.mockResolvedValue({ id: "u1", password: "old", tokenVersion: 4 });
+  db.users.findMany.mockResolvedValue([{ id: "u1", password: "old", tokenVersion: 4 }]);
   await userResetPassword({ body: { email: "e@x.com", newPassword: "N3wpass!!" } } as any, makeRes(), next);
   expect(db.users.update.mock.calls[0][0].data.tokenVersion).toEqual({ increment: 1 });
-  db.sellers.findUnique.mockResolvedValue({ id: "s1", password: "old", tokenVersion: 1 });
+  db.sellers.findMany.mockResolvedValue([{ id: "s1", password: "old", tokenVersion: 1 }]);
   await sellerResetPassword({ body: { email: "s@x.com", newPassword: "N3wpass!!" } } as any, makeRes(), next);
   expect(db.sellers.update.mock.calls[0][0].data.tokenVersion).toEqual({ increment: 1 });
 });
 
 it("sellerResetPassword ends all seller sessions", async () => {
-  db.sellers.findUnique.mockResolvedValue({ id: "s1", password: "old" });
+  db.sellers.findMany.mockResolvedValue([{ id: "s1", password: "old" }]);
   liveKeys.add("refresh:seller:s1:a");
   await sellerResetPassword(
     { body: { email: "s@x.com", newPassword: "N3wpass!!" } } as any,
@@ -108,6 +108,7 @@ it("sellerResetPassword ends all seller sessions", async () => {
 
 it("updateUserPassword ends all sessions of that user", async () => {
   (bcrypt.compare as jest.Mock).mockResolvedValueOnce(true); // current password ok
+  // updateUserPassword reads its own row by id, which is still a unique lookup.
   db.users.findUnique.mockResolvedValue({ id: "u9", password: "old" });
   liveKeys.add("refresh:user:u9:a");
   liveKeys.add("refresh:user:u9:b");

@@ -1,6 +1,7 @@
 import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
 import { auditAdminAction } from "../../utils/admin-audit";
 import {
   pickFields,
@@ -393,10 +394,28 @@ export const promoteUserToSeller = async (
         .status(404)
         .json({ success: false, message: "User not found" });
     }
-    const existingSeller = await prisma.sellers.findUnique({
-      where: { email: user.email },
-    });
-    if (existingSeller) {
+    // Case-insensitive, and the row this creates carries the compared form: an exact check would
+    // miss a normalised twin and a create without the field would strand the account it makes.
+    const address = normaliseEmail(user.email);
+    const existing = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.sellers.findMany({ where: { emailNormalised: value }, take: 2 }),
+        byStoredEmail: (forms) =>
+          prisma.sellers.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      user.email,
+    );
+    if (existing.kind === "many") {
+      console.error(
+        `promoteUserToSeller: ${existing.rows.length} seller rows match one address (ids: ${collisionIds(existing.rows)}); refusing the promotion`,
+      );
+      return res.status(400).json({
+        success: false,
+        message: "This address matches more than one account. Please contact support.",
+      });
+    }
+    if (existing.kind === "one") {
       return res
         .status(400)
         .json({ success: false, message: "User is already a seller." });
@@ -428,7 +447,8 @@ export const promoteUserToSeller = async (
         select: sellerView("adminMutation"),
         data: {
           name: user.name,
-          email: user.email,
+          email: address,
+          emailNormalised: address,
           phone_number: normalizedPhone,
           country,
           password: user.password,

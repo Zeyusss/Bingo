@@ -31,8 +31,8 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    users: { findUnique: jest.fn(), update: jest.fn() },
-    sellers: { findUnique: jest.fn(), update: jest.fn() },
+    users: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    sellers: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
   },
 }));
 
@@ -181,6 +181,8 @@ beforeEach(() => {
 describe.each(CASES)("$name", (c) => {
   it("writes nothing when the existing sessions cannot be ended", async () => {
     rds.scan.mockRejectedValueOnce(new Error("redis unreachable"));
+    // The reset handlers resolve the address case-insensitively; the change handlers read the row by id.
+    db[c.table].findMany.mockResolvedValue([c.account]);
     db[c.table].findUnique.mockResolvedValue(c.account);
     (bcrypt.compare as jest.Mock).mockResolvedValue(c.compare);
 
@@ -194,6 +196,8 @@ describe.each(CASES)("$name", (c) => {
   });
 
   it("ends the sessions before it writes the new password, and again after", async () => {
+    // The reset handlers resolve the address case-insensitively; the change handlers read the row by id.
+    db[c.table].findMany.mockResolvedValue([c.account]);
     db[c.table].findUnique.mockResolvedValue(c.account);
     (bcrypt.compare as jest.Mock).mockResolvedValue(c.compare);
 
@@ -212,6 +216,8 @@ describe.each(CASES)("$name", (c) => {
       mockOrder.push("revoke");
       return pending;
     });
+    // The reset handlers resolve the address case-insensitively; the change handlers read the row by id.
+    db[c.table].findMany.mockResolvedValue([c.account]);
     db[c.table].findUnique.mockResolvedValue(c.account);
     (bcrypt.compare as jest.Mock).mockResolvedValue(c.compare);
 
@@ -227,6 +233,8 @@ describe.each(CASES)("$name", (c) => {
   });
 
   it("ends a session that a login created while the password was being written", async () => {
+    // The reset handlers resolve the address case-insensitively; the change handlers read the row by id.
+    db[c.table].findMany.mockResolvedValue([c.account]);
     db[c.table].findUnique.mockResolvedValue(c.account);
     (bcrypt.compare as jest.Mock).mockResolvedValue(c.compare);
     // The login lands between the revoke and the write, so the first scan has

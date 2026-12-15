@@ -8,6 +8,7 @@ import {
   STRIPE_CONNECT_COUNTRIES,
 } from "@packages/libs/validation/country";
 import { omitPassword } from "../../utils/omit-password";
+import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
 import { logger } from "./shared";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
@@ -47,14 +48,34 @@ export const registerSeller = async (
   try {
     validateRegistrationData(req.body, "seller");
     const { email, name } = req.body;
+    // The one form of the address this route reads and writes, so the existence check, the OTP
+    // throttle keys and the row agree with the login lookup.
+    const address = normaliseEmail(email);
     // Throttle first, and answer the same way whether or not the account
     // already exists: a different answer here is an enumeration oracle.
-    await checkOtpRestrictions(email, OTP_PURPOSE.registerSeller, req.ip);
-    await trackOtpRequests(email, OTP_PURPOSE.registerSeller, req.ip);
+    await checkOtpRestrictions(address, OTP_PURPOSE.registerSeller, req.ip);
+    await trackOtpRequests(address, OTP_PURPOSE.registerSeller, req.ip);
 
-    const existingSeller = await prisma.sellers.findUnique({
-      where: { email },
-    });
+    const existing = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.sellers.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.sellers.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (existing.kind === "many") {
+      console.error(
+        `registerSeller: ${existing.rows.length} seller rows match one address (ids: ${collisionIds(existing.rows)}); refusing a second registration`,
+      );
+    }
+    // A collision and a hit take the same path: two rows for one address is not a reason to
+    // create a third account.
+    const existingSeller = existing.kind !== "none";
     // Compare every form the same number can already be stored in, not only the
     // one this build writes: rows created before the Egyptian numbers were
     // normalised kept the local 0-prefixed form, and a check that only looks for
@@ -70,12 +91,15 @@ export const registerSeller = async (
     // cannot get out of (row 1751): the page says to check an inbox, and the inbox either
     // stays empty or belongs to nobody who can read it.
     if (existingSeller) {
+      // The row whose address the code goes to. A collision still sends: the address is the one
+      // both rows hold, and the person holding that inbox is the only one who can act on it.
+      const holder = existing.kind === "one" ? existing.row : existing.rows[0];
       // The address is the account's own and the caller typed it, so sending there is not
       // a disclosure - it tells them nothing they cannot get by signing in - and it gives
       // a person who has forgotten the account a code they can act on. The budget above
       // already ran on this exact address: it is the one the caller typed, so the owner's
       // own key is the one that was checked and counted, and it is not counted twice.
-      await sendOtp(existingSeller.email, existingSeller.name ?? "", "seller-activation-mail", OTP_PURPOSE.registerSeller, req.ip);
+      await sendOtp(holder.email, holder.name ?? "", "seller-activation-mail", OTP_PURPOSE.registerSeller, req.ip);
       return res.status(200).json({
         status: "success",
         message: "OTP sent to your email. Please check your inbox.",
@@ -141,6 +165,7 @@ export const verifySeller = async (
 ) => {
   try {
     const { email, otp, password, name, phone_number, country } = req.body;
+    const address = normaliseEmail(email);
     if (!email || !otp || !password || !name || !phone_number || !country) {
       return next(
         new ValidationError(
@@ -152,10 +177,29 @@ export const verifySeller = async (
     // Prove the inbox first; only someone who read the OTP learns whether the
     // email or phone is already taken.
     await verifyOtp(email, otp, OTP_PURPOSE.registerSeller, req.ip);
-    const existingSeller = await prisma.sellers.findUnique({
-      where: { email },
-    });
-    if (existingSeller) {
+    // Case-insensitive, like every other existence check: an exact normalised match is exactly
+    // what misses a row written before this landed, and the answer here is a second account.
+    const existing = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.sellers.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.sellers.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (existing.kind === "many") {
+      console.error(
+        `verifySeller: ${existing.rows.length} seller rows match one address (ids: ${collisionIds(existing.rows)}); refusing a second account`,
+      );
+      return next(
+        new ValidationError("This address matches more than one account. Please contact support."),
+      );
+    }
+    if (existing.kind === "one") {
       return next(new ValidationError("Seller already exists with this email"));
     }
     // phone numbers come in with or without the leading + and with spacing;
@@ -176,7 +220,15 @@ export const verifySeller = async (
     }
     const hashedPassword = await hashPassword(password);
     const seller = await prisma.sellers.create({
-      data: { name, email, phone_number: normalizedPhone, country: countryCode, password: hashedPassword },
+      // emailNormalised is written with the address itself, so the two cannot disagree.
+      data: {
+        name,
+        email: address,
+        emailNormalised: address,
+        phone_number: normalizedPhone,
+        country: countryCode,
+        password: hashedPassword,
+      },
     });
 
     const accessToken = signAccessToken(seller.id, "seller", (seller as any).tokenVersion);
@@ -472,9 +524,33 @@ export const loginSeller = async (
       return next(new ValidationError("Email and password are required"));
     }
 
-    const seller = await prisma.sellers.findUnique({
-      where: { email },
-    });
+    const address = normaliseEmail(email);
+    // One case-insensitive read: the spelling a locked-out person types is the ordinary lowercase
+    // one, and the row they cannot reach is the one stored with a capital. `take: 2` is what makes
+    // "more than one row holds this address" something this code can see.
+    const match = await findByAddress(
+      {
+        byNormalised: (value) =>
+          prisma.sellers.findMany({
+            where: { emailNormalised: value },
+            take: 2,
+          }),
+        byStoredEmail: (forms) =>
+          prisma.sellers.findMany({ where: { email: { in: forms } }, take: 2 }),
+      },
+      email,
+    );
+    if (match.kind === "many") {
+      // The refusal a wrong password gets, at the same cost and counted the same way: answering
+      // differently because of what the database holds is an oracle. Ids to the log only.
+      console.error(
+        `loginSeller: ${match.rows.length} seller rows match one address (ids: ${collisionIds(match.rows)}); refusing to sign in`,
+      );
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      await recordAccountFailure(address);
+      return next(new AuthError("Invalid email or password"));
+    }
+    const seller = match.kind === "one" ? match.row : null;
 
     if (!seller) {
       // Pay the same bcrypt cost as a real check, so the response time does not
@@ -482,18 +558,34 @@ export const loginSeller = async (
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
       // Counted for invented addresses too, so the delay never says which
       // addresses are real.
-      await recordAccountFailure(email);
+      await recordAccountFailure(address);
       return next(new AuthError("Invalid email or password"));
     }
     const isMatch = await bcrypt.compare(password, seller.password!);
     if (!isMatch) {
-      await recordAccountFailure(email);
+      await recordAccountFailure(address);
       // AuthError, not ValidationError: a 400 here and a 401 for an unknown
       // email would tell the caller which addresses have accounts, which is the
       // one thing the two branches must not differ on.
       return next(new AuthError("Invalid email or password"));
     }
-    await clearAccountFailures(email);
+    await clearAccountFailures(address);
+    if (match.kind === "one" && match.stored !== match.normalised) {
+      try {
+        await prisma.sellers.updateMany({
+          where: { id: match.row.id, email: match.stored },
+          // Both forms in one write: the address as stored, and the value every lookup asks for.
+          data: { email: match.normalised, emailNormalised: match.normalised },
+        });
+      } catch (error: any) {
+        // Best effort, and it must never fail the login: a second row already holding the
+        // normalised form (P2002) is a collision to report, not a reason to refuse someone whose
+        // password was right.
+        console.error(
+          `loginSeller: could not converge seller ${match.row.id} to the normalised address (${String(error?.code ?? error)}); the login continues`,
+        );
+      }
+    }
     // Only someone who proved the password hears the account is restricted:
     // answering before the compare let anyone test an address for "exists but
     // blocked" without a password. admin.ts has always done it in this order.

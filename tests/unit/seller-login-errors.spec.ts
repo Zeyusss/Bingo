@@ -12,8 +12,8 @@ jest.mock("bcryptjs", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    sellers: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
-    users: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    sellers: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    users: { findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   },
 }));
 jest.mock("@packages/libs/redis", () => ({
@@ -56,7 +56,7 @@ describe("seller login failures", () => {
 
   it("answers an unknown email and a wrong password the same way", async () => {
     // no seller with this address
-    db.sellers.findUnique.mockResolvedValue(null);
+    db.sellers.findMany.mockResolvedValue([]);
     compare.mockResolvedValue(false);
     const unknown = await run("nobody@example.test", "whatever");
 
@@ -101,7 +101,7 @@ describe("rehashing the stored hash at the shared cost", () => {
   });
 
   it("writes only while the row still holds the hash it checked", async () => {
-    db.sellers.findUnique.mockResolvedValue(sellerRow);
+    db.sellers.findMany.mockResolvedValue([sellerRow]);
 
     const { res } = await run("seller@example.test", "Correct1!");
 
@@ -116,7 +116,7 @@ describe("rehashing the stored hash at the shared cost", () => {
   });
 
   it("writes nothing for an account that is not being let in", async () => {
-    db.sellers.findUnique.mockResolvedValue({ ...sellerRow, isBlocked: true });
+    db.sellers.findMany.mockResolvedValue([{ ...sellerRow, isBlocked: true }]);
 
     const { res } = await run("seller@example.test", "Correct1!");
 

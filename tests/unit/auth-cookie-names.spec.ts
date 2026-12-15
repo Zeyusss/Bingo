@@ -11,8 +11,8 @@
 jest.mock('@packages/libs/prisma', () => ({
   __esModule: true,
   default: {
-    users: { findUnique: jest.fn() },
-    sellers: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
+    sellers: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
   },
 }));
 jest.mock('@packages/libs/redis', () => ({
@@ -93,6 +93,13 @@ beforeEach(() => {
     where.email === sellerRow.email || where.id === sellerRow.id ? sellerRow : null);
   db.users.findUnique.mockImplementation(async ({ where }: any) =>
     where.id === buyerRow.id ? buyerRow : null);
+  // The login and registration lookups resolve the address with one case-insensitive read.
+  db.users.findFirst.mockResolvedValue(null);
+  db.sellers.findFirst.mockResolvedValue(null);
+  db.users.findMany.mockImplementation(async ({ where }: any) =>
+    (where?.email?.in ?? []).includes((buyerRow as any).email) ? [buyerRow] : []);
+  db.sellers.findMany.mockImplementation(async ({ where }: any) =>
+    (where?.email?.in ?? []).includes((sellerRow as any).email) ? [sellerRow] : []);
 });
 
 async function guardStatus(guard: any) {

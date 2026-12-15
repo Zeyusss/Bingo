@@ -11,8 +11,8 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 
 const db = {
-  sellers: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
-  users: { findUnique: jest.fn(), findFirst: jest.fn() },
+  sellers: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn() },
+  users: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn() },
   notifications: { create: jest.fn() },
 };
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: db }));
@@ -63,15 +63,17 @@ const signUp = async (phone_number: string) => {
 // The stored row a build before the normalisation wrote for +201012345678, answered
 // only for the form the request actually carries.
 const legacyRowOwns = (number = "01012345678") =>
+  // Answers the phone probe only. The email lookup is also a findFirst now, and a row with no
+  // phone match is simply not the row either query is looking for.
   db.sellers.findFirst.mockImplementation(async ({ where }: any) =>
-    where.phone_number.in.includes(number) ? OWNER : null,
+    where?.phone_number?.in?.includes(number) ? OWNER : null,
   );
 
 beforeEach(() => {
   // reset, not clear: two cases below install their own implementations (a spent budget,
   // a failing send) and a clear would leave those in place for the cases after them.
   jest.resetAllMocks();
-  db.sellers.findUnique.mockResolvedValue(null);
+  db.sellers.findMany.mockResolvedValue([]);
   db.sellers.findFirst.mockResolvedValue(null);
 });
 
@@ -113,7 +115,7 @@ it("answers a taken number exactly as it answers a free one", async () => {
 });
 
 it("sends the code to the address on an account that already exists, and creates no second one", async () => {
-  db.sellers.findUnique.mockResolvedValue({ id: "seller-1", email: "seller@example.com", name: "Seller" });
+  db.sellers.findMany.mockResolvedValue([{ id: "seller-1", email: "seller@example.com", name: "Seller" }]);
 
   const { res } = await signUp("+201012345678");
 
