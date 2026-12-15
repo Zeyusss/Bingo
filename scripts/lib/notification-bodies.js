@@ -319,21 +319,114 @@ const printsTheNumber = (text) =>
  * and reported the body's source as unknown - while a body inside a helper that takes its order
  * as a parameter would happily resolve to some unrelated `const order` in the function above.
  * Both are the same bug in opposite directions.
+ *
+ * Which declaration is the enclosing one cannot be answered by proximity, and both simpler
+ * answers were measured and are wrong. The nearest declaration above a body can be a helper
+ * declared earlier in the same function, which encloses nothing; taking it cuts the window below
+ * the read that feeds the body. The nearest UNINDENTED declaration can be the top of the file,
+ * which encloses everything; taking it credits a body with a read from the function above - a
+ * body inside a function declared two spaces in, printing `${order.id}` where `order` is declared
+ * in the function above it, came back as a prisma-read carrying the number, and the second is the
+ * defect this fixes: that shape is not in this tree today - the sweep's output is identical under
+ * both answers - so the case below is the one that holds it, and the day a body like it arrives
+ * the reader is ready. The first answer does lose real reads on this tree: orders.ts:3413 (a
+ * `for (const refundedOrder of refundedOrders)` over a read that selects the number) and
+ * orders.ts:5589 (the handler's own `order` read). So the boundary is the innermost declaration
+ * whose brace range actually contains the body line.
  */
-const FUNCTION_START = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\b|const\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?\(|class\b)/;
+const FUNCTION_START = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\b|const\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?\(|class\b)/;
 
-const functionStartAbove = (lines, line) => {
-  for (let i = Math.min(lines.length - 1, line - 1); i >= 0; i--) {
-    if (FUNCTION_START.test(lines[i])) return i;
+/** The offset `line` starts at, counting from 1. */
+const lineStart = (source, line) => {
+  let at = 0;
+  for (let i = 1; i < line; i++) {
+    const next = source.indexOf("\n", at);
+    if (next < 0) return source.length;
+    at = next + 1;
   }
-  return 0;
+  return at;
+};
+
+/**
+ * `source` with the inside of every string literal and comment blanked, at the same length, so a
+ * brace in a message and an apostrophe in a comment are not braces. A template literal is
+ * blanked whole, `${...}` included: both the `${` and the `}` go, so the removal stays balanced.
+ */
+const blankStrings = (source) => {
+  const out = source.split("");
+  for (let i = 0; i < source.length; i++) {
+    const quote = source[i];
+    if (quote === "/" && source[i + 1] === "/") {
+      while (i < source.length && source[i] !== "\n") {
+        out[i] = " ";
+        i++;
+      }
+      continue;
+    }
+    if (quote === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      const stop = end < 0 ? source.length : end + 2;
+      for (let j = i; j < stop; j++) if (source[j] !== "\n") out[j] = " ";
+      i = stop - 1;
+      continue;
+    }
+    if (quote !== '"' && quote !== "'" && quote !== "`") continue;
+    for (let j = i + 1; j < source.length; j++) {
+      if (source[j] === "\\") {
+        out[j] = " ";
+        j++;
+        continue;
+      }
+      if (source[j] === quote) {
+        i = j;
+        break;
+      }
+      if (source[j] !== "\n") out[j] = " ";
+    }
+  }
+  return out.join("");
+};
+
+/**
+ * The `{` that opens a declaration's body, from just after its name.
+ *
+ * The first brace at parenthesis depth zero, so an object literal in a default parameter is not
+ * mistaken for the body. A declaration with no body (`const X = (a) => a + 1`) has none, and
+ * says so rather than guessing at the next brace in the file.
+ */
+const bodyBrace = (source, from) => {
+  let depth = 0;
+  for (let i = from; i < source.length; i++) {
+    const c = source[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (c === "{" && depth === 0) return i;
+    else if (c === ";" && depth === 0) return -1;
+  }
+  return -1;
+};
+
+/** The 0-based line the innermost declaration containing `line` starts on, or 0 for the top. */
+const enclosingDeclaration = (source, line) => {
+  const at = lineStart(source, line);
+  const scan = blankStrings(source);
+  let best = -1;
+  const re = new RegExp(FUNCTION_START.source, "gm");
+  let match;
+  while ((match = re.exec(source))) {
+    const brace = bodyBrace(scan, match.index);
+    if (brace < 0 || brace > at) continue;
+    if (closeOf(scan, brace) < at) continue;
+    if (match.index > best) best = match.index;
+  }
+  return best < 0 ? 0 : lineOf(source, best) - 1;
 };
 
 /** Where `variable` comes from, inside the same function: a prisma read, a loop, a parameter. */
 const provenance = (source, line, variable) => {
   const lines = source.split("\n");
   const from = Math.min(lines.length - 1, line - 1);
-  const boundary = functionStartAbove(lines, line);
+  const boundary = enclosingDeclaration(source, line);
   for (let i = from; i >= boundary; i--) {
     const text = lines[i];
     if (new RegExp(`(?:const|let)\\s+${variable}\\b\\s*(?::[^=]+)?=`).test(text)) {
