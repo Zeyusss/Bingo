@@ -148,6 +148,25 @@ describe("the identity gate in the pipeline", () => {
     expect(block).toMatch(/fetch-depth: 0/);
   });
 
+  it("captures its refusal where the annotator can read it", () => {
+    const block = jobBlock(workflow, "identity");
+    expect(block).toMatch(/id: identity/);
+    expect(block).toContain("node scripts/check-commit-identity.js --ci 2>&1 | tee /tmp/ci-logs/identity.log");
+    // tee would otherwise hand back its own status, so a refused commit would read clean.
+    expect(block).toContain("set -o pipefail");
+  });
+
+  it("names the refusal on the run page when it fails", () => {
+    // Not the proof: only a real run shows GitHub rendering an annotation, and that is the
+    // branch run this change asks for. This is the pin that stops a later edit dropping the tee
+    // or the step, which would put the page back to the bare exit code this exists to remove.
+    const block = jobBlock(workflow, "identity");
+    expect(block).toMatch(/- name: Name the refusal/);
+    expect(block).toContain("if: failure()");
+    expect(block).toContain("steps.identity.outcome");
+    expect(block).toContain("--log /tmp/ci-logs/identity.log --flavour identity");
+  });
+
   it("is not a step in main, where a failing earlier step would keep it from running", () => {
     // The argument that moved typecheck into its own job: main reaches a step only after
     // npm ci, prisma generate, a redis install, the unit suite and lint, so a head that

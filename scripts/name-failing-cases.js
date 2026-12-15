@@ -33,6 +33,15 @@ const MAX_ANNOTATIONS = 25;
  * captured console block, not a case.
  *
  * The flows runner prints `FAIL <flow name>: <why>` as it goes, once per flow.
+ *
+ * The identity gate prints a header and then one block per refused commit:
+ *
+ *   check-commit-identity: 1 of 1 commit(s) in 739fd5f3..be1ba5e4 refused
+ *     be1ba5e4 refunds: the drain excludes only the orders a case still owns (#1828)
+ *       - committer is GitHub <noreply@github.com>, not the user's
+ *
+ * It also prints the command that sets both fields, which is the repair and stays in the log
+ * rather than on the run page: an annotation is a sentence about what broke.
  */
 function annotationsFor(text, flavour) {
   const lines = String(text).split(/\r?\n/);
@@ -85,7 +94,34 @@ function annotationsFor(text, flavour) {
     return found;
   }
 
-  throw new Error(`unknown flavour "${flavour}": use jest or flows`);
+  if (flavour === "identity") {
+    let current = null;
+    for (const line of lines) {
+      const commit = /^ {2}([0-9a-f]{8}) (.+?)\s*$/.exec(line);
+      if (commit) {
+        current = { kind: "case", name: `${commit[1]} ${commit[2]}`, problems: [] };
+        found.push(current);
+        continue;
+      }
+      const problem = /^ {4}- (.+?)\s*$/.exec(line);
+      if (problem && current) {
+        current.problems.push(problem[1]);
+        continue;
+      }
+      if (!line.trim()) current = null;
+    }
+    for (const item of found) if (item.problems.length) item.why = item.problems.join("; ");
+    const header = /^check-commit-identity: (.+)$/m.exec(String(text));
+    // A header with no commit block under it is a range the gate could not read, and that is
+    // the whole finding: naming no commit would report it as a step that failed for no reason.
+    if (header) {
+      if (found.length === 0) found.push({ kind: "case", name: `check-commit-identity: ${header[1]}` });
+      else found.push({ kind: "summary", name: `check-commit-identity: ${header[1]}`, failed: found.length });
+    }
+    return found;
+  }
+
+  throw new Error(`unknown flavour "${flavour}": use jest, flows or identity`);
 }
 
 /** The `::error::` lines for what `annotationsFor` found, and how many cases they name. */
