@@ -59,7 +59,12 @@ const SidebarItem = ({ icon, title, isActive, href, onClick }: Props) => {
   }
 
   return (
-    <Link href={href || '#'} className="mb-1 block">
+    // `group` and `focus-visible:outline-none` are what make this row's focus look the same as the
+    // Logout button's above. The ring is on the row inside (see the paint-order note there), and it
+    // answers `group-focus-visible:` on an ancestor that carries `group` - the button had it, this
+    // link did not, so the rail showed two focus looks: a blue inset ring on Logout and the
+    // browser's own heavy outline on every destination beside it.
+    <Link href={href || '#'} className="group mb-1 block focus-visible:outline-none">
       {itemContent}
     </Link>
   );

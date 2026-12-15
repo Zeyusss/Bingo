@@ -95,6 +95,44 @@ it("still renders a link when the item is a destination", () => {
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+it("gives a destination row the same focus look as the Logout button", () => {
+  // The rail showed two focus looks in one column: the blue inset ring on Logout, and the browser's
+  // own heavy outline on every destination beside it. The ring lives on the row and answers
+  // `group-focus-visible:`, which needs `group` on the focusable ancestor - the button carried it,
+  // the link did not, and neither did the link remove the default outline.
+  const { container: withButton } = render(
+    <SidebarItem title="Logout" icon={icon} onClick={() => undefined} />,
+  );
+  const button = withButton.querySelector("button")!;
+  const buttonRow = button.querySelector("span")!;
+  cleanup();
+
+  const { container: withLink } = render(
+    <SidebarItem title="Products" icon={icon} href="/dashboard/all-products" />,
+  );
+  const link = withLink.querySelector("a")!;
+  const linkRow = link.querySelector("span")!;
+
+  // Matched as class tokens, not as substrings. Every ring class on the row begins with `group-`,
+  // so `toContain("group")` was satisfied by `group-focus-visible:ring-2` - the case stayed green
+  // with the bare `group` removed, which is exactly the state this fix exists to prevent. The same
+  // prefix hazard applies to `focus-visible:outline-none`, which `group-focus-visible:outline-none`
+  // would satisfy.
+  const classes = (element: Element) =>
+    String(element.className).split(/\s+/).filter(Boolean);
+
+  // The same two properties on the focusable element...
+  for (const focusable of [button, link]) {
+    expect(classes(focusable)).toContain("group");
+    expect(classes(focusable)).toContain("focus-visible:outline-none");
+  }
+  // ...and the same ring on the row inside it.
+  for (const row of [buttonRow, linkRow]) {
+    expect(classes(row)).toContain("group-focus-visible:ring-2");
+    expect(classes(row)).toContain("group-focus-visible:ring-inset");
+  }
+});
+
 it("draws the focus ring on the row, where the hover fill cannot paint over it", () => {
   // Paint order, expressed in the DOM: the element that carries the ring has to be the element that
   // paints the fill. An inset ring on the button is drawn under the row, and the row's opaque hover

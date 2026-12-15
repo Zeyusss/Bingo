@@ -731,6 +731,13 @@ export class WalletFiguresUnreadable extends Error {
   constructor(
     readonly figure: string,
     where: string,
+    /**
+     * What the missing figure costs, in the terms of the reader that hit it. The default is the
+     * balance, which is what the three subtracted figures cost; a row's own amount costs the total
+     * it belongs to, and the log line used to end with the balance sentence for both - accurate one
+     * step removed, and wrong for a reader that was never pricing a balance.
+     */
+    private readonly consequence = "the balance cannot be priced",
   ) {
     // The message is what a seller reads, because `errorMiddleware` echoes it. It used to name the
     // function, the field and an internal verb - "walletBalanceOf: heldMinor was not read, so the
@@ -755,7 +762,7 @@ export class WalletFiguresUnreadable extends Error {
 
   /** For the server log, never for the wire: which figure was missing, and where it was read. */
   get detail(): string {
-    return `${this.where}: ${this.figure} was not read, so the balance cannot be priced`;
+    return `${this.where}: ${this.figure} was not read, so ${this.consequence}`;
   }
 }
 
@@ -783,7 +790,11 @@ export const rowAmountMinor = (value: unknown, where: string): number => {
         ? Number(value)
         : Number.NaN;
   if (!Number.isFinite(amount)) {
-    throw new WalletFiguresUnreadable("a row's amountMinor", where);
+    throw new WalletFiguresUnreadable(
+      "a row's amountMinor",
+      where,
+      "the total that row belongs to cannot be priced",
+    );
   }
   return Math.round(amount);
 };

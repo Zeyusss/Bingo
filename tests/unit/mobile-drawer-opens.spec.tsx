@@ -33,7 +33,7 @@ jest.mock("../../apps/user-ui/src/styles/root.css", () => ({}));
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import React from "react";
-import { render, fireEvent } from "@testing-library/react";
+import { render, fireEvent, screen } from "@testing-library/react";
 import Header from "../../apps/user-ui/src/shared/widgets/Header";
 
 const APP = join(__dirname, "../..", "apps/user-ui/src/app");
@@ -93,6 +93,49 @@ it("keeps the mobile bar on screen after a downward scroll", () => {
   fireEvent.scroll(window);
   expect(bar!.className).toBe(before);
   expect(bar!.className).not.toContain("-translate-y-full");
+});
+
+it("gives the way out of the drawer a square target the row cannot squash", () => {
+  // The class string was right and the render was not. At 390 the control rendered 30.84 x 40: the
+  // row's input had `w-full` as its basis, which over-subscribes 248px of content, and every child
+  // was shrinkable, so the overflow came off all three - the search icon 18 -> 13.88 and the close
+  // control 40 -> 30.84, which turned its round hover disc into a tall oval. The fix is at the row:
+  // both icons `shrink-0`, the input `min-w-0 flex-1`.
+  //
+  // jsdom does not lay out, so this holds the rule that produced the pixels rather than the pixels:
+  // a stated square box, and the row's flexibility assigned to the one child that can absorb it.
+  // The measurement itself is the check, taken at 390 on a production build.
+  render(React.createElement(Header));
+  fireEvent.click(screen.getByLabelText("Open menu"));
+
+  const close = screen.getByLabelText("Close menu");
+  // `getAttribute`, not `className`: an SVG element's className is an SVGAnimatedString.
+  const classes = (element: Element) =>
+    String(element.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  const side = (element: Element, prefix: "h" | "w") => {
+    const token = classes(element).find((name) => new RegExp(`^${prefix}-\\d+$`).test(name));
+    return token ? Number(token.split("-")[1]) : null;
+  };
+
+  // Square: the height it states and the width it states are the same number.
+  expect(side(close, "h")).not.toBeNull();
+  expect(side(close, "w")).toBe(side(close, "h"));
+  // And the number has to clear the touch bar, which is 44 - `h-11`. The control stopped at `h-10`
+  // (40) once already, which is square and is the hamburger's own size rather than a target a
+  // thumb can hit, so "still square" is not enough to hold this: a regression to 10 fails here.
+  expect(side(close, "h")).toBeGreaterThanOrEqual(11);
+  // The glyph stays 18 inside the box, so growing the target did not grow the icon.
+  expect(close.querySelector("svg")?.getAttribute("width")).toBe("18");
+  // And a stated box that may shrink is not a box - this is the property the render disproved.
+  expect(classes(close)).toContain("shrink-0");
+
+  const row = close.parentElement!;
+  const searchIcon = row.querySelector("svg.lucide-search")!;
+  expect(searchIcon).not.toBeNull();
+  expect(classes(searchIcon)).toContain("shrink-0");
+  const input = row.querySelector("input")!;
+  expect(classes(input)).toContain("min-w-0");
+  expect(classes(input)).toContain("flex-1");
 });
 
 it("keeps a closed panel out of the page, not just off its edge", () => {

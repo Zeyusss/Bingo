@@ -16,7 +16,7 @@ import express from "express";
 import { once } from "events";
 import { errorMiddleware } from "@packages/error-handler/error-middleware";
 import { INTERNAL_SERVER_ERROR_MESSAGE } from "@packages/error-handler/generic-messages";
-import { WalletFiguresUnreadable } from "@packages/utils/seller-ledger";
+import { WalletFiguresUnreadable, rowAmountMinor } from "@packages/utils/seller-ledger";
 
 const app = express();
 // The logging middleware sets this on every request in the real app; here it is one fixed value so
@@ -27,6 +27,11 @@ app.use((req: any, _res: any, next: any) => {
 });
 app.get("/wallet", () => {
   throw new WalletFiguresUnreadable("heldMinor", "walletBalanceOf");
+});
+app.get("/row", () => {
+  // The row reader, which is what a hold sum calls. Same guard, different reader: the log line's
+  // second half is the part that has to fit it.
+  rowAmountMinor("not-a-number", "heldMinorForShop");
 });
 app.get("/other-code", () => {
   // A real code this app throws, not a nonsense string: if the middleware ever grows a legitimate
@@ -66,6 +71,30 @@ it("answers the guard's own sentence, not the generic 500 one", async () => {
   expect(body.message).not.toBe(INTERNAL_SERVER_ERROR_MESSAGE);
   expect(body.message).not.toMatch(/Internal Server Error/);
   expect(body.code).toBe("WALLET_FIGURES_UNREADABLE");
+});
+
+it("names the total a row's amount costs, not a balance that reader was never pricing", async () => {
+  // The guard's log line ends with a consequence. For the three subtracted figures that is the
+  // balance; a hold sum reads rows and prices a hold, so the balance sentence was accurate one step
+  // removed and wrong as the reader's own account of what it was doing. The wire sentence is the
+  // same for both, because a seller reads the same refusal either way.
+  const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+
+  try {
+    const res = await fetch(`${base}/row`);
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.message).toContain("Part of your balance could not be read");
+    const line = logged.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(line).toContain(
+      "heldMinorForShop: a row's amountMinor was not read, so the total that row belongs to cannot be priced",
+    );
+    // The clause that did not fit, gone rather than appended to.
+    expect(line).not.toContain("so the balance cannot be priced");
+  } finally {
+    logged.mockRestore();
+  }
 });
 
 it("is a 409 rather than a 5xx, because the request was well formed", async () => {

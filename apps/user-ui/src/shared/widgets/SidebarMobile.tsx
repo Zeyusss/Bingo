@@ -86,18 +86,37 @@ const SidebarMobile = ({
           isOpen ? "translate-x-0 visible" : "-translate-x-full invisible"
         }`}
       >
+      {/* Three children, one of which is allowed to be flexible. The input's basis was `w-full`,
+          which over-subscribes the row, and every child here is shrinkable by default - so the
+          overflow was shared between all three: at 390 the search icon rendered 13.88 from 18 and
+          the close control 30.84 from the 40 it was stated at, which made its round hover disc a
+          tall oval. The icons are `shrink-0` so their boxes are theirs, the input takes the shrink
+          with `min-w-0 flex-1`, and the close control keeps a square box nothing can take width
+          from. */}
       <div className="flex items-center p-4 border-b">
-        <Search size={18} className="text-gray-400 mr-2" />
+        <Search size={18} className="shrink-0 text-gray-400 mr-2" />
         <input
           type="text"
           placeholder="Search for products"
-          className="w-full outline-none text-sm"
+          className="min-w-0 flex-1 outline-none text-sm"
         />
         <button
           type="button"
           onClick={onClose}
           aria-label="Close menu"
-          className="ml-2 p-2 -my-2 -mr-1 hover:bg-gray-100 rounded-full"
+          // The way out of the drawer, at the size a thumb can hit. It was p-2 around an 18px icon,
+          // so it measured 34x34; stating the box took it to 40x40, which was still under the 44
+          // that a touch target is meant to be - and 40 was the hamburger's own size, so the fix
+          // had only caught up with the target it was meant to beat. `h-11 w-11` is 44, stated and
+          // square rather than inherited from the padding, and `shrink-0` is what makes the stated
+          // box the rendered one. The icon stays 18 inside it and the box stays a circle.
+          //
+          // The box grows by 4 and the header grows with it: `-my-2` takes 8 off each side, so the
+          // row sees 28 where it saw 24, and the header measures 60 rather than 56. That is left
+          // as it lands rather than absorbed with a larger negative margin - the row below moving
+          // 4px is the honest cost of the target, and a bigger negative margin would put the disc
+          // back over the row above it.
+          className="ml-2 -my-2 -mr-1 flex h-11 w-11 shrink-0 items-center justify-center hover:bg-gray-100 rounded-full"
         >
           <X size={18} />
         </button>
