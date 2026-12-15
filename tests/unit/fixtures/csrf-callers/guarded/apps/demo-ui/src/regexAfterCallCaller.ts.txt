@@ -1,0 +1,7 @@
+import axios from "axios";
+
+// The same literal directly after `)`, the position a regex takes as the body of an
+// `if`: also uncovered, also a `//` if the escaped slash is read as code.
+export const afterCall = (x: string) => {
+  if (x) /\/\//.test(x) || axios.post("/product/api/widgets/7/twist", {});
+};

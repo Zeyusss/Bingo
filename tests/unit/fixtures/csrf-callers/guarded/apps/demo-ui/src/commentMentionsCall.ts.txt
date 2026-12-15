@@ -1,0 +1,5 @@
+// The header once read its popular searches with a bare
+// axios.post("/product/api/widgets/7/twist", {}), and this sentence is prose:
+// nothing in this file is a call, and a scanner that reads comments as code
+// reports a caller that does not exist.
+export const note = "kept for the row that made the reader strip comments";

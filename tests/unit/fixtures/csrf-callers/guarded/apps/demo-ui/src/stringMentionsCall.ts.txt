@@ -1,0 +1,4 @@
+import axios from "axios";
+
+// The call below is inside a string, so it is data rather than a call site.
+export const example = 'axios.post("/product/api/widgets/7/twist", {})';

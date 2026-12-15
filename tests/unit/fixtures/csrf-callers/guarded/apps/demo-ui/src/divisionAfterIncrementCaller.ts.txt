@@ -1,0 +1,6 @@
+import axios from "axios";
+
+// A division after a postfix increment, on the same line as the call. Reading the `/`
+// as the start of a regex looks for a closing slash on the line and finds the one
+// inside the call's own URL, so the call is blanked with the text between them.
+export const afterIncrement = (i: number) => { const half = i++ / 2; return axios.post("/product/api/widgets/7/twist", { half }); };

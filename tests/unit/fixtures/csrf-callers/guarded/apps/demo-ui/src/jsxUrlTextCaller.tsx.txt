@@ -1,0 +1,7 @@
+import axios from "axios";
+
+// A URL written as JSX text. The `//` after the colon is not a comment either, and
+// the call that follows it on the same line is a call.
+export const Docs = () => (
+  <p>Docs live at http://localhost:3000/docs, where axios.post('/product/api/widgets/7/twist') runs</p>
+);

@@ -1,0 +1,5 @@
+import axios from "axios";
+
+// A regex literal whose body holds a slash pair. The `//` inside it is not a
+// comment: reading it as one blanked the rest of the line, call included.
+const slashPair = /\//; export const twist = () => axios.post("/product/api/widgets/7/twist", {});

@@ -1,0 +1,6 @@
+import axios from "axios";
+
+// And directly after `}`, the other position a statement's body can start in.
+export const afterBlock = (x: string) => {
+  if (x) {} /\/\//.test(x) || axios.post("/product/api/widgets/7/twist", {});
+};

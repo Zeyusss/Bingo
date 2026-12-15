@@ -1,0 +1,9 @@
+import axios from "axios";
+
+// A regex literal holding an escaped slash pair, directly after `=`, with the call it
+// guards on the same line. The `\/` and the closing `/` spell `//`, and a reader that
+// opens a comment there blanks the call.
+export const afterAssign = (x: string) => {
+  const assigned = /\/\//.test(x) || axios.post("/product/api/widgets/7/twist", {});
+  return assigned;
+};
