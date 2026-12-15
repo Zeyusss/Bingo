@@ -4,7 +4,7 @@ import { NotFoundError } from "@packages/error-handler";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
-import { orderIdsWithStringShopId, withShopScope } from "../../utils/order-support";
+import { stringKeyedOrderIds, withShopScope } from "../../utils/order-support";
 import { NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf } from "@packages/utils/order-status";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
@@ -142,7 +142,7 @@ export const getSellerPayments = async (
     // [] } }]` was driven against a real replica set and returned exactly what `{ shopId }` alone
     // returned, because a bare `in: []` matches nothing and Prisma does not throw on it. It is kept
     // because the clause then reads as what it is - a shop with no anomaly, scoped by its own id.
-    const stringKeyedIds = await orderIdsWithStringShopId(shop.id);
+    const stringKeyedIds = await stringKeyedOrderIds(prisma, shop.id);
     withShopScope(where as Record<string, any>, shop.id, stringKeyedIds);
 
     const page = Math.max(1, parseInt(String(req.query?.page ?? ""), 10) || 1);

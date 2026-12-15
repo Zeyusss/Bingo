@@ -6,6 +6,13 @@ import type { DerivedOrderState } from "@packages/utils/order-state";
 import { refundStatusOf } from "@packages/utils/refund-status";
 import { BUYER_REASON_SENTENCES, CASE_STATUSES, caseEligibility, caseWindowClosesAtForOrder, refundLimitAtForOrder, type CaseStatus } from "./case-rules";
 import { orderIdEitherType } from "./order-case-rows";
+import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
+
+// The two arms of "this shop's orders" moved to `@packages/utils/shop-scoped-orders` when the seller
+// dashboard needed the same question answered. They are re-exported here because this module is where
+// the order service's callers already look for them; the bodies are unchanged, and the only difference
+// at a call site is the client, which a package cannot import for itself.
+export { stringKeyedOrderIds, withShopScope };
 
 // Row 221. The delivered clock counts from the product's own return window, and the order
 // does not carry it: it lives on the products the order's items point at, so the caller
@@ -163,69 +170,6 @@ export const findOrderCaseId = async (orderId: string): Promise<string | null> =
   if (!row) return null;
   const raw = row._id && typeof row._id === "object" ? (row._id as { $oid?: unknown }).$oid : row._id;
   return raw === undefined || raw === null ? null : String(raw);
-};
-
-/**
- * The ids of a shop's orders whose `shopId` is stored as a plain string, not an ObjectId.
- *
- * `orders.shopId` is declared `String @db.ObjectId`, so a typed filter coerces the value to an
- * ObjectId and cannot match a row written with the same id as a string. On the measured shop that is
- * 59 orders, 31 of them paid, invisible to every typed read - while the seller ledger, which matches
- * both types, holds entries for them. The payments page's revenue figure and its list were reading
- * the ObjectId side alone and telling the seller the figure "counts every paid order the filter
- * matches".
- *
- * A raw `$match` on the string matches only the rows stored as strings: an ObjectId never equals a
- * string, so this is the anomalous set and nothing else. Callers scope their own typed read to it.
- */
-export const orderIdsWithStringShopId = async (shopId: string): Promise<string[]> => {
-  const client = prisma as unknown as {
-    orders: { aggregateRaw: (args: { pipeline: unknown[] }) => Promise<unknown> };
-  };
-  const answer = await client.orders.aggregateRaw({
-    pipeline: [{ $match: { shopId } }, { $project: { _id: 1 } }],
-  });
-  if (answer === null || answer === undefined) return [];
-  if (!Array.isArray(answer)) {
-    throw new Error(`orders for shop ${shopId}: the database reply was not a list of rows`);
-  }
-  return answer
-    .map((row: any) => {
-      const raw = row?._id && typeof row._id === "object" ? (row._id as any).$oid : row?._id;
-      return raw === undefined || raw === null ? "" : String(raw);
-    })
-    .filter((id) => id.length > 0);
-};
-
-// A shop's orders keyed both ways, applied to a where that already scopes by `shopId`.
-//
-// `orders.shopId` is `String @db.ObjectId`, so a typed filter coerces the value and cannot match a row
-// written with the same id as a plain string - the seller ledger matches both, so any read built on the
-// typed filter alone disagrees with the wallet beside it. `orderIdsWithStringShopId` answers the ids of
-// the string-keyed rows for the shop; this puts both arms into the where. It goes into `AND` rather
-// than at the top level because the search filter builds a top-level `OR`, and a second top-level `OR`
-// would replace it.
-//
-// One definition, because the payments figure and the order list answer the same question over the same
-// rows: two copies of this shape are two chances for them to drift apart.
-//
-// The empty branch is an optimisation, not a correctness requirement: `OR: [{ shopId }, { id: { in: [] } }]`
-// was driven against a real replica set and returned exactly what `{ shopId }` alone returned, because a
-// bare `in: []` matches nothing and Prisma does not throw on it. It is kept because the clause then reads
-// as what it is - a shop with no anomaly, scoped by its own id - not because dropping it changes an answer.
-export const withShopScope = <T extends Record<string, any>>(
-  where: T,
-  shopId: string,
-  stringKeyedIds: string[],
-): T => {
-  delete (where as any).shopId;
-  (where as any).AND = [
-    ...((where as any).AND ?? []),
-    stringKeyedIds.length === 0
-      ? { shopId }
-      : { OR: [{ shopId }, { id: { in: stringKeyedIds } }] },
-  ];
-  return where;
 };
 
 // Every case id on an order, matched against both types the column holds, newest first.

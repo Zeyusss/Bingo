@@ -39,7 +39,7 @@ import {
   readHeadlineForOrder,
   storedHeadlineEvent,
 } from "../../utils/order-headline";
-import { orderIdsWithStringShopId, readBuyerOrderSupport, widestReturnWindowDays, withShopScope } from "../../utils/order-support";
+import { readBuyerOrderSupport, stringKeyedOrderIds, widestReturnWindowDays, withShopScope } from "../../utils/order-support";
 import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/order-support";
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
@@ -3914,7 +3914,7 @@ export const getSellerOrders = async (
     // order and not finding it is worse than a figure that reads low: the figure is a number they
     // might query, the list is where they look. The raw read answers the string-keyed ids and the
     // typed read is scoped to them, so every row still comes back through the relation selects.
-    withShopScope(whereClause, shop.id, await orderIdsWithStringShopId(shop.id));
+    withShopScope(whereClause, shop.id, await stringKeyedOrderIds(prisma, shop.id));
 
     const [orders, total] = await Promise.all([
       prisma.orders.findMany({
