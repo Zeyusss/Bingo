@@ -24,16 +24,47 @@
 // `require("../helpers/raw-command").rawCommandDouble()`. Each file uses one form or the other,
 // never both - the unused import is a TS6133 and the mixed form reads as two different doubles.
 //
-// Two answers, because the raw mock is shared with other commands in these suites: the version
+// Three answers, because the raw mock is shared with other commands in these suites: the version
 // move, the stock release's pipeline update, and the reads that answer a cursor.
-const versionMove = { value: { stateVersion: 1 }, ok: 1 };
 const updated = { n: 1, nModified: 1, ok: 1 };
 const readAnswer = { cursor: { firstBatch: [] }, ok: 1 };
 
-/** A client's `$runCommandRaw` that answers the version move, an update, and a read. */
-export const rawCommandDouble = () =>
-  jest.fn(async (command: any) => {
-    if (command?.findAndModify) return versionMove;
+/**
+ * A client's `$runCommandRaw` that answers the version move, an update, and a read.
+ *
+ * The version answer is derived from a store of its own rather than canned. The writer reads the
+ * number out of the reply and treats it as the version the row holds afterwards, so a flat 1 told
+ * every suite the row was holding a number it never reached, and kept saying 1 after the second
+ * write had moved it again. Here the first write on an order answers `seed + 1` and remembers it,
+ * and the next write answers the next number, which is what the server does.
+ *
+ * An order with no seed starts at 0, so a suite that does not care about the number still sees 1 on
+ * its first write - the same answer it got before - and only a suite that writes twice sees a 2.
+ * Seed an order to start it further along: `rawCommandDouble({ [orderId]: 7 })` makes its next
+ * write land on 8, which is the only way a double can say "this row is ahead of the caller".
+ *
+ * `store` is the map the double answers from, exposed so a suite can assert what it was asked to do
+ * without re-deriving it from the writer's return value.
+ */
+export const rawCommandDouble = (seed: Record<string, number> = {}) => {
+  const versions = new Map<string, number>(Object.entries(seed));
+  const orderIdOf = (command: any): string | null => {
+    const id = command?.query?._id;
+    if (typeof id === "string") return id;
+    if (id && typeof id.$oid === "string") return id.$oid;
+    return null;
+  };
+  const double: any = jest.fn(async (command: any) => {
+    if (command?.findAndModify) {
+      const orderId = orderIdOf(command);
+      const pre = (orderId !== null ? versions.get(orderId) : undefined) ?? 0;
+      const landed = pre + 1;
+      if (orderId !== null) versions.set(orderId, landed);
+      return { value: { stateVersion: landed }, ok: 1 };
+    }
     if (command?.updates) return updated;
     return readAnswer;
   });
+  double.versions = versions;
+  return double;
+};
