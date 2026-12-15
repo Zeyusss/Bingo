@@ -194,6 +194,26 @@ describe("the amountless refund arm", () => {
     expect(files).toContain("apps/order-service/src/utils/buyer-refund-copy.ts");
   });
 
+  it("does not catch an offender after a bare // inside a string literal, and says so", () => {
+    // A known false negative, pinned rather than left to be discovered. The stripper treats any `//` not
+    // preceded by a colon as the start of a comment, so a bare `//` inside a quoted string swallows the
+    // rest of that line - including an offender sitting after it on the same line. The alternative rule,
+    // that only a `//` at the start of a line or after whitespace begins a comment, closes this edge and
+    // loses `foo();// comment`, which is a real form in this tree. So the rule stays and the edge is
+    // written down here instead.
+    //
+    // The exposure is measured rather than assumed: no file in the three scanned roots holds a bare `//`
+    // inside a quoted string - a grep for a quoted string containing `//` and not `://`, across
+    // packages/utils, apps/user-ui/src and buyer-refund-copy.ts, returns nothing - so this cannot hide an
+    // offender today. It is here so that the day one appears, the case that fails is this one rather than
+    // a scan that quietly stops seeing a line.
+    const line = 'const a = "x//y"; const b = "The refund was issued to your payment method.";';
+    // The offender is really there...
+    expect(line).toMatch(/was issued/i);
+    // ...and the stripper hides it, which is the edge this case exists to name.
+    expect(stripComments(line)).not.toMatch(/was issued/i);
+  });
+
   it("excludes the ways this tree writes a comment, including the JSX form", () => {
     // The filter's width, pinned. A JSX comment quoting the retired sentence is the natural way to
     // explain this change on a .tsx page, and the first version of the filter would have redded on it.
