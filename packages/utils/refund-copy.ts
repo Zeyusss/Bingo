@@ -31,6 +31,49 @@ import { formatEgp } from "./currency";
 export const REFUND_WAITING_TIME = "5 to 10 business days";
 
 /**
+ * A refund sentence in two parts: the free text, and the clause that names the waiting window.
+ *
+ * The window is the only part of these sentences a person acts on - it is the answer to "when" -
+ * and a list that has to bound a sentence cannot bound it by character count without cutting the
+ * answer off. So the sentence is split at the clause that names the window, the free text is what a
+ * bounded row holds, and the clause prints on its own line beside it.
+ *
+ * The parts are the sentence: `body` and `clause` concatenate to exactly the string the sentence
+ * always was, separator and full stop included, so a buyer's screen joining them and a seller's
+ * screen splitting them cannot end up with two versions of one promise. `clause` keeps its leading
+ * comma or semicolon because that is what makes the join exact; a screen that prints it alone
+ * trims that separator and nothing else.
+ */
+export type RefundSentenceParts = Readonly<{ body: string; clause: string }>;
+
+/**
+ * Where each whole-order sentence puts its window. The clause always begins at one of these
+ * separators, and it is always the last one before the window.
+ */
+const WAITING_CLAUSE_STARTS = [", which can take", ", and it can take", "; it can take", ", it can take"] as const;
+
+/**
+ * The sentence in its two parts, or null when it names no window.
+ *
+ * Null rather than a whole-sentence body: a caller with nothing to bound should keep the sentence's
+ * exact words and grow no second line, and a shape that says "no clause" is easier to hold than a
+ * part that happens to be everything.
+ */
+export const splitRefundSentence = (sentence: string): RefundSentenceParts | null => {
+  if (!sentence.includes(REFUND_WAITING_TIME)) return null;
+  const at = sentence.lastIndexOf(REFUND_WAITING_TIME);
+  const before = sentence.slice(0, at);
+  const cut = Math.max(...WAITING_CLAUSE_STARTS.map((start) => before.lastIndexOf(start)));
+  // A sentence that is nothing but the window - the partial refund's note - has no separator to cut
+  // at: it is all clause, and a row prints it whole rather than bounding it.
+  if (cut === -1) return { body: "", clause: sentence };
+  return { body: sentence.slice(0, cut), clause: sentence.slice(cut) };
+};
+
+/** The sentence back, exactly: this is what a screen that has only the parts renders. */
+export const joinRefundSentence = ({ body, clause }: RefundSentenceParts): string => `${body}${clause}`;
+
+/**
  * Every refund state a buyer can be shown. "skipped" is not here: it is the job's
  * own outcome for a row another runner already took, never a state a buyer reads.
  */

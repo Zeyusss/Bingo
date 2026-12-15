@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { deriveOrderState } from "@packages/utils/order-state";
 import { orderHeadlineForScreen } from "@packages/utils/order-headline";
-import { refundedAmountUnrecordedSentence, refundedSettledSentence, refundLineFor } from "@packages/utils/refund-copy";
+import { refundedAmountUnrecordedSentence, refundedSettledSentence, refundLineFor, splitRefundSentence } from "@packages/utils/refund-copy";
 
 const mockId = "64b7f0f0f0f0f0f0f0f0f0f0";
 const mockGet = jest.fn();
@@ -97,13 +97,22 @@ it.each([
   const buyer = await screen.findByTestId("status-block");
   expect(within(buyer).getByText("Cancelled")).toBeTruthy();
   expect(within(buyer).getByTestId("order-headline-sentence").textContent).toBe(sentence);
-  expect(screen.getAllByText(refundedSettledSentence())).toHaveLength(1);
   render(<OrdersTable />);
   const seller = within(screen.getByRole("table")).getByTestId("order-headline");
   const sellerSentence = within(seller).getByTestId("order-headline-sentence");
+  // The row bounds the refund sentence, so it shows it in two parts; the cancellation line above it
+  // carries no window and the row shows it whole, as the buyer's card does. Each comparison is
+  // against the buyer's own render or against the module's output - never against another
+  // derivation of the same call, which could not fail.
   expect(sellerSentence.textContent).toBe(sentence);
+  expect(sellerSentence.textContent).toBe(within(buyer).getByTestId("order-headline-sentence").textContent);
   expect(sellerSentence.parentElement?.textContent).toBe(buyerUpdate ? `Buyer update: ${sentence}` : sentence);
-  expect(within(seller).getByText(refundedSettledSentence())).toBeTruthy();
+  const refund = refundedSettledSentence();
+  const parts = splitRefundSentence(refund);
+  expect(parts).not.toBeNull();
+  const detail = within(seller).getByTestId("order-headline-refund-detail");
+  expect(detail.textContent).toBe(parts!.body);
+  expect(`${detail.textContent}${parts!.clause}`).toBe(refund);
 });
 
 it.each([

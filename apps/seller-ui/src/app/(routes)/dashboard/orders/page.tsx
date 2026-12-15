@@ -17,6 +17,7 @@ import { DELIVERY_STATUSES } from "@packages/utils/delivery-status";
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
+import { HeadlineSentences } from "apps/seller-ui/src/shared/components/order-headline-sentences";
 
 // The items on an order that carry personalization, which is what the row's panel prints and what
 // the "View" column used to open a modal for.
@@ -29,39 +30,6 @@ const fetchOrders = async (queryString: string) => {
   const res = await axiosInstance.get(`/order/api/get-seller-orders?${queryString}`)
   return res.data
 }
-
-// The status sentence and its refund detail, in the buyer's words. One implementation, rendered in
-// two places: inside the status column from md up, and on the row's own line below md, because a
-// money sentence that has to wrap seven times inside a narrow cell is a sentence nobody reads.
-//
-// Deliberately not clamped. A two-line clamp was tried here and cut the timing off the end of the
-// sentence - these end "within ten working days" - and -webkit-line-clamp cuts by character, so it
-// landed mid-word. Bounding this line is its own decision, and whatever bounds it has to keep the
-// deadline outside the cut.
-const HeadlineSentences = ({ headline }: { headline: OrderHeadlineView }) => (
-  <>
-    {headline.sentence && (
-      <p className="mt-1 text-sm text-gray-600">
-        {headline.buyerUpdate && (
-          <>
-            <span className="text-xs font-medium">Buyer update:</span>{" "}
-          </>
-        )}
-        <span data-testid="order-headline-sentence">{headline.sentence}</span>
-      </p>
-    )}
-    {headline.refundDetail && (
-      <p className="mt-1 text-sm text-gray-600">
-        {headline.refundDetail.buyerUpdate && (
-          <>
-            <span className="text-xs font-medium">Buyer update:</span>{" "}
-          </>
-        )}
-        {headline.refundDetail.sentence}
-      </p>
-    )}
-  </>
-)
 
 const OrdersTable = () => {
   // Which row is open. One at a time: the row's own panel is where the columns that do not fit
