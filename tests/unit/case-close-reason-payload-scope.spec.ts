@@ -17,6 +17,10 @@ jest.mock("@packages/libs/prisma", () => {
 import prisma from "@packages/libs/prisma";
 import { listCases } from "../../apps/order-service/src/controllers/order/cases";
 
+// A real ObjectId string: `getCase` refuses an order id the driver could not parse, and a
+// fixture id that is not one would be testing the refusal instead of the case.
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
 const db = prisma as any;
 
 const makeRes = () => {
@@ -31,14 +35,14 @@ beforeEach(() => {
   db.order_cases.findMany.mockResolvedValue([
     {
       id: "case-1",
-      orderId: "order-1",
+      orderId: ORDER_ID,
       status: "open",
       refundStatus: "manual_settled",
       refundCloseReason: "chargeback_closed_without_payout",
     },
   ]);
   db.order_cases.count.mockResolvedValue(1);
-  db.orders.findMany.mockResolvedValue([{ id: "order-1", openCaseId: null }]);
+  db.orders.findMany.mockResolvedValue([{ id: ORDER_ID, openCaseId: null }]);
 });
 
 it("does not hand the queue a case's recorded close reason", async () => {
@@ -52,6 +56,6 @@ it("does not hand the queue a case's recorded close reason", async () => {
   const row = res.json.mock.calls[0][0].cases[0];
   expect(row).not.toHaveProperty("refundCloseReason");
   // Everything else the queue draws from still travels: the row is projected, not emptied.
-  expect(row).toMatchObject({ id: "case-1", orderId: "order-1", status: "open", refundStatus: "manual_settled" });
+  expect(row).toMatchObject({ id: "case-1", orderId: ORDER_ID, status: "open", refundStatus: "manual_settled" });
   expect(row).toHaveProperty("heldByAnotherCaseId", null);
 });

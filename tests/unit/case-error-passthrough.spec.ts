@@ -47,6 +47,10 @@ import {
   requestSellerAnswer,
 } from "../../apps/order-service/src/controllers/order/cases";
 
+// A real ObjectId string: `getCase` refuses an order id the driver could not parse, and a
+// fixture id that is not one would be testing the refusal instead of the case.
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
 const db = prisma as any;
 const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
 
@@ -92,12 +96,12 @@ const handlers: [string, any, any][] = [
   [
     "createHelpRequest",
     createHelpRequest,
-    { body: { orderId: "order-1", type: "not_received", message: "it never arrived and the tracking has not moved in a week" }, user: { id: "buyer-1" } },
+    { body: { orderId: ORDER_ID, type: "not_received", message: "it never arrived and the tracking has not moved in a week" }, user: { id: "buyer-1" } },
   ],
-  ["getHelpRequest", getHelpRequest, { params: { orderId: "order-1" }, user: { id: "buyer-1" } }],
-  ["openCase", openCase, { body: { orderId: "order-1" }, user: { id: "buyer-1" } }],
+  ["getHelpRequest", getHelpRequest, { params: { orderId: ORDER_ID }, user: { id: "buyer-1" } }],
+  ["openCase", openCase, { body: { orderId: ORDER_ID }, user: { id: "buyer-1" } }],
   ["listCases", listCases, { query: {}, user: { id: "admin-1", role: "admin" } }],
-  ["getCase", getCase, { params: { orderId: "order-1" }, user: { id: "buyer-1" } }],
+  ["getCase", getCase, { params: { orderId: ORDER_ID }, user: { id: "buyer-1" } }],
   ["requestSellerAnswer", requestSellerAnswer, { params: { id: "case-1" }, body: {}, user: { id: "admin-1" } }],
   ["decide", decide, { params: { id: "case-1" }, body: { outcome: "refund" }, user: { id: "admin-1" } }],
   ["reopenCase", reopenCase, { params: { id: "case-1" }, body: {}, user: { id: "admin-1" } }],
@@ -133,12 +137,12 @@ it("answers the client a generic 500, with none of the driver's text", () => {
 describe("the queue's freeze facts", () => {
   it("gives each queued case the order's freeze and the case that holds it", async () => {
     db.order_cases.findMany.mockResolvedValue([
-      { id: "case-B", orderId: "order-1", status: "open" },
+      { id: "case-B", orderId: ORDER_ID, status: "open" },
       { id: "case-C", orderId: "order-2", status: "open" },
     ]);
     db.order_cases.count.mockResolvedValue(2);
     db.orders.findMany.mockResolvedValue([
-      { id: "order-1", openCaseId: "case-A" },
+      { id: ORDER_ID, openCaseId: "case-A" },
       { id: "order-2", openCaseId: "case-C" },
     ]);
 
@@ -154,6 +158,6 @@ describe("the queue's freeze facts", () => {
     // One read for the page, not one per case: a queue that read the order per row is the
     // shape that looks fine on a fixture and falls over on a full page.
     expect(db.orders.findMany).toHaveBeenCalledTimes(1);
-    expect(db.orders.findMany.mock.calls[0][0].where).toEqual({ id: { in: ["order-1", "order-2"] } });
+    expect(db.orders.findMany.mock.calls[0][0].where).toEqual({ id: { in: [ORDER_ID, "order-2"] } });
   });
 });
