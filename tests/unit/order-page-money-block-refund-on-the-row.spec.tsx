@@ -614,3 +614,58 @@ it("claims nothing about arrival on the page's own arm when no event says where 
   expect(paragraphs("money-block")).toContain("You'll pay 437.25 EGP in cash on delivery.");
   expect(paragraphs("money-block").join(" ")).not.toContain("when it arrives");
 });
+
+// Owed is not returned. On a manual_pending hand refund the sentence above the figures says the money
+// is still owed, and the block four lines under it used to print the same figure as "Refunded 500.00
+// EGP" - a buyer skims the label and reads the paragraph second, so the label was the more
+// load-bearing of the two. The window is the one #1904/#1905 use, read off `refundStatus`.
+it("prints the figure as owed, not as returned, while a hand refund is still owed", async () => {
+  route(
+    order({
+      refundStatus: "manual_pending",
+      refundSettledMinor: 50000,
+      foldMoneyState: "refund_pending",
+      foldRefundedMinor: 50000,
+    })
+  );
+
+  render(<OrderPage />);
+  await screen.findByTestId("status-block");
+
+  const money = paragraphs("money-block");
+  expect(money).toContain("Refund owed 500 EGP");
+  expect(money.join(" ")).not.toContain("Refunded 500 EGP");
+  // And the sentence that makes the label necessary is still on the page.
+  expect(screen.getByText(/The money is still owed to you/)).toBeTruthy();
+});
+
+it("still prints the figure as returned once the money has gone back", async () => {
+  route(order({ refundStatus: "manual_settled", refundSettledMinor: 50000 }));
+
+  render(<OrderPage />);
+  await screen.findByTestId("status-block");
+
+  const money = paragraphs("money-block");
+  expect(money).toContain("Refunded 500 EGP");
+  expect(money.join(" ")).not.toContain("Refund owed");
+});
+
+// The fold disagrees with the row: `manual_pending` on the row, a settled figure at the total, and a log
+// that still reads paid. Before the window reached the sentence, this block printed "Refund owed 500
+// EGP" over "The refund is complete: it has gone back to your payment method" - two lines four pixels
+// apart saying opposite things, which is the defect #1876 removed from the sentence and this cut put
+// back one line over. The sentence and the figure now take the same window.
+it("says the money is still owed over an owed figure when the row and the fold disagree", async () => {
+  route(order({ refundStatus: "manual_pending", refundSettledMinor: 50000 }));
+
+  render(<OrderPage />);
+  await screen.findByTestId("status-block");
+
+  const money = paragraphs("money-block");
+  expect(money).toContain("Refund owed 500 EGP");
+  expect(money.join(" ")).not.toContain("Refunded 500 EGP");
+  // The sentence under it, and the completed claim it must not make.
+  expect(screen.getByText(/The money is still owed to you/)).toBeTruthy();
+  expect(screen.queryByText(/has gone back to your payment method/)).toBeNull();
+  expect(screen.queryByText(/The refund is complete/)).toBeNull();
+});

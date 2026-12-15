@@ -306,8 +306,11 @@ const page = () => {
   // which column was the truth, which is how one row could read Paid on this page and
   // carry a refund label in the list, and how a settled figure at the order's total with
   // no status printed nothing at all. Nothing on this screen picks a refund sentence.
+  // The one read of the window: the sentence layer and the money block both need it, and a second
+  // derivation of the same fact is what this family of rows exists to remove.
+  const refundHandPaid = order?.refundStatus === "manual_pending";
   const refundView = order
-    ? refundViewOf({ ...order, state: order.state ?? null }, { moneyOutcome })
+    ? refundViewOf({ ...order, state: order.state ?? null }, { moneyOutcome, refundHandPaid })
     : ({ kind: "silent" } as const);
   const replacesRefusal = (refundView.kind === "partial" || refundView.kind === "settled") &&
     refundView.replacesRefusal === true;
@@ -674,7 +677,7 @@ const page = () => {
         // The window the fold cannot carry: the refund has been handed to a person to pay. Both
         // windows read `refund_pending`, and the sentences differ. `manual_pending` only - a `manual`
         // row may still have the provider in flight, and the log outranks the column there.
-        refundHandPaid: order.refundStatus === "manual_pending",
+        refundHandPaid,
         refundAmountReplacesRefusal: replacesRefusal,
         // Which refund-sweep guard has stopped this row being asked again. The state cannot
         // carry it - the guards are columns the log never sees - so the sentence that says
@@ -938,6 +941,9 @@ const page = () => {
     // Nothing went through the platform, so nothing is owed back through it. The cash
     // guard that keeps the refund sentence off these rows keeps the figure off too.
     cashOnDelivery: cashOrder,
+    // Owed is not returned: the figure under the money sentence carries the same window, so the
+    // block cannot say "Refunded" four lines under a sentence saying the money is still owed.
+    refundHandPaid,
   });
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">

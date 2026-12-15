@@ -257,6 +257,10 @@ export const PAYMENT_FIGURE_LABEL = {
   totalPaid: "Total Paid",
   orderTotal: "Order total",
   refunded: "Refunded",
+  // The same figure while the money is owed rather than returned. "Refunded 80.00 EGP" four lines
+  // under a sentence saying the money is still owed is the contradiction #1876 removed from the
+  // sentence, surviving in the label - and the label is what a buyer skims first.
+  refundOwed: "Refund owed",
   remaining: "Remaining",
   notYetBack: "Not yet back",
   notConfirmedBack: "Not confirmed back",
@@ -318,6 +322,7 @@ export const paymentFiguresOf = ({
   moneyOutcome,
   chargebackLostMinor,
   refundView,
+  refundHandPaid,
 }: {
   state: Pick<DerivedOrderState, "moneyState" | "refundedMinor"> | null | undefined;
   /**
@@ -350,6 +355,13 @@ export const paymentFiguresOf = ({
    * guard `refundStatusOf` applies to the sentence, applied to the figures.
    */
   cashOnDelivery?: boolean;
+  /**
+   * The window the sentence already distinguishes: the refund has been handed to a person to pay
+   * and the money is still owed. Both windows read `refund_pending` in the fold, and the window is a
+   * column the log never sees, so the page passes it in - the same read it passes to the status view
+   * as `refundHandPaid`, rather than a second derivation of one fact here.
+   */
+  refundHandPaid?: boolean;
 }): PaymentFigure[] => {
   const totalMinor = toMinorUnits(totalMajor);
   // The log's figure wins when the order has one, the row's only when it has none: the
@@ -385,11 +397,25 @@ export const paymentFiguresOf = ({
   // The cost stops being "Total Paid" the moment the money came back, from the log or from the
   // row. What came back, when a figure says it did: no figure is invented for a row whose
   // settled amount nobody sent, and the sentence under the figures already says it.
-  const relabel = Boolean(state && settled > 0) || cameBackInFull;
+  // A hand payout that is still owed prints its figure even when the fold records nothing: the row's
+  // settled column is the amount the person has yet to pay, and the money block is the only place the
+  // buyer can see it. Without this the block would drop the figure the sentence under it is about.
+  const owedHandMinor = refundHandPaid ? rowSettled : 0;
+  const relabel = Boolean(state && settled > 0) || cameBackInFull || owedHandMinor > 0;
   if (relabel) {
     figures[0] = { label: PAYMENT_FIGURE_LABEL.orderTotal, value: formatEgp(totalMajor) };
-    if (settledBack > 0) {
-      figures.push({ label: PAYMENT_FIGURE_LABEL.refunded, value: formatEgp(settledBack / 100) });
+    // The fold's figure when it has one, the row's owed amount when the fold records nothing - the
+    // two cannot disagree about a refund both of them saw.
+    const figured = settledBack > 0 ? settledBack : owedHandMinor;
+    if (figured > 0) {
+      // Owed is not returned. On a hand-paid refund the figure is the amount a person still has to
+      // pay, and the sentence above these lines says so; printing it as "Refunded" told the buyer
+      // the money was back while the paragraph said it was not. The settled arms keep "Refunded",
+      // where the money really has gone back.
+      figures.push({
+        label: refundHandPaid ? PAYMENT_FIGURE_LABEL.refundOwed : PAYMENT_FIGURE_LABEL.refunded,
+        value: formatEgp(figured / 100),
+      });
     }
   }
 

@@ -109,6 +109,35 @@ describe("the payment block's figures", () => {
 // that has to stay honest: the page can compute the order's money that is not back, and it
 // cannot compute the amount a decision reserved, because the buyer's payload carries no
 // committed or reserved figure (ORDER_BUYER_REFUND_VIEW, order service).
+describe("the figure a hand refund is owed under", () => {
+  // The window the sentence layer already distinguishes, passed in rather than re-derived: both
+  // windows read `refund_pending` in the fold, and the window is a column the log never sees.
+  it("prints the amount as owed while a person still has to pay it", () => {
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refund_pending", refundedMinor: 8000 },
+          totalMajor: 80,
+          moneyArrived: true,
+          refundHandPaid: true,
+        })
+      )
+    ).toEqual(["Order total: 80.00 EGP", "Refund owed: 80.00 EGP"]);
+  });
+
+  it("keeps the returned label on the settled arms, where the money has gone back", () => {
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refunded", refundedMinor: 8000 },
+          totalMajor: 80,
+          moneyArrived: true,
+        })
+      )
+    ).toEqual(["Order total: 80.00 EGP", "Refunded: 80.00 EGP"]);
+  });
+});
+
 describe("the outstanding figure on a refund that is owed or unconfirmed", () => {
   it("prints what is not back on a refund the provider has not settled", () => {
     expect(

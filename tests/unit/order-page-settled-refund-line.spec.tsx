@@ -82,16 +82,27 @@ it("tells the buyer their money came back when no status names it", async () => 
   expect(screen.getByText(/Refund:/)).toBeTruthy();
 });
 
-it("does not print the still-owed sentence over a settled figure at the total", async () => {
-  // The row that held manual_pending beside the marker at its total. The sentence and
-  // the figure beside it said opposite things about the same money.
+// Re-pinned 15 Dec, and the rule this case used to hold is now the other way round.
+//
+// It was written for the row that held `manual_pending` beside the marker at its total, where the
+// sentence and the figure said opposite things about the same money. The answer then was that the
+// figure outranks the status. The answer now is that the window outranks the figure: on a
+// `manual_pending` row the settled figure is the amount a person has yet to pay, not money that
+// moved, so this row is owed and both lines have to say so. What the old pin protected - a row whose
+// column is stale and whose money really did come back - is a shape nothing in the tree writes, and
+// the window is the only fact on the row that names who owes whom.
+it("prints the owed sentence, not the settled one, on a manual_pending row with a figure at its total", async () => {
   route(settled({ refundStatus: "manual_pending" }));
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(REFUNDED)).toBeTruthy());
-  expect(screen.queryByText(STILL_OWED)).toBeNull();
-  expect(screen.queryByText(/still owed to you/)).toBeNull();
+  await waitFor(() => expect(screen.getByText(STILL_OWED)).toBeTruthy());
+  expect(screen.queryByText(REFUNDED)).toBeNull();
+  // The label and the figure are separate spans, so they are asserted separately.
+  expect(screen.getByText("Refund owed")).toBeTruthy();
+  // Two 500s on the page now - the order total and the amount owed - which is the point: the block
+  // says the whole order is owed, not that it came back.
+  expect(screen.getAllByText("500 EGP").length).toBe(2);
 });
 
 it("says nothing about a refund on a cash order with money recorded on the row", async () => {

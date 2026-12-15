@@ -520,6 +520,14 @@ export const refundViewOf = (
      * reader keeps its own reading of the sweep's stop, which is what the orders list uses.
      */
     moneyOutcome?: MoneyOutcome;
+    /**
+     * The window the fold cannot carry: the refund has been handed to a person to pay and the money
+     * is still owed. Both windows read `refund_pending` in the log and `manual_pending` on the row,
+     * and the settled figure does not settle which one this is - a hand payout is recorded as owed
+     * while the figure it will be paid at sits on the order. Passed in by the page, which reads it
+     * once for the sentence, the figure and the status view.
+     */
+    refundHandPaid?: boolean;
   } = {}
 ): RefundView => {
   const refused = caseRefusedLine(order);
@@ -562,7 +570,11 @@ export const refundViewOf = (
   // The figure that moved outranks a status saying it did not. This is the row that
   // held manual_pending with the settled figure at its total: the status sentence
   // said the money was still owed and the figure beside it said all of it was back.
-  if (inFull && status !== null && MONEY_NOT_BACK_STATES.includes(status)) {
+  // A hand payout is the exception, and it is the window rather than the figure: the settled figure
+  // on a `manual_pending` row is the amount a person has yet to pay, so the completed sentence would
+  // sit under a figure that says the same money is owed - the contradiction this whole family of rows
+  // removes, one line apart. The row keeps the owed sentence and the status branch below selects it.
+  if (inFull && status !== null && MONEY_NOT_BACK_STATES.includes(status) && opts.refundHandPaid !== true) {
     return settledView(order);
   }
   // The bank has answered, and that outranks whatever the refund status still says: a lost
