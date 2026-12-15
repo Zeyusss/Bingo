@@ -12,6 +12,8 @@
 // write: the payout has already landed by then, so a failed refresh must not be
 // reported as a payout that was not recorded.
 import React from "react";
+import { readFileSync } from "fs";
+import { join } from "path";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 
 jest.mock(
@@ -76,12 +78,12 @@ it("re-reads the case after the payout lands, so the controls that depend on its
   postMock.mockResolvedValue({ data: {} });
 
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByText(/Cannot be reopened/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/cannot be reopened/)).toBeTruthy());
   await payByHand();
 
   await waitFor(() => expect(screen.getByText("Reopen this case")).toBeTruthy());
   expect(getMock).toHaveBeenCalledTimes(2);
-  expect(screen.queryByText(/Cannot be reopened/)).toBeNull();
+  expect(screen.queryByText(/cannot be reopened/)).toBeNull();
 });
 
 it("still reports the payout as recorded when the re-read itself fails, and stops stating what it no longer knows", async () => {
@@ -98,7 +100,7 @@ it("still reports the payout as recorded when the re-read itself fails, and stop
   postMock.mockResolvedValue({ data: {} });
 
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByText(/Cannot be reopened/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/cannot be reopened/)).toBeTruthy());
   await payByHand();
 
   // The payout landed, so its note stays.
@@ -112,7 +114,7 @@ it("still reports the payout as recorded when the re-read itself fails, and stop
   // money screen. Asserting the direction is the whole point of the sentence.
   expect(warning.textContent).toMatch(/figures above may be out of date/);
   expect(warning.textContent).not.toMatch(/below/);
-  expect(screen.queryByText(/Cannot be reopened/)).toBeNull();
+  expect(screen.queryByText(/cannot be reopened/)).toBeNull();
 });
 
 it("takes the settled figures from the re-read, not the ones the panel priced before the write", async () => {
@@ -186,4 +188,31 @@ it("takes the settled stamp from the re-read too, on a row that has no base figu
   expect(screen.getByText("Refund amount")).toBeTruthy();
   expect(screen.getByText("1,250.00 EGP")).toBeTruthy();
   expect(screen.queryByText("Unprovable")).toBeNull();
+});
+
+it("states the route's refusal once, in the route's own words", async () => {
+  // The panel used to prefix the route's message with "Cannot be reopened." - and the message
+  // already says it, so one line carried the same refusal twice. Matched on the whole sentence
+  // rather than on the phrase: a panel that adds a prefix fails the exact match, and the count
+  // below is what names the fault when it does.
+  const message = "A case that is manual_pending cannot be reopened.";
+  getMock.mockResolvedValue(
+    body(handCase(), { reopen: { available: false, refusal: { code: "CASE_NOT_REOPENABLE", message } } })
+  );
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  const refusal = await screen.findByText(message);
+  expect(refusal.textContent).toBe(message);
+  expect((refusal.textContent ?? "").match(/cannot be reopened/gi) ?? []).toHaveLength(1);
+});
+
+it("does not pre-announce the refusal in the paragraph above it", () => {
+  // The third copy on the legacy arm. It is inside a sentence this fixture cannot reach without
+  // a whole legacy payload, and the fault is the words themselves rather than the branch, so it
+  // is pinned where it lives: the source.
+  const source = readFileSync(
+    join(__dirname, "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx"),
+    "utf8"
+  );
+  expect(source).not.toContain("The case cannot be reopened either");
 });

@@ -33,6 +33,11 @@ const fetchOrders = async (queryString: string) => {
 // The status sentence and its refund detail, in the buyer's words. One implementation, rendered in
 // two places: inside the status column from md up, and on the row's own line below md, because a
 // money sentence that has to wrap seven times inside a narrow cell is a sentence nobody reads.
+//
+// Deliberately not clamped. A two-line clamp was tried here and cut the timing off the end of the
+// sentence - these end "within ten working days" - and -webkit-line-clamp cuts by character, so it
+// landed mid-word. Bounding this line is its own decision, and whatever bounds it has to keep the
+// deadline outside the cut.
 const HeadlineSentences = ({ headline }: { headline: OrderHeadlineView }) => (
   <>
     {headline.sentence && (
@@ -334,8 +339,13 @@ const OrdersTable = () => {
             ) : (
               table.getRowModel().rows.map(row => (
                 <React.Fragment key={row.id}>
+                  {/* The row opens on a click, so a drag across it must not paint a text selection:
+                      press on the order id and move, and half the row came up highlighted, which
+                      reads as the row having been picked and then does nothing on release.
+                      select-none is this row's own styling; the panel below stays selectable,
+                      because the personalization in it is what a seller copies out. */}
                   <TableRow
-                    className={`cursor-pointer transition-colors ${
+                    className={`cursor-pointer select-none transition-colors ${
                       openRowId === (row.original as any).id
                         ? "bg-orange-50/60 hover:bg-orange-50/60"
                         : "hover:bg-orange-50/30"

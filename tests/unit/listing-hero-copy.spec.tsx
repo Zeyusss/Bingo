@@ -1,5 +1,9 @@
 // "Discover our handcrafted collection" was the hero subtitle on both listing pages, the same
 // sentence class the about page lost: a claim about craftsmanship that nobody on the platform made.
+// "From makers across Bingo" replaced it on /products and was the same claim one step quieter -
+// "makers" says the person selling made the thing, and nothing in the payload says that: a product
+// carries a shop, and a shop can resell. The pattern below is the guard against that class of
+// wording, and "makers" is in it for that reason.
 // The two pages are not the same list, so one sentence could not have been true of both anyway -
 // /products reads every active product from every VISIBLE shop - the query spreads
 // `visibleProductShopFilter()`, so it is a subset of the platform and not all of it - and /offers
@@ -22,6 +26,9 @@ const page = (route: string) => readFileSync(join(APP, route, "page.tsx"), "utf8
 const products = page("products");
 const offers = page("offers");
 
+/** The words that assert something about who made a product, which no listing page can know. */
+const CLAIM = /handcrafted|artisan|curated|Discover our|makers/i;
+
 /** The hero subtitle's text, whatever attributes the <p> carries around it. */
 const heroSentence = (source: string): string | null => {
   const match = source.match(/<p\b[^>]*>\s*([^<>{}]+?)\s*<\/p>/);
@@ -39,19 +46,25 @@ const heroOrder = (source: string, line: string) => {
 describe("the listing heroes say what each page lists", () => {
   it("claims no craftsmanship on either page", () => {
     for (const [route, source] of [["products", products], ["offers", offers]] as const) {
-      expect({ route, hit: /handcrafted|artisan|curated|Discover our/i.test(source) }).toEqual({
-        route,
-        hit: false,
-      });
+      expect({ route, hit: CLAIM.test(source) }).toEqual({ route, hit: false });
     }
+  });
+
+  it("refuses the makers wording it replaced, so the claim cannot walk back in quieter", () => {
+    // The sentence on the page passes, and the sentence it replaced still fails. Without the
+    // second half this case would go green on a pattern that no longer names the claim at all.
+    expect(CLAIM.test("From verified shops across Bingo")).toBe(false);
+    expect(CLAIM.test("From makers across Bingo")).toBe(true);
   });
 
   it("says where the products come from, on the page that lists all of them", () => {
     // Not "From every shop on Bingo": the query spreads `visibleProductShopFilter()`, so the page
-    // shows products from every shop the platform has not hidden, which is a subset. "Makers
-    // across Bingo" is true of any subset the query returns and bounds nothing it does not own.
-    expect(products).toContain("From makers across Bingo");
-    expect(heroOrder(products, "From makers across Bingo").ok).toBe(true);
+    // shows products from every shop the platform has not hidden, which is a subset. The sentence
+    // names the one property the filter does establish: `liveVerifiedSellerIs` keeps only sellers
+    // who are verified, not blocked and not deleted, and their shops that are not deleted. So
+    // "verified shops" is true of exactly what the query returns and of nothing it does not.
+    expect(products).toContain("From verified shops across Bingo");
+    expect(heroOrder(products, "From verified shops across Bingo").ok).toBe(true);
   });
 
   it("says what makes an offer an offer, on the page that lists them", () => {

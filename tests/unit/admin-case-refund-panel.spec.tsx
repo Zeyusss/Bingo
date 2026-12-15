@@ -444,14 +444,15 @@ describe("the amount this screen tells a person to hand over", () => {
 
   it("unprovable on an order that is not refunded offers no click and says what the server says about reopening", async () => {
     // Offered: the sentence points at the control the server says exists.
-    // Refused: the sentence is the route's own refusal, not a restated rule.
+    // Refused: the paragraph names the gap and no exit, and the refusal itself is stated once
+    // below, in the route's own words - a second mention here made it the third on one screen.
     // Unknown: the sentence says the screen could not read it, and names no exit.
     const cases: Array<[any, RegExp, RegExp[]]> = [
       [{ available: true, refusal: null }, /reopen the case with the button below/, [/cannot be reopened either/]],
       [
         { available: false, refusal: { code: "CASE_EARNING_UNKNOWN", message: "The seller's earning for this order could not be found." } },
-        /The case cannot be reopened either; the reason is below\./,
-        [/with the button below/],
+        /does not record what has already been returned on this case/,
+        [/with the button below/, /cannot be reopened either/, /the reason is below/],
       ],
       [null, /could not read whether the case can be reopened/, [/with the button below/, /cannot be reopened either/]],
     ];
@@ -767,6 +768,23 @@ it.each([
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   expect(await screen.findByText(sentence)).toBeTruthy();
   expect(screen.queryByText(reasonCode)).toBeNull();
+});
+
+it("names no machine token when the close reason is one this build does not know", async () => {
+  // Two writers close a case as settled today and both have a sentence above. The map had no arm
+  // for a third, so a code outside it was printed raw - `third_writer_code` in the middle of a
+  // sentence written for a person. The fallback says the one thing the screen knows: a reason was
+  // recorded and this build does not recognise it. The snake_case assertion is the guard, because
+  // the next writer to add a code should meet a sentence, not a token.
+  getMock.mockResolvedValue(panelBody(handCase({ refundStatus: "manual_settled" }), {
+    events: [{ kind: "refund_settled", reasonCode: "third_writer_code" }],
+  }));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  expect(
+    await screen.findByText("The reason recorded for this close is not one this build recognises.")
+  ).toBeTruthy();
+  expect(screen.queryByText("third_writer_code")).toBeNull();
+  expect(document.body.textContent ?? "").not.toMatch(/[a-z0-9]+_[a-z0-9]+/);
 });
 
 it("keeps the detailed settlement note without repeating its reason code", async () => {

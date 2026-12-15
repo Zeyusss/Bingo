@@ -195,6 +195,14 @@ const readMinor = (value: unknown): number | null | undefined => {
 // state that says the figure is not in yet when the bound runs out.
 const SETTLE_POLL = { attempts: 5, delayMs: 300 };
 
+// A close this build has no words for. Two writers close a case as settled today - the provider's
+// own refund and a hand payout recorded here - and each has a sentence below. A third writer
+// would have printed its `reason_code` token in the middle of the case log, which is a machine's
+// name for a fact, printed at a person. The sentence claims only what the screen knows: a reason
+// was recorded, and this build does not recognise it. It stays true whatever the writer meant.
+const UNKNOWN_CLOSE_REASON =
+  "The reason recorded for this close is not one this build recognises.";
+
 // The route stores whatever reason string it is given (case-decision.ts writes
 // `reasonCode` straight through), so there is no enumerated vocabulary to offer. The
 // four reasons a case can be opened for are the only reason vocabulary this system
@@ -1014,7 +1022,11 @@ export default function CaseRefundPanel({
                           ? "This screen could not read whether the case can be reopened."
                           : reopen.available
                             ? "The way out is to reopen the case with the button below, then decide it again."
-                            : "The case cannot be reopened either; the reason is below.")
+                            // No arm for a case that cannot be reopened: the refusal is stated
+                            // once, in the decided block below, in the route's own words. A
+                            // pointer to it here made the same refusal the third time on one
+                            // screen, in a paragraph that is about the missing figure.
+                            : "")
                     : "This order's refund was decided by hand and has not been paid out yet. The money moves outside this dashboard: pay the buyer, then record it here."}
           </p>
         ) : recorded ? null : taken ? (
@@ -1184,7 +1196,12 @@ export default function CaseRefundPanel({
                     ? "The payment provider had already paid this refund."
                     : event.reasonCode === "hand_payout_recorded"
                       ? "A hand payout had already been recorded on this order."
-                      : null
+                      : // A code this build does not map is still a reason that was recorded, so
+                        // the log says that much rather than printing the token itself. Null when
+                        // no code came at all: then there is nothing to describe.
+                        event.reasonCode
+                        ? UNKNOWN_CLOSE_REASON
+                        : null
                   : null;
                 const note = event.note || closeReason;
                 return (
@@ -1605,8 +1622,11 @@ export default function CaseRefundPanel({
           <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">This case is decided</h3>
             {reopen && !reopen.available ? (
+              // The route's own sentence and nothing else: it already says the case cannot be
+              // reopened, so a prefix here printed the same refusal twice in one line - and on the
+              // legacy arm a third time, from the paragraph that pre-announced it.
               <p className="text-sm text-amber-300" role="status">
-                Cannot be reopened. {reopen.refusal?.message}
+                {reopen.refusal?.message}
               </p>
             ) : reopen?.available && !reopening ? (
               <button
