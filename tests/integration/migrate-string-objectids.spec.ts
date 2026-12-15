@@ -446,3 +446,130 @@ describe("apply, revert, apply, revert", () => {
     await disconnect();
   });
 });
+
+// The two columns an order is SEEN through.
+//
+// `orders.userId` and `orders.shopId` are `@db.ObjectId` too, and a string in either is invisible to
+// every typed read: the buyer's own order list cannot see the order, and neither can the seller's.
+// That is the half of this defect that fails quietly - nothing looks broken, a list is just short -
+// so it is the half worth proving against the real client rather than against the report's count.
+//
+// The migration covers all four columns in one pass; these cases seed the two the marketplace reads
+// through, and the typed read is the assertion: before the migration the order is not there, after
+// it is, and after a revert it is not again.
+describe("the columns an order is seen through", () => {
+  const USER_ID = "0123456789abcdef0123458a";
+  const SHOP_ID = "0123456789abcdef0123458b";
+  const MISSING_USER_ID = "0123456789abcdef0123458c";
+  const VISIBLE_ORDER_ID = "0123456789abcdef0123458d";
+  const ORPHAN_ORDER_ID = "0123456789abcdef0123458e";
+  // The orphan's shop is a real shop written the way the schema declares it, so the only string left
+  // on that row is userId. A seller query on SHOP_ID therefore cannot pick the row up, and the case
+  // is about the buyer's column rather than about two columns at once.
+  const OTHER_SHOP_ID = "0123456789abcdef0123458f";
+
+  const insertParty = (collection: string, id: string) =>
+    raw({
+      update: collection,
+      updates: [
+        { q: { _id: { $oid: id } }, u: { $set: { name: `scratch ${collection}`, isDeleted: false } }, upsert: true, multi: false },
+      ],
+    });
+
+  // The shape under test: a column declared @db.ObjectId holding a plain string, which no writer in
+  // this tree can produce - Prisma refuses a string there with P2023 - so it is seeded raw. The
+  // values are passed as JSON so one row can carry a string in userId and an ObjectId in shopId.
+  const insertOrderRow = (id: string, userId: Prisma.InputJsonValue, shopId: Prisma.InputJsonValue) =>
+    raw({
+      insert: "orders",
+      documents: [
+        {
+          _id: { $oid: id },
+          orderNumber: `ORD-SEEN-${id.slice(-2)}`,
+          userId,
+          shopId,
+          status: "Paid",
+          deliveryStatus: "Ordered",
+          paymentMethod: "Credit Card",
+          total: 250,
+          isDeleted: false,
+          stateVersion: 1,
+          createdAt: { $date: "2026-12-14T00:00:00.000Z" },
+          updatedAt: { $date: "2026-12-14T00:00:00.000Z" },
+        },
+      ],
+    });
+
+  const orderRow = async (id: string) => {
+    const answer: any = await raw({ find: "orders", filter: { _id: { $oid: id } }, limit: 1 });
+    return answer?.cursor?.firstBatch?.[0] ?? null;
+  };
+
+  beforeAll(async () => {
+    connect("objectid_seen_through_test");
+    await insertParty("users", USER_ID);
+    await insertParty("shops", SHOP_ID);
+    await insertParty("shops", OTHER_SHOP_ID);
+    await insertOrderRow(VISIBLE_ORDER_ID, USER_ID, SHOP_ID);
+    // The refusal case: a string pointing at a user that is not there. Turning it into a well-typed
+    // reference to nothing would make it look correct, which is worse than an obviously wrong value.
+    await insertOrderRow(ORPHAN_ORDER_ID, MISSING_USER_ID, { $oid: OTHER_SHOP_ID });
+  }, 60000);
+
+  it("is invisible to the buyer and the seller before the migration", async () => {
+    expect(await prisma.orders.findMany({ where: { userId: USER_ID } })).toHaveLength(0);
+    expect(await prisma.orders.findMany({ where: { shopId: SHOP_ID } })).toHaveLength(0);
+  });
+
+  it("makes the order visible to both of them after --apply, and records the originals", async () => {
+    const run = runMigration("--apply");
+    expect(run.status).toBe(0);
+
+    const seenByBuyer = await prisma.orders.findMany({ where: { userId: USER_ID } });
+    const seenBySeller = await prisma.orders.findMany({ where: { shopId: SHOP_ID } });
+    expect(seenByBuyer.map((row) => row.id)).toEqual([VISIBLE_ORDER_ID]);
+    expect(seenBySeller.map((row) => row.id)).toEqual([VISIBLE_ORDER_ID]);
+
+    const row = await orderRow(VISIBLE_ORDER_ID);
+    expect(row.userId).toEqual({ $oid: USER_ID });
+    expect(row.shopId).toEqual({ $oid: SHOP_ID });
+
+    const backups: any = await raw({
+      find: "objectid_migration_backups",
+      filter: { collection: "orders", column: "userId", rowId: { $oid: VISIBLE_ORDER_ID } },
+      limit: 1,
+    });
+    // `originalValue`, which is the field the script writes and the one --revert reads. The case
+    // asserted `original` and passed only because nothing compared the name.
+    expect(backups?.cursor?.firstBatch?.[0]?.originalValue).toBe(USER_ID);
+  });
+
+  it("leaves the order whose buyer does not exist exactly as it was", async () => {
+    const row = await orderRow(ORPHAN_ORDER_ID);
+    expect(row.userId).toBe(MISSING_USER_ID);
+    // And the guard's own report names it rather than converting it: the row is still a string, and
+    // the line a person reads before typing --apply says why it was left alone.
+    const run = runMigration();
+    expect(run.stdout).toContain(`ORD-SEEN-${ORPHAN_ORDER_ID.slice(-2)}`);
+    expect(run.stdout).toContain(`skip: no such user for ${MISSING_USER_ID}`);
+  });
+
+  it("puts both strings back on --revert, and the order goes back to being invisible", async () => {
+    const run = runMigration("--revert");
+    expect(run.status).toBe(0);
+
+    const row = await orderRow(VISIBLE_ORDER_ID);
+    expect(row.userId).toBe(USER_ID);
+    expect(row.shopId).toBe(SHOP_ID);
+    expect(await prisma.orders.findMany({ where: { userId: USER_ID } })).toHaveLength(0);
+  });
+
+  afterAll(async () => {
+    // Not `disconnect()`: its `dropDatabase` never answered for this database after the cases had
+    // converted and reverted rows (measured: the call printed its first line and never returned), and
+    // the whole file then hung after every case in it had passed. The isolation these cases need is
+    // the database name, and the replica set is destroyed with the run, so the client is closed and
+    // the database is left to it.
+    await prisma?.$disconnect();
+  });
+});
