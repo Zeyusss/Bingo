@@ -34,6 +34,7 @@ import {
 import { storedDirectionOf } from "@packages/utils/withdrawal-direction";
 import type { SettlementPromise } from "@packages/utils/seller-withdrawal";
 import { BUSINESS_TIME_ZONE, civilDayIn } from "@packages/utils/day-window";
+import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "apps/seller-ui/src/shared/utils/seller-wallet";
 
 /**
  * The rows behind the figures. `getSellerWallet` already sends the last page of the same
@@ -707,14 +708,6 @@ export const cancelToastOf = (input: {
   return "Request cancelled.";
 };
 
-const fetchSellerWallet = async () => {
-  const res = await axiosInstance.get("/order/api/seller/wallet");
-  const body = res.data ?? {};
-  // `statement` sits beside `wallet` in the body, not inside it, so unwrapping `.wallet`
-  // alone threw the rows away - which is why the list under the figures stayed empty.
-  return { ...(body.wallet ?? body), statement: body.statement ?? body.wallet?.statement ?? [] };
-};
-
 // The request's day, through the same formatter as every other day on the page. A dash for a
 // row the endpoint sent no stamp for, which is a missing value rather than a day.
 const when = (value?: string) => pageDayOf(value) || "—";
@@ -827,7 +820,7 @@ const WithdrawalsPage = () => {
   const [addingDestination, setAddingDestination] = useState(false);
 
   const wallet = useQuery({
-    queryKey: ["seller-wallet"],
+    queryKey: SELLER_WALLET_QUERY_KEY,
     queryFn: fetchSellerWallet,
   });
 
@@ -1057,7 +1050,7 @@ const WithdrawalsPage = () => {
       toast.success(data?.notice ?? "Request sent. It appears below as Waiting.");
       setAmount("");
       queryClient.invalidateQueries({ queryKey: ["seller-withdrawals"] });
-      queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+      queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
     },
     onError: (error: any) => {
       // The password prompt answered this refusal; a toast repeating its sentence
@@ -1077,7 +1070,7 @@ const WithdrawalsPage = () => {
       // password prompt: nothing was sent, so nothing was learned.
       if (!reauthWasDeclined(error)) {
         queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
-        queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+        queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
       }
     },
   });
@@ -1091,7 +1084,7 @@ const WithdrawalsPage = () => {
       let availableBeforeMinor: number | null = null;
       try {
         const before: any = await queryClient.fetchQuery({
-          queryKey: ["seller-wallet"],
+          queryKey: SELLER_WALLET_QUERY_KEY,
           queryFn: fetchSellerWallet,
           staleTime: 0,
         });
@@ -1114,11 +1107,11 @@ const WithdrawalsPage = () => {
       // Waits for the wallet to be read again: the toast compares the figure after the cancel
       // with the one before it, and an unread figure would be compared with itself.
       try {
-        await queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+        await queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
       } catch {
         // The cancel happened; a failed refresh only means the toast claims less.
       }
-      const after: any = queryClient.getQueryData(["seller-wallet"]);
+      const after: any = queryClient.getQueryData(SELLER_WALLET_QUERY_KEY);
       const availableAfterMinor = Number.isFinite(Number(after?.availableMinor))
         ? Number(after.availableMinor)
         : null;
@@ -1557,7 +1550,7 @@ const WithdrawalsPage = () => {
                   // Re-read rather than render the 201 body: a create asking to be the default
                   // can be cleared by a concurrent one, so the body is stale on arrival.
                   queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
-                  queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+                  queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
                   setAddingDestination(false);
                   toast.success("Destination saved. It can be paid after the waiting period.");
                 }}
@@ -1633,7 +1626,7 @@ const WithdrawalsPage = () => {
                 onArchived={() => {
                   // Same rule as the create form: re-read rather than render the 200 body.
                   queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
-                  queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+                  queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
                   setDestinationId("");
                   toast.success("Destination archived. Money already requested keeps going to it.");
                 }}
