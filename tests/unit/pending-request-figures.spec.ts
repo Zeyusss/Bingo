@@ -43,9 +43,10 @@ describe("withdrawalWaitSplitOf, the figure the wallet, the admin row and the pa
     expect(split.awaitingDecisionMinor).toBe(0);
   });
 
-  it("reads an amount that arrives as a numeric string", () => {
-    // A legacy row: Mongo can hand a number back as a string, and the amount is perfectly readable.
-    // Refusing it would take a whole balance down over a row nothing is wrong with.
+  it("reads an amount that arrives as a numeric string, a belt no read delivers today", () => {
+    // No read in this tree can deliver a string - every amount comes through a typed `findMany` - so
+    // this pins the belt rather than a shape a seller can walk into. It exists so that a read that
+    // ever does hand one back prices it instead of taking a balance down over a readable row.
     const split = withdrawalWaitSplitOf([{ id: "w1", status: "pending", amountMinor: "9000" }]);
 
     expect(split.countedTowardCapsMinor).toBe(9000);
