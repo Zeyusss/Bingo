@@ -453,6 +453,25 @@ describe("the raw path, which is how a two-typed column is read", () => {
     expect(withNull.map((row: any) => row.id)).toEqual(["case-str", "case-hex"]);
   });
 
+  it("projects `_id` as the row's id, which is the shape the server returns", async () => {
+    // `orderIdsWithStringShopId` asks for `{ _id: 1 }` and reads the id back out of it. A double
+    // that dropped the stage would answer the whole row, and one that answered `_id` as absent
+    // would make the reader look like it found nothing - which is a green case for the wrong
+    // reason, since an empty id set is a real answer here.
+    const db = prismaDouble(rawSchema, rawSeed());
+    const rows = await db.client.order_cases.aggregateRaw({
+      pipeline: [{ $match: { status: "decided" } }, { $project: { _id: 1 } }],
+    });
+    expect(rows).toEqual([{ _id: "case-hex" }, { _id: "case-str" }]);
+  });
+
+  it("refuses a projection of a field the model does not have", () => {
+    const db = prismaDouble(rawSchema, rawSeed());
+    return expect(
+      db.client.order_cases.aggregateRaw({ pipeline: [{ $project: { notAColumn: 1 } }] }),
+    ).rejects.toThrow(/Unknown field `notAColumn` for project statement/);
+  });
+
   it("refuses a stage it does not implement instead of ignoring it", () => {
     // A stage answered as absent changes which rows come back, and the case that depended on
     // it would pass for the wrong reason.

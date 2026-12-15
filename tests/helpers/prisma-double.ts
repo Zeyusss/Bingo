@@ -586,6 +586,36 @@ export const prismaDouble = (
               }
               return 0;
             });
+          } else if (name === "$project") {
+            // The one projection a raw read here uses: `{ _id: 1 }`, which is how a caller asks
+            // for the ids alone. `_id` IS the id column, and the rows this double holds are keyed
+            // `id`, so the answer carries the row's id under `_id` - the shape the server returns.
+            // Any other field is checked the way a select is, so a projection of a field the model
+            // does not have fails here instead of answering `undefined`.
+            //
+            // One fidelity note, deliberately not fixed: Mongo's inclusion projection still returns
+            // `_id` when the spec does not name it, and this double does not. No caller projects
+            // without `_id` today, and where it would matter the double errs strict - a reader that
+            // needed `_id` would fail in its own case rather than in production.
+            const spec = (stage.$project ?? {}) as Record<string, any>;
+            const { _id: idSpec, ...rest } = spec;
+            checkFields(model, rest, "project");
+            // `{ _id: 1 }` on its own is an inclusion projection in Mongo - only `_id` comes back -
+            // so the id counts as an inclusion and the row is not passed through whole.
+            const includes =
+              idSpec === 1 || idSpec === true || Object.values(rest).some((want) => want === 1 || want === true);
+            found = found.map((r: any) => {
+              const row: Record<string, any> = includes ? {} : { ...r };
+              if (includes) {
+                for (const [field, want] of Object.entries(rest)) if (want) row[field] = r[field];
+              }
+              if (idSpec === 1 || idSpec === true) row._id = r.id ?? r._id;
+              else if (idSpec === 0 || idSpec === false) delete row._id;
+              else if (idSpec !== undefined) {
+                fail(`the double does not model the projection \`_id: ${JSON.stringify(idSpec)}\``);
+              }
+              return row;
+            });
           } else if (name) {
             fail(`the double does not implement the aggregate stage ${name}; add it before a read depends on it.`);
           }

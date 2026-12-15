@@ -197,6 +197,37 @@ export const orderIdsWithStringShopId = async (shopId: string): Promise<string[]
     .filter((id) => id.length > 0);
 };
 
+// A shop's orders keyed both ways, applied to a where that already scopes by `shopId`.
+//
+// `orders.shopId` is `String @db.ObjectId`, so a typed filter coerces the value and cannot match a row
+// written with the same id as a plain string - the seller ledger matches both, so any read built on the
+// typed filter alone disagrees with the wallet beside it. `orderIdsWithStringShopId` answers the ids of
+// the string-keyed rows for the shop; this puts both arms into the where. It goes into `AND` rather
+// than at the top level because the search filter builds a top-level `OR`, and a second top-level `OR`
+// would replace it.
+//
+// One definition, because the payments figure and the order list answer the same question over the same
+// rows: two copies of this shape are two chances for them to drift apart.
+//
+// The empty branch is an optimisation, not a correctness requirement: `OR: [{ shopId }, { id: { in: [] } }]`
+// was driven against a real replica set and returned exactly what `{ shopId }` alone returned, because a
+// bare `in: []` matches nothing and Prisma does not throw on it. It is kept because the clause then reads
+// as what it is - a shop with no anomaly, scoped by its own id - not because dropping it changes an answer.
+export const withShopScope = <T extends Record<string, any>>(
+  where: T,
+  shopId: string,
+  stringKeyedIds: string[],
+): T => {
+  delete (where as any).shopId;
+  (where as any).AND = [
+    ...((where as any).AND ?? []),
+    stringKeyedIds.length === 0
+      ? { shopId }
+      : { OR: [{ shopId }, { id: { in: stringKeyedIds } }] },
+  ];
+  return where;
+};
+
 // Every case id on an order, matched against both types the column holds, newest first.
 //
 // The gates that decide whether a buyer may open a case read `order_cases` by a typed

@@ -4,7 +4,7 @@ import { NotFoundError } from "@packages/error-handler";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
-import { orderIdsWithStringShopId } from "../../utils/order-support";
+import { orderIdsWithStringShopId, withShopScope } from "../../utils/order-support";
 import { NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf } from "@packages/utils/order-status";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
@@ -143,13 +143,7 @@ export const getSellerPayments = async (
     // returned, because a bare `in: []` matches nothing and Prisma does not throw on it. It is kept
     // because the clause then reads as what it is - a shop with no anomaly, scoped by its own id.
     const stringKeyedIds = await orderIdsWithStringShopId(shop.id);
-    delete (where as any).shopId;
-    (where as any).AND = [
-      ...((where as any).AND ?? []),
-      stringKeyedIds.length === 0
-        ? { shopId: shop.id }
-        : { OR: [{ shopId: shop.id }, { id: { in: stringKeyedIds } }] },
-    ];
+    withShopScope(where as Record<string, any>, shop.id, stringKeyedIds);
 
     const page = Math.max(1, parseInt(String(req.query?.page ?? ""), 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(String(req.query?.limit ?? ""), 10) || 10));

@@ -18,7 +18,8 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     shops: { findUnique: jest.fn() },
-    orders: { findMany: jest.fn(), count: jest.fn() },
+    // The shop-scope read: orders keyed two ways. Nothing string-keyed in these fixtures.
+    orders: { findMany: jest.fn(), count: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 
@@ -124,6 +125,7 @@ describe("getSellerOrders delivery filter", () => {
         // Ordered carries the absent arm, so it is an AND clause rather than a
         // plain equality; the next test pins what it matches.
         expect(where).not.toHaveProperty("deliveryStatus");
+        // The other AND arm is the shop scope; the both-key-types spec covers what it matches.
         expect(where.AND).toEqual([
           {
             OR: [
@@ -132,6 +134,7 @@ describe("getSellerOrders delivery filter", () => {
               { deliveryStatus: { isSet: false } },
             ],
           },
+          { shopId: "shop-1" },
         ]);
       } else {
         expect(where).toEqual(expect.objectContaining({ deliveryStatus: status }));
@@ -208,6 +211,7 @@ describe("getSellerOrders delivery filter", () => {
           { deliveryStatus: { isSet: false } },
         ],
       },
+      { shopId: "shop-1" },
     ]);
     // Both clauses decide: a pending order with no delivery status is in, a paid
     // one with no delivery status is out.
@@ -233,13 +237,14 @@ describe("getSellerOrders delivery filter", () => {
 
     expect(res.statusCode).toBe(200);
     expect(where).not.toHaveProperty("deliveryStatus");
-    expect(where).not.toHaveProperty("AND");
+    // The only AND arm is the shop scope; no delivery clause rides along with it.
+    expect(where.AND).toEqual([{ shopId: "shop-1" }]);
   });
 
   it("applies no delivery clause when the parameter is absent", async () => {
     const { where } = await call();
 
     expect(where).not.toHaveProperty("deliveryStatus");
-    expect(where).not.toHaveProperty("AND");
+    expect(where.AND).toEqual([{ shopId: "shop-1" }]);
   });
 });

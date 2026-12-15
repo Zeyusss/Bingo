@@ -33,6 +33,7 @@ import {
 } from "../../apps/order-service/src/controllers/order";
 import { getSellerOrders } from "../../apps/order-service/src/controllers/order/orders";
 import { PLATFORM_FEE_RATE, platformFeeMinorUnits } from "@packages/utils/platform-fee";
+import { withShopScope } from "../../apps/order-service/src/utils/order-support";
 
 const db = prisma as any;
 
@@ -357,7 +358,30 @@ describe("the payments filter matches the seller order list's", () => {
     await getSellerOrders(req, res, jest.fn());
     const listWhere = db.orders.findMany.mock.calls.at(-1)?.[0]?.where;
 
-    expect((built as any).where).toEqual(listWhere);
+    // The shop scope is applied by both handlers after their own filters, through the one helper -
+    // the double answers no string-keyed ids here, so this is the plain typed arm. Applying it to the
+    // payments side rather than comparing the raw builders keeps the two comparable now that neither
+    // carries a top-level `shopId`.
+    const paymentsWhere = withShopScope({ ...(built as any).where }, "shop-1", []);
+    expect(paymentsWhere).toEqual(listWhere);
+  });
+
+  it("scopes both lists by the shop the same way when the shop has string-keyed orders", async () => {
+    // The clause the two endpoints must agree on is the one this whole cut is about, so the parity
+    // above is also asserted with the anomaly present rather than only on the empty case.
+    db.orders.aggregateRaw.mockResolvedValue([{ _id: { $oid: "string-keyed" } }]);
+
+    const req: any = { seller: { id: "seller-1" }, query: { page: "1", limit: "10", status: "Paid" } };
+    await getSellerOrders(req, makeRes(), jest.fn());
+    const listWhere = db.orders.findMany.mock.calls.at(-1)?.[0]?.where;
+
+    const paymentsWhere = withShopScope(
+      { ...(buildSellerPaymentsWhere({}, "shop-1") as any).where },
+      "shop-1",
+      ["string-keyed"],
+    );
+    expect(paymentsWhere).toEqual(listWhere);
+    expect(listWhere.AND).toEqual([{ OR: [{ shopId: "shop-1" }, { id: { in: ["string-keyed"] } }] }]);
   });
 });
 

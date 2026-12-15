@@ -39,7 +39,7 @@ import {
   readHeadlineForOrder,
   storedHeadlineEvent,
 } from "../../utils/order-headline";
-import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order-support";
+import { orderIdsWithStringShopId, readBuyerOrderSupport, widestReturnWindowDays, withShopScope } from "../../utils/order-support";
 import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/order-support";
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
@@ -3907,6 +3907,15 @@ export const getSellerOrders = async (
       orderBy.createdAt = safeSortOrder;
     }
 
+    // The shop id, matched against both types the column holds - the same shape the payments
+    // endpoint uses, because it is the same anomaly. `orders.shopId` is `String @db.ObjectId`, so a
+    // typed filter coerces the value and cannot match a row written with the same id as a string;
+    // on the measured shop that is 59 orders invisible to this list. A seller looking for a specific
+    // order and not finding it is worse than a figure that reads low: the figure is a number they
+    // might query, the list is where they look. The raw read answers the string-keyed ids and the
+    // typed read is scoped to them, so every row still comes back through the relation selects.
+    withShopScope(whereClause, shop.id, await orderIdsWithStringShopId(shop.id));
+
     const [orders, total] = await Promise.all([
       prisma.orders.findMany({
         where: whereClause,
@@ -5118,9 +5127,11 @@ export const confirmDeliveryReceived = async (
     // moved it to, and a claim on "Pending" refused exactly those rows. It is still a claim and not
     // a plain update - the guarded write fails (count 0) the moment another writer stamps the
     // order, which is what the two racing confirmations need. What it excludes: a row already
-    // stamped, and any row the gate above has already refused for its status - the two guards are
-    // repeated here rather than assumed from the read, because the read and the claim are two
-    // statements and another writer can land between them.
+    // stamped, and any row the gate above has already refused for its status. The stamp, the delivery
+    // status, the status word and the dispute are all repeated in the claim rather than assumed from
+    // the read, because the read and the claim are two statements and another writer can land between
+    // them; the cash predicate and the ownership check are not, because `paymentMethod` is fixed at
+    // creation and `userId` has no writer at all. `receiptConfirmClaimWhere` carries the same account.
     const claimed = await withOrderEvent(
       prisma,
       {

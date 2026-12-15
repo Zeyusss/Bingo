@@ -17,7 +17,8 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     shops: { findUnique: jest.fn() },
-    orders: { findMany: jest.fn(), count: jest.fn() },
+    // The shop-scope read: orders keyed two ways. Nothing string-keyed in these fixtures.
+    orders: { findMany: jest.fn(), count: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 
