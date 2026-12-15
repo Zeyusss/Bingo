@@ -192,9 +192,15 @@ export const reopenRefundObligationForClearedLoss = async (
         status: "drained",
         ...notReopenedFor(input.disputeId),
       },
+      // The stamps come off with the status: a row that is waiting again must not read as though
+      // a case drained it at a time and by an id. The drain's own unrecognised arm clears the same
+      // two for the same reason, but the invariant belongs at the write that makes a drained row
+      // held again - this is that write.
       data: {
         status: "held",
         reopenedAt: now,
+        drainedAt: null,
+        drainedByCaseId: null,
         reopenedByDisputeIds: { push: input.disputeId },
       },
     });

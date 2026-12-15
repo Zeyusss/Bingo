@@ -108,34 +108,20 @@ export const DECISION_OUTCOMES = [
 ] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 /**
- * The decisions that keep an order's money where it is, so cancelling it would refund what
- * the decision refused.
+ * The decisions that keep an order's money where it is.
  *
- * Two of the four, and each for its own reason. `no_refund` kept the money: the claim
- * failed, the sale stands, and a cancel would pay the buyer for an order an operator
- * decided they had no claim on. `replacement` refunded nothing and owes goods: a cancel
- * would pay the money back and still leave the replacement owed, which is both outcomes at
- * once. The two refunding outcomes are deliberately absent - a decision that refunded writes
- * a refund status on the order, and the cancel route already refuses every one of those
- * states with its own sentence. Naming them here would give the buyer a second sentence
- * about the same refusal, and it would fire only if the refund status were missing, which is
- * a different fault.
+ * Two of the four, and each for its own reason. `no_refund` kept the money: the claim failed, the
+ * sale stands, and a cancel would pay the buyer for an order an operator decided they had no
+ * claim on. `replacement` refunded nothing and owes goods: a cancel would pay the money back and
+ * still leave the replacement owed, which is both outcomes at once. The two refunding outcomes are
+ * deliberately absent - a decision that refunded writes a refund status on the order, and the
+ * cancel route already refuses every one of those states with its own sentence.
+ *
+ * Asked through `caseStanding(...).keepsMoney` below. Two other names for the same pair -
+ * DECISION_OUTCOMES_THAT_BLOCK_CANCEL and decisionBlocksCancel - lived here with no caller, and a
+ * second copy of the vocabulary is how two readers come apart; they are gone.
  */
 export const PROTECTED_OUTCOMES = ["no_refund", "replacement"] as const;
-
-/**
- * The same two, under the name the cancel route's copy gave them.
- *
- * No caller reads this name; the two values are the ones `PROTECTED_OUTCOMES` above defines, and
- * the copy that spelled them out again is exactly how two readers come apart. Kept as an alias
- * so this consolidation deletes nothing a caller might be reaching for; deleting the dead name
- * itself is its own row.
- */
-export const DECISION_OUTCOMES_THAT_BLOCK_CANCEL = PROTECTED_OUTCOMES;
-
-/** Whether a decision's outcome keeps the order's money where it is. */
-export const decisionBlocksCancel = (outcome?: string | null): boolean =>
-  (DECISION_OUTCOMES_THAT_BLOCK_CANCEL as readonly string[]).includes(String(outcome ?? ""));
 
 /**
  * What the buyer is told when a cancel is refused because of the decision.
