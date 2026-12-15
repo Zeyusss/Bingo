@@ -63,6 +63,25 @@ if (anyErr?.code === "P2023") {
       code: 'RECORD_UNREADABLE',
     });
 }
+if (anyErr?.code === "P2032") {
+    // Prisma's P2032 is "failed to deserialize a column": the stored value is not the type the schema
+    // declares, so the row cannot be read at all. The same class as P2023 - a row on our side rather
+    // than a fault in the request - and it is the shape a REQUIRED money column takes when the value
+    // is missing or null. Measured on a real replica set: an absent `amountMinor` and a null one both
+    // throw P2032, while a numeric string throws P2023.
+    //
+    // So this answers with the same RECORD_UNREADABLE vocabulary instead of falling through to the
+    // generic sentence, and the sentence has to carry the part the generic one gets wrong: a row that
+    // cannot be deserialized fails identically on every retry, so "try again" is advice that cannot
+    // work and the repair belongs to a person. 500 rather than 4xx: the request was well formed and
+    // the row was broken before it arrived.
+    return res.status(500).json({
+        status: 'error',
+        message:
+            'Something on our side could not be read, so this could not be completed. Nothing has changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.',
+        code: 'RECORD_UNREADABLE',
+    });
+}
 if (anyErr?.code === "P2025") {
     return res.status(404).json({ status: 'error', message: 'Not found.' });
 }
