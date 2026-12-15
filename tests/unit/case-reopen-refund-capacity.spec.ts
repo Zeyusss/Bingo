@@ -38,11 +38,32 @@ jest.mock("@packages/libs/prisma", () => {
     shops: [],
   };
 
+  // A date is a value, not a clause, and it is one on either side of the comparison: the reopen's
+  // guard matches the stamp it read, so a stored instant and a `where` instant that name the same
+  // moment are the same value whatever type each of them arrived as. Comparing by time only when
+  // BOTH sides happened to be Date objects made a stored date string against a Date in the where
+  // clause answer "no match", and a guarded write reading `count !== 1` from that reports a lost
+  // race that never happened - which is how this double turned a correct decision into `ok: false`
+  // under a suite that was green everywhere else.
+  const instant = (value: unknown): number => {
+    if (value instanceof Date) return value.getTime();
+    if (typeof value === "string" && value.trim() !== "") return Date.parse(value);
+    return Number.NaN;
+  };
+  const sameValue = (stored: unknown, want: unknown): boolean => {
+    if (stored instanceof Date || want instanceof Date) {
+      const a = instant(stored);
+      const b = instant(want);
+      return Number.isFinite(a) && Number.isFinite(b) && a === b;
+    }
+    return stored === want;
+  };
+
   const eq = (row: Row, key: string, want: any): boolean => {
     // A Date is a value, not a clause: the reopen's guard matches the stamp it read,
     // and the store has to compare it by time rather than treat it as an operator map.
-    if (want instanceof Date) {
-      return row[key] instanceof Date ? row[key].getTime() === want.getTime() : false;
+    if (want instanceof Date || row[key] instanceof Date) {
+      return sameValue(row[key], want);
     }
     if (want && typeof want === "object" && !Array.isArray(want)) {
       if ("in" in want) return (want.in as any[]).includes(row[key]);
@@ -52,7 +73,7 @@ jest.mock("@packages/libs/prisma", () => {
       if ("equals" in want) return row[key] === want.equals;
       throw new Error(`stuck-case store: unsupported operator ${Object.keys(want).join(",")} on ${key}`);
     }
-    return row[key] === want;
+    return sameValue(row[key], want);
   };
 
   const matches = (where: Row, row: Row): boolean => {
@@ -202,6 +223,10 @@ jest.mock("@packages/libs/prisma", () => {
     }),
   };
   prisma.__store = store;
+  // The matcher itself, because the defect it just grew out of is invisible from the outside: a
+  // `where` that misses answers `count: 0`, and a case that only drives the happy path cannot tell
+  // a comparison that works from one that never had a chance to run.
+  prisma.__matches = (where: Row, row: Row): boolean => matches(where, row);
   return { __esModule: true, default: prisma };
 });
 
@@ -311,9 +336,16 @@ describe("a reopened case and the lines its abandoned round took", () => {
     });
     expect(first).toMatchObject({ ok: true, refundStatus: "manual_pending" });
 
+    // The reopen's outcome is asserted, not assumed. `next` is how reopenCase reports a refusal -
+    // CASE_RESERVATION_HELD, CASE_ORDER_MOVED, CASE_MONEY_OUT - and passing a bare `jest.fn()` here
+    // meant a reopen that refused left the reservation on the order and surfaced two assertions
+    // later as `ok: false` on the decision, which reads as a decision bug rather than a reopen one.
+    // CI hit exactly that shape once; this line is what makes it name the reopen next time.
+    const reopened = jest.fn();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
       status: () => ({ json: () => {} }),
-    } as any, jest.fn());
+    } as any, reopened);
+    expect(reopened).not.toHaveBeenCalled();
 
     const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(second).toMatchObject({ ok: true, refundStatus: "manual_pending" });
@@ -334,9 +366,16 @@ describe("a reopened case and the lines its abandoned round took", () => {
     });
     expect(first).toMatchObject({ ok: true, refundStatus: "manual_pending" });
 
+    // The reopen's outcome is asserted, not assumed. `next` is how reopenCase reports a refusal -
+    // CASE_RESERVATION_HELD, CASE_ORDER_MOVED, CASE_MONEY_OUT - and passing a bare `jest.fn()` here
+    // meant a reopen that refused left the reservation on the order and surfaced two assertions
+    // later as `ok: false` on the decision, which reads as a decision bug rather than a reopen one.
+    // CI hit exactly that shape once; this line is what makes it name the reopen next time.
+    const reopened = jest.fn();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
       status: () => ({ json: () => {} }),
-    } as any, jest.fn());
+    } as any, reopened);
+    expect(reopened).not.toHaveBeenCalled();
 
     const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(second).toMatchObject({ ok: true, refundStatus: "manual_pending" });
@@ -364,9 +403,16 @@ describe("a reopened case and the lines its abandoned round took", () => {
     await decideCase({
       caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 250_00,
     });
+    // The reopen's outcome is asserted, not assumed. `next` is how reopenCase reports a refusal -
+    // CASE_RESERVATION_HELD, CASE_ORDER_MOVED, CASE_MONEY_OUT - and passing a bare `jest.fn()` here
+    // meant a reopen that refused left the reservation on the order and surfaced two assertions
+    // later as `ok: false` on the decision, which reads as a decision bug rather than a reopen one.
+    // CI hit exactly that shape once; this line is what makes it name the reopen next time.
+    const reopened = jest.fn();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
       status: () => ({ json: () => {} }),
-    } as any, jest.fn());
+    } as any, reopened);
+    expect(reopened).not.toHaveBeenCalled();
 
     const over = await decideCase({
       caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 300_00,
@@ -503,5 +549,40 @@ describe("the screen's money state comes from the log, not the row's status colu
 
     expect(state?.moneyState).toBe("refund_pending");
     expect(moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: null }).kind).toBe("owed");
+  });
+});
+
+describe("the store's where-matcher", () => {
+  const matches = (where: Record<string, unknown>, row: Record<string, unknown>): boolean =>
+    (prisma as any).__matches(where, row);
+
+  it("compares a date by the instant it names, whichever side arrived as a string", () => {
+    // The defect behind the CI failure at :342. The guard on a decision's case write matches the
+    // stamp it read, and the matcher compared by time only when BOTH sides were Date objects: a
+    // stored ISO string against a Date in the where clause answered "no match", the guarded write
+    // read `count !== 1` from that, and the decision reported that the case had moved under it when
+    // nothing had moved at all. Both directions are asserted because either one alone can be made
+    // to pass by comparing the wrong operand.
+    const instant = new Date("2026-12-15T09:00:00.000Z");
+    expect(matches({ reopenedAt: instant }, { reopenedAt: "2026-12-15T09:00:00.000Z" })).toBe(true);
+    expect(matches({ reopenedAt: "2026-12-15T09:00:00.000Z" }, { reopenedAt: instant })).toBe(true);
+  });
+
+  it("does not match a different instant, a missing stamp, or a value that is not a date", () => {
+    // The other half: a comparison that answered true to everything would make every guarded write
+    // match and hide the lost race this double exists to model.
+    const instant = new Date("2026-12-15T09:00:00.000Z");
+    expect(matches({ reopenedAt: instant }, { reopenedAt: new Date("2026-12-15T09:00:01.000Z") })).toBe(false);
+    expect(matches({ reopenedAt: instant }, {})).toBe(false);
+    expect(matches({ reopenedAt: instant }, { reopenedAt: null })).toBe(false);
+    expect(matches({ reopenedAt: instant }, { reopenedAt: "not a date" })).toBe(false);
+    // A non-date field keeps the strict comparison it had: this change is about dates, not about
+    // making the matcher lenient.
+    expect(matches({ status: "decided" }, { status: "decided" })).toBe(true);
+    expect(matches({ status: "decided" }, { status: "decided " })).toBe(false);
+    // Two date STRINGS are still compared as strings, deliberately: the change is about a Date on
+    // one side, and the database compares a string field's stored value as a string too. Making this
+    // one lenient would be the double agreeing with a where clause the database would not.
+    expect(matches({ reopenedAt: "2026-12-15T09:00:00.000Z" }, { reopenedAt: "2026-12-15T09:00:00Z" })).toBe(false);
   });
 });
