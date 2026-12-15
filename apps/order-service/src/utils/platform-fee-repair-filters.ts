@@ -200,6 +200,41 @@ export type UnpricedRow = {
 };
 
 /** How many of them the line names before it counts the rest. */
+/**
+ * The run's summary line.
+ *
+ * It lives here for the same reason the unpriced population line does: an operator acts on it, so
+ * a reformat must not be free, and a number in it has to mean one thing. "Earnings written" once
+ * counted every row whose fee landed - an undelivered row waiting for its delivery transition, a
+ * destination charge that never had an earning, a row the ledger already held - while the per-row
+ * lines above it said "no earning yet". A summary that disagrees with its own rows is worse than no
+ * summary (row 1073).
+ */
+export type FeeRepairCounts = {
+  repairable: number;
+  unrepairable: number;
+  written: number;
+  /** Rows where this run wrote the seller's earning. */
+  earned: number;
+  /** Rows whose earning the ledger already held. */
+  alreadyEarned: number;
+  /** Rows not delivered yet, which earn at their delivery transition. */
+  waitingForDelivery: number;
+  /** Rows the ledger had nothing to earn on - a destination charge. */
+  nothingToEarn: number;
+  declined: number;
+  unpriced: number;
+  apply: boolean;
+};
+
+export const feeRepairSummaryLine = (counts: FeeRepairCounts): string =>
+  `Repairable ${counts.repairable}, unrepairable ${counts.unrepairable}, rows written ${counts.written}, ` +
+  `earnings written ${counts.earned}, earnings already held ${counts.alreadyEarned}, ` +
+  `waiting for delivery ${counts.waitingForDelivery}, nothing to earn ${counts.nothingToEarn}, ` +
+  `fees without an earning ${counts.written - counts.earned - counts.alreadyEarned - counts.waitingForDelivery - counts.nothingToEarn}, ` +
+  `rows declined ${counts.declined}, rows unpriced without an intent ${counts.unpriced}` +
+  (counts.apply ? "" : " (nothing written: report only)");
+
 export const UNPRICED_NAMED_LIMIT = 20;
 
 /**
