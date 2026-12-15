@@ -56,6 +56,7 @@ import { isCashOnDelivery } from "../packages/utils/payment-method";
 import { stripe } from "../apps/order-service/src/controllers/order/shared";
 import { syncSellerLedgerForOrder } from "../apps/order-service/src/utils/seller-ledger-write";
 import {
+  feeRepairSummaryLine,
   feeUnknownWithoutIntentWhere,
   unpricedPopulationLine,
   unpricedRowsOf,
@@ -135,7 +136,12 @@ const main = async () => {
   // Rows whose fee landed with the seller's earning written in the same pass (row 1073), and
   // rows where the fee landed and the earning did not. The second list is the one that must not
   // pass silently: it is an order that reads settled with nobody paid.
+  // Counted by outcome, because the four outcomes are four different facts and a summary that
+  // adds them together disagrees with its own per-row lines (row 1073).
   let earned = 0;
+  let alreadyEarned = 0;
+  let waitingForDelivery = 0;
+  let nothingToEarn = 0;
   const earnedMissing: Array<{ id: string; why: string }> = [];
   const declinedAll: Array<{ id: string; reason: string }> = [];
 
@@ -235,7 +241,10 @@ const main = async () => {
         earnedMissing.push({ id: share.id, why: outcome.reason || "the ledger wrote nothing" });
         console.log(`  ${share.id}: fee recorded, NO earning - ${outcome.reason || "the ledger wrote nothing"}`);
       } else {
-        earned += 1;
+        if (outcome.outcome === "earned") earned += 1;
+        else if (outcome.outcome === "already-earned") alreadyEarned += 1;
+        else if (outcome.outcome === "waiting-for-delivery") waitingForDelivery += 1;
+        else nothingToEarn += 1;
         const said = outcome.outcome === "earned"
           ? `earning written (${(repaired.earning?.written ?? []).join(", ")})`
           : outcome.outcome === "already-earned"
@@ -274,10 +283,18 @@ const main = async () => {
   console.log(unpricedPopulationLine(unpriced));
 
   console.log(
-    `Repairable ${repairable}, unrepairable ${unrepairable}, rows written ${written}, ` +
-      `earnings written ${earned}, fees without an earning ${earnedMissing.length}, ` +
-      `rows declined ${declinedAll.length}, rows unpriced without an intent ${unpriced.length}` +
-      (apply ? "" : " (nothing written: report only)"),
+    feeRepairSummaryLine({
+      repairable,
+      unrepairable,
+      written,
+      earned,
+      alreadyEarned,
+      waitingForDelivery,
+      nothingToEarn,
+      declined: declinedAll.length,
+      unpriced: unpriced.length,
+      apply,
+    }),
   );
   if (earnedMissing.length > 0) {
     // Exit 2 for the same reason the declines do: a zero exit must not be readable as "every
