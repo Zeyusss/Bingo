@@ -24,6 +24,7 @@ import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import UnreadableCasesPanel from "./UnreadableCasesPanel";
 import {
   UNDECIDED_CASE_STATES,
   ago,
@@ -251,6 +252,11 @@ const CasesQueuePage = () => {
           </div>
         </>
       )}
+
+      {/* The cases the sweep could not read. They are not in the queue above - a document that will not
+          convert is not a decision waiting to be made - so the screen that lists undecided cases is
+          also where the records that could not be read are shown, and where a repair is recorded. */}
+      <UnreadableCasesPanel />
     </div>
   );
 };

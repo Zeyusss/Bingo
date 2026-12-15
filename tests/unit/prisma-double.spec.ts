@@ -170,6 +170,33 @@ describe("a double that reads its argument", () => {
     expect(row.tags.get("a")).toBe(1);
   });
 
+  it("does not match a plain null against a field the row never carried", async () => {
+    // Prisma 6 on Mongo does not match `{ field: null }` against an absent field - the rule
+    // `packages/libs/mongo/unset.ts` documents, and the reason `unset()` exists. A double that
+    // matched the absent field here would be kinder than the database, and every case built on it
+    // for an optional column would pass over the defect it was written to catch: the claim that
+    // matches nothing still "matches" in the test. So the distinction is pinned here, on the helper
+    // itself, rather than trusted from the helper's reading.
+    //
+    // The `equals: null` arm in "counts a write whose where is a list of clauses" above is not this
+    // question and does not make this case redundant: its subject is the list of clauses, its fixture
+    // carries the field on one row only, so it reds if `equals: null` stops matching an explicit null
+    // and stays green if a plain null starts matching absent rows.
+    const db = prismaDouble(SCHEMA, {
+      // o1 never carried the column; o2 carries an explicit null. They are not the same row to
+      // Prisma, and the two filters below are not the same question.
+      orders: [{ id: "o1", total: 100, shopId: "s1" }, { ...seed().orders[0], id: "o2", refundNote: null }],
+      order_events: [],
+    });
+
+    expect(await db.client.orders.findMany({ where: { refundNote: null } })).toHaveLength(1);
+    expect((await db.client.orders.findMany({ where: { refundNote: null } }))[0].id).toBe("o2");
+    // The absent row is reachable, but only through the operator that says so.
+    expect((await db.client.orders.findMany({ where: { refundNote: { isSet: false } } }))[0].id).toBe("o1");
+    // And `equals: null` behaves the same way, so the two spellings cannot drift apart.
+    expect((await db.client.orders.findMany({ where: { refundNote: { equals: null } } }))[0].id).toBe("o2");
+  });
+
   it("counts a write whose where is a list of clauses", async () => {
     // A guarded write puts its conditions in an AND list. The list is clauses, not
     // fields: reading its index as a field name refuses every such write, which is

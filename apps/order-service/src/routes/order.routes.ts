@@ -47,6 +47,8 @@ import {
   openCase,
   uploadCasePhotoHandler,
   listCases,
+  listUnreadableCases,
+  recordCaseRepair,
   getCase,
   requestSellerAnswer,
   decide,
@@ -312,8 +314,14 @@ export const caseAdminReadRateLimiter = rateLimit({
 export const caseReadRateLimiter = (req: any, res: any, next: any) =>
   (isAdminCaller(req) ? caseAdminReadRateLimiter : caseBuyerReadRateLimiter)(req, res, next);
 
+// The unreadable cases the sweep reported, above `/cases/:orderId`: registered after it, the word
+// would be read as an order id and the route never reached.
+router.get("/cases/unreadable", isAuthenticated, isAdmin, caseAdminRateLimiter, listUnreadableCases);
 router.get("/cases/:orderId", isAuthenticated, caseReadRateLimiter, getCase);
 router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
+// The only exit from that list: a repair the module verifies before it records. There is no
+// dismiss route, deliberately.
+router.post("/cases/:id/repair", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, recordCaseRepair);
 
 // The seller's side of a help request (row 484): the open ones addressed to their
 // shop, and the answer that lands in the buyer's chat.

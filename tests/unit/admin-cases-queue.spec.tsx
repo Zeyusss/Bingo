@@ -77,10 +77,18 @@ const decidedCase = {
   decisionOutcome: "full_refund",
 };
 
+// The page reads twice now: the queue, and the unreadable cases the sweep reported (the panel below
+// the table). Answering both with the queue's payload would make the panel read the queue, so the
+// double answers by URL, and an unexpected URL is an empty answer rather than the queue's.
 const respondWith = (cases: any[], total = cases.length) =>
-  getMock.mockResolvedValue({
-    data: { cases, page: 1, total, totalPages: Math.max(1, Math.ceil(total / 20)) },
+  getMock.mockImplementation(async (url: string) => {
+    if (String(url).startsWith("/order/api/cases/unreadable")) {
+      return { data: { incidents: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 1 } } };
+    }
+    return { data: { cases, page: 1, total, totalPages: Math.max(1, Math.ceil(total / 20)) } };
   });
+
+const queueCalls = () => getMock.mock.calls.filter(([url]) => String(url).startsWith("/order/api/cases?"));
 
 const mount = async () => {
   render(React.createElement(CasesQueuePage));
@@ -91,9 +99,10 @@ describe("the cases queue", () => {
   it("asks the route for the two undecided states and nothing else", async () => {
     respondWith([awaitingSeller]);
     await mount();
-    expect(getMock.mock.calls[0][0]).toBe(
-      "/order/api/cases?status=open,awaiting_seller&page=1&limit=20"
-    );
+    // The queue's own read, not whichever read fired first: the panel's read is a different question.
+    expect(queueCalls().map(([url]) => url)).toEqual([
+      "/order/api/cases?status=open,awaiting_seller&page=1&limit=20",
+    ]);
   });
 
   it("says whose turn each row is on", async () => {
@@ -149,7 +158,10 @@ describe("the cases queue", () => {
   it("prints the route's own words when the read fails", async () => {
     getMock.mockRejectedValue({ response: { data: { message: "The cases could not be listed." } } });
     await mount();
-    expect(screen.getByText("The cases could not be listed.")).toBeTruthy();
+    // Both reads fail in this fixture, and each says so in its own place: the queue's sentence belongs
+    // to the queue, the panel's to the panel. What must not happen is the queue showing an empty list,
+    // which would read as "nothing is waiting".
+    expect(screen.getAllByText("The cases could not be listed.").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("No case is waiting on a decision.")).toBeNull();
   });
 });
