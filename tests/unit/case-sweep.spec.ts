@@ -41,6 +41,21 @@ jest.mock("../../apps/order-service/src/utils/reconciliation-queue", () => ({
   escalateReconciliation: jest.fn(),
 }));
 
+// The alert path's own reads and writes are proven against a disposable database in
+// tests/integration/case-unreadable-incidents-live.spec.ts. What this file holds is the wiring: that
+// an unreadable document reaches it, and that its outcome stays out of the sweep's `failed` list.
+jest.mock("../../apps/order-service/src/utils/case-unreadable-incidents", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/case-unreadable-incidents");
+  return {
+    ...actual,
+    incidentIndexReady: jest.fn(async () => ({ ready: true })),
+    reportUnreadableCase: jest.fn(async ({ observation }: any) => ({
+      caseId: observation.caseId,
+      status: "opened",
+    })),
+  };
+});
+
 jest.mock("../../apps/order-service/src/utils/case-escalation", () => ({
   escalateCaseToAdmin: jest.fn(async () => ({ ok: true })),
   // The real sentence-builder: the sweep logs it, and a stub would let the log say
@@ -658,6 +673,100 @@ describe("a page the sweep could not read", () => {
   const cronLock = require("@packages/libs/cron-lock");
   const cronSchedule = require("node-cron").default.schedule.mock.calls;
   const caseSweepTick = cronSchedule.find(([expression]: any[]) => expression === "*/15 * * * *")?.[1];
+
+  const incidents = require("../../apps/order-service/src/utils/case-unreadable-incidents");
+
+  it("opens an alert for each unreadable case, and leaves the failed list to the steps that failed", async () => {
+    incidents.reportUnreadableCase.mockClear();
+    const prisma = pageDb([{ id: "case-bad" }], { "case-bad": "helpRequestId" });
+
+    const result = await runCaseSweep({
+      prisma,
+      now,
+      runId: "run-alert",
+      escalate: jest.fn(async () => ({ ok: true })),
+    });
+
+    expect(incidents.reportUnreadableCase).toHaveBeenCalledTimes(1);
+    expect(result.incidentAlerts.opened).toEqual(["case-bad"]);
+    // The two lists mean two things: `failed` is what this run has to retry, and an incident is a
+    // person's work. An alert that leaked into `failed` would make the sweep retry a notice.
+    expect(result.failed).toEqual([]);
+  });
+
+  it("says the alert could not be opened when the collection has no unique index, and keeps sweeping", async () => {
+    incidents.reportUnreadableCase.mockClear();
+    incidents.incidentIndexReady.mockResolvedValueOnce({
+      ready: false,
+      reason: "the unique index on (caseId, repairEventId) is not in the database",
+    });
+    const escalate = jest.fn(async () => ({ ok: true }));
+    const prisma = pageDb(
+      [{ id: "case-bad" }, { id: "case-ok", status: "open", adminRequestDueAt: now }],
+      { "case-bad": "helpRequestId" },
+    );
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-noindex", escalate });
+
+    // Visible, in its own field, naming the reason: the run does not silently skip the alert.
+    expect(result.incidentAlerts.failed.map((entry: any) => entry.caseId)).toEqual(["case-bad"]);
+    expect(result.incidentAlerts.failed[0].error).toContain("unique index");
+    // Not a processing failure, and nothing was written to the incident collection.
+    expect(result.failed).toEqual([]);
+    expect(incidents.reportUnreadableCase).not.toHaveBeenCalled();
+    // And the rest of the page still ran.
+    expect(result.escalated).toContain("case-ok");
+  });
+
+  it("stamps each page's alert with that page's own read time, not the run's start", async () => {
+    // The stamp the alert carries is the moment that page was read, and a repair can land between
+    // two pages of one run. Stamped with the run's start, the second page's break would be dated
+    // before a repair that came between them - hiding a recurrence, or closing a row it should not.
+    const t0 = new Date("2026-12-15T12:00:00.000Z");
+    const t1 = new Date("2026-12-15T12:00:07.000Z");
+    jest.useFakeTimers({ now: t0 });
+    incidents.reportUnreadableCase.mockClear();
+
+    const conversionError = () =>
+      Object.assign(
+        new Error('Error converting field "helpRequestId" of expected non-nullable type "String", found incompatible value of "null".'),
+        { code: "P2032" },
+      );
+
+    let reads = 0;
+    const prisma = {
+      order_cases: {
+        findMany: jest.fn(async ({ orderBy, select }: any) => {
+          reads += 1;
+          // The clock moves during the run, after the first page has been stamped and before the
+          // second page is read: that is the window a repair can land in.
+          if (reads === 2) jest.setSystemTime(t1);
+          // The freeze page is not part of this: it reads nothing, so the run reports two pages.
+          if (orderBy?.openedAt) return [];
+          if (!select) throw conversionError();
+          return orderBy?.sellerAnsweredAt ? [{ id: "case-answered" }] : [{ id: "case-due" }];
+        }),
+        findUnique: jest.fn(async () => null),
+        updateMany: jest.fn(async () => ({ count: 1 })),
+      },
+      orders: { findMany: jest.fn(async () => []), findUnique: jest.fn(async () => null) },
+    };
+
+    try {
+      await runCaseSweep({ prisma, now: t0, runId: "run-clock", escalate: jest.fn(async () => ({ ok: true })) });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    const calls = incidents.reportUnreadableCase.mock.calls.map(([input]: any[]) => ({
+      at: new Date(input.now).toISOString(),
+      step: input.observation?.step,
+    }));
+    expect(calls).toEqual([
+      { at: t0.toISOString(), step: "due" },
+      { at: t1.toISOString(), step: "answered" },
+    ]);
+  });
 
   it("records the run as Failed when a page it could not read left a case unlooked-at", async () => {
     const prisma = pageDb([{ id: "case-bad" }], { "case-bad": "helpRequestId" });

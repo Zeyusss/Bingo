@@ -1934,6 +1934,44 @@ model reconciliation_work_items {
   @@index([queue, decidedAt, dueAt])
 }
 
+// The incident a person owes an answer on when the case sweep cannot convert a document.
+//
+// One notice per unresolved case, not one per field: `field` and `step` are diagnostics stored on
+// the row, so a case that is unreadable on a second field joins the incident already open instead
+// of mailing an admin again. Identity is (caseId, repairEventId): `repairEventId` is the
+// `case_events` row of the last verified repair on that case, or "none" when it has never been
+// repaired. A break after a repair is therefore a new row and every resolved incident stays in
+// history untouched, with no counter to race on.
+//
+// The unique pair is the once-only guarantee, and it is the deployed index rather than this file
+// that provides it: the alert path asks the database for the index and refuses to write when it is
+// absent (utils/case-unreadable-incidents.ts), because a collection where `prisma db push` never ran
+// accepts a duplicate and the notice would go twice.
+//
+// `resolvedAt` is written only by a person recording a verified repair, after the server has read
+// the document and seen it convert. A sweep that did not encounter the document writes nothing, so a
+// limited page cannot close an incident by omission.
+model case_unreadable_incidents {
+  id             String    @id @default(auto()) @map("_id") @db.ObjectId
+  caseId         String    @db.ObjectId
+  field          String
+  // due | answered | freeze: which pass found it. A diagnostic, not part of the identity.
+  step           String
+  repairEventId  String    @default("none")
+  // When the run that found it read its page, and the two marks that say the row is still open.
+  observedAt     DateTime
+  firstSeenAt    DateTime  @default(now())
+  lastSeenAt     DateTime  @updatedAt
+  resolvedAt     DateTime?
+  resolvedBy     String?   @db.ObjectId
+  resolutionNote String?
+  // The run that opened it, so a row can be traced back to a log line.
+  runId          String?
+
+  @@unique([caseId, repairEventId])
+  @@index([resolvedAt, observedAt])
+}
+
 // One row per dispute the payment provider reports, per order of the payment it
 // was charged on.
 //
