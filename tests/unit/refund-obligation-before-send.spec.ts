@@ -113,6 +113,22 @@ describe("the refund obligation written before a send", () => {
     expect(double.rows.orders[0]).toMatchObject({ refundStatus: "pending", refundedMinor: 10_000 });
   });
 
+  it("claims a row whose provider answer could not be read, because claiming is the safe direction", async () => {
+    // `unverified` is a refund whose outcome nobody could read - the one state where a second
+    // capture is most expensive and least visible. Claiming the row holds the amount and blocks the
+    // send; skipping it lets the send through with nothing written. So unverified sits outside the
+    // recorder's early-return set, and this case is what keeps it there: adding "unverified" to
+    // REFUND_SETTLED_ELSEWHERE reds this case and nothing else in this file.
+    const double = install([seedRow({ refundStatus: "unverified" })]);
+
+    const claimed = await recordRefundObligation(double.client, [
+      { id: "order-1", status: "pending_payment", total: 100 },
+    ]);
+
+    expect(claimed).toEqual(["order-1"]);
+    expect(double.rows.orders[0]).toMatchObject({ refundStatus: "pending", refundedMinor: 10_000 });
+  });
+
   it("skips exactly the three states the recorder refuses to price again", async () => {
     for (const settled of ["refunded", "disputed", "manual_pending"]) {
       const double = install([seedRow({ refundStatus: settled, refundedMinor: 10_000 })]);
