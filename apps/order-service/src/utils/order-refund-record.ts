@@ -934,11 +934,14 @@ export const raiseRefundedMinorToTotal = async (input: {
   /** The provider refunds this raise counts; the write refuses ids already counted or failed. */
   refundIds?: string[] | null;
   /**
-   * The payment the money moved on, and the charge's cumulative refunded figure, for the identity
-   * this raise records when the provider named no refund. See settledRefundIdentity.
+   * The payment the money moved on. The movement this raise records carries it (see
+   * settledRefundMovement), as the only identity an entry with no refund id has: the release matches
+   * such an entry on payment and amount rather than on the amount alone. The charge's cumulative
+   * refunded figure sat beside it until the derived identity was removed (#1947): nothing reads it
+   * now, and a field a caller still fills in is a field a later reader will assume is doing
+   * something.
    */
   paymentIntentId?: string | null;
-  amountRefundedMinor?: number | null;
 }): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "conflict" }> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
