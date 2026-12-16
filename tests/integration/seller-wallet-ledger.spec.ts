@@ -48,6 +48,36 @@
 // ledger write. Only the provider is stubbed, because there is no Stripe here and
 // the question is what the order and the wallet end up saying, not what Stripe
 // answers.
+// The decision route writes a breadcrumb to Redis after its transaction commits, and a Redis
+// command past its timeout throws exactly "Command timed out" (case-decision.ts:2879). This file
+// has never needed Redis; the two-decision case below drives that route, so the client is mocked
+// the way the other decision-route specs mock it - a no-op get and set - rather than standing a
+// Redis up for one breadcrumb nothing reads.
+// A real in-memory Redis rather than a jest.fn(): the decision path takes a lease before it
+// decides, and a client that answers nothing makes every decision look like one already in
+// progress ("A decision for this case is already being processed"). The shape is the one
+// cancel-refused-by-decision-live.spec.ts uses for the same route.
+jest.mock("@packages/libs/redis", () => {
+  const store = new Map<string, string>();
+  return {
+    __esModule: true,
+    default: {
+      get: async (key: string) => store.get(key) ?? null,
+      set: async (key: string, value: string, ...rest: unknown[]) => {
+        if (rest.includes("NX") && store.has(key)) return null;
+        store.set(key, value);
+        return "OK";
+      },
+      eval: async (script: string, _count: number, key: string, token: string) => {
+        if (store.get(key) !== token) return 0;
+        if (String(script).includes("del")) store.delete(key);
+        return 1;
+      },
+      del: async (key: string) => (store.delete(key) ? 1 : 0),
+    },
+  };
+});
+
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: jest.fn(async () => ({ refunded: true, pending: false, message: "ok" })),
   refundAlreadyIssued: jest.fn(async () => true),
@@ -2409,5 +2439,121 @@ describe("a refund that is committed but has not settled", () => {
     // The two figures the page prints are not one sum: 70.00 short, 180.00 reserved.
     expect(wallet.wallet.owedMinor + wallet.wallet.refundReservedMinor).toBe(25000);
     expect(wallet.wallet.owedMinor).not.toBe(25000);
+  }, 30000);
+});
+
+describe("two decisions on one order", () => {
+  it("takes the pooled refund off the wallet once, and never reserves money that already went back", async () => {
+    // Row: two decided cases on one order. The pool is the order, not the case: refundedMinor is
+    // one running total both decisions add into, and the reservation and the reversal are both
+    // sized from it. So the figure the withdrawal is capped by is short by BOTH decisions, and a
+    // case that only proves "short by the reserved total" would pass if the pool happened to
+    // equal one of them - which is why the two decisions here are different sizes and neither
+    // sum equals the pool.
+    //
+    // Driven through the decision route, not through a constructed decision: a fixture can carry
+    // a shape no door produces, and that is how a cut stays green while the product refuses.
+    // What is constructed is the case rows themselves - the case-opening door is not this case's
+    // subject - and the order's lines, because a partial refund has to name the lines it gives
+    // back.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 300,
+      platformFeeMinor: 3000,
+      paymentMethod: "Card",
+      deliveredAt: "2026-11-18T10:00:00Z",
+    });
+    await setOrder(orderId, { paymentIntentId: "pi_two_decisions", fundsHeldBy: "platform" });
+
+    const hex = () => require("crypto").randomBytes(12).toString("hex");
+    const productId = hex();
+    const lineOne = hex();
+    const lineTwo = hex();
+    await prisma.order_items.create({ data: { id: lineOne, orderId, productId, quantity: 1, price: 150 } as any });
+    await prisma.order_items.create({ data: { id: lineTwo, orderId, productId, quantity: 1, price: 150 } as any });
+
+    await syncSellerLedgerForOrder(orderId);
+    // 300.00 paid, 30.00 fee: the seller's earning is 270.00 and it has matured (delivered 18 Nov,
+    // read at 08 Dec).
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_earning").map((row) => row.amountMinor)).toEqual([27000]);
+
+    const openCase = async () => {
+      const id = hex();
+      await prisma.order_cases.create({
+        data: {
+          id,
+          orderId,
+          helpRequestId: hex(),
+          userId: hex(),
+          shopId: fresh.shopId,
+          type: "not_received",
+          status: "open",
+          openedAt: new Date("2026-12-01T09:00:00Z"),
+        } as any,
+      });
+      return id;
+    };
+    const firstCase = await openCase();
+    const secondCase = await openCase();
+
+    const cases = require("../../apps/order-service/src/controllers/order/cases");
+    const decide = async (caseId: string, amountMinor: number, lineId: string) => {
+      const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+      const next = jest.fn();
+      await cases.decide(
+        { params: { id: caseId }, body: { outcome: "partial_refund", amountMinor, lineIds: [lineId] }, user: { id: ADMIN_ID } } as any,
+        res,
+        next,
+      );
+      // A refusal is a failed decision, not a thrown error: the route answers it, so a case that
+      // only checked the status would not say why. The message is carried into the failure.
+      expect(next).not.toHaveBeenCalled();
+      return res;
+    };
+
+    // What the wallet is short by, from the same three inputs the withdrawal route reads: the
+    // held figure, the pending requests, and the reservation. The reservation is the real
+    // function, not a stated zero.
+    const { reservedRefundHoldMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    const walletNow = async () => {
+      const reservedMinor = await reservedRefundHoldMinorForShop(fresh.shopId);
+      const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+        now: new Date("2026-12-08T12:00:00Z"),
+        heldMinor: await heldMinorForShop(fresh.shopId),
+        pendingRequestMinor: 0,
+        refundReservedMinor: reservedMinor,
+      });
+      return { reservedMinor, availableMinor: balance.availableMinor };
+    };
+
+    const first = await decide(firstCase, 5000, lineOne);
+    expect(first.status).toHaveBeenCalledWith(200);
+    let order = await prisma.orders.findUnique({ where: { id: orderId } });
+    expect(order?.refundedMinor).toBe(5000);
+    expect(order?.refundSettledMinor).toBe(5000);
+    // The money went back, so nothing is reserved for it: the reversal is in the wallet and a
+    // reservation on top would take it twice. The reversal is the seller's share of what went
+    // back - 90% of 50.00 on an order whose fee is 10% - so the wallet reads 270.00 less 45.00.
+    expect(await walletNow()).toEqual({ reservedMinor: 0, availableMinor: 22500 });
+
+    const second = await decide(secondCase, 10000, lineTwo);
+    expect(second.status).toHaveBeenCalledWith(200);
+    order = await prisma.orders.findUnique({ where: { id: orderId } });
+    // One running total, both decisions in it.
+    expect(order?.refundedMinor).toBe(15000);
+    expect(order?.refundSettledMinor).toBe(15000);
+    expect(order?.refundStatus).toBe("refunded");
+
+    const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    // Each reversal is priced off the credit, not off the order's money: the seller's share of
+    // each decision, 45.00 and 90.00, so the two together take the seller's share of the pool.
+    expect(reversals.map((row) => row.amountMinor).sort((a: number, b: number) => a - b)).toEqual([4500, 9000]);
+    // 270.00 earned less the seller's share of BOTH decisions, 135.00. Short by the pool, which is
+    // neither decision: the 50.00 decision alone would read 225.00 and the 100.00 one alone 180.00.
+    const after = await walletNow();
+    expect(after).toEqual({ reservedMinor: 0, availableMinor: 13500 });
+    expect(after.availableMinor).not.toBe(22500);
+    expect(after.availableMinor).not.toBe(18000);
   }, 30000);
 });
