@@ -1,4 +1,5 @@
 import { z } from "zod/v3";
+import { SLUG_PATTERN } from "@packages/utils/slug";
 import { isPiasterAmount, PIASTER_AMOUNT_MESSAGE } from "../utils/piaster-amount";
 
 const objectId = z
@@ -160,7 +161,11 @@ export const createProductSchema = z
       .min(1, "slug is required")
       .max(120)
       .regex(
-        /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+        // The rule lives once, in packages/utils/slug.ts. This field kept its own copy of the
+        // pattern, and so did the seller's form, so a change to what a slug is had to be found in
+        // three places - one of them a browser bundle. The bound above stays here: 120 characters
+        // is this field's policy, not the pattern's.
+        SLUG_PATTERN,
         "slug must be lowercase letters, numbers, and hyphens only",
       ),
     tags: tagsSchema,

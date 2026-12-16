@@ -23,6 +23,7 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { convertToWebP } from "packages/utils/convertToWebP";
 import { formatEgp } from "@packages/utils/currency";
+import { SLUG_FIELD_RULE } from "apps/seller-ui/src/shared/validation/slug-field";
 import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
 
 interface UploadedImage {
@@ -364,10 +365,11 @@ const Page = () => {
                 placeholder="product-title-slug"
                 {...register("slug", {
                   required: "Slug is required",
-                  pattern: {
-                    value: /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
-                    message: "Only lowercase letters, numbers, hyphens allowed",
-                  },
+                  // The same rule the API validates with, imported rather than retyped: this form
+                  // and the product-service schema each carried their own copy, so a slug the
+                  // browser accepted could be refused by the API and the two could drift. The
+                  // lengths stay as they are - 3 to 50 here is this form's policy, not the rule's.
+                  pattern: SLUG_FIELD_RULE,
                   minLength: { value: 3, message: "Min 3 characters" },
                   maxLength: { value: 50, message: "Max 50 characters" },
                 })}
