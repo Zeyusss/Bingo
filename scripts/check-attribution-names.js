@@ -75,13 +75,19 @@ const CREDITED_BY =
   /\b(?:written|generated|authored|created|produced|made|committed|pushed|implemented|reviewed)\s+by\s+(?:an?\s+|the\s+)?(?:ai|a\.i\.|agent|assistant|bot|model|llm|tool)\b/i;
 
 // The two forms a lane actually writes, and neither has a "by" for the rule above to hold onto:
-// "AI-generated" is the noun hyphen-joined to the participle, and "AI wrote the summary" is the
-// noun in front of the verb. Both credit the tool as plainly as "written by an agent" does, and
-// both passed the rule above, which is why they are here rather than folded into it.
+// the noun hyphen-joined to the participle, and the noun in front of the verb. Both credit a tool
+// as plainly as the "by" form does, and both passed the rule above, which is why they are here.
+//
+// These two are limited to the nouns that are never product vocabulary in this repository. This
+// product's own components are called agents, assistants and bots, so "the agent generated the
+// report" and "the bot created the ledger row" describe what they do here rather than crediting
+// anyone, and refusing them would teach every lane to reword accurate prose - the harm this rule
+// exists to remove. Those three nouns are caught by the "by" form above, which no ordinary
+// sentence about a component takes.
 const CREDITED_ATTRIBUTIVE =
-  /\b(?:ai|a\.i\.|agent|assistant|bot|model|llm|tool)-(?:generated|written|authored|created|produced)\b/i;
+  /\b(?:ai|a\.i\.|model|llm|tool)-(?:generated|written|authored|created|produced)\b/i;
 const CREDITED_SUBJECT =
-  /\b(?:ai|a\.i\.|agent|assistant|bot|model|llm|tool)\s+(?:wrote|generated|authored|created|produced|made)\b/i;
+  /\b(?:ai|a\.i\.|model|llm|tool)\s+(?:wrote|generated|authored|created|produced|made)\b/i;
 
 // Cursor is the one name that is also ordinary vocabulary here, so it needs context: beside the
 // editor it names, or in the phrase that credits it. The database word and the pointer class are

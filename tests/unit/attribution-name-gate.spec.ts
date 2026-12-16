@@ -156,16 +156,33 @@ describe("a real attribution is refused, and the refusal names the field", () =>
     expect(result.stderr).toContain("NAME GATE FAIL");
   });
 
-  it("refuses both forms whichever noun or verb they use", () => {
+  it("refuses both forms for the nouns that are never product vocabulary here", () => {
+    // The boundary, not the rule: these four nouns credit a tool in either shape, and none of them
+    // is a word this product uses for one of its own parts.
     const dir = repo();
     for (const text of [
-      "an agent-generated fixture",
+      "an ai-generated fixture",
       "the model produced the table",
-      "the bot created the file",
-      "the assistant authored the note",
+      "llm wrote the changelog",
+      "the tool created the file",
     ]) {
       const result = field(dir, "review 2", text);
       expect({ text, status: result.status }).toEqual({ text, status: 1 });
+    }
+  });
+
+  it("passes both forms for the nouns this product uses for its own parts", () => {
+    // The same two shapes, the nouns this repository's components are called. These describe what
+    // those components do here; refusing them is what makes a lane reword accurate prose.
+    const dir = repo();
+    for (const text of [
+      "an agent-generated fixture",
+      "the sweep agent created the reconciliation row",
+      "the bot created the ledger row for the order",
+      "the assistant authored the note",
+    ]) {
+      const result = field(dir, "review 2", text);
+      expect({ text, status: result.status }).toEqual({ text, status: 0 });
     }
   });
 
