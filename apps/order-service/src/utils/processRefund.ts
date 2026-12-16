@@ -218,6 +218,25 @@ export const processRefund = async (
       ? Math.round(options.amountMinor)
       : toMinorUnits(order.total);
 
+  // A caller that names an amount can name zero, and a refund of zero is not a refund: the
+  // provider refuses it, and the refusal comes back as an attempt against a row that owed
+  // nothing - a "failed" refund on a row with no money to send, which is a person's work for
+  // nothing. The cancellation door's figure is the order's total less what settled, and a total
+  // that reads as zero or not at all prices that figure at zero, so this is the one place that
+  // can stop the call for every caller rather than each one remembering to.
+  //
+  // Keyed on a supplied amount only. The arms that ask for the whole intent pass no amount at
+  // all (toMinorUnits refuses a total of 0, so `amount` is undefined and the body omits it),
+  // and those are deliberate sends of the whole payment, not zero refunds.
+  if (amount !== undefined && amount <= 0) {
+    return {
+      refunded: false,
+      pending: false,
+      message:
+        "Nothing was sent: the amount this refund would move is zero, and a provider refund of zero is refused rather than sent. Nothing has moved, so nothing is recorded against this order.",
+    };
+  }
+
   // Before the first send, ask the question every other reader of this refund
   // already asks: is a refund for this order already at the provider? The two
   // callers that send on their own authority - a cancellation and a case

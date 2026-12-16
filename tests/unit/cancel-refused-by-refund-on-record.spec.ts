@@ -333,6 +333,44 @@ describe("a cancel on an order that has already had money back", () => {
     );
   });
 
+  // A total that does not read as money, and a provider payment on the row: the figure the send
+  // would move is that total less what settled, so it prices at zero. The door refuses instead,
+  // before the claim and the restock, because "nothing is outstanding" cannot tell a free order
+  // from one whose total failed to read - and where a provider payment exists the difference is
+  // money the shop is holding.
+  it("refuses a paid order whose total did not read, before anything is claimed", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: null });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order could not be read");
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    // Before the claim: neither the row nor the stock was touched, so the order is exactly as it
+    // was. (The one log read is the refund-on-record question above, which folds the log when the
+    // row has no snapshot - it is not this guard's.)
+    expect(mdb.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses a zero total that still carries a provider payment", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: 0 });
+
+    // Zero is not a readable total either: it is what an absent one reads as, and this row has a
+    // payment intent, so a person has to say what was charged.
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order could not be read");
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+  });
+
+  it("cancels a zero-total order with no provider payment, sending nothing", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: 0, paymentIntentId: null });
+
+    // Nothing was charged through a provider, so there is nothing to send back and no person to
+    // ask: the cancel goes through and the row records no refund at all - not "manual", which
+    // would put a hand payout in front of an admin for money nobody paid.
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    expect(refundRecordWrites()[0].refundStatus).toBeNull();
+  });
+
   it("still cancels an order with no refund on it at all", async () => {
     const res = await runCancel(paidCardOrder, {
       events: [{ seq: 1, kind: "receipt_confirmed", actorType: "buyer", at: new Date(), data: null }],

@@ -7512,6 +7512,30 @@ export const cancelOrder = async (
     const refundOnRecord = await refundOnRecordRefusal(prisma, order);
     if (refundOnRecord.message) return sendApiError(res, 409, refundOnRecord.message);
 
+    // A total that does not read as money cannot be refunded, and "nothing is outstanding" cannot
+    // tell a genuinely free order from one whose total failed to read: orderTotalMinor reads an
+    // absent total as 0 and returns NaN for one it cannot parse, so both fail the same test. Where
+    // a provider payment exists the difference is money the shop is holding, and cancelling with no
+    // refund would keep it silently - worse than a cancellation that fails, which at least leaves
+    // the order as it was. So the door refuses before the claim and the restock, rather than
+    // closing the order with no refund. A row with no provider payment has nothing to send back and
+    // takes the arm below.
+    //
+    // The intent is what tells the two apart, and it is not an arbitrary discriminator: an intent
+    // means a payment may have moved, so a total nobody can read is a question only a person can
+    // answer; no intent means nothing was ever charged through a provider, so there is nothing to
+    // send back and nothing to ask. The same zero therefore has two outcomes on purpose - refused
+    // with an intent, cancelled with no refund recorded without one - and the fact that separates
+    // them is whether money could be with us.
+    const totalReadsAsMoney = orderTotalMinor(order.total) > 0;
+    if (!totalReadsAsMoney && order.paymentIntentId) {
+      return sendApiError(
+        res,
+        409,
+        "The total on this order could not be read, so nothing was refunded and the order was left as it was. A refund of an unknown amount is not sent, and cancelling without one would keep money the buyer paid. Set the order's total, then cancel again.",
+      );
+    }
+
     // The column is not the authority on whether the order is over, and on this door it is not
     // the only place the ending is written. A row can read `Paid` over a log whose third event
     // is `cancelled`; a cancel that trusts the column there appends a second cancellation,
@@ -7632,7 +7656,9 @@ export const cancelOrder = async (
         ? { refunded: false, pending: false, message: "Nothing was paid on this order." }
         : lossRecorded
           ? { refunded: false, pending: false, message: CHARGEBACK_LOSS_NO_REFUND_NOTE }
-          : await processRefund(
+          : !totalReadsAsMoney
+            ? { refunded: false, pending: false, message: "Nothing was charged through a provider on this order, so there is nothing to send back." }
+            : await processRefund(
               {
                 id: order.id,
                 paymentMethod: order.paymentMethod,
@@ -8008,7 +8034,9 @@ export const cancelOrder = async (
     // first and the payment method decides only what is owed when there is no loss.
     const refundStatus = lossRecorded
       ? null
-      : isCashOnDelivery
+      : !totalReadsAsMoney
+        ? null
+        : isCashOnDelivery
         ? nothingWasPaid
           ? null
           : "manual"
