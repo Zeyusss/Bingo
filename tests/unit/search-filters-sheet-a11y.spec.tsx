@@ -117,6 +117,28 @@ it("still answers Escape when a dialog above it is mounted but hidden", () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+it("does not try to focus an opener that has left the document", () => {
+  // jsdom's focus() on a detached node is a silent no-op, so asserting where focus landed cannot
+  // fail. Spying on focus() asks the question that matters - was it attempted at all - and that one
+  // does fail when the isConnected guard goes: the spy sees a call on a node that is no longer in
+  // the document, which is the case the Filters control can genuinely reach when applying a filter
+  // re-renders the toolbar out from under the sheet.
+  const opener = document.createElement("button");
+  document.body.appendChild(opener);
+  opener.focus();
+
+  const spy = jest.spyOn(HTMLElement.prototype, "focus");
+  const { rerender } = render(sheet());
+  expect(document.activeElement).not.toBe(opener);
+
+  opener.remove();
+  spy.mockClear();
+  rerender(sheet({ isOpen: false }));
+
+  expect(spy).not.toHaveBeenCalled();
+  spy.mockRestore();
+});
+
 it("sits on the drawer rung, below the modal it can open", () => {
   render(sheet());
   const scrim = screen.getByRole("dialog").parentElement as HTMLElement;
