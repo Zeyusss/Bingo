@@ -15,6 +15,11 @@ import { PrismaClient } from "@prisma/client";
 import { chargebackDisputeKeyOf } from "@packages/utils/seller-ledger";
 import { recomputeChargebackLoss } from "../../apps/order-service/src/utils/chargeback-loss-rollup";
 
+// The repository's own guard, because this file names a database itself: the name has to say it is a
+// test database before anything is written to it. `scripts/check-test-database-guard.js` fails a spec
+// that assigns DATABASE_URL a literal or clears rows without calling this.
+const { assertTestDatabase } = require("../support/test-database");
+
 process.env.DATABASE_URL = process.env.DATABASE_URL ?? "mongodb://127.0.0.1:1/bingo_test";
 
 const NOW = new Date("2026-12-16T00:00:00.000Z");
@@ -25,7 +30,11 @@ jest.setTimeout(180000);
 beforeAll(async () => {
   mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   const url = new URL(mongod.getUri());
-  url.pathname = "/chargeback_loss_rollup_probe";
+  // A name carrying the word test, and the guard refuses any other: a suite that empties collections
+  // may only run against one, and the name is the only thing in a connection string that says what the
+  // database is for.
+  url.pathname = "/bingo_test_chargeback_rollup";
+  assertTestDatabase(url.toString(), "tests/integration/chargeback-loss-rollup-live.spec.ts");
   prisma = new PrismaClient({ datasources: { db: { url: url.toString() } } });
 }, 180000);
 
