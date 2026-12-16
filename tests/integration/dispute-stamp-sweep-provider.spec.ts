@@ -20,6 +20,7 @@ import Stripe from "stripe";
 import { stripeClientOptions } from "@packages/libs/stripe/client";
 import prisma from "@packages/libs/prisma";
 import { stampDisputesTheWebhookMissed } from "../../apps/order-service/src/utils/dispute-stamp-sweep";
+import { syncSellerLedgerQuietly } from "../../apps/order-service/src/utils/seller-ledger-write";
 // This file removes the orders it created, so it has to prove it is pointed at a test
 // database first: the name is the only thing in a connection string that says so.
 const { assertTestDatabase } = require("../support/test-database");
@@ -84,6 +85,12 @@ const runSweep = async () => {
       // dependencies carry the ledger too. The real client's model, not a stand-in: the rollup reads it
       // with the same `findMany` the job passes.
       ledger: prisma.ledger_entries as any,
+      // The repair pass reads each stamped row's dispute record to learn whether the bank actually kept the money
+      // before it writes a debit, so the deps carry that model too - the real one, as the job passes it.
+      disputeRows: prisma.chargeback_disputes as any,
+      // And the wallet sync the repair writes a missing debit through, again the job's own writer: a debit invented
+      // from the figure under repair is the fault the pass exists to undo, so the amount has to come from the record.
+      syncLedger: (orderId: string) => syncSellerLedgerQuietly(orderId, logger),
       logger,
     },
     { page: 100 }
