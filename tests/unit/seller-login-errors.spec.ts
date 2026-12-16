@@ -279,6 +279,79 @@ describe("a seller row this build cannot read", () => {
     db.sellers.findMany.mockReset();
   });
 
+  it("does not claim the verification record is at fault for an enum name that only starts with it", async () => {
+    // Unanchored, the recogniser matched VerificationStatusV2, so a schema that gained a second enum
+    // would tell every seller with an unreadable value in it that their verification record needs
+    // correcting. The narrow read succeeds here, which is what makes the difference observable: a
+    // widened catch would refuse by name instead of rethrowing.
+    const nearMiss: any = new Error("Value 'Escalated' not found in enum 'VerificationStatusV2'");
+    nearMiss.name = "PrismaClientUnknownRequestError";
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw nearMiss;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledWith(nearMiss);
+    db.sellers.findMany.mockReset();
+  });
+
+  it("still refuses by name when the client appends what it expected", async () => {
+    // The recogniser is anchored to the client's sentence but not to the end of the message, and this
+    // is the case that pins the choice: a client version that appends "Expected one of [...]" must
+    // still take the named refusal. Anchoring at the end would fail here in the worse direction - a
+    // genuinely unreadable row answering the 500 this path replaced.
+    const appended: any = new Error(
+      "Value 'Escalated' not found in enum 'VerificationStatus'. Expected one of None, Pending, Approved",
+    );
+    appended.name = "PrismaClientUnknownRequestError";
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw appended;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    const line = logged.mock.calls.map((call) => String(call[0])).find((text) => /Escalated/.test(text)) ?? "";
+    expect(line).toContain("(Escalated)");
+    logged.mockRestore();
+    db.sellers.findMany.mockReset();
+  });
+
+  it("does not claim the verification record is at fault for prose that quotes the phrase", async () => {
+    // A message that merely contains "not found in enum VerificationStatus" is not the client's own
+    // sentence about this enum. The recogniser asks for the `Value ...` part of that sentence as well
+    // as the name, so a note or a wrapped error that quotes the phrase is left alone.
+    const prose: any = new Error(
+      "The rollback note says some rows read 'not found in enum VerificationStatus' after the enum was renamed",
+    );
+    prose.name = "PrismaClientUnknownRequestError";
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw prose;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledWith(prose);
+    db.sellers.findMany.mockReset();
+  });
+
   it("still lets a database fault that is not this one reach the handler", async () => {
     const outage: any = new Error("connection reset by peer");
     outage.name = "PrismaClientInitializationError";

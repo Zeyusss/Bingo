@@ -33,7 +33,11 @@ jest.mock("@packages/libs/prisma", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../apps/admin-service/src/utils/admin-audit";
-import { getSellerDetails, repairVerificationStatus } from "../../apps/admin-service/src/controllers/admin/sellers";
+import {
+  getSellerDetails,
+  isUnreadableVerificationStatus,
+  repairVerificationStatus,
+} from "../../apps/admin-service/src/controllers/admin/sellers";
 
 const db = prisma as any;
 const audit = auditAdminAction as jest.Mock;
@@ -88,6 +92,21 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
     expect(body.seller.verificationStatus).toBeNull();
   });
 
+  it("does not open the repair panel for an enum name that only starts with the one in use", async () => {
+    // The row this cut is about: unanchored, this error took the fallback and the panel offered a
+    // repair for a seller whose row reads fine.
+    const nearMiss = clientError("Value 'Verified' not found in enum 'VerificationStatusV2'");
+    db.sellers.findUnique.mockRejectedValueOnce(nearMiss);
+    const res = answer();
+    const next = jest.fn();
+
+    await getSellerDetails({ params: { sellerId } } as any, res, next);
+
+    expect(next).toHaveBeenCalledWith(nearMiss);
+    expect(db.sellers.aggregateRaw).not.toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalledWith(200);
+  });
+
   it("does not relabel any other failure as unreadable", async () => {
     // A broad catch here would hide a database that is down, a wrong query or a missing
     // permission behind a label that tells an admin to repair a row that is fine.
@@ -101,6 +120,47 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
     expect(next).toHaveBeenCalledWith(failure);
     expect(res.status).not.toHaveBeenCalled();
     expect(db.sellers.aggregateRaw).not.toHaveBeenCalled();
+  });
+});
+
+// The recogniser decides whether a person is offered a repair for a row that may read fine. It is
+// narrow on purpose, and these are the messages that look like the one it wants without being it.
+const clientError = (message: string) =>
+  Object.assign(new Error(message), { name: "PrismaClientUnknownRequestError" });
+
+describe("the recogniser, on messages that only look like the one it wants", () => {
+  it.each([
+    [
+      "the captured message, quoted",
+      "\nInvalid `prisma.sellers.findUnique()` invocation:\n\n\nValue 'Verified' not found in enum 'VerificationStatus'",
+      true,
+    ],
+    ["a client that drops the quotes round the enum name", "Value Escalated not found in enum VerificationStatus", true],
+    [
+      "a client that appends the expected values",
+      "Value 'Verified' not found in enum 'VerificationStatus'. Expected one of None, Pending",
+      true,
+    ],
+    ["an enum name that only starts with the one in use", "Value 'Verified' not found in enum 'VerificationStatusV2'", false],
+    [
+      "an unquoted enum name that only starts with the one in use",
+      "Value Verified not found in enum VerificationStatusV2",
+      false,
+    ],
+    [
+      "prose that quotes the phrase",
+      "The rollback note says some rows read 'not found in enum VerificationStatus' after the rename",
+      false,
+    ],
+  ])("%s", (_label, message, expected) => {
+    expect(isUnreadableVerificationStatus(clientError(message))).toBe(expected);
+  });
+
+  it("still recognises a message whose value is empty, because the failure is the same one", () => {
+    // The value is what an operator needs, but its absence is not a reason to stop recognising the
+    // failure: the login logs "(value not named in the error)" for exactly this message rather than
+    // answering the 500 it was built to replace.
+    expect(isUnreadableVerificationStatus(clientError("Value '' not found in enum 'VerificationStatus'"))).toBe(true);
   });
 });
 

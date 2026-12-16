@@ -537,6 +537,9 @@ const LOGIN_SELLER_SELECT = {
  * does not know. Nothing else takes the path below, so a database that is down or a query that
  * is wrong still reaches the error handler as the 500 it is.
  */
+const UNREADABLE_VERIFICATION_STATUS =
+  /Value [\u0027\u0022]?([^\u0027\u0022]*?)[\u0027\u0022]? not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?(?![\w])/i;
+
 const unreadableVerificationStatus = (error: unknown): string | null => {
   const name = String((error as any)?.name ?? "");
   const message = String((error as any)?.message ?? "");
@@ -551,15 +554,21 @@ const unreadableVerificationStatus = (error: unknown): string | null => {
   // comment stripper reads a quote character as the start of a string literal, so a literal quote
   // inside a regex here blinds it to every statement after this line in the file, and it reported
   // this function's counted write as a dead entry. The escapes match the same characters.
-  if (!/not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?/i.test(message)) return null;
+  //
+  // Anchored to the client's own sentence rather than to the phrase, and the same pattern as
+  // apps/admin-service/src/controllers/admin/sellers.ts asks the same question about the same enum.
+  // Unanchored, it matched an enum called VerificationStatusV2 and any prose that quoted "not found
+  // in enum VerificationStatus", so a seller whose row reads fine could be refused a login by name
+  // with a message about a record that needs no correcting. The end is deliberately not anchored: a
+  // client that appends "Expected one of [...]" still recognises here, because a message this guard
+  // refuses to recognise leaves a genuinely unreadable row answering the 500 this path replaced.
+  const named = UNREADABLE_VERIFICATION_STATUS.exec(message);
+  if (!named) return null;
   // The value itself, with or without the quotes a client version may put round it, because the
-  // log line is the only place it appears and an operator needs it to find the row. A message this
-  // build does not recognise still refuses by name - the failure is the same one - and the log says
-  // so rather than inventing a value.
-  const named = /Value [\u0027\u0022]?([^\u0027\u0022]+?)[\u0027\u0022]? not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?/i.exec(
-    message,
-  );
-  return named ? named[1] : "(value not named in the error)";
+  // log line is the only place it appears and an operator needs it to find the row. A message that
+  // names no value still refuses by name - the failure is the same one - and the log says so rather
+  // than inventing a value.
+  return named[1] ? named[1] : "(value not named in the error)";
 };
 
 /**

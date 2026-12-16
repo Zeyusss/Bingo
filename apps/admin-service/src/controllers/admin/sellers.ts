@@ -627,7 +627,24 @@ export const isUnreadableVerificationStatus = (error: unknown): boolean => {
   // The client quotes the enum name; the quotes are optional here because a
   // version that stops quoting it is the same failure, and a guard that expected
   // one spelling is how the login fix missed every real row.
-  return /not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?/i.test(message);
+  //
+  // Anchored to the client's own sentence rather than to the phrase. Unanchored, this matched an
+  // enum called VerificationStatusV2 and any prose that quoted "not found in enum
+  // VerificationStatus", so a row that reads fine could be offered as unreadable and sent to a repair
+  // that then refuses it - a confusing screen for a row nobody needed to touch. The `Value ...`
+  // lead-in and the character after the name are what make it that sentence instead of a substring.
+  //
+  // The end is deliberately not anchored, and the asymmetry is the point: a client version that
+  // appends "Expected one of [...]" still recognises here, because the failure that matters more is
+  // the other direction - a message this guard refuses to recognise makes a genuinely unreadable row
+  // read as fine, which is the 500 this panel was built to replace.
+  //
+  // The same pattern is in apps/auth-service/src/controllers/auth/seller.ts, where the login asks the
+  // same question about the same enum. Two copies rather than a shared module because the services do
+  // not import each other's code; they are kept identical on purpose and each has its own cases.
+  return /Value [\u0027\u0022]?[^\u0027\u0022]*?[\u0027\u0022]? not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?(?![\w])/i.test(
+    message,
+  );
 };
 
 /**
