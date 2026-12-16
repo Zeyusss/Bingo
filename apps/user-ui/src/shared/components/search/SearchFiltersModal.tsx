@@ -160,6 +160,56 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
     };
   }, [isOpen]);
 
+  // Tab stays inside the sheet. role="dialog" and aria-modal hide the page behind from a screen
+  // reader, and they do nothing for a sighted keyboard user: the page under a fixed sheet is still
+  // scrollable and still focusable, so without this Tab walks out of the sheet into it - the failure
+  // the missing trap was there to prevent, and one that survives the role being added.
+  //
+  // The set is computed at the moment of the keypress and not captured when the sheet opens: sections
+  // expand, the brand and tag lists arrive with the filters request, and a set frozen on open is
+  // wrong within a second. What it pins is the two edges - a browser's own Tab does the rest - so a
+  // case here holds the wrap, and a keyboard user not being able to leave is the browser measurement
+  // on top of it.
+  const focusableIn = (root: HTMLElement): HTMLElement[] =>
+    Array.from(root.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")).filter(
+      // A disabled control is not focusable, so leaving one in the set is exactly how a hand-rolled
+      // trap lets focus escape: the wrap target is a control the browser will not focus, the call
+      // does nothing, and the next Tab leaves the sheet. tabIndex -1 is the same argument for a
+      // control that is focusable but deliberately out of the tab order.
+      (el) => !el.hasAttribute("disabled") && el.tabIndex !== -1 && el.getAttribute("aria-hidden") !== "true",
+    );
+
+  const onPanelKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const root = panelRef.current;
+    if (!root) return;
+    const items = focusableIn(root);
+    // The panel itself carries tabIndex={-1} and takes focus on open, so it is in no set; the close
+    // control is always rendered, so an empty set is not a state this sheet reaches. The return is
+    // there so an empty one cannot throw, not as a claim about behaviour.
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    const at = active ? items.indexOf(active) : -1;
+    if (at === -1) {
+      // Focus is on the panel itself, which is where opening leaves it: the first Tab goes to the
+      // first control and Shift+Tab to the last, rather than out to the page behind.
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && at === 0) {
+      event.preventDefault();
+      last.focus();
+      return;
+    }
+    if (!event.shiftKey && at === items.length - 1) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   const toggleSection = (section: keyof typeof expandedSections) => {
     setExpandedSections(prev => ({
       ...prev,
@@ -216,6 +266,7 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
         aria-modal="true"
         aria-labelledby="search-filters-title"
         tabIndex={-1}
+        onKeyDown={onPanelKeyDown}
         className="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-xl focus:outline-none"
       >
         <div className="flex flex-col h-full">
