@@ -42,6 +42,11 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+    // The sweep recomputes a landing stamp's loss figure from the ledger (row 2054), so the
+    // double has to carry the model the recompute reads. Without it the recompute throws on a
+    // row that names a loss, the run records Failed, and every other case here passes because
+    // none of them lands a stamp on such a row.
+    ledger_entries: { findMany: jest.fn() },
     reconciliation_work_items: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
   },
@@ -77,6 +82,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { chargebackDisputeKeyOf } from "@packages/utils/seller-ledger";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 import { disputeStampSweepJob } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
@@ -106,6 +112,7 @@ beforeEach(() => {
   mockRecordJobRun.mockResolvedValue(undefined);
   db.orders.findMany.mockResolvedValue([]);
   db.orders.updateMany.mockResolvedValue({ count: 0 });
+  db.ledger_entries.findMany.mockResolvedValue([]);
   provider.disputes = { list: jest.fn().mockResolvedValue({ data: [] }) };
 });
 
@@ -164,5 +171,53 @@ describe("the dispute stamp sweep job", () => {
     const run = recordedRun();
     expect(run.status).toBe("Success");
     expect(run.details).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0, failed: 1 });
+  });
+
+  it("recomputes a landing stamp's loss figure from the ledger, and records a success", async () => {
+    // The row the page returns, then the rest of the page (empty), then the prior read the sweep
+    // makes per order to learn which disputes the row already names.
+    db.orders.findMany
+      .mockResolvedValueOnce([{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }])
+      .mockResolvedValueOnce([])
+      // The legacy loss the row already carries: a figure, no ids, and the dispute it belongs to in
+      // the scalar column. That column is the only identity such a row has, which is why the sweep
+      // names it beside the one it stamps.
+      .mockResolvedValueOnce([
+        {
+          id: "o1",
+          chargebackLossIds: [],
+          chargebackDisputeId: "dp_1",
+          chargebackLostMinor: 15000,
+          chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
+        },
+      ]);
+    // The stamp lands, so there is something to recompute a figure for.
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    provider.disputes.list = jest.fn().mockResolvedValue({ data: [{ id: "dp_2", status: "lost" }] });
+    // The debit the ledger already holds for that dispute: the figure is a sum over these, not a
+    // number this sweep invents.
+    db.ledger_entries.findMany.mockResolvedValue([
+      { idempotencyKey: chargebackDisputeKeyOf("o1", "dp_1"), amountMinor: 15000, direction: "debit" },
+      { idempotencyKey: chargebackDisputeKeyOf("o1", "dp_2"), amountMinor: 25000, direction: "debit" },
+    ]);
+
+    await runSweep();
+
+    // The figure lands, guarded on the ids it summed: the legacy dispute id the row carried plus
+    // the one this stamp named, and the sum of their two debits. Picked out of the writes by the
+    // figure itself, because the stamp above it is the same model and the same verb.
+    const figureWrites = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((args: any) => "chargebackLostMinor" in (args?.data ?? {}));
+    expect(figureWrites).toEqual([
+      {
+        where: { id: "o1", chargebackLossIds: { equals: ["dp_1", "dp_2"] } },
+        data: { chargebackLostMinor: 40000, chargebackLostAt: expect.any(Date) },
+      },
+    ]);
+    // And the run is a success with nothing refused, which is what the dashboard reads.
+    const run = recordedRun();
+    expect(run.status).toBe("Success");
+    expect(run.details).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0 });
   });
 });
