@@ -2677,10 +2677,13 @@ describe("two decisions on one order", () => {
     expect(await walletNow()).toEqual({ reservedMinor: 0, availableMinor: 25000 });
 
     // The second settle is refused by the case's own status gate - `not_manual_pending`, at
-    // case-decision.ts:573-578 - because the first settle closed the case. It is not refused by
-    // the pricing finding the pool empty: nothing prices on that path at all. So the assertion
-    // below is about the gate, and the arithmetic that would refuse independently is pinned on
-    // its own, by the direct call after it.
+    // case-decision.ts:573-578 - because the first settle closed the case; nothing prices on that
+    // path at all. The gate is not what protects the money, though: with it disabled the second
+    // settle answers {ok: true, closedWithoutPayout: "hand_payout_recorded"} and the reversal list
+    // is still [5000], because the arm behind it finds the hand payout already recorded and closes
+    // the case without paying (case-decision.ts:890). What the gate buys is the answer, not the
+    // guarantee - so the assertion on `not_manual_pending` is load-bearing for the answer, and the
+    // arithmetic that refuses on its own is pinned separately by the direct call after this.
     //
     // Asserted as the absence of a row, not as a row of zero: "wrote no reversal" and "wrote a
     // reversal of nothing" are different states.
