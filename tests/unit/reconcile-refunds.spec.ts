@@ -469,6 +469,25 @@ describe("settlePendingRefund", () => {
     );
   });
 
+  it("keys the send to the promise, settled figure and all", async () => {
+    // The row the reviewer's mutation was built on: a cap recorded when the row was parked
+    // (100.00), and 40.00 already settled. Nothing lowers the cap when money moves, so the two
+    // promises on this row - before and after the 40.00 - differ only in the settled figure. A key
+    // built from the cap alone sends the second promise under the first one's key, the provider
+    // answers with the first refund, and the row records money that never left.
+    const deps = makeDeps();
+    const result = await settlePendingRefund(
+      makeOrder({ refundOwedMinor: 100_00, refundSettledMinor: 40_00 }),
+      deps,
+    );
+
+    expect(result.state).toBe("refunded");
+    expect(deps.processRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "order-1" }),
+      expect.objectContaining({ idempotencyKey: "pending-request:10000:4000" }),
+    );
+  });
+
   it("does not repeat that notice when the order was already settled", async () => {
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("issued"), refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }) });
     deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });

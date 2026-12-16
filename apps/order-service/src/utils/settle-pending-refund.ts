@@ -856,7 +856,13 @@ export const settlePendingRefund = async (
           orderId: order.id,
           kind: 'refund_committed',
           actorType: 'system',
-          discriminator: `pending-request:${Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)))}:${Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))}`,
+          // The same builder the send uses, so "which promise" has one definition. The first input
+          // differs on purpose on a row with no cap: the event records what the row held
+          // (`refundOwedMinor ?? 0`), while the send must name the figure it moves, which on such a
+          // row is the priced remainder (`refundOwedMinor ?? owedMinor`) that the row does not
+          // carry. Everything else about the pair - the settled half above all - is the same
+          // reading, and a re-queued refund after a settlement is a different pair on both sides.
+          discriminator: refundPromiseKey(order.refundOwedMinor ?? 0, order.refundSettledMinor),
           at: new Date(now),
           data: { amountMinor: owedMinor },
         },
