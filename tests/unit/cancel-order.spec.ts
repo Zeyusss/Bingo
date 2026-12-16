@@ -452,6 +452,41 @@ describe("cancelOrder", () => {
     expect(undo.where.AND).toEqual([{ refundOwedMinor: 10000 }, { refundSettledBaseMinor: 0 }]);
   });
 
+  it("leaves the row to the sweep when the undo's own pin misses, and does not retry it", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    // The claim lands; the undo finds the figures it pinned are no longer the row's - a case
+    // decision or a settlement wrote a different cap between the two - so its where matches nothing.
+    let write = 0;
+    tx.orders.updateMany.mockImplementation(async () => (++write === 1 ? { count: 1 } : { count: 0 }));
+
+    const { res } = await run(order);
+
+    // The buyer is told the order was left as it is, not that it was put back: the release did not
+    // land, so the row is still Cancelled with a pending refund.
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(res.json.mock.calls[0][0].message).toMatch(/changed in the meantime/i);
+
+    // One attempt at the undo and no second one. A miss here is the hand-off, not a failure to
+    // retry: the row stays Cancelled with a pending refund, which is the state the settle sweep
+    // selects and sends, and a retry would be this request fighting that path for the row.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(2);
+
+    // Nothing claims the order went back. The reverted event is appended only when the guarded
+    // write landed, so a miss leaves the log saying cancelled and nothing else.
+    const kinds = tx.order_events.create.mock.calls.map((c: any) => c[0]?.data?.kind ?? c[0]?.kind);
+    expect(kinds).toContain("cancelled");
+    expect(kinds).not.toContain("cancellation_reverted");
+  });
+
   it("leaves the cap on the row when the provider refused the request, because that refund is still owed", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue("provider-refused");
