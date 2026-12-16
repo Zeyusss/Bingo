@@ -199,6 +199,58 @@ describe("two movements standing on one order, and which one a failure releases"
   });
 });
 
+describe("a rewrite computed from a stale list", () => {
+  // The lowering sets the remaining array rather than removing in place, so two lowers in flight are
+  // two rewrites of one list. The second one to write must not land: a stale copy would restore the
+  // entry it already released and drop the live one, and the retry then answers nothing_to_release -
+  // the live movement's money counted for ever with nothing standing for it. The pin on the marker
+  // is what separates the two versions, because every appended entry carries an amount of at least
+  // one, so a successful lowering strictly decreases the figure.
+  it("misses a rewrite computed from a stale list, rather than restoring an entry it released", async () => {
+    const { state, tx } = install(
+      row({
+        refundedMinor: 15_000,
+        refundSettledMinor: 15_000,
+        refundSettledIds: [],
+        refundSettledMovements: [
+          { refundId: null, amountMinor: 10_000, landedMinor: 10_000 },
+          { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
+        ],
+      }),
+    );
+    // The second lower reads the list as it stands before the first one writes.
+    const staleRead = JSON.parse(JSON.stringify(state.row));
+    await lowerSettledMarkerForFailedRefund({ tx, orderId: state.row.id, refundId: "re_b", amountMinor: 5_000 });
+
+    const staleTx = { orders: { ...tx.orders, findUnique: async () => staleRead } };
+    const stale = await lowerSettledMarkerForFailedRefund({
+      tx: staleTx,
+      orderId: state.row.id,
+      refundId: "re_a",
+      amountMinor: 10_000,
+    });
+
+    expect(stale).toEqual({ ok: false, reason: "conflict" });
+    // The row still carries exactly the entry the first lower left: the released one is not back,
+    // and the live one was not dropped by a rewrite computed from a list that had moved.
+    expect(state.row.refundSettledMovements).toEqual([
+      { refundId: null, amountMinor: 10_000, landedMinor: 10_000 },
+    ]);
+    expect(state.row.refundSettledMinor).toBe(10_000);
+
+    // And the live movement is still releasable afterwards, which is the thing the stale write
+    // would have made impossible.
+    const retry = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_a",
+      amountMinor: 10_000,
+    });
+    expect(retry).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledMovements).toEqual([]);
+  });
+});
+
 describe("an append that would land with a stale figure", () => {
   it("misses rather than recording a movement that names a figure the row has left", async () => {
     // A concurrent write lands between this raise's read and its write. The entry names the figure
