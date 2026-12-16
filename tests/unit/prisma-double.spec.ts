@@ -34,6 +34,18 @@ describe("a double that reads its argument", () => {
     );
   });
 
+  it("throws on a write naming an operator the client refuses, and leaves the row alone", async () => {
+    // `pull` is not an argument this connector has: the real client rejects it at validation
+    // with this sentence, before it sends a query, and the double accepting it is how a pull
+    // shipped green once. Absence from the operator list would not be enough - the value would
+    // fall through to a plain write - so the case pins the refusal and the untouched row.
+    const db = prismaDouble(SCHEMA, seed());
+    await expect(
+      db.client.orders.updateMany({ where: { id: "o1" }, data: { refundSettledIds: { pull: "m1" } } }),
+    ).rejects.toThrow(/Unknown argument `pull`. Did you mean `push`\?/);
+    expect(db.rows.orders[0].refundSettledIds).toBeUndefined();
+  });
+
   it("throws a queued write failure and leaves the row alone", async () => {
     // Fault injection, the one thing a case may tell the double: a write that fails
     // in production must reach the caller's error path, and the row must not carry

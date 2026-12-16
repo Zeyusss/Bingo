@@ -93,7 +93,24 @@ export type PrismaDouble = {
   failNext: (model: string, op: string, error?: Error, when?: (args: any) => boolean) => void;
 };
 
-const OPERATORS = ["increment", "decrement", "multiply", "divide", "set", "push", "pull", "unset"] as const;
+const OPERATORS = ["increment", "decrement", "multiply", "divide", "set", "push", "unset"] as const;
+
+/**
+ * Operation names the client refuses outright, with the sentence it refuses them in.
+ *
+ * `pull` is not an argument this connector has: the real client rejects it at validation,
+ * before it sends a query, and names `set` and `push` as what it takes instead. Measured
+ * against @prisma/client 6.10.1 on 2026-12-16 - the other seven operators in OPERATORS all
+ * pass that validation, so this is one operator and not a family.
+ *
+ * Leaving `pull` merely absent from OPERATORS would fix nothing: `{ field: { pull: x } }`
+ * would stop being read as an operator and fall through to a plain value write, which the
+ * double would accept. A pull shipped green once because the double answered a write the
+ * client refuses, so the refusal has to be explicit.
+ */
+const REFUSED_OPERATORS: Record<string, string> = {
+  pull: "Unknown argument `pull`. Did you mean `push`?",
+};
 
 /** The filter operators this double evaluates. Anything else throws. */
 const WHERE_OPERATORS = [
@@ -469,6 +486,8 @@ export const prismaDouble = (
   const applyData = (row: Row, data: any) => {
     for (const [field, value] of Object.entries(data ?? {})) {
       if (value && typeof value === "object" && !Array.isArray(value)) {
+        const refused = Object.keys(value).find((k) => k in REFUSED_OPERATORS);
+        if (refused) fail(REFUSED_OPERATORS[refused]);
         const op = Object.keys(value).find((k) => (OPERATORS as readonly string[]).includes(k));
         if (!op) {
           row[field] = clone(value);
@@ -482,7 +501,6 @@ export const prismaDouble = (
         else if (op === "divide") row[field] = Number(current ?? 0) / Number(amount);
         else if (op === "set") row[field] = clone(amount);
         else if (op === "push") row[field] = [...(current ?? []), ...(Array.isArray(amount) ? amount : [amount])];
-        else if (op === "pull") row[field] = (current ?? []).filter((x: any) => x !== amount);
         else if (op === "unset") row[field] = null;
         continue;
       }
