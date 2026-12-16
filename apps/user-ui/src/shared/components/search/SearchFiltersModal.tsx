@@ -108,11 +108,26 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   // The arbitration is by the dialog role rather than by a layer registry: every modal in this app
   // renders role="dialog", so another one that is not this sheet means something is open above it.
   // It is a rule about what is on screen, not a rung comparison, so it holds even if a rung is wrong.
+  //
+  // "On screen" has to be tested, not assumed. A dialog that stays mounted and hidden - display:none,
+  // the hidden attribute, aria-hidden, visibility:hidden - must not stop this sheet answering Escape,
+  // or the sheet goes deaf the day a modal stops being unmounted on close. This is a DOM-level test
+  // and not a paint test: it catches every way this app hides a layer, and it cannot see an overlay
+  // that is neither a dialog nor hidden - a popover or a menu above the sheet does not block Escape.
+  // The honest general test is "is there a visible layer above me", which a layer registry would
+  // answer and this query only approximates.
+  const isShown = (el: Element): boolean => {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.hidden) return false;
+    if (el.getAttribute("aria-hidden") === "true") return false;
+    if (el.style?.display === "none" || el.style?.visibility === "hidden") return false;
+    return true;
+  };
   const closeIfTopmost = () => {
     if (typeof document !== "undefined") {
       const mine = panelRef.current;
       const above = Array.from(document.querySelectorAll('[role="dialog"]')).filter(
-        (el) => el !== mine && !(mine && mine.contains(el)),
+        (el) => el !== mine && !(mine && mine.contains(el)) && isShown(el),
       );
       if (above.length > 0) return;
     }
@@ -130,7 +145,11 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
     returnFocusRef.current = active && active !== document.body ? active : null;
     panelRef.current?.focus();
     return () => {
-      returnFocusRef.current?.focus?.();
+      // The control can be gone by the time the sheet closes: applying a filter re-renders the page
+      // and the toolbar reflows. focus() on a detached node does nothing and leaves the keyboard user
+      // on the body, so the target has to still be in the document.
+      const target = returnFocusRef.current;
+      if (target?.isConnected) target.focus();
     };
   }, [isOpen]);
 

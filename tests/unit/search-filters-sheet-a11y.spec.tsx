@@ -102,6 +102,21 @@ it("does not answer Escape when a modal is open above it", () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+it("still answers Escape when a dialog above it is mounted but hidden", () => {
+  // A dialog that stays in the DOM and is hidden must not make the sheet deaf: this is the state a
+  // kept-mounted modal would leave behind, and the role query alone cannot tell it from an open one.
+  const onClose = jest.fn();
+  render(sheet({ onClose }));
+  const hiddenModal = document.createElement("div");
+  hiddenModal.setAttribute("data-probe", "hidden-modal");
+  hiddenModal.setAttribute("role", "dialog");
+  hiddenModal.style.display = "none";
+  document.body.appendChild(hiddenModal);
+
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
 it("sits on the drawer rung, below the modal it can open", () => {
   render(sheet());
   const scrim = screen.getByRole("dialog").parentElement as HTMLElement;
