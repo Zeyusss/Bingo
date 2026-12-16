@@ -2448,6 +2448,18 @@ describe("a refund that is committed but has not settled", () => {
 });
 
 describe("two decisions on one order", () => {
+  // The lines this describe writes are the only `order_items` rows in this file, and a suite that
+  // leaves them behind breaks another spec's cleanup: chargeback-decision-writes-sweep.spec.ts
+  // clears `orders` before `order_items` exists in its list, and a leftover line makes that delete
+  // fail on the relation. Measured in CI at 844f7ea3, where the flows job reds at
+  // chargeback-decision-writes-sweep.spec.ts:205 with "would violate the required relation
+  // 'order_itemsToorders'". So the rows this describe creates are removed here.
+  const ordersWithLines: string[] = [];
+  afterAll(async () => {
+    if (!prisma || ordersWithLines.length === 0) return;
+    await prisma.order_items.deleteMany({ where: { orderId: { in: ordersWithLines } } });
+  });
+
   it("takes the pooled refund off the wallet once, and never reserves money that already went back", async () => {
     // Row: two decided cases on one order. The pool is the order, not the case: refundedMinor is
     // one running total both decisions add into, and the reservation and the reversal are both
@@ -2477,6 +2489,7 @@ describe("two decisions on one order", () => {
     const lineTwo = hex();
     await prisma.order_items.create({ data: { id: lineOne, orderId, productId, quantity: 1, price: 150 } as any });
     await prisma.order_items.create({ data: { id: lineTwo, orderId, productId, quantity: 1, price: 150 } as any });
+    ordersWithLines.push(orderId);
 
     await syncSellerLedgerForOrder(orderId);
     // 300.00 paid, 30.00 fee: the seller's earning is 270.00 and it has matured (delivered 18 Nov,
@@ -2582,6 +2595,7 @@ describe("two decisions on one order", () => {
     const productId = hex();
     const lineOne = hex();
     await prisma.order_items.create({ data: { id: lineOne, orderId, productId, quantity: 1, price: 150 } as any });
+    ordersWithLines.push(orderId);
     await syncSellerLedgerForOrder(orderId);
     // Cash on delivery pays the seller the whole 300.00: the buyer hands it over, so the platform's
     // fee is not taken out of a credit it never held.
