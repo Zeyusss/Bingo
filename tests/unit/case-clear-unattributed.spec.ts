@@ -557,6 +557,35 @@ describe("clearing an unattributed refund", () => {
     expect(markerWrite.data.refundAttributedDriftKeys).toEqual({ push: ["drift:pi_1:20000"] });
   });
 
+  it("refuses a retry when the episode was attributed before this column existed", async () => {
+    // The row the deploy actually has. Before `refundAttributedDriftKeys` existed the drift key rode
+    // `refundSettledIds`, so an order attributed on an earlier build holds its episode there and in
+    // nothing else; the new list on that row is empty. A restated drift re-marks the orders and
+    // clears the drift row's own clearedAt in the same transaction, so the episode looks new - and a
+    // guard that read only the new list would find nothing and count the same money again.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 200_00,
+      // The old home, and the only one this row has.
+      refundSettledIds: ["drift:pi_1:20000"],
+      refundAttributedDriftKeys: [],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T11:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 20000, recordedMinor: 0 });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(tx.order_events.create).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany.mock.calls.map((c: any[]) => c[0]?.data?.refundSettledMinor).filter(Boolean)).toHaveLength(0);
+  });
+
   it("refuses a retry of the same drift even after the drift row was restated", async () => {
     // The shape the guard exists for, and the one `clearedAt` cannot cover: a restated drift event
     // re-marks the order and clears the drift row's own clearance in the same transaction, so the

@@ -2358,6 +2358,10 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             refundUnattributedAt: true,
             refundSettledMinor: true,
             refundAttributedDriftKeys: true,
+            // Read only for the keys a row already holds there. Before this column existed the drift
+            // key rode the settled ids list, so an order attributed before the deploy holds its
+            // episode in this field and in nothing else.
+            refundSettledIds: true,
           },
         });
         // Read inside the transaction for the same reason the order is: two concurrent clears both
@@ -2397,10 +2401,22 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         // it is what the drift row is keyed by, and the same payment cannot have its refund
         // attributed to the same order twice. Refusing rather than adding is what keeps the marker a
         // record of money that moved instead of a running total of what people believed.
+        //
+        // The guard reads BOTH lists and the write below pushes to ONE. `refundAttributedDriftKeys` is
+        // where an episode goes from this deploy on; `refundSettledIds` is read only for the keys a
+        // row already holds there, because before this column existed the drift key rode that list.
+        // Reading the new list alone would start every pre-deploy row empty, and a restated drift
+        // re-marks the orders and clears the drift row's clearedAt in the same transaction - so the
+        // episode would look new and the same money would be counted twice. The old half of this read
+        // can be dropped once no row holds a drift key only there, or once a backfill has moved them.
         if (driftIdentity) {
-          const counted: string[] = Array.isArray((fresh as any)?.refundAttributedDriftKeys)
+          const attributed: string[] = Array.isArray((fresh as any)?.refundAttributedDriftKeys)
             ? (fresh as any).refundAttributedDriftKeys
             : [];
+          const legacySettled: string[] = Array.isArray((fresh as any)?.refundSettledIds)
+            ? (fresh as any).refundSettledIds
+            : [];
+          const counted: string[] = [...attributed, ...legacySettled];
           if (counted.includes(driftIdentity)) {
             return {
               reason: "already_counted",
