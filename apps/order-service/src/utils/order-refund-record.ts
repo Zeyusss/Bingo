@@ -715,7 +715,17 @@ export const releaseRefundedMinor = async (input: {
   amountMinor: number;
 }): Promise<
   | { ok: true; refundedTotal: number }
-  | { ok: false; reason: "nothing_to_release" }
+  // `recordedMinor` is the figure the order carried when the release found less than it was asked
+  // to take off. It travels with the refusal because it is the only evidence of what the row
+  // actually holds, and the caller's sentence is read by a person deciding whether there is a hold
+  // to release: a refusal that says only "nothing to release" leaves them to guess between a row
+  // that was already released and a row that never held the amount.
+  | { ok: false; reason: "nothing_to_release"; recordedMinor: number }
+  // No row to read. It used to arrive as `nothing_to_release` with a recorded figure of zero, which
+  // is a statement about a row that does not exist: a caller building a sentence from it says the
+  // order records nothing, when the truth is that the order could not be read at all. Orders are
+  // soft-deleted so this is rare, and it is the one state a figure-carrying sentence would lie in.
+  | { ok: false; reason: "order_missing" }
   // The status the release read, so the caller's refusal can name it: the write below is a
   // compare-and-set on that status, and a conflict means the row is not in a state a
   // reservation sits in. That status is the whole of the condition - the figure half compares
@@ -738,8 +748,9 @@ export const releaseRefundedMinor = async (input: {
     // stale number.
     select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true },
   });
+  if (!fresh) return { ok: false, reason: "order_missing" };
   const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
-  if (recorded < input.amountMinor) return { ok: false, reason: "nothing_to_release" };
+  if (recorded < input.amountMinor) return { ok: false, reason: "nothing_to_release", recordedMinor: recorded };
   // What the release may not go below: money that moved is not releasable.
   const movedMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
   // The same floor a reservation meets, from the other side: money that moved is not

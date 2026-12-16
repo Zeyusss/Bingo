@@ -118,7 +118,21 @@ describe("releaseRefundedMinor", () => {
     // of pushing the order's total below zero or off the books.
     const tx = txWith(50_00);
     const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 80_00 });
-    expect(result).toEqual({ ok: false, reason: "nothing_to_release" });
+    // The figure the order carried travels with the refusal: it is the only evidence of what the
+    // row actually holds, and the caller's sentence is read by a person deciding whether there is
+    // a hold to chase. Without it the caller can only say "nothing to release", which cannot be
+    // told apart from a row that never held the amount.
+    expect(result).toEqual({ ok: false, reason: "nothing_to_release", recordedMinor: 50_00 });
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("says the order is missing rather than that it records nothing", async () => {
+    // A row that is not there is not a row that records zero, and the caller's sentence is shown to
+    // a person deciding whether there is a hold to chase: "records 0" sends them looking for money
+    // that is not on an order that is not there either.
+    const tx = { orders: { findUnique: jest.fn(async () => null), updateMany: jest.fn() } };
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 80_00 });
+    expect(result).toEqual({ ok: false, reason: "order_missing" });
     expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 

@@ -622,3 +622,44 @@ describe("the store's where-matcher", () => {
     expect(matches({ reopenedAt: "2026-12-15T09:00:00.000Z" }, { reopenedAt: "2026-12-15T09:00:00Z" })).toBe(false);
   });
 });
+
+// The sentence the reopen refuses with when the release finds less than the case held.
+//
+// `releaseRefundedMinor` refuses with `nothing_to_release` for exactly one reason - the order's
+// `refundedMinor` is below the amount it was asked to take off - so in every case this sentence is
+// shown, the order records LESS than the case was holding. It used to say the order "still counts
+// the N minor units this case was holding", which is the opposite of the state being described, on
+// the screen where a person decides whether there is a hold to chase.
+describe("the reopen's held-reservation refusal", () => {
+  it("says the order records less than the case held, with both figures", async () => {
+    // A decision reserves 250.00 on the order, then the order's committed figure drops below it -
+    // the state the release refuses in, and the one the old sentence misdescribed.
+    const decided = await decideCase({
+      caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 250_00,
+    });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    store.orders[0].refundedMinor = 100_00;
+
+    const reopened = jest.fn();
+    const answer = reopenRes();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, answer, reopened);
+
+    expect(reopened).not.toHaveBeenCalled();
+    expect(answer.answers).toHaveLength(1);
+    expect(answer.answers[0].status).toBe(409);
+    const said = String(answer.answers[0].body?.message ?? JSON.stringify(answer.answers[0].body));
+    // Both figures, and the direction: what the order records, and what the case held. In currency,
+    // because this is the money screen and every figure beside it is formatted - "10000 minor units"
+    // reads as ten thousand pounds to anyone glancing at it.
+    expect(said).toContain("100.00 EGP");
+    expect(said).toContain("250.00 EGP");
+    expect(said).not.toMatch(/minor units/);
+    expect(said).toMatch(/less than/);
+    // And not the old claim, which asserted the order still carried the hold.
+    expect(said).not.toMatch(/still counts/);
+    // The reopen wrote nothing: the case is still the decided one.
+    const row = store.order_cases.find((r: any) => r.id === "case-1");
+    expect(row.refundStatus).toBe("manual_pending");
+    expect(row.decidedAt).not.toBeNull();
+  });
+});

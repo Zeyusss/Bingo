@@ -354,6 +354,30 @@ describe("reopening a cash case", () => {
     ).toHaveLength(1);
   });
 
+  it("says the order could not be read when the row is not there, rather than that it records nothing", async () => {
+    // The one state a figure-carrying sentence would lie in: the release reads no row at all, which
+    // used to arrive as "records 0" - a statement about a row that does not exist. The row is
+    // soft-deleted in practice, so this is rare; the sentence still has to be true in every state it
+    // is shown, and "the order could not be read" is the truth here.
+    prisma.__tx.orders.findUnique.mockImplementation(async (arg: any) =>
+      arg?.select?.refundSettledMinor
+        ? null
+        : arg?.select?.refundStatus
+          ? { refundStatus: null }
+          : { refundedMinor: 0 },
+    );
+    const r = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    const said = String(r.json.mock.calls[0][0].message);
+    expect(said).toMatch(/could not be read/);
+    // And no figure at all: naming zero would be the false statement this arm exists to avoid.
+    expect(said).not.toMatch(/records \d/);
+    expect(said).not.toMatch(/minor units/);
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+
   it("does not reopen when the reservation cannot be released", async () => {
     // The hold is not there to take back - a settlement recorded elsewhere, or a
     // release that already ran. Reopening anyway would clear the case's refundStatus
@@ -369,7 +393,18 @@ describe("reopening a cash case", () => {
     );
     expect(reservationWrites).toHaveLength(0);
     expect(r.status).toHaveBeenCalledWith(409);
-    expect(r.json.mock.calls[0][0].message).toContain("could not be released");
+    // The sentence names both figures and the direction. It used to say the order "still counts
+    // the 3000 minor units this case was holding", which is false in exactly the state it is shown
+    // in - the release refuses only when the order records LESS than it was asked to take off - so
+    // an admin read a claim that the hold was still there and had no way to see what the row held.
+    const said = String(r.json.mock.calls[0][0].message);
+    // Currency, not minor units: the admin's screen formats every other figure, so a raw figure here
+    // reads a hundred times too large to anyone glancing at it.
+    expect(said).toContain("0.00 EGP");
+    expect(said).toContain("30.00 EGP");
+    expect(said).not.toMatch(/minor units/);
+    expect(said).toMatch(/less than/);
+    expect(said).not.toMatch(/still counts/);
     // Nothing of the reopen stands: no reopened event, and no case write.
     expect(
       prisma.__tx.case_events.create.mock.calls.filter(([arg]: any) => arg?.data?.kind === "reopened"),

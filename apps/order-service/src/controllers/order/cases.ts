@@ -1912,11 +1912,32 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           // ever take the hold off. A refusal whose advice nothing can carry out is
           // worse than the refusal itself: this one fails closed, and the admin is
           // told the reservation is what stopped it.
+          //
+          // The conflict reason left above, so the only refusal that reaches this line is
+          // nothing_to_release - and that reason means the order records LESS than the case held,
+          // because it is the only way the release refuses: `recorded < amountMinor`. The sentence
+          // here used to say the order "still counts the N minor units this case was holding",
+          // which asserts the opposite of the state it is shown in, on the one screen where a
+          // person decides whether there is a hold to chase. It names both figures instead, from
+          // the release's own read, so a reader can tell a row that was already released from one
+          // that never held the amount.
+          //
+          // The figures here stay in minor units: this line is the log, where the reader is already
+          // in the numbers, and the answer the admin sees formats them (the handler arm below).
+          const heldMinor = Math.round(Number(orderCase.decisionAmountMinor));
           throw Object.assign(
             new Error(
-              `order ${orderCase.orderId} still counts the ${Math.round(Number(orderCase.decisionAmountMinor))} minor units this case was holding, and it could not be released (${released.reason})`,
+              released.reason === "order_missing"
+                ? `order ${orderCase.orderId} could not be read, so the reopen found no hold to release`
+                : `order ${orderCase.orderId} records ${released.recordedMinor} minor units, less than the ${heldMinor} this case was holding, so the reopen found no hold to release`,
             ),
-            { code: "CASE_RESERVATION_HELD" },
+            {
+              code: "CASE_RESERVATION_HELD",
+              heldMinor,
+              // Null, not zero, for a row that is not there: zero is a statement about a row that
+              // exists, and the admin's sentence must not make it about one that does not.
+              recordedMinor: released.reason === "order_missing" ? null : released.recordedMinor,
+            },
           );
         }
       }
@@ -2092,10 +2113,27 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       return sendApiError(res, 409, error.message);
     }
     if (error?.code === "CASE_RESERVATION_HELD") {
+      // The figures, formatted, the way CASE_ORDER_HELD below answers with its own sentence: the
+      // fixed copy that used to sit here said the amount "could not be released" and told the admin
+      // to check the order's refunded total, without saying which figure the order held or how far
+      // short of the case's it was - so a row already released and a row that never held the amount
+      // read identically, which are two different jobs for whoever picks it up.
+      //
+      // Minor units are what the throw carries and the log prints; a money screen gets the currency.
+      // "records 10000 minor units" beside copy that formats every other figure reads as ten
+      // thousand pounds to anyone glancing at it, and a hundredfold error on a money screen is worse
+      // than the vague sentence it replaced.
+      if (error.recordedMinor === null || error.recordedMinor === undefined) {
+        return sendApiError(
+          res,
+          409,
+          "The order this case was holding money on could not be read, so the case was not reopened and nothing was changed.",
+        );
+      }
       return sendApiError(
         res,
         409,
-        "The amount this case is holding could not be released from the order, so the case was not reopened. Check the order's refunded total before trying again.",
+        `This order records ${formatEgp(Number(error.recordedMinor) / 100)}, less than the ${formatEgp(Number(error.heldMinor ?? 0) / 100)} this case was holding, so there was no hold to release. The case was not reopened and nothing was changed.`,
       );
     }
     if (error?.code === "CASE_ORDER_HELD") {
