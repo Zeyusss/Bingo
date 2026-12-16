@@ -163,14 +163,30 @@ export const refundCapThisCancelQueues = (order: {
   total?: number | null;
   refundedMinor?: number | null;
   refundSettledMinor?: number | null;
-}): { owedMinor: number; baseMinor: number } => ({
-  // What a person would owe if the retries stop helping.
-  owedMinor: Math.max(0, orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))),
-  // The marker this cap is measured from, from the same row the cap's refundedMinor came
-  // from, so the two figures are from one instant. A cap without a base is priced as though
-  // the whole order's history settled against it (row 1300).
-  baseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
-});
+}): { owedMinor: number | null; baseMinor: number } => {
+  const totalMinor = orderTotalMinor(order.total);
+  // A total that cannot be priced leaves no cap. `orderTotalMinor` multiplies by a hundred, so a
+  // total whose hundredfold overflows is Infinity rather than a figure, and `Math.max(0, Infinity
+  // - x)` is Infinity: a cap nothing can show, nothing can send, and no pin can match. The row
+  // keeps no cap and the record write that follows says a person has to price it from the payment
+  // record. This is the second line rather than the first - a price bound at the door a seller
+  // sets a price through is the first, and it is missing (its own row) - but a figure nobody can
+  // price must not reach a queue or a send whatever produced it.
+  //
+  // The shape is an overflow and not a NaN: a stored NaN total never loads, because Prisma refuses
+  // the row's conversion before any field reaches this code, so `Number(total)` is a number here
+  // and the only non-finite answer is Infinity. A stored zero or a negative is already clamped by
+  // the `Math.max` below, so neither is what this test catches.
+  if (!Number.isFinite(totalMinor)) return { owedMinor: null, baseMinor: 0 };
+  return {
+    // What a person would owe if the retries stop helping.
+    owedMinor: Math.max(0, totalMinor - Math.round(Number(order.refundedMinor ?? 0))),
+    // The marker this cap is measured from, from the same row the cap's refundedMinor came
+    // from, so the two figures are from one instant. A cap without a base is priced as though
+    // the whole order's history settled against it (row 1300).
+    baseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+  };
+};
 
 /**
  * The arms an undo carries so it takes back only the cap this cancellation queued.
@@ -206,6 +222,10 @@ export const cancelClaimReleaseArms = (order: {
 }): Record<string, any>[] => {
   if (!pricesARefund(order)) return [];
   const { owedMinor, baseMinor } = refundCapThisCancelQueues(order);
+  // A total that prices nothing queued no cap, so there is no figure to pin and none to take
+  // back: the undo must only match a row that still carries no cap, or it would clear one a
+  // decision wrote between the claim and the undo.
+  if (owedMinor === null) return [unset("refundOwedMinor")];
   return [
     sameNumberAsRead("refundOwedMinor", owedMinor),
     sameNumberAsRead("refundSettledBaseMinor", baseMinor),
@@ -388,8 +408,12 @@ export const cancelOrderClaim = async (
               // The cap and the base, from the one definition the undo's release arms pin
               // against (refundCapThisCancelQueues): both are priced from this caller's row
               // and both are pinned in the where above, so neither can move under the write.
-              refundOwedMinor: queuedCap.owedMinor,
-              refundSettledBaseMinor: queuedCap.baseMinor,
+              // Written only when the order's total prices: a total that does not leaves the cap
+              // off the row entirely, and the record write that follows says why a person has to
+              // price it from the payment record instead.
+              ...(queuedCap.owedMinor === null
+                ? {}
+                : { refundOwedMinor: queuedCap.owedMinor, refundSettledBaseMinor: queuedCap.baseMinor }),
             }
         : {}),
       ...(options.extraData ?? {}),

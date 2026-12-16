@@ -452,6 +452,33 @@ describe("cancelOrder", () => {
     expect(undo.where.AND).toEqual([{ refundOwedMinor: 10000 }, { refundSettledBaseMinor: 0 }]);
   });
 
+  it("queues no cap when the order's total overflows in piastres", async () => {
+    // Reachable, not hypothetical: a price at the piastre-finite boundary times a quantity of two
+    // is a total whose hundredfold is Infinity, and `Math.max(0, Infinity - x)` is Infinity - a cap
+    // nothing can show, nothing can send and no pin can match. The row keeps no cap, so a person
+    // prices it from the payment record.
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      total: 2e306,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    await run(order);
+
+    const claim = tx.orders.updateMany.mock.calls[0][0];
+    expect(claim.data.refundOwedMinor).toBeUndefined();
+    expect(claim.data.refundSettledBaseMinor).toBeUndefined();
+    // The note still says a person has to settle it: the refund is owed, only its figure is not
+    // one this row can price.
+    expect(claim.data.refundStatus).toBe("pending");
+    expect(claim.data.refundNote).toEqual(expect.any(String));
+  });
+
   it("queues and then releases the room the order has left, not its whole total", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue("not-issued");

@@ -171,6 +171,9 @@ const runCancel = async (order: any, opts: { events?: any[]; projection?: any } 
   mdb.coupon_redemptions.findMany.mockResolvedValue([]);
   mdb.orders.count.mockResolvedValue(0);
   mdb.users.findUnique.mockResolvedValue({ id: "buyer-1", name: "Buyer", email: "b@example.test" });
+  // The oldest admin, so the notices a person has to receive can be asserted: without one the
+  // alert helper answers nothing and a status nobody is told about would look the same as this.
+  mdb.users.findFirst.mockResolvedValue({ id: "admin-1", isDeleted: false, isBlocked: false });
   mdb.notifications.create.mockResolvedValue({});
   mockProcessRefund.mockResolvedValue({ refunded: true, pending: false, message: "Refund issued." });
 
@@ -189,6 +192,12 @@ const refundRecordWrites = () =>
   mdb.orders.updateMany.mock.calls
     .map((call: any[]) => call[0]?.data)
     .filter((data: any) => data && data.status === undefined && "refundStatus" in data);
+
+// The notice that puts a row in front of a person, which a status nobody is told about does not do.
+const adminRefundAlerts = () =>
+  mdb.notifications.create.mock.calls.filter(
+    (call: any[]) => call[0]?.data?.title === "Cancelled order refund needs manual settling",
+  ).length;
 
 describe("a cancel on an order that has already had money back", () => {
   beforeEach(() => jest.clearAllMocks());
@@ -345,6 +354,148 @@ describe("a cancel on an order that has already had money back", () => {
       .map((call: any[]) => call[0]?.data)
       .find((data: any) => data && data.status === "Cancelled");
     expect(claimWrite.refundOwedMinor).toBe(50000);
+  });
+
+  // A total that does not read as money, and a provider payment on the row: the figure the send
+  // would move is that total less what settled, so it prices at zero. The door refuses instead,
+  // before the claim and the restock, because "nothing is outstanding" cannot tell a free order
+  // from one whose total failed to read - and where a provider payment exists the difference is
+  // money the shop is holding.
+  it("refuses a paid order whose total did not read, before anything is claimed", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: null });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order could not be read");
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    // Before the claim: neither the row nor the stock was touched, so the order is exactly as it
+    // was. (The one log read is the refund-on-record question above, which folds the log when the
+    // row has no snapshot - it is not this guard's.)
+    expect(mdb.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses a zero total that still carries a provider payment", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: 0 });
+
+    // Zero is not a readable total either: it is what an absent one reads as, and this row has a
+    // payment intent, so a person has to say what was charged.
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order could not be read");
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+  });
+
+  // NaN is pinned as a guard rather than as a shape a row can be in: the ORM refuses to load a row
+  // whose total it cannot read, so this arm cannot be reached from the database today. It is here
+  // so that a change in what the client tolerates does not silently reach the send.
+  it("refuses a total that prices no refund on a row that carries a provider payment", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: NaN });
+
+    // The shape the guard is for: the figure the send would move is priced from this total, so on
+    // a row with a payment intent the door refuses before the claim rather than cancelling with no
+    // refund and keeping money the shop is holding.
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order could not be read");
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    expect(mdb.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  // A zero total is not evidence that nothing was charged. A card can be charged with no intent on
+  // the record - that is the row the send's own no-paymentIntentId arm exists for - so the arm says
+  // what it knows and hands the row to a person, with no cap because there is no figure to price.
+  it("hands a zero-total order with no provider payment to a person, with no cap", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: 0, paymentIntentId: null });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    expect(write.refundOwedMinor).toBeNull();
+    expect(write.refundSettledBaseMinor).toBeNull();
+    expect(write.refundedMinor).toBeUndefined();
+    expect(write.refundNote).toContain("does not price a refund");
+  });
+
+  // The other side of that reading: a negative total is unreadable money, not a free order, so it
+  // takes the same shape rather than being described as a total of zero.
+  it("treats a negative total as money it cannot price, not as a free order", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: -50, paymentIntentId: null });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    expect(write.refundOwedMinor).toBeNull();
+    expect(write.refundNote).not.toContain("zero");
+  });
+
+  // The arm finding two is about. Every row here is Paid, so money was taken - in cash, or by a
+  // card whose intent is not on the record. What it cannot do is price what is owed, because the
+  // total does not read. The row goes to a person with no cap rather than reading as nothing owed.
+  it("records a hand refund, with no cap, when the total prices no refund and no provider payment is on record", async () => {
+    const res = await runCancel({ ...paidCardOrder, total: NaN, paymentIntentId: null });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // Nothing is sent: there is no intent to send against.
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    // No cap, and the base cleared with it. A cap priced from a total nobody can read is NaN, and
+    // NaN is not a figure the queue can show or a settle can send.
+    expect(write.refundOwedMinor).toBeNull();
+    expect(write.refundSettledBaseMinor).toBeNull();
+    // Not the NaN the priced arithmetic would have written into refundedMinor either.
+    expect(write.refundedMinor).toBeUndefined();
+    expect(write.refundNote).toContain("priced from the payment record");
+    // A person hears about it, which is the whole point of the status.
+    expect(adminRefundAlerts()).toBeGreaterThan(0);
+    // And the buyer reads the sentence about a person settling it, not the one that says nothing
+    // was paid online.
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("our team has been told and will review it");
+    expect(res.json.mock.calls[0]?.[0]?.message).not.toContain("Nothing was paid online");
+  });
+
+  it("records the cash arm the same way when the total prices no refund", async () => {
+    const res = await runCancel({
+      ...paidCardOrder,
+      paymentMethod: "Cash on Delivery",
+      total: NaN,
+      paymentIntentId: null,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    expect(write.refundOwedMinor).toBeNull();
+    // The reason a person acts on keeps the cash sentence and adds where the figure comes from.
+    expect(write.refundNote).toContain("hand the cash back");
+    expect(write.refundNote).toContain("priced from the payment record");
+  });
+
+  // The other side of the same arm: the total reads and no provider payment is on the record, so the
+  // send answers "no provider" and the row goes to a person with a cap they can send. Nothing about
+  // that path changes here - it is the arm the finding-two fix must not disturb.
+  it("prices the cap from the total when it reads and no provider payment is on record", async () => {
+    mockProcessRefund.mockResolvedValueOnce({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "no-provider",
+      message: "No paymentIntentId on record — process refund manually in Stripe dashboard.",
+    });
+    const res = await runCancel({ ...paidCardOrder, paymentIntentId: null });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The figure it asked with is the whole order: there is no intent, so the send returns before
+    // reaching a provider, and the row below records what a person has to pay.
+    expect(mockProcessRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ total: 500 }),
+      expect.objectContaining({ amountMinor: 50000 }),
+    );
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    expect(write.refundOwedMinor).toBe(50000);
+    expect(write.refundedMinor).toBe(50000);
+    expect(adminRefundAlerts()).toBeGreaterThan(0);
   });
 
   it("still cancels an order with no refund on it at all", async () => {
