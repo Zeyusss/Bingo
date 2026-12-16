@@ -7802,7 +7802,9 @@ export const cancelOrder = async (
               // release below takes back a cap, and a cap somebody else wrote is not this undo's
               // to take. A pin that misses is not a failure - the row stays Cancelled with a
               // pending refund, which is the state the settle sweep selects and sends, so a
-              // refused undo hands the row to the path that owns it. Do not add a retry here.
+              // refused undo hands the row to the path that owns it. Not immediately: the sweep
+              // skips a cancellation younger than REFUND_CHECK_DELAY_MS (order-lifecycle.job.ts:1094,
+              // fifteen minutes), so the row is picked up on a later pass. Do not add a retry here.
               where: {
                 id: orderId,
                 status: "Cancelled",

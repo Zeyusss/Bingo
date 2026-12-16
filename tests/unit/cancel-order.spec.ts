@@ -452,6 +452,38 @@ describe("cancelOrder", () => {
     expect(undo.where.AND).toEqual([{ refundOwedMinor: 10000 }, { refundSettledBaseMinor: 0 }]);
   });
 
+  it("queues and then releases the room the order has left, not its whole total", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    // Every figure here is a different number, so the assertions can tell them apart: the order is
+    // 100.00 and 50.00 of it is already committed, so the room this cancellation may queue is
+    // 50.00. The earlier case in this file carries refundedMinor 0, where the total and the room
+    // are the same number and a cap that forgot the committed figure reads as a right one.
+    //
+    // The base is 0 because it has to be: this door refuses a row where any money has settled
+    // (order-cancel-refund-on-record.ts), so a reachable cancellation always measures its cap from
+    // a marker of zero. The subtraction is the figure that can be wrong here, and that is what this
+    // case holds.
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 5000,
+      refundSettledMinor: 0,
+    };
+
+    await run(order);
+
+    const [claim, undo] = tx.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The room the order has left, not its total.
+    expect(claim.data).toMatchObject({ refundOwedMinor: 5000, refundSettledBaseMinor: 0 });
+
+    // And the undo pins those two figures, so the release can only take back the cap this request
+    // queued. A cap priced at the whole total would pin 10000 here and never match the row it wrote.
+    expect(undo.where.AND).toEqual([{ refundOwedMinor: 5000 }, { refundSettledBaseMinor: 0 }]);
+    expect(undo.data).toMatchObject({ refundOwedMinor: null, refundSettledBaseMinor: null });
+  });
+
   it("leaves the row to the sweep when the undo's own pin misses, and does not retry it", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue("not-issued");
