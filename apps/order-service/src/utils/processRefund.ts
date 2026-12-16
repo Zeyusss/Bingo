@@ -440,11 +440,13 @@ export const refundAlreadyIssued = async (
     // "something else is on this intent" instead of "this is already sent".
     amountMinor?: number;
   },
-  // A caller that only wants to know the provider's state passes repair: false.
-  // The reconciliation job wants the repair - it is how a refund whose every
-  // attempt failed gets sent - but an admin recording a hand payout must never
-  // issue one: that moved real money and recorded nothing, on exactly the rows
-  // this question exists for.
+  // Whether this question may also SEND. It defaults to no, and the default is the fix rather
+  // than a convenience: this function is a check, and two of its three callers reach it from an
+  // error path - the cancellation door's catch and the refund sweep. With the repair on by
+  // default, a check that was only supposed to say what the provider holds could issue a second
+  // refund, under a key of its own, on a row whose first send may already have landed. A caller
+  // that wants the repair now says so in the call, so sending money from a read is a decision
+  // someone wrote down.
   options: { repair?: boolean } = {},
 ): Promise<RefundIssuedAnswer> => {
   const method = order.paymentMethod?.toLowerCase() ?? "";
@@ -535,17 +537,22 @@ export const refundAlreadyIssued = async (
     return "unattributable";
   }
 
-  // Every attempt on this intent failed or was cancelled: nothing moved. The job
-  // sends one more attempt for this order's own share here; a read-only caller is
-  // told that, so it can record the payout by hand instead of issuing a refund
-  // nobody asked it for.
-  if (options.repair === false) return "not-issued";
+  // Every attempt on this intent failed or was cancelled: nothing moved. Only a caller that asked
+  // for the repair may send one more attempt for this order's own share; everyone else is told
+  // "not-issued", which is the honest answer to the question they asked and leaves the row to a
+  // person. The obligation row is already there, so a person looking is cheaper than a second
+  // refund.
+  if (options.repair !== true) return "not-issued";
 
   try {
     await stripe.refunds.create(
       await refundBody({ id: order.id, paymentIntentId: order.paymentIntentId }, expected),
       {
-        idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}-${refunds.data.length}`,
+        // Keyed to the refund this is, not to the attempt that reached it. The attempt count in
+        // this key made every repair a new request to the provider, so a legitimate repair could
+        // not be deduplicated at all; a key naming the order is what makes a second attempt the
+        // same request as the first.
+        idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}`,
       },
     );
     return "issued";

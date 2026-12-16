@@ -2684,10 +2684,12 @@ export const createOrder = async (
         // A refund that did not go through is not a refund on its way, and what happens to
         // it next depends on who is watching the row. A cancelled order's row is the one the
         // refund sweep selects: settlePendingRefund asks refundAlreadyIssued with no options,
-        // so processRefund takes its repair arm and issues the refund again on the same card
-        // under a repair idempotency key, and the day-old branch hands the payment to a person
-        // if that keeps failing. A refund on an order that was not cancelled has no sweep
-        // behind it, so a person is the only thing that will settle it.
+        // takes "not-issued" for the answer it is, and sends its own attempt on its backoff,
+        // and the day-old branch hands the payment to a person if that keeps failing. The
+        // question itself never sends: refundAlreadyIssued repairs only when a caller asks it
+        // to, which is why the sweep's check and this catch cannot issue a second refund on a
+        // first one that may have landed. A refund on an order that was not cancelled has no
+        // sweep behind it, so a person is the only thing that will settle it.
         //
         // Neither sentence says "contact the buyer for another way to pay". That is the
         // advice for the state after the retries are spent, and nothing here can tell that
