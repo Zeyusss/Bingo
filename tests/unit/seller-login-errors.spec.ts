@@ -125,3 +125,157 @@ describe("rehashing the stored hash at the shared cost", () => {
     expect((bcrypt as any).hash).not.toHaveBeenCalled();
   });
 });
+
+describe("a seller row this build cannot read", () => {
+  // `sellers.verificationStatus` is a Prisma enum, so a row carrying a value outside it cannot be
+  // deserialized at all: the whole read throws before the password is checked, and the login
+  // answered 500 "Internal Server Error". Measured on the live stack as a pair minutes apart with
+  // the same credentials: out-of-enum gives the 500, a legal status gives 200 "Login Successful!".
+  const sellerRow = {
+    id: "seller-1",
+    email: "seller@example.test",
+    password: "$2b$12$stored",
+    name: "Seller One",
+    isBlocked: false,
+    isDeleted: false,
+    tokenVersion: 0,
+  };
+  const unreadable = () => {
+    const error: any = new Error("Value Escalated not found in enum VerificationStatus");
+    error.name = "PrismaClientUnknownRequestError";
+    return error;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env.ACCESS_TOKEN_SECRET = "test-secret";
+    process.env.REFRESH_TOKEN_SECRET = "test-refresh-secret";
+    (bcrypt as any).getRounds.mockReturnValue(12);
+    (bcrypt as any).hash.mockResolvedValue("$2b$10$newhash");
+  });
+
+  it("refuses an out-of-enum row by name, and a legal row still logs in", async () => {
+    // The pair, in one case: the same credentials against the two rows.
+    db.sellers.findMany.mockRejectedValueOnce(unreadable()).mockResolvedValueOnce([sellerRow]);
+    compare.mockResolvedValue(true);
+    const broken = await run("seller@example.test", "Correct1!");
+
+    expect(broken.res.status).toHaveBeenCalledWith(409);
+    expect(broken.res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "We can't open your seller account because its verification record needs correcting. Please contact support with the email you signed up with, and they will fix it.",
+      accountStateUnreadable: true,
+    });
+    // The refusal is not an exception reaching the handler, which is what the seller saw.
+    expect(broken.next).not.toHaveBeenCalled();
+
+    jest.clearAllMocks();
+    process.env.ACCESS_TOKEN_SECRET = "test-secret";
+    process.env.REFRESH_TOKEN_SECRET = "test-refresh-secret";
+    (bcrypt as any).getRounds.mockReturnValue(12);
+    (bcrypt as any).hash.mockResolvedValue("$2b$10$newhash");
+    db.sellers.findMany.mockResolvedValue([sellerRow]);
+    compare.mockResolvedValue(true);
+    const legal = await run("seller@example.test", "Correct1!");
+
+    expect(legal.res.status).toHaveBeenCalledWith(200);
+    expect(legal.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Login Successful!" }),
+    );
+  });
+
+  it("names the seller and the value in the log, and neither in the response", async () => {
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+    db.sellers.findMany.mockRejectedValueOnce(unreadable()).mockResolvedValueOnce([sellerRow]);
+    compare.mockResolvedValue(true);
+
+    const { res } = await run("seller@example.test", "Correct1!");
+
+    const line = logged.mock.calls.map((call) => String(call[0])).find((text) => /Escalated/.test(text)) ?? "";
+    expect(line).toContain("seller-1");
+    expect(line).toContain("Escalated");
+    // The seller is told what to do, not what the database holds.
+    const body = JSON.stringify(res.json.mock.calls[0]?.[0] ?? {});
+    expect(body).not.toContain("Escalated");
+    expect(body).not.toContain("verificationStatus");
+    logged.mockRestore();
+  });
+
+  it("names the offending value in the log whichever way the client words the message", async () => {
+    // The value exists nowhere else - the column cannot be read, which is the failure - so the log
+    // line is the operator's only handle for the hand fix. A Prisma version that rewords this
+    // message would otherwise degrade the line silently to a sentence naming no value, so both
+    // wordings are pinned, and so is the fallback's absence.
+    const wordings = [
+      "Value Escalated not found in enum VerificationStatus",
+      "Value 'Escalated' not found in enum VerificationStatus",
+    ];
+    for (const wording of wordings) {
+      const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+      const error: any = new Error(wording);
+      error.name = "PrismaClientUnknownRequestError";
+      db.sellers.findMany.mockRejectedValueOnce(error).mockResolvedValueOnce([sellerRow]);
+      compare.mockResolvedValue(true);
+
+      await run("seller@example.test", "Correct1!");
+
+      const line = logged.mock.calls.map((call) => String(call[0])).find((text) => /Escalated/.test(text)) ?? "";
+      expect(line).toContain("(Escalated)");
+      expect(line).not.toContain("value not named in the error");
+      logged.mockRestore();
+      db.sellers.findMany.mockReset();
+    }
+  });
+
+  it("answers a wrong password on that row the ordinary way", async () => {
+    // Answering the named refusal from the read alone would tell an unauthenticated caller that
+    // this address has a seller row, which is the oracle the rest of this file exists to deny.
+    db.sellers.findMany.mockRejectedValueOnce(unreadable()).mockResolvedValueOnce([sellerRow]);
+    compare.mockResolvedValue(false);
+
+    const { res, next } = await run("seller@example.test", "wrong");
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(String((next.mock.calls[0][0] as any)?.message ?? "")).toMatch(/Invalid email or password/i);
+  });
+
+  it("does not claim the verification record is at fault when another enum is", async () => {
+    // The same exception class covers every unreadable enum in the row. Telling a seller their
+    // verification record needs correcting when the value that cannot be read is a different
+    // column is a false statement to them and a wrong instruction to support, so only the message
+    // that names VerificationStatus takes the new path - and the narrow read here succeeds, which
+    // is what makes the difference observable.
+    const otherEnum: any = new Error("Value Escalated not found in enum BlogStatus");
+    otherEnum.name = "PrismaClientUnknownRequestError";
+    // The first read fails, the narrow one would succeed: that is what makes the difference
+    // observable, because a widened catch would go on to refuse by name instead of rethrowing.
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw otherEnum;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledWith(otherEnum);
+    // Reset here rather than leaving an implementation that would answer the next case.
+    db.sellers.findMany.mockReset();
+  });
+
+  it("still lets a database fault that is not this one reach the handler", async () => {
+    const outage: any = new Error("connection reset by peer");
+    outage.name = "PrismaClientInitializationError";
+    db.sellers.findMany.mockRejectedValue(outage);
+
+    const { next } = await run("seller@example.test", "Correct1!");
+
+    // The same error object, not a refusal: a database that cannot be reached must not be
+    // reported to a seller as a verification-record problem.
+    expect(next).toHaveBeenCalledWith(outage);
+  });
+});

@@ -513,6 +513,56 @@ export const getStripeConnectStatus = async (
 };
 
 // login seller
+/**
+ * The columns a seller login needs, and nothing else.
+ *
+ * `verificationStatus` is a Prisma enum, so a row carrying a value outside it cannot be
+ * deserialized: the whole read throws PrismaClientUnknownRequestError before any password is
+ * checked, and the login answered 500 "Internal Server Error" with nothing a seller or an
+ * operator could act on. Selecting only these columns leaves the enum out of the read, which is
+ * the one thing that makes such a row readable at all.
+ */
+const LOGIN_SELLER_SELECT = {
+  id: true,
+  password: true,
+  email: true,
+  name: true,
+  isBlocked: true,
+  isDeleted: true,
+  tokenVersion: true,
+} as const;
+
+/**
+ * Whether a failed read is the enum one: a value in the row that this build's generated client
+ * does not know. Nothing else takes the path below, so a database that is down or a query that
+ * is wrong still reaches the error handler as the 500 it is.
+ */
+const unreadableVerificationStatus = (error: unknown): string | null => {
+  const name = String((error as any)?.name ?? "");
+  const message = String((error as any)?.message ?? "");
+  if (name !== "PrismaClientUnknownRequestError") return null;
+  if (!/not found in enum VerificationStatus/i.test(message)) return null;
+  // The value itself, which is the only place it appears: the log line an operator needs to
+  // correct the row by hand.
+  // The value, with or without the quotes a client version may put round it, because the log line
+  // is the only place it appears and an operator needs it to find the row. A message this build
+  // does not recognise still refuses by name - the failure is the same one - and the log says so
+  // rather than inventing a value.
+  const named = /Value ['"]?([^'"]+?)['"]? not found in enum VerificationStatus/i.exec(message);
+  return named ? named[1] : "(value not named in the error)";
+};
+
+/**
+ * What a seller whose verification record cannot be read is told.
+ *
+ * The refusal is by name rather than as a 500, because this is a data fault an operator fixes and
+ * a seller can only report. It is answered only after the password is verified - the address read
+ * throws before anything else, so answering from the throw would tell an unauthenticated caller
+ * that an address has a seller row.
+ */
+const UNREADABLE_STATUS_REFUSAL =
+  "We can't open your seller account because its verification record needs correcting. Please contact support with the email you signed up with, and they will fix it.";
+
 export const loginSeller = async (
   req: Request,
   res: Response,
@@ -528,18 +578,79 @@ export const loginSeller = async (
     // One case-insensitive read: the spelling a locked-out person types is the ordinary lowercase
     // one, and the row they cannot reach is the one stored with a capital. `take: 2` is what makes
     // "more than one row holds this address" something this code can see.
-    const match = await findByAddress(
-      {
-        byNormalised: (value) =>
-          prisma.sellers.findMany({
-            where: { emailNormalised: value },
-            take: 2,
-          }),
-        byStoredEmail: (forms) =>
-          prisma.sellers.findMany({ where: { email: { in: forms } }, take: 2 }),
-      },
-      email,
-    );
+    let match;
+    try {
+      match = await findByAddress(
+        {
+          byNormalised: (value) =>
+            prisma.sellers.findMany({
+              where: { emailNormalised: value },
+              take: 2,
+            }),
+          byStoredEmail: (forms) =>
+            prisma.sellers.findMany({ where: { email: { in: forms } }, take: 2 }),
+        },
+        email,
+      );
+    } catch (error) {
+      const unreadable = unreadableVerificationStatus(error);
+      // Anything that is not this one failure is not this login's to answer: a database that
+      // cannot be reached must keep reaching the handler as the 500 it is.
+      if (unreadable === null) throw error;
+      // The row exists and cannot be read whole. Read the columns a login needs, which leaves the
+      // enum out, and answer by name only to someone who proves the password.
+      const readable = await findByAddress(
+        {
+          byNormalised: (value) =>
+            prisma.sellers.findMany({
+              where: { emailNormalised: value },
+              select: LOGIN_SELLER_SELECT,
+              take: 2,
+            }),
+          byStoredEmail: (forms) =>
+            prisma.sellers.findMany({
+              where: { email: { in: forms } },
+              select: LOGIN_SELLER_SELECT,
+              take: 2,
+            }),
+        },
+        email,
+      );
+      if (readable.kind === "many") {
+        console.error(
+          `loginSeller: ${readable.rows.length} seller rows match one address (ids: ${collisionIds(readable.rows)}); refusing to sign in`,
+        );
+        await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+        await recordAccountFailure(address);
+        return next(new AuthError("Invalid email or password"));
+      }
+      if (readable.kind !== "one") {
+        // The readable read found nothing, so the throw was not about a row this address owns:
+        // answer exactly as an unknown address does, and count it the same way.
+        await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+        await recordAccountFailure(address);
+        return next(new AuthError("Invalid email or password"));
+      }
+      const readableSeller = readable.row;
+      const readableMatch = await bcrypt.compare(password, readableSeller.password!);
+      if (!readableMatch) {
+        // A wrong password on an unreadable row is the ordinary refusal: the seller does not learn
+        // anything about the record from it, and neither does anyone guessing.
+        await recordAccountFailure(address);
+        return next(new AuthError("Invalid email or password"));
+      }
+      // The id and the value go to the log; the seller hears only that the record needs
+      // correcting and who to ask. `verificationStatus` cannot be named here - reading it is what
+      // fails - so the value comes from the error, which is the only place it appears.
+      console.error(
+        `loginSeller: seller ${readableSeller.id} carries a verificationStatus this build cannot read (${unreadable}); refused by name, and the record needs a hand correction`,
+      );
+      return res.status(409).json({
+        status: "error",
+        message: UNREADABLE_STATUS_REFUSAL,
+        accountStateUnreadable: true,
+      });
+    }
     if (match.kind === "many") {
       // The refusal a wrong password gets, at the same cost and counted the same way: answering
       // differently because of what the database holds is an oracle. Ids to the log only.

@@ -341,9 +341,9 @@ const ALLOW = [
     stmt:
       "prisma.sellers.updateMany({ where: { id: seller.id, password: storedHash }, data: { password: hashed }, })",
     reason:
-      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between. The hash moved on 2026-12-15, and this entry was re-read on that move: the login now resolves the address with one case-insensitive read, refuses an address that matches two rows, and rewrites a row stored in another form to the normalised one with its own updateMany above this write - conditional on the row still holding the form that matched, and best effort, so a P2002 there cannot refuse a person whose password was right. Neither reaches this write - the where here is still the id and the hash this login verified, the data is still the hash - so a miss still means the password changed in between.",
-    fnHash: "5f401a3ce677c173",
-    claimHash: "810b6e6af9b9f7d1",
+      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between. The hash moved on 2026-12-15, and this entry was re-read on that move: the login now resolves the address with one case-insensitive read, refuses an address that matches two rows, and rewrites a row stored in another form to the normalised one with its own updateMany above this write - conditional on the row still holding the form that matched, and best effort, so a P2002 there cannot refuse a person whose password was right. Neither reaches this write - the where here is still the id and the hash this login verified, the data is still the hash - so a miss still means the password changed in between. Re-read on 2026-12-16 for a row whose verificationStatus this build cannot read: that path answers a named refusal and returns before this write, so it cannot reach it either, and nothing about the where or the data moved.",
+    fnHash: "5eede857df22fe00",
+    claimHash: "19dfa95545dd5244",
   },
   {
     rule: "A",
