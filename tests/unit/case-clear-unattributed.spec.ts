@@ -492,6 +492,126 @@ describe("clearing an unattributed refund", () => {
     expect(settled[0].data.full).toBe(true);
   });
 
+  it("refuses to count a payment the marker already counts", async () => {
+    // The identity bound, and the shape the amount cannot see: the marker already counts this
+    // payment's refund, so attributing it again would put the same money in the marker twice. The
+    // figures agree with each other afterwards and no pricing layer can tell - only the identity can.
+    // The identity is the money: the payment and the cumulative provider figure, which a retry
+    // restates and a second refund moves.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 200_00,
+      refundSettledIds: ["drift:pi_1:20000"],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 20000, recordedMinor: 0 });
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(JSON.stringify(res.json.mock.calls)).toContain("already counted in this order's settled refunds");
+    // Nothing moved: no marker write, no event.
+    expect(tx.order_events.create).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany.mock.calls.map((c: any[]) => c[0].data?.refundSettledMinor).filter(Boolean)).toHaveLength(0);
+  });
+
+  it("records the payment's identity on the marker with the figure it counts", async () => {
+    // The other half: the identity rides the write, so the next attempt at the same payment meets it.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 0,
+      refundSettledIds: [],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 20000, recordedMinor: 0 });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+    const res = await run({ amountMinor: 100_00 });
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const markerWrite = tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((args: any) => args?.data?.refundSettledMinor);
+    expect(markerWrite.data.refundSettledIds).toEqual({ push: ["drift:pi_1:20000"] });
+  });
+
+  it("claims the figure the marker write left, not the figure a later read shows", async () => {
+    // The rule #1938 paid for, on this route: the append's claim names what the write left. The
+    // builder knows that figure; a re-read answers what the row holds at that moment, and another
+    // writer can move the marker between the write and the read - the write's guard pins
+    // `refundedMinor`, not the marker, so that interleaving is not excluded. Here the re-read is made
+    // to answer a different figure, and the claim must still name the builder's.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 0,
+      refundSettledIds: [],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    // The precondition's read and the marker write's own read both see 0.00; the re-read after the
+    // write is the one made to show a different figure.
+    // The precondition, the add's own read and the marker write's read all see 0.00; the re-read
+    // after the write is the one made to show a different figure.
+    tx.orders.findUnique
+      .mockResolvedValueOnce({ ...row })
+      .mockResolvedValueOnce({ ...row })
+      .mockResolvedValueOnce({ ...row })
+      .mockResolvedValue({ ...row, refundSettledMinor: 250_00 });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+
+    await run({ amountMinor: 200_00 });
+
+    const claim = tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0].where)
+      .filter((where: any) => where && "refundSettledMinor" in where)
+      .pop();
+    // 0.00 carried plus the 200.00 this write moved: the figure the write left, not the 250.00 the
+    // re-read shows.
+    expect(claim.refundSettledMinor).toBe(200_00);
+  });
+
+  it("refuses from the read inside the transaction, not the route's outer one", async () => {
+    // Two concurrent clears both pass the route's read. The refusal has to come from the list read
+    // inside the transaction, so the outer row here carries no ids and the transaction row does -
+    // a check that reads the outer row would let the second clear through and push the same money
+    // twice.
+    const outer = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 200_00,
+      refundSettledIds: [],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...outer });
+    tx.orders.findUnique.mockResolvedValue({ ...outer, refundSettledIds: ["drift:pi_1:20000"] });
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 20000, recordedMinor: 0 });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(JSON.stringify(res.json.mock.calls)).toContain("already counted in this order's settled refunds");
+    expect(tx.order_events.create).not.toHaveBeenCalled();
+  });
+
   it("clears the mark, adds the amount to the order and names the admin who did it", async () => {
     const res = await run({ amountMinor: 30_00 });
 

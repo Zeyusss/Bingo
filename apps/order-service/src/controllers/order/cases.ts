@@ -2280,6 +2280,20 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     // priced on one figure and the base recording another, and the reader then overstates what is
     // owed by exactly that settlement (row 1300). Set by the precondition below, on every attempt.
     let settledBaseMinor: number | null = null;
+    // The identity this clear counts, named the way the marker's id list records money.
+    //
+    // Not the payment: one payment's drift is not one attribution by design. The amount is what to
+    // add and `refundedMinor` is a running total of everything that has gone back on this order, so a
+    // person can attribute a slice now and the rest later - and a second refund on one payment is
+    // reachable, because the webhook's drift upsert refreshes the payment's single row and re-marks
+    // every live order on it. Keying by the payment would refuse that second round outright.
+    //
+    // The drift event is the grain that fits: `refundUnattributedAt` is set by each drift and cleared
+    // by each clear, so a second submit of one decision carries the same stamp and the next round
+    // carries a new one. Where the order's mark has already been cleared in this transaction the
+    // payment row's own `stampedAt` answers the same question. Two drift events inside one millisecond
+    // would collide, which is the resolution the event writer's `lastEventAt` pin already lives with.
+    let driftIdentity: string | null = null;
 
     // The drift row as the transaction read it, so the audit line can name the payment and the two
     // figures the webhook stamped rather than describing them.
@@ -2299,7 +2313,9 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       precondition: async (tx: any) => {
         const fresh = await tx.orders.findUnique({
           where: { id: order.id },
-          select: { refundUnattributedAt: true, refundSettledMinor: true },
+          // The settled ids ride this read because the marker counts money by identity: a payment
+          // this order's marker already counts must not be counted again, however the figure looks.
+          select: { refundUnattributedAt: true, refundSettledMinor: true, refundSettledIds: true },
         });
         // Read inside the transaction for the same reason the order is: two concurrent clears both
         // pass the route's read, and the second must find the payment already cleared rather than
@@ -2307,16 +2323,48 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         const freshDrift = order.paymentIntentId
           ? await tx.payment_drifts.findUnique({
               where: { paymentIntentId: order.paymentIntentId },
+              // `providerMinor` is the cumulative the identity is keyed on.
               select: { clearedAt: true, providerMinor: true, recordedMinor: true },
             })
           : null;
         driftFigures = freshDrift ?? null;
+        // The identity is the money: the payment and the cumulative provider figure the drift row
+        // carries. A retry of the same event restates the same cumulative, so the key matches and the
+        // retry is refused; a second, different refund moves the cumulative, so the key differs and
+        // the episode is admitted. Neither a stamp nor the order's own mark can do this - the drift
+        // upsert refreshes the row on every drift event and clears `clearedAt` in the same
+        // transaction, so a retried event re-stamps and would key differently, admitting the retry.
+        const providerMinor = (freshDrift as any)?.providerMinor;
+        driftIdentity =
+          order.paymentIntentId && providerMinor !== null && providerMinor !== undefined
+            ? `drift:${order.paymentIntentId}:${Math.round(Number(providerMinor))}`
+            : null;
         const stillDrifted = Boolean(freshDrift && !freshDrift.clearedAt);
         if (!fresh?.refundUnattributedAt && !stillDrifted) {
           return {
             reason: "not_marked",
             message: "This order's payment is not marked as having an unattributed refund.",
           };
+        }
+        // The identity this clear would count, and the refusal when the marker already counts it.
+        //
+        // This is the bound the amount cannot give: a marker at 400.00 on a 300.00 order is either
+        // money that moved twice or the same money counted twice, and only the identity tells them
+        // apart. The identity here is the payment whose unattributed refund this clear attributes -
+        // it is what the drift row is keyed by, and the same payment cannot have its refund
+        // attributed to the same order twice. Refusing rather than adding is what keeps the marker a
+        // record of money that moved instead of a running total of what people believed.
+        if (driftIdentity) {
+          const counted: string[] = Array.isArray((fresh as any)?.refundSettledIds)
+            ? (fresh as any).refundSettledIds
+            : [];
+          if (counted.includes(driftIdentity)) {
+            return {
+              reason: "already_counted",
+              message:
+                "This payment's refund is already counted in this order's settled refunds, so attributing it again would count the same money twice. Nothing was cleared.",
+            };
+          }
         }
         settledBaseMinor = Math.max(0, Math.round(Number((fresh as any)?.refundSettledMinor ?? 0)));
         return null;
@@ -2449,15 +2497,24 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           // `caseHandRefundPrice` prices it as `covered` and the settle route refuses
           // `reservation_not_attributable` - the money has already gone back, so there is nothing
           // left to pay by hand.
+          // The figure the marker write leaves, from the builder rather than a re-read: the claim
+          // below names what this write left, and a re-read answers what the row holds at that
+          // moment, which is the same number unless another writer moved the marker in between - and
+          // the write's guard pins `refundedMinor`, not the marker, so that interleaving is not
+          // excluded. `full` stays a statement about the row and keeps its re-read.
+          const settledMarkerWrite = settledMarkerFor({
+            currentMarker: freshRow?.refundSettledMinor ?? null,
+            statusBefore: freshRow?.refundStatus ?? null,
+            amountMovedMinor: amountMinor,
+            committedTotalAfterMinor: refundedTotal,
+            now,
+            // The identity rides the marker with the figure it describes, so a second attribution of
+            // the same drift event is refused above instead of adding the amount again.
+            refundIds: driftIdentity ? [driftIdentity] : undefined,
+          });
           const marked = await tx.orders.updateMany({
             where: { id: order.id, refundedMinor: refundedTotal },
-            data: settledMarkerFor({
-              currentMarker: freshRow?.refundSettledMinor ?? null,
-              statusBefore: freshRow?.refundStatus ?? null,
-              amountMovedMinor: amountMinor,
-              committedTotalAfterMinor: refundedTotal,
-              now,
-            }).data,
+            data: settledMarkerWrite.data,
           });
           if (marked?.count !== 1) {
             throw Object.assign(
@@ -2516,7 +2573,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             {
               // The row this event describes, as the add and the marker write left it: the committed
               // figure the add wrote and the marker this route just raised.
-              where: { id: order.id, refundedMinor: refundedTotal, refundSettledMinor: markerAfterMinor },
+              where: { id: order.id, refundedMinor: refundedTotal, refundSettledMinor: settledMarkerWrite.settledMinor },
               data: {},
             },
           );

@@ -137,6 +137,14 @@ export const refundStatusPromotion = (input: {
 export type SettledMarkerWrite = {
   data: Record<string, unknown>;
   moved: boolean;
+  /**
+   * The figure the marker holds after this write - the absolute value on a markerless row, and the
+   * increment added to what the row carried otherwise. It is what a caller's claim should name: a
+   * re-read answers what the row holds at that moment, which is the same number unless another writer
+   * moved the marker in between, and a claim that names another writer's figure is a claim about
+   * somebody else's write.
+   */
+  settledMinor: number;
 };
 
 /**
@@ -240,14 +248,12 @@ export const settledMarkerFor = (input: {
   // stamp, which is the same answer the id claim gives it.
   const stamp = moved ? { refundSettledAt: input.now } : {};
   if (markerless) {
+    const absolute =
+      input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor;
     return {
-      data: {
-        refundSettledMinor:
-          input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor,
-        ...stamp,
-        ...idClaim,
-      },
+      data: { refundSettledMinor: absolute, ...stamp, ...idClaim },
       moved,
+      settledMinor: Math.max(0, Math.round(Number(absolute ?? 0))),
     };
   }
   return {
@@ -257,6 +263,9 @@ export const settledMarkerFor = (input: {
       ...idClaim,
     },
     moved,
+    settledMinor:
+      Math.max(0, Math.round(Number(input.currentMarker ?? 0))) +
+      Math.max(0, Math.round(Number(input.amountMovedMinor ?? 0))),
   };
 };
 
