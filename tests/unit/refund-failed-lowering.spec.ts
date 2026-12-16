@@ -199,6 +199,159 @@ describe("two movements standing on one order, and which one a failure releases"
   });
 });
 
+describe("an entry from the hours when the account was strings", () => {
+  // Rows written between #1943 and #1947 carry `charge:<payment>:<figure>` or `order:<order>:<figure>`
+  // and no movements. A string carries a figure and no amount, and a failure brings an id and an
+  // amount, so the two can only be matched where nothing else on the row can have counted money:
+  // one derived string, no provider id beside it, no movement, its figure equal to the marker, and
+  // a failure whose amount is that same figure.
+  it("releases a lone derived string whose figure is the marker and the failure's amount", async () => {
+    const { state, tx } = install(
+      row({
+        refundedMinor: 10_000,
+        refundSettledMinor: 10_000,
+        refundSettledIds: ["order:order-lower-1:10000"],
+        refundSettledMovements: [],
+      }),
+    );
+
+    const released = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+    });
+
+    expect(released).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledMinor).toBe(0);
+    // The string goes with the money: it named the movement that has just been released.
+    expect(state.row.refundSettledIds).toEqual([]);
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+  });
+
+  it("releases a lone charge-grained string the same way", async () => {
+    const { state, tx } = install(
+      row({
+        paymentIntentId: "pi_1",
+        refundedMinor: 30_000,
+        refundSettledMinor: 30_000,
+        refundSettledIds: ["charge:pi_1:30000"],
+        refundSettledMovements: [],
+      }),
+    );
+
+    const released = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 30_000,
+    });
+
+    expect(released).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledIds).toEqual([]);
+  });
+
+  it("refuses two derived strings, because a figure can only ever name the last of them", async () => {
+    // The shape that took this arm out before. Releasing either string would be a guess about which
+    // movement failed, and a wrong guess takes a live movement's name off the account.
+    const { state, tx } = install(
+      row({
+        refundedMinor: 15_000,
+        refundSettledMinor: 15_000,
+        // The later figure first on purpose: a rule that accepted any of the strings would take the
+        // one whose figure is the marker and release a movement that is still standing.
+        refundSettledIds: ["order:order-lower-1:15000", "order:order-lower-1:10000"],
+        refundSettledMovements: [],
+      }),
+    );
+
+    const refused = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 15_000,
+    });
+
+    expect(refused).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundSettledMinor).toBe(15_000);
+    expect(state.row.refundSettledIds).toHaveLength(2);
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+  });
+
+  it("refuses when the failure's amount is not the figure the string names", async () => {
+    // The string's figure is the marker, so the shape looks right - but the failure is about 50.00
+    // and the string names 100.00. Nothing says they are the same money, so nothing moves; taking
+    // the marker off would release a movement this failure has nothing to do with.
+    const { state, tx } = install(
+      row({
+        refundedMinor: 10_000,
+        refundSettledMinor: 10_000,
+        refundSettledIds: ["order:order-lower-1:10000"],
+        refundSettledMovements: [],
+      }),
+    );
+
+    const refused = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 5_000,
+    });
+
+    expect(refused).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundSettledMinor).toBe(10_000);
+    expect(state.row.refundSettledIds).toEqual(["order:order-lower-1:10000"]);
+  });
+
+  it("refuses a derived string on a row that also records a movement", async () => {
+    // A row written while the account was strings and then raised again after the movements column
+    // existed. The string's figure can be the marker and the amount can match, and it is still not
+    // this failure's money: something else has counted on this row since, so the string's amount is
+    // a guess and the movement beside it is the account.
+    const { state, tx } = install(
+      row({
+        refundedMinor: 15_000,
+        refundSettledMinor: 15_000,
+        refundSettledIds: ["order:order-lower-1:15000"],
+        refundSettledMovements: [{ refundId: null, amountMinor: 5_000, landedMinor: 5_000 }],
+      }),
+    );
+
+    const refused = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 15_000,
+    });
+
+    expect(refused).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundSettledMinor).toBe(15_000);
+    expect(state.row.refundSettledIds).toEqual(["order:order-lower-1:15000"]);
+  });
+
+  it("refuses a derived string beside a provider id, because the string's amount is then unknown", async () => {
+    const { state, tx } = install(
+      row({
+        refundedMinor: 20_000,
+        refundSettledMinor: 20_000,
+        refundSettledIds: ["re_0", "order:order-lower-1:20000"],
+        refundSettledMovements: [],
+      }),
+    );
+
+    const refused = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 20_000,
+    });
+
+    expect(refused).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundSettledMinor).toBe(20_000);
+    expect(state.row.refundSettledIds).toHaveLength(2);
+  });
+});
+
 describe("a rewrite computed from a stale list", () => {
   // The lowering sets the remaining array rather than removing in place, so two lowers in flight are
   // two rewrites of one list. The second one to write must not land: a stale copy would restore the

@@ -19,7 +19,11 @@ import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { orderEventKey, recordOrderEventIn } from "./order-events";
-import { movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
+import {
+  movementReleasedByFailure,
+  oldDerivedEntryReleasedByFailure,
+  settledRefundMovement,
+} from "@packages/utils/settled-refund-movement";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 
 /**
@@ -322,7 +326,19 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
   // an old bare id keeps working exactly as it did, and an old derived string is as unreleasable as
   // it was yesterday, which is no worse than the day before this column.
   const namedInIds = settledIds.includes(input.refundId);
-  if (!matched && !namedInIds) {
+  const marker = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+  // A row from the hours when the account was strings, in the one shape where the string can be
+  // matched to this failure without a guess. See oldDerivedEntryReleasedByFailure.
+  const fromAnOldString =
+    matched || namedInIds
+      ? null
+      : oldDerivedEntryReleasedByFailure({
+          settledIds,
+          movements,
+          markerMinor: marker,
+          amountMinor: input.amountMinor,
+        });
+  if (!matched && !namedInIds && !fromAnOldString) {
     // Nothing this arm can identify as the failed movement: no entry carries the provider's id and
     // no single entry without one carries this amount. The tombstone is still written, because the
     // two lists answer different questions: the movements say what the marker counted, the failed
@@ -340,12 +356,16 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
     }
     return { ok: false, reason: "nothing_to_release" };
   }
-  const marker = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
   // The money comes off by what the entry moved, not by what the failure says: the entry is what
   // the marker counted, and the two agree except where a case decision recorded a figure the
   // provider never sent. A row with no entry has only the failure's own amount to go on, which is
-  // what this arm used before the column existed.
-  const releaseAmountMinor = matched ? matched.entry.amountMinor : input.amountMinor;
+  // what this arm used before the column existed - and the derived-string case above already
+  // refused unless that amount is the marker.
+  const releaseAmountMinor = matched
+    ? matched.entry.amountMinor
+    : fromAnOldString
+      ? fromAnOldString.entry.amountMinor
+      : input.amountMinor;
   const lowered = Math.max(0, marker - Math.max(0, Math.round(releaseAmountMinor)));
   // Exactly the matched entry goes, by position: two entries can carry the same three numbers, and
   // a filter on their contents would take both.
@@ -363,7 +383,7 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
   // where holds `refundSettledMinor: marker`, so an append landing between this read and this
   // write misses rather than being dropped. The `has` clause pins the same list for the id being
   // released.
-  const remainingIds = settledIds.filter((id) => id !== input.refundId);
+  const remainingIds = fromAnOldString ? [] : settledIds.filter((id) => id !== input.refundId);
   const written = await input.tx.orders.updateMany({
     where: {
       id: input.orderId,
@@ -379,7 +399,7 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
       // The provider's own id comes off its list only when it was on it; a movement counted from a
       // figure never was, and pulling an id that is not there would be a claim about a write that
       // did not happen.
-      ...(namedInIds ? { refundSettledIds: { set: remainingIds } } : {}),
+      ...(namedInIds || fromAnOldString ? { refundSettledIds: { set: remainingIds } } : {}),
       refundFailedIds: { push: input.refundId },
       updatedAt: input.now ?? new Date(),
     },

@@ -69,3 +69,37 @@ export const movementReleasedByFailure = (input: {
   if (byAmount.length === 1) return { ...byAmount[0], matchedBy: "amount" };
   return null;
 };
+
+/**
+ * The movement an entry from before the movements column can be released as, or null.
+ *
+ * For the hours between #1943 and #1947 the account was strings: `charge:<payment>:<figure>` or
+ * `order:<order>:<figure>`. A string carries a figure and no amount, and a failure brings an id and
+ * an amount, so there is exactly one shape where the two can be matched without a guess: nothing
+ * else on the row can have counted money. That is - a single derived string, no provider id beside
+ * it, no movement recorded, its figure equal to the marker the row still carries, and a failure
+ * whose amount is that same figure. Then the movement it counted is the whole marker, and its
+ * amount is read rather than assumed.
+ *
+ * Every other shape refuses. Two derived strings on one row is the case that took this arm out
+ * before: a figure can only ever name the last of them, so a release would take the wrong entry's
+ * name. A string beside a provider id is a row where something else may have counted money, so the
+ * string's amount is unknown to anyone.
+ */
+export const oldDerivedEntryReleasedByFailure = (input: {
+  settledIds?: (string | null | undefined)[] | null;
+  movements?: unknown[] | null;
+  markerMinor: number;
+  amountMinor: number;
+}): { entry: SettledRefundMovement; matchedBy: "derived-string" } | null => {
+  const ids = (input.settledIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0);
+  const movements = (input.movements ?? []).filter(Boolean);
+  if (movements.length > 0 || ids.length !== 1) return null;
+  const parsed = /^(?:charge|order):[^:]+:(\d+)$/.exec(ids[0]);
+  if (!parsed) return null;
+  const marker = Math.max(0, Math.round(Number(input.markerMinor ?? 0)));
+  const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
+  const figure = Math.round(Number(parsed[1]));
+  if (marker <= 0 || figure !== marker || amount !== marker) return null;
+  return { entry: { refundId: null, amountMinor: marker, landedMinor: marker }, matchedBy: "derived-string" };
+};
