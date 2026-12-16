@@ -538,7 +538,12 @@ const LOGIN_SELLER_SELECT = {
  * is wrong still reaches the error handler as the 500 it is.
  */
 const UNREADABLE_VERIFICATION_STATUS =
-  /Value [\u0027\u0022]?([^\u0027\u0022]*?)[\u0027\u0022]? not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?(?![\w])/i;
+  /not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?(?![\w])/i;
+
+/** The value the client named, for the log line. Separate from the test above on purpose: a message
+ * that names the enum without naming a value is still the same failure, and has to refuse by name. */
+const NAMED_UNREADABLE_VALUE =
+  /Value [\u0027\u0022]?([^\u0027\u0022]+?)[\u0027\u0022]? not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?(?![\w])/i;
 
 const unreadableVerificationStatus = (error: unknown): string | null => {
   const name = String((error as any)?.name ?? "");
@@ -562,13 +567,22 @@ const unreadableVerificationStatus = (error: unknown): string | null => {
   // with a message about a record that needs no correcting. The end is deliberately not anchored: a
   // client that appends "Expected one of [...]" still recognises here, because a message this guard
   // refuses to recognise leaves a genuinely unreadable row answering the 500 this path replaced.
-  const named = UNREADABLE_VERIFICATION_STATUS.exec(message);
-  if (!named) return null;
+  //
+  // Prose that quotes the phrase is refused by the identity gate above rather than by this pattern:
+  // the message has to arrive inside an error the client names as its own before the pattern is asked
+  // anything. That premise is an assumption and not a measurement - no case here puts prose inside a
+  // Prisma-named error, so nothing would notice if one could arrive - and it is the second half of
+  // what the tolerance above rests on, next to the gate itself. The admin service's copy of this
+  // pattern carries the same note for the same reason.
+  if (!UNREADABLE_VERIFICATION_STATUS.test(message)) return null;
   // The value itself, with or without the quotes a client version may put round it, because the
   // log line is the only place it appears and an operator needs it to find the row. A message that
-  // names no value still refuses by name - the failure is the same one - and the log says so rather
-  // than inventing a value.
-  return named[1] ? named[1] : "(value not named in the error)";
+  // names the enum without naming a value still refuses by name - the failure is the same one - and
+  // the log says so rather than inventing a value. That path was unreachable for one round while the
+  // recogniser and the extractor shared a single pattern that required the value, which is why it
+  // has its own case now.
+  const named = NAMED_UNREADABLE_VALUE.exec(message);
+  return named && named[1] ? named[1] : "(value not named in the error)";
 };
 
 /**

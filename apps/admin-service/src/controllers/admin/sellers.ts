@@ -628,23 +628,29 @@ export const isUnreadableVerificationStatus = (error: unknown): boolean => {
   // version that stops quoting it is the same failure, and a guard that expected
   // one spelling is how the login fix missed every real row.
   //
-  // Anchored to the client's own sentence rather than to the phrase. Unanchored, this matched an
-  // enum called VerificationStatusV2 and any prose that quoted "not found in enum
-  // VerificationStatus", so a row that reads fine could be offered as unreadable and sent to a repair
-  // that then refuses it - a confusing screen for a row nobody needed to touch. The `Value ...`
-  // lead-in and the character after the name are what make it that sentence instead of a substring.
+  // What this recognises is the phrase, bounded on the enum name, inside an error that says it is
+  // Prisma's. The name is what the row is about: unbounded, an enum called VerificationStatusV2
+  // matched and a row that reads fine could be offered as unreadable, then sent to a repair that
+  // refuses it. `(?![\w])` is that bound.
   //
-  // The end is deliberately not anchored, and the asymmetry is the point: a client version that
-  // appends "Expected one of [...]" still recognises here, because the failure that matters more is
-  // the other direction - a message this guard refuses to recognise makes a genuinely unreadable row
-  // read as fine, which is the 500 this panel was built to replace.
+  // The phrase itself is accepted with or without the `Value ...` lead-in, and the end is not
+  // anchored, because both of those are the same trade: a spelling this guard refuses to recognise
+  // makes a genuinely unreadable row read as fine, which is the 500 this panel was built to replace.
+  // A front anchor on `Value ...` was tried and refused for exactly that reason - a client that
+  // words the sentence without it read as fine, and no case could see it.
+  //
+  // Prose that quotes the phrase cannot reach here: the gate above has already established the error
+  // is Prisma's own, which is the discriminator this rests on rather than the sentence's shape.
+  //
+  // That premise is an assumption and not a measurement: no case in the tree puts prose inside an
+  // error the client names as its own, so nothing here would notice if one could arrive. The safety
+  // of the tolerance above is the identity gate plus that untested premise, and a reader deciding
+  // whether to widen or narrow this guard should weigh the second one as untested.
   //
   // The same pattern is in apps/auth-service/src/controllers/auth/seller.ts, where the login asks the
   // same question about the same enum. Two copies rather than a shared module because the services do
   // not import each other's code; they are kept identical on purpose and each has its own cases.
-  return /Value [\u0027\u0022]?[^\u0027\u0022]*?[\u0027\u0022]? not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?(?![\w])/i.test(
-    message,
-  );
+  return /not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?(?![\w])/i.test(message);
 };
 
 /**

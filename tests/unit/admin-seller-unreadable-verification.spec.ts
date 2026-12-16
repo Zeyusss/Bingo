@@ -131,6 +131,11 @@ const clientError = (message: string) =>
 describe("the recogniser, on messages that only look like the one it wants", () => {
   it.each([
     [
+      "a bare phrase, with no Value lead-in, inside a Prisma error",
+      "Value '' not found in enum 'VerificationStatus'",
+      true,
+    ],
+    [
       "the captured message, quoted",
       "\nInvalid `prisma.sellers.findUnique()` invocation:\n\n\nValue 'Verified' not found in enum 'VerificationStatus'",
       true,
@@ -147,13 +152,19 @@ describe("the recogniser, on messages that only look like the one it wants", () 
       "Value Verified not found in enum VerificationStatusV2",
       false,
     ],
-    [
-      "prose that quotes the phrase",
-      "The rollback note says some rows read 'not found in enum VerificationStatus' after the rename",
-      false,
-    ],
   ])("%s", (_label, message, expected) => {
     expect(isUnreadableVerificationStatus(clientError(message))).toBe(expected);
+  });
+
+  it("does not read prose that quotes the phrase as unreadable, because it is not a Prisma error", () => {
+    // The discriminator is the error's identity, not the sentence's shape: once the gate above knows
+    // the error is Prisma's, the phrase is accepted with or without a `Value ...` lead-in. Prose
+    // cannot arrive inside a Prisma validation error, so it fails on the identity instead - which is
+    // why this case is a plain Error and not a PrismaClientUnknownRequestError carrying prose.
+    const prose = new Error(
+      "The rollback note says some rows read 'not found in enum VerificationStatus' after the rename",
+    );
+    expect(isUnreadableVerificationStatus(prose)).toBe(false);
   });
 
   it("still recognises a message whose value is empty, because the failure is the same one", () => {

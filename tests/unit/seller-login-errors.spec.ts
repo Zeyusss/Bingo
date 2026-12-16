@@ -301,6 +301,32 @@ describe("a seller row this build cannot read", () => {
     db.sellers.findMany.mockReset();
   });
 
+  it("still refuses by name when the message names the enum but no value", async () => {
+    // The log line degrades to a sentence that names no value; the refusal does not. This path was
+    // unreachable for one round, while the recogniser and the extractor shared a pattern that
+    // required the value, and nothing in the tree could see it: the old case only asserted the value
+    // string was absent, which stays true whether the refusal fires or the 500 comes back.
+    const nameless: any = new Error("Value not found in enum 'VerificationStatus'");
+    nameless.name = "PrismaClientUnknownRequestError";
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw nameless;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    const line = logged.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(line).toContain("(value not named in the error)");
+    logged.mockRestore();
+    db.sellers.findMany.mockReset();
+  });
+
   it("still refuses by name when the client appends what it expected", async () => {
     // The recogniser is anchored to the client's sentence but not to the end of the message, and this
     // is the case that pins the choice: a client version that appends "Expected one of [...]" must
@@ -333,10 +359,11 @@ describe("a seller row this build cannot read", () => {
     // A message that merely contains "not found in enum VerificationStatus" is not the client's own
     // sentence about this enum. The recogniser asks for the `Value ...` part of that sentence as well
     // as the name, so a note or a wrapped error that quotes the phrase is left alone.
+    // Outside any Prisma error on purpose: the discriminator is the error's identity, not the
+    // sentence's shape, and prose cannot arrive inside a Prisma validation error.
     const prose: any = new Error(
       "The rollback note says some rows read 'not found in enum VerificationStatus' after the enum was renamed",
     );
-    prose.name = "PrismaClientUnknownRequestError";
     let calls = 0;
     db.sellers.findMany.mockImplementation(async () => {
       calls += 1;
