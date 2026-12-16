@@ -20,6 +20,7 @@ import {
   REFUSAL_FOLLOW_UP_LEAD,
   REFUSAL_FOLLOW_UP_LINK,
   caseCashRefundLineFor,
+  ledgerNamesAPayer,
   orderCashRefundLineFor,
   partialRefundSentence,
 } from "@packages/utils/refund-copy";
@@ -293,7 +294,12 @@ const page = () => {
       // buyer most likely to want the promise - a dispute in flight - is exactly
       // where suppressing the order row would print nothing. Both sentences come
       // from the copy module so this page and the case page cannot drift.
-      caseCashRefundLineFor(orderCase?.refundStatus) ?? orderCashRefundLineFor(order?.refundStatus)
+      // A case that reads `manual_settled` without a hand payout behind it has no paid sentence to
+      // print: two of the three writers that set that state pay nobody (row 2617), so the case row
+      // stays silent here and the order's own row answers if it can.
+      (orderCase?.refundStatus === "manual_settled" && !ledgerNamesAPayer(orderCase?.handPayoutRecorded)
+        ? null
+        : caseCashRefundLineFor(orderCase?.refundStatus)) ?? orderCashRefundLineFor(order?.refundStatus)
     : null;
   // The case's automatic refund failed and the order still reads Paid: there is
   // no refund status to render, so without this the page shows a paid order and

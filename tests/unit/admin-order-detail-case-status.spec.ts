@@ -76,7 +76,12 @@ beforeEach(() => {
   db.products.findMany.mockResolvedValue([]);
   db.shops.findUnique.mockResolvedValue({ id: "shop-1" });
   db.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "buyer@example.test" });
+  // The ledger double is set here, not only in the factory: `clearAllMocks` drops the recorded calls
+  // but keeps whatever implementation the previous test installed, and this read now asks the ledger a
+  // second question on the admin arm.
+  db.ledger_entries.findFirst.mockResolvedValue(null);
   db.order_cases.findFirst.mockResolvedValue({
+    id: "64c1d2e3f4a5b6c7d8e9f0a1",
     refundStatus: "refunded",
     decisionOutcome: "full_refund",
     decidedAt: "2026-12-11T10:00:00.000Z",
@@ -101,8 +106,41 @@ it("asks for the case carrying the refund evidence, not the newest one", async (
   expect(db.order_cases.findFirst).toHaveBeenCalledWith({
     where: { orderId: oid, refundStatus: { in: ["refunded", "pending", "unverified", "manual", "manual_pending", "manual_settled", "failed", "disputed"] } },
     orderBy: { decidedAt: "desc" },
-    select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
+    select: { id: true, refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
   });
+});
+
+// Whether a person paid this case's refund, asked of the ledger because the case state cannot answer
+// it: three writers set `manual_settled` and two of them pay nobody (row 2617). The card on this page
+// names the payer, so it needs the fact, and it asks the same helper the case panel's read asks so the
+// card and the panel cannot put two questions to the ledger.
+it("carries whether a person paid the case's refund, from the ledger", async () => {
+  db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+
+  const { res } = await run("admin");
+
+  expect(res.json.mock.calls[0][0].order.handPayoutRecorded).toBe(true);
+  expect(db.ledger_entries.findFirst).toHaveBeenCalledWith({
+    where: { caseId: "64c1d2e3f4a5b6c7d8e9f0a1", entryType: "cod_settlement", direction: "debit" },
+    select: { id: true },
+  });
+});
+
+it("says no hand payout was recorded when the ledger holds no such debit", async () => {
+  const { res } = await run("admin");
+
+  expect(res.json.mock.calls[0][0].order.handPayoutRecorded).toBe(false);
+});
+
+// A failed lookup is not "no hand payout". The card prints a third word for an unanswered read, and
+// it can only do that if the payload leaves the field off instead of answering false.
+it("sends no flag when the ledger lookup fails, rather than answering that nobody paid", async () => {
+  db.ledger_entries.findFirst.mockRejectedValue(new Error("the ledger is down"));
+
+  const { res, next } = await run("admin");
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.json.mock.calls[0][0].order).not.toHaveProperty("handPayoutRecorded");
 });
 
 // The fake applies the query instead of recording it, so the tests below pin the selection
@@ -182,6 +220,9 @@ it("gives the buyer no case field, and still gives the buyer its own case answer
   const { res } = await run("user");
   const order = res.json.mock.calls[0][0].order;
   expect(order).not.toHaveProperty("refundCaseStatus");
+  // The card's payer fact is the admin's, like the case state beside it: the buyer's order page
+  // reads the case row for its own copy, not this field.
+  expect(order).not.toHaveProperty("handPayoutRecorded");
   expect(order).toHaveProperty("refundFailed");
   expect(order).toHaveProperty("caseDecision");
 });

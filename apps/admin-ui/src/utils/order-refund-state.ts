@@ -1,4 +1,14 @@
-import { REFUND_STATES, refundLabelFor, type RefundState } from "@packages/utils/refund-copy";
+import { REFUND_STATES, ledgerNamesAPayer, refundLabelFor, type RefundState } from "@packages/utils/refund-copy";
+
+/**
+ * The word for a settled case whose payer the read did not answer for.
+ *
+ * It names the case's own fact - the refund is settled - and no payer, because the ledger is the only
+ * record of who sent the money and it did not answer. Neither of the other two words is true here:
+ * "Refund paid by hand" claims a person paid, and "Refund issued" claims the read found no such row.
+ * A row that says which of the three it is beats a row that picks one and hopes.
+ */
+export const REFUND_SETTLED_PAYER_UNKNOWN = "Refund settled";
 
 /**
  * The states `refundLabelFor` has a word for. This file used to keep its own copy of the
@@ -70,8 +80,22 @@ export const adminRefundStateWord = (
  * row and leaves the label alone, which is what makes a read that lets a new token through
  * harmless rather than a second defect.
  */
-export const caseRefundWord = (refundStatus: string | null | undefined): string | null => {
+export const caseRefundWord = (
+  refundStatus: string | null | undefined,
+  handPayoutRecorded?: boolean,
+): string | null => {
   const state = (refundStatus ?? "").trim();
   if (!isRefundState(state)) return null;
-  return `${refundLabelFor(state)} (case on this order)`;
+  // The payer first, because the ledger is the only record of it and the case state is not: a case
+  // that reads `manual_settled` says the refund is settled, and two of the three writers that set it
+  // pay nobody. This is the rule the case panel holds on the same screen (`settledWord`), so the card
+  // and the panel name one payout one way (row 2617).
+  if (ledgerNamesAPayer(handPayoutRecorded)) return `${refundLabelFor("manual_settled")} (case on this order)`;
+  // Every other state's word is the same whether or not a person paid, so the ledger's silence about
+  // them costs nothing and the row keeps the word it has always printed.
+  if (state !== "manual_settled") return `${refundLabelFor(state)} (case on this order)`;
+  // A settled case the ledger answered for: no settle-route debit means the money came back through
+  // the payment method, which is the word the panel uses for the same fact.
+  if (handPayoutRecorded === false) return `${refundLabelFor("refunded")} (case on this order)`;
+  return `${REFUND_SETTLED_PAYER_UNKNOWN} (case on this order)`;
 };

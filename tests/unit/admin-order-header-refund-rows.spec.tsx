@@ -149,11 +149,98 @@ it("draws no refund row when the case decided nothing was refunded", async () =>
 // accepted only "refunded", which is the shape that reopens this defect quietly - a case
 // decided "manual_pending" (case-decision.ts:1742, the hand-refund decision) is the most
 // likely real case state there is. Every state in the list drives the row.
-it.each([...REFUND_STATES])("draws the case's row for the real state %s", async (state) => {
+// Every state but one: `manual_settled` is the state whose word the ledger decides, and its three
+// answers have their own cases below. Driving it through this loop would pin one of the three as if
+// it were the only one.
+it.each([...REFUND_STATES].filter((state) => state !== "manual_settled"))("draws the case's row for the real state %s", async (state) => {
   await renderHeader(order({ refundCaseStatus: state }));
   expect(screen.getByText("Order total:")).toBeTruthy();
   expect(screen.queryByText("Total Paid:")).toBeNull();
   expect(screen.getByText(`${refundLabelFor(state)} (case on this order)`)).toBeTruthy();
+});
+
+// The three shapes of the one state the ledger speaks for (row 2617). The card said "Refund paid by
+// hand" for every case that read `manual_settled`, and three writers set that state while only one of
+// them pays anybody: the lost-chargeback close and the provider-paid close both settle with no hand
+// payout at all.
+it("names the hand payout the ledger records", async () => {
+  await renderHeader(order({ refundCaseStatus: "manual_settled", handPayoutRecorded: true }));
+  expect(screen.getByText("Refund paid by hand (case on this order)")).toBeTruthy();
+});
+
+it("names the hand payout the ledger records even when the case reads refunded", async () => {
+  // The panel's rule, and the card now holds it too: the money fact outranks the case token, because
+  // the ledger is the only record of who sent it. Two screens describing one payout two ways is the
+  // defect, and this is the pair that proves they agree.
+  await renderHeader(order({ refundCaseStatus: "refunded", handPayoutRecorded: true }));
+  expect(screen.getByText("Refund paid by hand (case on this order)")).toBeTruthy();
+});
+
+it("says the refund was issued, not paid by hand, when the case settled with no hand payout", async () => {
+  // The shape that started it: a case at `manual_settled` with no settle-route debit behind it. The
+  // money is back without a person having sent it, which is the panel's word for the same fact.
+  await renderHeader(order({ refundCaseStatus: "manual_settled", handPayoutRecorded: false }));
+  expect(screen.getByText("Refund issued (case on this order)")).toBeTruthy();
+  expect(screen.queryByText(/paid by hand/i)).toBeNull();
+});
+
+it("names no payer when the read did not answer, rather than guessing one", async () => {
+  // An unanswered lookup is not "nobody paid". Neither word is true here - one claims a person sent
+  // the money and the other claims the ledger was asked and held nothing - so the row names the
+  // case's own fact and no payer.
+  await renderHeader(order({ refundCaseStatus: "manual_settled" }));
+  expect(screen.getByText("Refund settled (case on this order)")).toBeTruthy();
+  expect(screen.queryByText(/paid by hand/i)).toBeNull();
+  expect(screen.queryByText(/Refund issued/)).toBeNull();
+});
+
+// The pair the UI review refused: the card and the panel are two surfaces on one screen, and an
+// unanswered ledger read has to say the same thing on both. The card took a third word for that
+// answer and the panel had only two, so the same settled payout read "Refund settled" above a panel
+// that said "Refund issued" - the disagreement this cut exists to remove, one level up.
+it("prints the same word for an unanswered read on the card and in the panel", async () => {
+  getMock.mockImplementation((url: string) => {
+    if (String(url).includes("/order/api/cases/")) {
+      return Promise.resolve({
+        data: {
+          case: {
+            id: "case-1",
+            status: "decided",
+            decisionOutcome: "full_refund",
+            refundStatus: "manual_settled",
+            decidedAt: "2026-12-10T10:00:00Z",
+            decisionAmountMinor: 8000,
+            type: "not_received",
+            openedAt: "2026-12-09T10:00:00Z",
+            adminRequestDueAt: null,
+            sellerAnsweredAt: null,
+          },
+          events: [],
+          photos: [],
+          handPayoutBlocked: null,
+          refundSettledMinor: null,
+          refundSettledBaseMinor: null,
+          refundSettledAt: null,
+          orderRefundStatus: null,
+          orderStamp: { status: "Paid" },
+          reopen: null,
+          role: "admin",
+        },
+      });
+    }
+    return Promise.resolve({ data: { order: orderBody } });
+  });
+  // No `handPayoutRecorded` on either payload: the read did not answer, which is neither "a person
+  // paid" nor "nobody paid".
+  const orderBody = order({ refundCaseStatus: "manual_settled" });
+
+  render(React.createElement(OrderPage));
+
+  await waitFor(() => expect(screen.getByText("Case on this order")).toBeTruthy());
+  // The card's row, and the panel's state cell, in the same render.
+  expect(screen.getByText("Refund settled (case on this order)")).toBeTruthy();
+  expect(screen.getByText("Refund settled")).toBeTruthy();
+  expect(screen.queryByText(/Refund issued/)).toBeNull();
 });
 
 it("draws no refund row for a case state nobody has written copy for", async () => {

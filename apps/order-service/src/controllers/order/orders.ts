@@ -40,6 +40,7 @@ import {
   storedHeadlineEvent,
 } from "../../utils/order-headline";
 import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order-support";
+import { handPayoutRecordedForCase } from "../../utils/case-hand-payout";
 import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
 import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/order-support";
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
@@ -4621,7 +4622,10 @@ export const getOrderDetails = async (
               // about what counts as a refund.
               where: { orderId, refundStatus: { in: [...REFUND_STATES] } },
               orderBy: { decidedAt: "desc" },
-              select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
+              // The id as well, because the ledger row that records a hand payout is scoped to the
+              // case rather than to the order: an order can carry more than one case, and the card
+              // speaks for the case that carries the refund evidence.
+              select: { id: true, refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
             })
               // The read sits inside the handler's Promise.all, so a rejection here used to
               // reject the whole detail and answer with no JSON at all - an admin opening one
@@ -4653,6 +4657,24 @@ export const getOrderDetails = async (
           })
         : Promise.resolve(null),
     ]);
+
+    // Whether a person paid this case's refund by hand. The card names the payer, so it needs the
+    // same fact the case panel reads, and it asks the same helper the panel's read asks, so the two
+    // screens cannot put two questions to the ledger and print two answers (row 2617: the card said
+    // "Refund paid by hand" over a panel that said "Refund issued").
+    //
+    // A failed lookup leaves the field off the payload rather than answering false: the card has a
+    // word for "the payer is not known", and a false answer would make it claim the ledger was asked
+    // and held nothing.
+    let refundCaseHandPayout: boolean | undefined;
+    if (audience === "admin" && refundCase && "id" in refundCase) {
+      refundCaseHandPayout = await handPayoutRecordedForCase(refundCase.id).catch((err: unknown) => {
+        logger.warning(
+          `admin order detail: hand payout lookup failed for order ${orderId}: ${(err as Error)?.message ?? String(err)}`,
+        );
+        return undefined;
+      });
+    }
 
     // The snapshot is a Json blob written at checkout: it is narrowed the same
     // way the address row is, so the fallback cannot carry more than the row.
@@ -4773,6 +4795,12 @@ export const getOrderDetails = async (
         // card falls back to the order's own row either way and says nothing about a
         // case, which is the only claim it can support.
         ...(audience === "admin" ? { refundCaseStatus: refundCase?.refundStatus ?? null } : {}),
+        // Whether a person paid it, from the ledger, beside the state that cannot say so. Sent only
+        // when the lookup answered: the card prints a third word for an unanswered read, so a missing
+        // key is a fact the screen can use rather than a gap it has to guess across.
+        ...(audience === "admin" && typeof refundCaseHandPayout === "boolean"
+          ? { handPayoutRecorded: refundCaseHandPayout }
+          : {}),
         ...(audience === "seller" ? { refundCaseCloseReason: caseRefundCloseReasonOf(sellerRefundCase) } : {}),
         // The shop's name, beside the buyer's, for the same reason: the page has to say
         // whose order this is. Picked through ORDER_ADMIN_SHOP_VIEW, the view the admin

@@ -74,7 +74,7 @@ const route = (order: any, caseRow: any | "missing") =>
 afterEach(cleanup);
 
 it("prints the case row's cash sentence for a cash order the case decided", async () => {
-  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled" });
+  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled", handPayoutRecorded: true });
 
   render(<OrderPage />);
 
@@ -221,13 +221,33 @@ it("prints no refund line for a cash order with no case and no refund status", a
 // With a case row the case speaks, even when the order's own row also says manual:
 // one definition of the money, and the case row is the newer one.
 it("keeps the case row's sentence when the order row also says manual", async () => {
-  route({ ...cashOrder, refundStatus: "manual" }, { id: "case-1", status: "decided", refundStatus: "manual_settled" });
+  route({ ...cashOrder, refundStatus: "manual" }, { id: "case-1", status: "decided", refundStatus: "manual_settled", handPayoutRecorded: true });
 
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy());
   expect(screen.getByText(/Refund:/)).toBeTruthy();
   expect(screen.queryByText(/You will still be refunded/)).toBeNull();
+});
+
+// The state that was the lie (row 2617): a case at `manual_settled` with no settle-route debit behind
+// it. Three writers set that state and two pay nobody - the lost-chargeback close and the provider-paid
+// close - so the case row may not name a payer here. The order's own row answers instead, and its word
+// for a hand refund still owed is the true one.
+it("does not print the case row's paid sentence when no hand payout is recorded", async () => {
+  route(
+    { ...cashOrder, refundStatus: "manual" },
+    { id: "case-1", status: "decided", refundStatus: "manual_settled", handPayoutRecorded: false },
+  );
+
+  render(<OrderPage />);
+
+  // The case read and the order read both answer on the same tick, and the assertion below is the
+  // absence of the case row's sentence - so the wait is for a second render after both landed, which
+  // `waitFor` gives by polling until the label the order row prints is there twice over.
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  await waitFor(() => expect(getMock).toHaveBeenCalledWith(expect.stringContaining("/cases/")));
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
 });
 
 // Re-pinned 14 Dec, ruled: a card order whose stored status says refunded and which records no
@@ -263,7 +283,7 @@ it("prints the order row's promise while an undecided case is open", async () =>
 // page printed A's "Our team has paid this refund to you." above B's own refund line -
 // two sentences about two different orders' money, one of them false.
 it("never prints the previous order's refund sentence while the next order's case is in flight", async () => {
-  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled" });
+  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled", handPayoutRecorded: true });
 
   const view = render(<OrderPage />);
   await waitFor(() => expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy());

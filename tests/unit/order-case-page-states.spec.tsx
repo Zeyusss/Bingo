@@ -443,7 +443,7 @@ it("prints the hand sentence for a card order in the hand-paid window, not the p
 // The other hand window, on the same screen: the case says a person paid it back. Before this the row
 // fell through `refundStatusOf`, which does not voice `manual_settled` from the column, and a card buyer
 // whose money had come back by hand read no refund line at all.
-it("prints the settled hand sentence for a card order the case says was paid back by hand", async () => {
+it("prints the settled hand sentence for a card order the ledger records as paid back by hand", async () => {
   serve(
     caseState("decided"),
     {
@@ -451,6 +451,7 @@ it("prints the settled hand sentence for a card order the case says was paid bac
       status: "decided",
       decisionOutcome: "full_refund",
       refundStatus: "manual_settled",
+      handPayoutRecorded: true,
       openedAt: "2026-12-03T10:00:00Z",
     },
     // The order carries no refund status at all: the case row is the only place the payout is
@@ -463,6 +464,38 @@ it("prints the settled hand sentence for a card order the case says was paid bac
   await waitFor(() =>
     expect(screen.getByText(`Refund: ${refundLineFor("manual_settled")}`)).toBeTruthy()
   );
+});
+
+// The state that was the lie (row 2617): a card order whose case reads `manual_settled` with no
+// settle-route debit behind it. Three writers set that state and two pay nobody - the lost-chargeback
+// close and the provider-paid close - so this page told a buyer "It has been paid back by our team"
+// about money nobody on the team had sent. Both answers that are not `true` refuse the claim: a `false`
+// is the ledger's no, and an absent flag is a lookup that did not answer.
+it.each([
+  ["no hand payout recorded", { handPayoutRecorded: false }],
+  ["a lookup that did not answer", {}],
+])("names no payer for a settled case with %s", async (_label, extra) => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      decidedAt: "2026-12-03T10:00:00Z",
+      refundStatus: "manual_settled",
+      openedAt: "2026-12-03T10:00:00Z",
+      ...(extra as any),
+    },
+    // No refund status on the order either: the case row is the only place the payout would be
+    // described, so nothing else on the page can put a sentence about the money in front of the buyer.
+    { status: "Paid", paymentMethod: "Credit Card", refundStatus: null }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() => expect(screen.getByText(/Decided on 3 Dec 2026\./)).toBeTruthy());
+  expect(screen.queryByText(/Refund:/)).toBeNull();
+  expect(screen.queryByText(/paid back by our team/i)).toBeNull();
 });
 
 // The control: a card refund the provider is still working on keeps the provider sentence, so the fix
@@ -517,6 +550,9 @@ it("reads the case row's own refund status for a cash order, and walks all four"
         decisionOutcome: "full_refund",
         decidedAt: "2026-12-04T10:00:00Z",
         refundStatus: status,
+        // The cash map's `manual_settled` line is the paid sentence, so the ledger has to name the
+        // payer for it to print - the page asks the same question for a cash order as for a card one.
+        handPayoutRecorded: true,
         openedAt: "2026-12-03T10:00:00Z",
       },
       // A cash order carries no refund status of its own.
@@ -532,6 +568,30 @@ it("reads the case row's own refund status for a cash order, and walks all four"
     expect(screen.queryByText(/payment method/)).toBeNull();
     cleanup();
   }
+});
+
+// The same rule on the cash arm: a case that reads `manual_settled` with no hand payout behind it
+// prints no paid sentence, and the order's own row answers instead - here with nothing.
+it("prints no paid sentence for a cash case that settled with no hand payout behind it", async () => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      decidedAt: "2026-12-04T10:00:00Z",
+      refundStatus: "manual_settled",
+      handPayoutRecorded: false,
+      openedAt: "2026-12-03T10:00:00Z",
+    },
+    { status: "Cancelled", paymentMethod: "Cash on Delivery", refundStatus: null }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() => expect(screen.getByText(/Decided on 4 Dec 2026\./)).toBeTruthy());
+  expect(screen.queryByText(/Our team has paid this refund to you/i)).toBeNull();
+  expect(screen.queryByText(/Refund:/)).toBeNull();
 });
 
 it("says nothing about the money when a cash case row has no refund status of its own", async () => {

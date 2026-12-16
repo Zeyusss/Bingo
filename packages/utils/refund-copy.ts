@@ -504,6 +504,28 @@ export const REINSTATED_REFUND_TITLE = "The refund for this order is owed to you
  */
 export type CaseRefundState = "manual_pending" | "manual_settled" | "refunded" | "failed" | "unverified";
 
+/**
+ * Whether a surface may name a person as the payer of this refund.
+ *
+ * Only the ledger answers it. The case's `manual_settled` does not: three writers set it and two of
+ * them pay nobody (the lost-chargeback close and the provider-paid close), which is why a screen that
+ * read the state alone told buyers "It has been paid back by our team" about money nobody on the team
+ * had sent (row 2617).
+ *
+ * The flag is three-valued at the read - the settle route's debit exists, it does not, or the lookup
+ * did not answer - and this treats the last two alike, because the buyer's copy has two sentences for
+ * this state and one of them names a payer: an unanswered read takes the sentence that names nobody.
+ * That is the conservative direction rather than a guess about who paid.
+ *
+ * Reach: two admin surfaces on one screen print a separate word for the unanswered read - the order
+ * card's refund row and the case panel's state cell - and they print it from the same rule, because
+ * when only the card had a third word the two surfaces named one payout two ways three inches apart.
+ * No buyer reads a third sentence: both buyer screens call this before printing a hand-payout
+ * sentence, so an absent flag there prints the sentence that names no payer, and the flag is absent
+ * on exactly the payloads whose lookup failed.
+ */
+export const ledgerNamesAPayer = (handPayoutRecorded?: boolean): boolean => handPayoutRecorded === true;
+
 // A total map over the case row's states: a sixth state fails the build rather than reaching a
 // buyer with no words. Every line is the cash voice, because these states are only read for a cash
 // order - a card order records its own refundStatus on the order and reads refundLine there.

@@ -12,6 +12,7 @@ import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { handPayoutRecordedForCase } from "../../utils/case-hand-payout";
 import {
   CASE_TYPES,
   adminRequestDueAt,
@@ -60,7 +61,7 @@ import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
-import { LEDGER_DIRECTION, SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
+import { SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
 import { refundStillOwedMinor } from "@packages/utils/order-status";
@@ -1350,9 +1351,13 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // `cod_settlement` debit it creates in the same transaction that settles the case
     // (case-decision.ts). A positive recorded fact, because the case status cannot carry this one -
     // three writers set `manual_settled` and two of them pay nobody (the lost-chargeback close and
-    // the provider-paid close) - and this read strips `refundCloseReason` before it answers, so the
-    // panel cannot tell them apart from the case row (row 2617).
-    let handPayoutRecorded = false;
+    // the provider-paid close) - and this read strips `refundCloseReason` before it answers, so no
+    // screen can tell them apart from the case row (row 2617).
+    //
+    // `undefined` is a third answer and it is not `false`: the ledger lookup did not answer. The
+    // admin's card prints a word for that answer, and the buyer's sentences refuse the payer claim
+    // on it rather than guessing one.
+    let handPayoutRecorded: boolean | undefined;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
@@ -1384,20 +1389,29 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         reconciliationKind: order?.reconciliationKind ?? null,
         reconciliationReason: order?.reconciliationReason ?? null,
       };
-      const handPayout = await prisma.ledger_entries.findFirst({
-        where: {
-          caseId: orderCase.id,
-          entryType: "cod_settlement",
-          direction: LEDGER_DIRECTION.debit,
-        },
-        select: { id: true },
-      });
-      handPayoutRecorded = handPayout !== null;
+      handPayoutRecorded = await handPayoutRecordedForCase(orderCase.id);
       refundSettledMinor = order?.refundSettledMinor ?? null;
       refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
       refundSettledAt = order?.refundSettledAt ?? null;
       orderRefundStatus = order?.refundStatus ?? null;
       orderRefundOwedMinor = order?.refundOwedMinor ?? null;
+    }
+    // The buyer's screens name a payer too, so the buyer's copy needs the same fact the admin's does.
+    // It is the buyer's own money and there is nothing to withhold; the seller's copy stays without
+    // it, because the seller's list is silent about a hand payout on purpose and a field nothing
+    // reads is a field that drifts.
+    //
+    // A failed lookup leaves the key off rather than answering false. Both buyer screens print a
+    // sentence that names a person only when this answer is `true`, so the failure reads as "no
+    // payer named", which is true, where a `false` would be this read claiming it asked and found
+    // nothing.
+    if (isBuyer) {
+      handPayoutRecorded = await handPayoutRecordedForCase(orderCase.id).catch((err: unknown) => {
+        logger.warning(
+          `case read: hand payout lookup failed for case ${orderCase.id}: ${(err as Error)?.message ?? String(err)}`,
+        );
+        return undefined;
+      });
     }
     // Row 1302: whether the admin's reopen control may be offered, and if not, why - from
     // the reopen route's own refusal function, so the sentence on the screen is the
@@ -1460,7 +1474,9 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       refundSettledAt,
       orderRefundStatus,
       orderRefundOwedMinor,
-      handPayoutRecorded,
+      // Off the payload entirely for the seller and for a lookup that did not answer: an absent key is
+      // the honest shape for both, and a `false` in its place is a claim about who paid.
+      ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }),
       orderStamp,
       reopen,
       role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",

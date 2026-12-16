@@ -62,17 +62,17 @@ const makeRes = () => {
   return res;
 };
 
-const readAsAdmin = async () => {
+const readAs = async (req: any) => {
   const res = makeRes();
   const next = jest.fn();
-  await getCase(
-    { params: { orderId: ORDER_ID }, user: { id: "admin-1", role: "admin" } } as any,
-    res,
-    next,
-  );
+  await getCase({ params: { orderId: ORDER_ID }, ...req } as any, res, next);
   expect(next).not.toHaveBeenCalled();
   return res.body;
 };
+
+const readAsAdmin = () => readAs({ user: { id: "admin-1", role: "admin" } });
+const readAsBuyer = () => readAs({ user: { id: "buyer-1" } });
+const readAsSeller = () => readAs({ user: { id: "someone-else" }, seller: { id: "seller-9" } });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -87,7 +87,7 @@ beforeEach(() => {
   db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 0 } });
 });
 
-describe("the hand-payout flag on the admin case read", () => {
+describe("the hand-payout flag on the case read", () => {
   it("is true when the settle route's own debit exists for this case", async () => {
     db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
 
@@ -107,5 +107,45 @@ describe("the hand-payout flag on the admin case read", () => {
 
     expect(body.handPayoutRecorded).toBe(false);
     expect(db.ledger_entries.findFirst).toHaveBeenCalled();
+  });
+
+  // The buyer's two screens print a sentence naming who paid, so the buyer's copy needs the same
+  // fact: it is the buyer's own money. Without this the buyer's payload carried `false`
+  // unconditionally, which read as "the ledger was asked and found nothing" on every case.
+  it("answers the buyer's own copy too, because their sentence names a payer as well", async () => {
+    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+
+    const body = await readAsBuyer();
+
+    expect(body.handPayoutRecorded).toBe(true);
+    expect(db.ledger_entries.findFirst).toHaveBeenCalledWith({
+      where: { caseId: CASE_ID, entryType: "cod_settlement", direction: "debit" },
+      select: { id: true },
+    });
+  });
+
+  // The seller's list is silent about a hand payout on purpose - a seller is not owed an explanation
+  // for how the buyer's money travels - so the field does not go on their copy at all. A field no
+  // seller surface reads is a field that drifts.
+  it("leaves the seller's copy without the field", async () => {
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-9" });
+    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+
+    const body = await readAsSeller();
+
+    expect(body).not.toHaveProperty("handPayoutRecorded");
+  });
+
+  // A lookup that fails is not an answer of "no hand payout": the buyer's sentences name no payer
+  // unless the answer is `true`, so the key is left off rather than sent as false.
+  it("leaves the key off the buyer's copy when the lookup does not answer", async () => {
+    db.ledger_entries.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.caseId === CASE_ID) throw new Error("the ledger is down");
+      return null;
+    });
+
+    const body = await readAsBuyer();
+
+    expect(body).not.toHaveProperty("handPayoutRecorded");
   });
 });

@@ -10,6 +10,7 @@
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import { refundLine, refundStatusOf, type RefundStatus } from "apps/user-ui/src/shared/refund-status";
+import { ledgerNamesAPayer } from "@packages/utils/refund-copy";
 import { refundLineFor } from "@packages/utils/refund-copy";
 // The case row's refund words are not the order's, and a cash order has no order
 // refund status at all, so the cash money line is read from the copy module that
@@ -328,8 +329,16 @@ const page = () => {
   // mapped across, because "manual_pending" is a hand-over that is still owed and
   // "manual_settled" is one that already happened, and the card sentence for
   // either describes a mechanism a cash order never went through.
+  // The cash voice's `manual_settled` line is the paid sentence, so the ledger decides whether this
+  // page may print it - on either method. A case that settled with no hand payout behind it says
+  // nothing here rather than naming a payer: the two closes that set `manual_settled` without paying
+  // anyone (the lost-chargeback close and the provider-paid close) are exactly the ones a buyer must
+  // not be told we paid (row 2617).
+  const payerNamed = ledgerNamesAPayer(orderCase?.handPayoutRecorded);
   const cashRefundLine =
-    order && isCashOnDelivery(order.paymentMethod) ? caseCashRefundLineFor(caseRefundStatus) : null;
+    order && isCashOnDelivery(order.paymentMethod) && (caseRefundStatus !== "manual_settled" || payerNamed)
+      ? caseCashRefundLineFor(caseRefundStatus)
+      : null;
   // The window the order page reads, read the same way here. Both windows fold to `refund_pending`,
   // and the one where a person owes the money is `manual_pending` on the row or on the case - so a
   // card row in that window was printing the provider sentence, one screen away from the order page
@@ -337,7 +346,9 @@ const page = () => {
   // second mapping: `manual_pending` is the owed hand sentence, `manual_settled` the settled one.
   const refundHandPaid =
     order?.refundStatus === "manual_pending" || caseRefundStatus === "manual_pending";
-  const refundSettledByHand = caseRefundStatus === "manual_settled";
+  // Only when the ledger names a payer. `manual_settled` alone is a settled refund, not a hand
+  // payout, and this sentence is the one that claims a person sent the money.
+  const refundSettledByHand = caseRefundStatus === "manual_settled" && payerNamed;
   const refundSentence: string | null =
     cashRefundLine ??
     (refundHandPaid

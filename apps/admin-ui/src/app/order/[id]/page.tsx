@@ -76,6 +76,9 @@ interface Order {
   // over an order row that carries nothing. Null when there is no case, and null when the
   // case could not be read - the card says nothing about a case in either.
   refundCaseStatus?: string | null;
+  // Whether the ledger records a person paying this case's refund. Absent when the order read's
+  // lookup did not answer, which the card prints as a third word rather than as "no hand payout".
+  handPayoutRecorded?: boolean;
   // What a refund committed, in minor units (row 1354). The state word says a refund
   // happened; this says how much of the order came back, so a half refund stops
   // reading like a full one beside the same gross total.
@@ -184,7 +187,8 @@ const Page = () => {
   // caseRefundWord answers null for a case state outside the refund vocabulary, which keeps
   // a decision that refunded nothing ("none", the literal case-decision.ts writes on every
   // decision) from drawing a row or taking the "Total Paid" label off the card.
-  const refundCaseWord = !refundWord && order ? caseRefundWord(order.refundCaseStatus) : null;
+  const refundCaseWord =
+    !refundWord && order ? caseRefundWord(order.refundCaseStatus, order.handPayoutRecorded) : null;
   // Paid is the only status that has had the money, and a refunded order has had it taken
   // back, so neither a cash order waiting for the cash nor a refunded one may wear the
   // word. Same rule as the seller and buyer pages. The case is part of the label for the
