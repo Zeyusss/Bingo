@@ -13,6 +13,13 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     payment_drifts: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    // The order's own log: the attribution appends its settlement in this same transaction.
+    order_events: {
+      findUnique: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn() },
@@ -383,6 +390,27 @@ describe("what the debit does to the wallet", () => {
 });
 
 describe("clearing an unattributed refund", () => {
+  it("records the attributed money in the order's own log, in the same transaction", async () => {
+    // The buyer's page folds the order's log for its money line, and this route attributed the money
+    // on the case's stream alone: the page read the refund as pending over money that had gone back
+    // and a person had attributed. The event carries the attributed amount, the case it was
+    // attributed to, and the marker this write raises.
+    await run({ amountMinor: 30_00 });
+
+    const settled = tx.order_events.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data?.kind === "refund_settled");
+    expect(settled).toHaveLength(1);
+    expect(settled[0].data).toMatchObject({
+      amountMinor: 30_00,
+      caseId: "case-1",
+      refundKey: null,
+    });
+    // The case's own identity for this attribution, so it cannot collide with a decision's, a
+    // settle's, a sweep's or a provider path's event.
+    expect(settled[0].idempotencyKey).toContain("case-attributed:case-1:3000");
+  });
+
   it("clears the mark, adds the amount to the order and names the admin who did it", async () => {
     const res = await run({ amountMinor: 30_00 });
 
@@ -526,8 +554,9 @@ describe("clearing an unattributed refund", () => {
     let reads = 0;
     tx.orders.findUnique.mockImplementation(async () => {
       reads += 1;
-      // first clear: the mark is there, 20.00 recorded
-      if (reads <= 2) return { refundedMinor: 20_00, refundUnattributedAt: new Date() };
+      // first clear: the mark is there, 20.00 recorded. Three reads belong to it - the route's own,
+      // the precondition inside the transaction, and the marker read the append's `full` needs.
+      if (reads <= 3) return { refundedMinor: 20_00, refundUnattributedAt: new Date() };
       // second clear: the first one has cleared the mark and recorded 40.00
       return { refundedMinor: 40_00, refundUnattributedAt: null };
     });
@@ -538,7 +567,8 @@ describe("clearing an unattributed refund", () => {
     expect(first.status).toHaveBeenCalledWith(200);
     expect(second.status).toHaveBeenCalledWith(409);
     expect(tx.case_events.create).toHaveBeenCalledTimes(1);
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(3); // the amount add, the mark clear, the settled marker
+    // the amount add, the mark clear, the settled marker, and the claim the order-event append makes
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(4);
   });
 
   it("gives up rather than writing over a total that keeps moving", async () => {

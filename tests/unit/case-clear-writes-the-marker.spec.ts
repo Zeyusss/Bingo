@@ -15,6 +15,13 @@ jest.mock("@packages/libs/prisma", () => {
   const tx = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    // The order's own log: the attribution appends its settlement in this same transaction.
+    order_events: {
+      findUnique: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn() },

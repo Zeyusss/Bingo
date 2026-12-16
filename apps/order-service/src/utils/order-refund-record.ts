@@ -18,6 +18,7 @@ import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { recordOrderEventIn } from "./order-events";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 
 /**
@@ -816,6 +817,69 @@ export const raiseRefundedMinorToTotal = async (input: {
     },
   });
   if (written?.count === 0) return { ok: false, reason: "conflict" };
+
+  // The fact this write states, in the order's own log. Until row 1985 both callers - the webhook's
+  // refunded-orders loop and the late-settlement route - raised the column and the settled marker and
+  // appended nothing, so the buyer's page, which folds the order's log for its money line, still read
+  // the refund as pending over money the provider had sent back. The append is inside the caller's
+  // transaction, after the write it describes, so the two commit together or not at all.
+  //
+  // The amount is the difference this write moved, never the order's total: on a row that already
+  // recorded part of its refund the total would count the earlier money a second time in the fold.
+  // `full` is read off the marker this write leaves, against the order's total, which is the same
+  // figure `settledMarkerFor` above just moved.
+  const after = await input.tx.orders.findUnique({
+    where: { id: input.orderId },
+    select: { refundSettledMinor: true },
+  });
+  const markerAfterMinor = Math.max(0, Math.round(Number(after?.refundSettledMinor ?? 0)));
+  const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0).sort();
+  const settledInOrderLog = await recordOrderEventIn(
+    input.tx,
+    {
+      orderId: input.orderId,
+      kind: "refund_settled",
+      actorType: "system",
+      actorId: null,
+      // The provider's refund ids when the charge named them: one refund is the identity of the
+      // money, and a list is joined because the event is one fact about one raise. A charge that
+      // names none falls back to the figures this write moved, which cannot repeat on this row
+      // because the next raise on it returns above rather than writing.
+      discriminator:
+        ids.length > 0
+          ? `provider-refund:${ids.join("+")}`
+          : `provider-refund:raise:${differenceMinor}:${markerAfterMinor}`,
+      at: new Date(),
+      data: {
+        amountMinor: differenceMinor,
+        full: input.totalMinor > 0 && markerAfterMinor >= input.totalMinor,
+        // No case decided this money: a provider refund moved it.
+        caseId: null,
+        // Identity kept for a reconciliation that does not read it today. The fold reads only
+        // `amountMinor` and `full`, the replay and the jobs do not touch it, and none of the three
+        // UIs does either; both writers of this event send it and nothing consumes it yet. On the
+        // multi-refund path the payload carries none of the identity: two refunds and zero refunds
+        // both write null, there is no id field or list beside it, and the ids live on the order row
+        // (`orders.refundSettledIds`, pushed by `settledMarkerFor` in this same write) with only a
+        // joined copy in the discriminator, which nothing parses back.
+        refundKey: ids.length === 1 ? ids[0] : null,
+      },
+    },
+    {
+      // The row this event describes, as this write left it: the raise ends at the order's total
+      // whichever arm wrote it, and the status is the caller's to move afterwards. A row another
+      // writer took past the total is not the row this event is about.
+      where: { id: input.orderId, refundedMinor: input.totalMinor },
+      data: {},
+    },
+  );
+  if (settledInOrderLog.count !== 1) {
+    // Committing the raise without the event is the defect this append closes, so the transaction
+    // rolls back rather than recording money the order's log does not carry.
+    throw new Error(
+      `order ${input.orderId}: the refunded total could not take its refund event, so nothing was recorded`,
+    );
+  }
   return { ok: true, refundedTotal: input.totalMinor };
 };
 

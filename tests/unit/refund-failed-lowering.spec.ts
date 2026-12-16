@@ -31,8 +31,9 @@ const SCHEMA = {
   orders: [
     "id", "total", "status", "refundStatus", "refundedMinor", "refundSettledMinor",
     "refundSettledAt", "refundSettledIds", "refundFailedIds", "refundSettledBaseMinor",
-    "refundOwedMinor", "refundNote", "updatedAt",
+    "refundOwedMinor", "refundNote", "updatedAt", "stateVersion", "lastEventAt", "stateProjection",
   ],
+  order_events: ["id", "orderId", "seq", "at", "kind", "actorType", "actorId", "idempotencyKey", "data"],
 };
 
 const row = (over: Record<string, any> = {}) => ({
@@ -53,7 +54,7 @@ const row = (over: Record<string, any> = {}) => ({
 });
 
 const install = (initial: Record<string, any>) => {
-  const double = prismaDouble(SCHEMA, { orders: [{ ...initial }] });
+  const double = prismaDouble(SCHEMA, { orders: [{ ...initial }], order_events: [] });
   for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
   Object.assign(prismaMock as any, double.client);
   return {

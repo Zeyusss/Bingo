@@ -61,6 +61,7 @@ import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
+import { recordOrderEventIn } from "../../utils/order-events";
 import { SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
@@ -2453,6 +2454,63 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           if (marked?.count !== 1) {
             throw Object.assign(
               new Error(`order ${order.id} moved before its settled marker could be raised`),
+              { code: "CASE_ORDER_GONE" },
+            );
+          }
+          // The order's own log gets the fact, in the same transaction as the marker and the add.
+          // Until row 1985 this route attributed money on the case's stream alone, so the buyer's
+          // page - which folds the order's log for its money line - read the refund as pending over
+          // money the provider had sent back and a person had attributed.
+          //
+          // The amount is the attributed money, and `full` comes from the marker this write lands
+          // on, read back from the row, not from the committed column: the two answer different
+          // questions here, because the add moves `refundedMinor` by the reservation delta while
+          // this raises the marker by the whole attributed amount. `full` false beside a committed
+          // figure at the total is the correct pair, not a disagreement.
+          //
+          // Known edge, stated rather than guarded: the marker rises by the full attributed amount,
+          // so a row that already carried part of this same money in its marker ends above the
+          // money that moved. A refusal on "marker above the order's total" would refuse legitimate
+          // rows - a case decision writes what the provider actually paid, which can exceed the
+          // order's charge - so this records the marker's own movement and leaves the attribution's
+          // money question where it belongs.
+          const markerRow = await tx.orders.findUnique({
+            where: { id: order.id },
+            select: { refundSettledMinor: true },
+          });
+          const markerAfterMinor = Math.max(0, Math.round(Number(markerRow?.refundSettledMinor ?? 0)));
+          const attributedInOrderLog = await recordOrderEventIn(
+            tx,
+            {
+              orderId: order.id,
+              kind: "refund_settled",
+              actorType: "admin",
+              actorId: adminId ?? null,
+              // The case's own identity for this attribution, so it cannot collide with the
+              // decision's, the settle's, the sweep's or the provider path's events.
+              discriminator: `case-attributed:${orderCase.id}:${amountMinor}`,
+              at: now,
+              data: {
+                amountMinor,
+                full: orderTotalMinor(order.total) > 0 && markerAfterMinor >= orderTotalMinor(order.total),
+                // A case is what this money was attributed to, and the case stream records the same
+                // attribution in the same transaction.
+                caseId: orderCase.id,
+                // This route names no provider refund, and the field is identity kept for a
+                // reconciliation that does not read it today.
+                refundKey: null,
+              },
+            },
+            {
+              // The row this event describes, as the add and the marker write left it: the committed
+              // figure the add wrote and the marker this route just raised.
+              where: { id: order.id, refundedMinor: refundedTotal, refundSettledMinor: markerAfterMinor },
+              data: {},
+            },
+          );
+          if (attributedInOrderLog.count !== 1) {
+            throw Object.assign(
+              new Error(`order ${order.id} could not take the record of the refund it was attributed`),
               { code: "CASE_ORDER_GONE" },
             );
           }

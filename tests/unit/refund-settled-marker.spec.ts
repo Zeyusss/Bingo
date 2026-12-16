@@ -23,6 +23,7 @@ jest.mock("@packages/libs/prisma", () => {
 
 import prismaMock from "@packages/libs/prisma";
 import { netRevenueOf } from "@packages/utils/order-status";
+import { deriveOrderState } from "@packages/utils/order-state";
 import { prismaDouble } from "../helpers/prisma-double";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { sellerDetailSelect, userDetailSelect } from "@packages/libs/user-view";
@@ -51,7 +52,7 @@ const orderRow = (over: Record<string, any> = {}) => ({
 
 const SCHEMA = {
   orders: [
-    "id", "stateVersion", "lastEventAt", "shopId", "userId", "user", "products", "total", "status",
+    "id", "stateVersion", "stateProjection", "lastEventAt", "shopId", "userId", "user", "products", "total", "status",
     "sessionId", "paymentIntentId", "deliveryStatus", "address", "paymentMethod", "couponCode",
     "discount", "shippingFee", "notes", "shippingAddressId", "shippingAddressSnapshot",
     "discountAmount", "createdAt", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts",
@@ -71,6 +72,7 @@ const SCHEMA = {
     "releasedMinor", "releaseNumber", "releaseRefusedAt", "releaseRefusedReason",
     "releaseRefusedCaseId",
   ],
+  order_events: ["id", "orderId", "seq", "at", "kind", "actorType", "actorId", "idempotencyKey", "data"],
   ledger_entries: [
     "id", "orderId", "caseId", "shopId", "account", "entryType", "amountMinor", "currency",
     "direction", "reference", "availableAt", "memo", "idempotencyKey", "createdAt",
@@ -84,7 +86,7 @@ const SCHEMA = {
  * double's live row, read after the write rather than captured before it.
  */
 const install = (row: Record<string, any>) => {
-  const double = prismaDouble(SCHEMA, { orders: [{ ...row }], ledger_entries: [] });
+  const double = prismaDouble(SCHEMA, { orders: [{ ...row }], ledger_entries: [], order_events: [] });
   for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
   Object.assign(prismaMock as any, double.client);
   return {
@@ -239,5 +241,84 @@ describe("the settled marker on an order's refund", () => {
     // would read 300.00 here, the reservation included.
     expect(state.row.refundSettledMinor).toBe(20_000);
     expect(netRevenueOf(state.row)).toBe(100);
+  });
+});
+
+describe("the raise writes the settlement into the order's own log", () => {
+  const settled = (double: any) => double.rows.order_events.filter((row: any) => row.kind === "refund_settled");
+
+  it("appends what the raise moved, and the fold reads the refund as settled", async () => {
+    // Both callers - the webhook's refunded-orders loop and the late-settlement route - raised the
+    // column and the marker and appended nothing, so the buyer's page folded a log whose last money
+    // fact was the commitment and read the refund as pending over money that had gone back.
+    const { tx, double } = install(orderRow());
+
+    const raised = await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] });
+
+    expect(raised).toEqual({ ok: true, refundedTotal: TOTAL_MINOR });
+    const events = settled(double);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ amountMinor: TOTAL_MINOR, full: true, caseId: null, refundKey: "re_1" });
+    expect(events[0].idempotencyKey).toBe("refund_settled:order-refund-1:provider-refund:re_1");
+    expect(events[0].actorType).toBe("system");
+  });
+
+  it("states the difference on a part-then-full refund, so the fold does not count the first part twice", async () => {
+    const { tx, double } = install(orderRow({ refundedMinor: 15_000, refundSettledMinor: 15_000, refundStatus: "pending" }));
+
+    await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_2"] });
+
+    const events = settled(double);
+    expect(events).toHaveLength(1);
+    // The rest of the order, not the order: 15,000 already recorded, 15,000 this write moved.
+    expect(events[0].data.amountMinor).toBe(15_000);
+    expect(events[0].data.full).toBe(true);
+
+    const at = new Date(events[0].at);
+    const state = deriveOrderState([
+      { seq: 1, kind: "order_placed", actorType: "buyer", at, data: null },
+      { seq: 2, kind: "payment_settled", actorType: "system", at, data: null },
+      { seq: 3, kind: "refund_settled", actorType: "system", at, data: { amountMinor: 15_000, full: false } },
+      { seq: 4, kind: "refund_settled", actorType: "system", at, data: events[0].data },
+    ]);
+    expect(state?.moneyState).toBe("refunded");
+    // The fold's own figure: the two parts, not the total plus a part.
+    expect(state?.refundedMinor).toBe(TOTAL_MINOR);
+  });
+
+  it("gives each order on one charge its own event", async () => {
+    // The webhook loop runs per order, and one provider refund can raise several of them: the ids are
+    // the same across those orders and the order is what makes the key unique.
+    const first = install(orderRow());
+    const second = install(orderRow({ id: "order-refund-2" }));
+
+    await raiseRefundedMinorToTotal({ tx: first.tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] });
+    await raiseRefundedMinorToTotal({ tx: second.tx, orderId: "order-refund-2", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] });
+
+    expect(settled(first.double)).toHaveLength(1);
+    expect(settled(second.double)).toHaveLength(1);
+  });
+
+  it("names no refund key when the raise counted a list", async () => {
+    const { tx, double } = install(orderRow());
+
+    await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1", "re_2"] });
+
+    const events = settled(double);
+    expect(events).toHaveLength(1);
+    expect(events[0].idempotencyKey).toBe("refund_settled:order-refund-1:provider-refund:re_1+re_2");
+    expect(events[0].data.refundKey).toBeNull();
+  });
+
+  it("claims the row the raise left when it appends the event", async () => {
+    const { tx, double } = install(orderRow());
+
+    await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] });
+
+    const claims = double.calls
+      .filter((call: any) => call.model === "orders" && call.op === "updateMany")
+      .map((call: any) => call.args?.where);
+    const appendClaim = claims[claims.length - 1];
+    expect(appendClaim).toEqual({ id: "order-refund-1", refundedMinor: TOTAL_MINOR });
   });
 });
