@@ -14,6 +14,7 @@ import { isProtected } from "apps/user-ui/src/utils/protected";
 import { formatEgp } from "@packages/utils/currency";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { useEscapeToClose } from "apps/user-ui/src/hooks/useEscapeToClose";
+import { LAYER } from "@packages/utils/layers";
 
 
 
@@ -99,7 +100,8 @@ const ProductDetailsCard = ({
   }
   return (
     <div
-      className="fixed inset-0 z-20 flex items-center justify-center bg-black/40 backdrop-blur-sm transition-all animate-fadeIn"
+      className="fixed inset-0 flex items-center justify-center bg-black/40 backdrop-blur-sm transition-all animate-fadeIn"
+      style={{ zIndex: LAYER.modal }}
       onClick={() => setOpen(false)}
       aria-modal="true"
       role="dialog"
