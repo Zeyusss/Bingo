@@ -298,7 +298,7 @@ export type FoldableOrderEvent = Omit<StoredOrderEvent, "seq">;
  * member was a compile error, while a member missing from the list was silent and
  * re-opened the very bug this list exists to prevent, for that state alone.
  */
-const MONEY_FACT_STATE_LIST = [
+export const MONEY_FACT_STATE_LIST = [
   "refund_pending",
   "partly_refunded",
   "refunded",

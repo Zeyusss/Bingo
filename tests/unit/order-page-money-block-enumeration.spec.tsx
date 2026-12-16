@@ -20,6 +20,7 @@
 // state would carry: a partly refunded row has 150.00 EGP of 500.00 back, a refunded row has
 // all of it, and the rest have none.
 import { render, screen, cleanup } from "@testing-library/react";
+import { MONEY_FACT_STATE_LIST } from "@packages/utils/order-state";
 
 const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
 jest.mock("next/navigation", () => ({
@@ -180,16 +181,13 @@ const ROWS: Row[] = [
 afterEach(cleanup);
 
 it("has a row for every money state in the union", () => {
-  expect(ROWS.map((row) => row.moneyState).sort()).toEqual([
-    "disputed",
-    "paid",
-    "partly_refunded",
-    "refund_manual",
-    "refund_pending",
-    "refund_unverified",
-    "refunded",
-    "unpaid",
-  ]);
+  // Derived from the tuple the union is built from, not written out beside it. The literal this
+  // used to compare against was a second copy of the vocabulary: a state added to
+  // MONEY_FACT_STATE_LIST was in the union, in the reader's reach and in no row here, and this
+  // case - named for every money state in the union - stayed green. Measured by adding one.
+  expect(ROWS.map((row) => row.moneyState).sort()).toEqual(
+    [...MONEY_FACT_STATE_LIST, "unpaid", "paid"].sort(),
+  );
 });
 
 it.each(ROWS)(
