@@ -796,13 +796,17 @@ const page = () => {
   // gate and the figure have to answer the same question or the sentence is wrong whichever way
   // the row is shaped.
   const refundSettledSoFarMinor = Math.round(Number(order?.refundSettledMinor ?? 0));
+  // The route sends this figure, computed where both of its inputs are read. The page used to
+  // subtract `refundedMinor` itself, and the buyer's payload has never carried it - #1318 keeps a
+  // committed total out of a buyer's hands - so the guard was false on every row and the sentence
+  // below could not print. One field in, no arithmetic on money this response does not send.
   const refundInFlightMinor =
-    order?.refundedMinor == null
-      ? null
-      : Math.max(
-          0,
-          Math.round(Number(order.refundedMinor)) - Math.round(Number(order.refundSettledMinor ?? 0)),
-        );
+    (order as any)?.refundInFlightMinor == null ? null : Math.round(Number((order as any).refundInFlightMinor));
+  // What the row has committed, rebuilt from the two figures it does send: the money already
+  // back plus the money still to be paid. The sentence names it, so it cannot fall back to the
+  // order total, which includes money nobody agreed to return.
+  const refundCommittedMinor =
+    refundInFlightMinor == null ? null : refundSettledSoFarMinor + refundInFlightMinor;
   // Zero while the state says something is in flight is a row disagreeing with itself - a promise
   // of a payment and no figure for it - so the sentence is absent rather than falling back to the
   // remainder over the total. `refundAmountUnknown` is deliberately not consulted here: it answers
@@ -815,7 +819,7 @@ const page = () => {
       caseRefundStatus: orderCase?.refundStatus,
     })
       ? refundSettledSoFarMinor > 0
-        ? `We are finishing your refund: ${formatEgp(refundInFlightMinor / 100)} of the ${formatEgp(Math.round(Number(order.refundedMinor)) / 100)} is still to be paid to you.`
+        ? `We are finishing your refund: ${formatEgp(refundInFlightMinor / 100)} of the ${formatEgp((refundCommittedMinor ?? 0) / 100)} is still to be paid to you.`
         : `We are finishing your refund: ${formatEgp(refundInFlightMinor / 100)} is still to be paid to you.`
       : null;
   const partialRefundLine = refundView.kind === "partial"

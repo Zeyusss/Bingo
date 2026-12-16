@@ -305,12 +305,23 @@ const OUTSTANDING_LABEL_BY_REFUND_STATUS: Partial<Record<string, string>> = {
  * order's money is not back.
  *
  * The outstanding figure is `total - settled` and not the decision's own amount, and
- * that is deliberate: the buyer's payload carries no committed or reserved figure
- * (ORDER_BUYER_REFUND_VIEW in the order service sends the settled amount and says why),
- * so a case that decided a partial refund would print the decision's number here as if
- * it were the whole order's. `total - settled` is the one figure the page can compute
- * from what it is given, and the label says what it is rather than what a reader might
- * wish it were.
+ * that was deliberate while the buyer's payload carried no committed or reserved figure:
+ * ORDER_BUYER_REFUND_VIEW in the order service sends the settled amount and says why, so
+ * a case that decided a partial refund would print the decision's number here as if it
+ * were the whole order's, and `total - settled` was the one figure the page could compute
+ * from what it was given.
+ *
+ * That is no longer the whole story, and this note is the newer decision rather than a
+ * contradiction of the older one. #1970 gave the buyer's page a sentence naming the money
+ * a decision or a hand payout has committed and not yet paid, and on a row with 60.00
+ * committed and 20.00 settled the remainder over the total - 80.00 - is not the money still
+ * to be paid: it is that figure plus the 40.00 the marketplace has already promised back.
+ * Telling a buyer "the rest of that total is still owed" and then a different number for
+ * what is still to be paid asks the same question twice with two answers, so the payload now
+ * carries `refundInFlightMinor` (committed less settled, floored at zero, computed in the
+ * order service from a committed figure that is selected and never sent). The label here
+ * still says what the block prints; the sentence beside it reads the in-flight figure, and
+ * on a committed-and-unpaid row the two now agree.
  */
 export const paymentFiguresOf = ({
   state,

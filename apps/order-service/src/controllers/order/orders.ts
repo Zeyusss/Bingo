@@ -4358,6 +4358,34 @@ const ORDER_ADMIN_REFUND_VIEW = {
 const ORDER_BUYER_REFUND_VIEW = { refundSettledMinor: true } as const;
 
 /**
+ * The figures the buyer's page computes one sentence from, selected and never sent.
+ *
+ * `refundedMinor` is the money a decision or a hand payout has committed to this order,
+ * including a payout that is still pending, and #1318 keeps it out of the buyer's payload on
+ * purpose: a buyer reading it as money back would be told money came back before it moved.
+ * The page still needs it for one subtraction - committed less settled is what is still to
+ * be paid - so the two figures are selected here, the answer travels as `refundInFlightMinor`,
+ * and neither input is part of the response contract.
+ *
+ * It is deliberately not a view. A site that forgets the derived field under this shape sends
+ * no sentence, which the buyer sees as nothing; a committed total that reached a buyer is a
+ * promise broken about their money. When the two failures differ that much, take the one whose
+ * failure is smaller.
+ */
+const ORDER_BUYER_REFUND_FIGURES = { refundedMinor: true } as const;
+
+/**
+ * Committed less settled, floored at zero: the money the row says is owed back and has not
+ * moved yet. A row with no committed figure has nothing in flight, and a row whose settled
+ * figure is ahead of its commitment answers zero rather than a negative remainder.
+ */
+export const buyerRefundInFlightMinor = (order: any): number =>
+  Math.max(
+    0,
+    Math.round(Number(order?.refundedMinor ?? 0)) - Math.round(Number(order?.refundSettledMinor ?? 0)),
+  );
+
+/**
  * The refund sweep's three guards, for the buyer's own detail and list rows.
  *
  * Select-only, and it exists because both of those screens print a sentence the guards
@@ -4406,6 +4434,8 @@ export const orderDetailLineView = <A extends OrderAudience>(audience: A): Detai
 /** The query for one order: what the page sees, plus what the handler needs. */
 export const orderDetailSelect = <A extends OrderAudience>(audience: A) => ({
   ...orderDetailLineView(audience),
+  // Selected for the sentence the page computes, not for the payload: see the const.
+  ...((audience === "buyer" ? ORDER_BUYER_REFUND_FIGURES : {}) as Record<string, true>),
   ...ORDER_INTERNAL_FIELDS,
   // Row 1326's neighbour. The admin's order page names the buyer and never named the
   // shop, so a person arriving from a queue row could not tell whose order it was. The
@@ -4443,6 +4473,8 @@ export const orderDetailSelect = <A extends OrderAudience>(audience: A) => ({
 export const orderListQuerySelect = (audience: OrderAudience) => ({
   ...orderListSelect(audience),
   ...(audience === "buyer" ? ORDER_BUYER_REFUND_GUARD_VIEW : {}),
+  // The list prints the same sentence, so it needs the same two figures - selected, never sent.
+  ...(audience === "buyer" ? ORDER_BUYER_REFUND_FIGURES : {}),
 });
 
 export const orderListSelect = (audience: OrderAudience) => ({
@@ -4723,6 +4755,9 @@ export const getOrderDetails = async (
       success: true,
       order: {
         ...orderResponse(order, orderDetailLineView(audience)),
+        // Committed less settled, computed here from the two selected figures so the page
+        // never subtracts a field this response does not carry.
+        ...(audience === "buyer" ? { refundInFlightMinor: buyerRefundInFlightMinor(order) } : {}),
         items,
         // What state this order is in, derived from its own history. `state` is
         // null for an order with no rows in the log yet, which is a different
@@ -5857,6 +5892,8 @@ export const getUserOrders = async (
         const state = orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? []);
         return {
         ...orderResponse(order, orderListSelect("buyer")),
+        // The same figure the order's own page prints, from the same function.
+        refundInFlightMinor: buyerRefundInFlightMinor(order),
         // The same headline the order's own page prints, from the same function and the
         // same facts. The list used to re-derive a word from `status` through
         // refundWordInsteadOfPaid, so one order could read one way here and another way on
