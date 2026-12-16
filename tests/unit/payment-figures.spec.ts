@@ -31,6 +31,29 @@ describe("the payment block's figures", () => {
     ]);
   });
 
+  it("prints the settled figure beside Not yet back on a pending refund", () => {
+    // The same row as the case above, one state over: a fold that settled 150.00 and then
+    // committed the rest reads `refund_pending`, and the decision that keeps that label rests on
+    // the settled figure still printing beside it - "Refunded 150.00" and "Not yet back 4,850.00"
+    // are two facts about the same order and the reader needs both. The label comes from the
+    // map keyed by money state, so this key is one line away from the manual key pinned in the
+    // chargeback describe, and it had no case of its own until now.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refund_pending", refundedMinor: 15000 },
+          totalMajor: 5000,
+          moneyArrived: true,
+          moneyOutcome: { kind: "owed" },
+        })
+      )
+    ).toEqual([
+      "Order total: 5,000.00 EGP",
+      "Refunded: 150.00 EGP",
+      "Not yet back: 4,850.00 EGP",
+    ]);
+  });
+
   it("does not label the cost Total Paid when part of it came back", () => {
     const labels = paymentFiguresOf({
       state: { moneyState: "partly_refunded", refundedMinor: 15000 },
