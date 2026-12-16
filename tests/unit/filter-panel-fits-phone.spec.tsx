@@ -104,7 +104,7 @@ describe.each(panels)("%s", (_name, build, testId, desktopWidth) => {
 it("closes the catalogue panel on a tap on the backdrop it now leaves exposed", () => {
   const onClose = jest.fn();
   const { container } = render(<FilterSidebar {...(catalogueProps as any)} onClose={onClose} />);
-  const backdrop = container.querySelector('[class*="bg-black"]') as HTMLElement;
+  const backdrop = container.querySelector('[data-testid="catalogue-filter-backdrop"]') as HTMLElement;
   expect(backdrop).not.toBeNull();
 
   fireEvent.click(backdrop);

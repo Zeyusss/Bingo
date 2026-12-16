@@ -57,6 +57,7 @@ const Header = () => {
       <TopBar />
 
       <div
+        data-testid="mobile-bar"
         className="fixed top-0 left-0 right-0 flex items-center justify-between px-4 py-3 lg:hidden border-b bg-white"
         // Sticky application chrome, so the drawer's scrim covers it: at a literal 50 it sat above the
         // scrim at the backdrop rung, and the cart and account controls stayed lit and tappable through

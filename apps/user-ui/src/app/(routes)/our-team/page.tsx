@@ -30,6 +30,7 @@ export default function page() {
             {teamMembers.map((member) => (
               <div
                 key={member.id}
+                data-testid="founder-card"
                 className="w-[300px] h-[400px] bg-gray-100 rounded-lg shadow-md p-6 flex flex-col items-center relative group cursor-default transition-transform hover:-translate-y-2 hover:shadow-lg"
               >
                 <img

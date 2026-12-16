@@ -73,9 +73,12 @@ describe("storefront header currency", () => {
     render(<TopBar />);
 
     const label = screen.getByText("EGP");
-    // The old control was a div with cursor-pointer that opened a menu on click.
+    // The old control was a div with cursor-pointer that opened a menu on click. Asked as the two
+    // things that would make it a control - a button, or something that says it is one - rather
+    // than as the styling token it used to carry, which a rename would satisfy while leaving the
+    // click target on the page.
     expect(label.closest("button")).toBeNull();
-    expect(label.closest("[class*='cursor-pointer']")).toBeNull();
+    expect(label.closest("[role='button'], a")).toBeNull();
 
     fireEvent.click(label);
 

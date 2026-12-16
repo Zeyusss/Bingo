@@ -90,9 +90,7 @@ describe("the founder card's distance from the footer", () => {
   it("gives the card room above the footer on both pages", () => {
     for (const Page of [OurTeam, About]) {
       const { container, unmount } = render(React.createElement(Page));
-      const card = [...container.querySelectorAll("div")].find((el) =>
-        /w-\[300px\]/.test(String(el.className)),
-      );
+      const card = container.querySelector('[data-testid="founder-card"]');
       expect(card).toBeTruthy();
       const section = card!.closest("section");
       expect(section).not.toBeNull();

@@ -106,7 +106,7 @@ const SidebarMobile = ({
           with `min-w-0 flex-1`, and the close control keeps a square box nothing can take width
           from. */}
       <div className="flex items-center p-4 border-b">
-        <Search size={18} className="shrink-0 text-gray-400 mr-2" />
+        <Search size={18} aria-hidden="true" data-icon="search" className="shrink-0 text-gray-400 mr-2" />
         <input
           type="text"
           placeholder="Search for products"
@@ -134,8 +134,15 @@ const SidebarMobile = ({
         </button>
       </div>
 
-      <div className="flex border-b text-sm font-semibold">
+      {/* Two buttons that swap one list for another. `aria-pressed` rather than the tab pattern:
+          role="tab" would claim arrow-key navigation and a tabpanel this widget does not have, and
+          the panel here is one list replaced by another rather than two panels. What a reader needs
+          to hear is which of the two is showing, which is what pressed says. The group says "one of
+          these two": without it the auto-unpress of the other button is never announced. */}
+      <div role="group" aria-label="Drawer sections" className="flex border-b text-sm font-semibold">
         <button
+          type="button"
+          aria-pressed={activeTab === "categories"}
           onClick={() => setActiveTab("categories")}
           className={`flex-1 py-2 ${
             activeTab === "categories"
@@ -146,6 +153,8 @@ const SidebarMobile = ({
           Categories
         </button>
         <button
+          type="button"
+          aria-pressed={activeTab === "menu"}
           onClick={() => setActiveTab("menu")}
           className={`flex-1 py-2 ${
             activeTab === "menu"
@@ -159,7 +168,7 @@ const SidebarMobile = ({
 
       <div className="p-4 text-sm">
         {activeTab === "categories" && (
-          <ul>
+          <ul aria-label="Categories">
             {categories.map((item) => (
               <li
                 key={item.slug}
@@ -172,7 +181,7 @@ const SidebarMobile = ({
           </ul>
         )}
         {activeTab === "menu" && (
-          <ul>
+          <ul aria-label="Menu">
             {menuItems.map((item) => (
               <li
                 key={item.label}
