@@ -74,10 +74,13 @@ describe("the admin order page's delivery control", () => {
     // marks itself, and the page's own copy is gone.
     const stepper = screen.getByTestId("delivery-stepper");
     expect(stepper).toBeTruthy();
-    // The step in progress wears the shared colour, not the page's old blue.
-    const active = stepper.querySelector(".bg-orange-500");
-    expect(active?.textContent).toBe("2");
-    expect(stepper.querySelector(".bg-blue-600")).toBeNull();
+    // The step in progress says it is the current one, so the case does not depend on the colour
+    // it is painted. The page's own blue marking is gone as a state: exactly one step is current,
+    // and it is the second. "No element carries the old class" would have passed on a page that
+    // still drew its own five circles in any other colour.
+    const current = stepper.querySelectorAll('[aria-current="step"]');
+    expect(current).toHaveLength(1);
+    expect(current[0].textContent).toContain("2");
   });
 
   it("says a cancelled delivery cannot move, and shows no control at all", async () => {

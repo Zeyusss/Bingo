@@ -243,8 +243,18 @@ it("releases the pin and its floor, which exist for a scroller that is no longer
   expect(action).toEqual(expect.arrayContaining([`${NARROW}:border-l-0`, `${NARROW}:bg-transparent`]));
   // The sentences under the action are capped at 18rem for the 288px column. In a 617px
   // card that cap is the sliver this whole row is about, so it goes with the column.
-  const capped = Array.from(cells[6].querySelectorAll("[class*='max-w-[18rem]']"));
+  // The population is every element in the cell that the column caps, and the hook has to cover
+  // all of them: a sentence added without the hook would otherwise be a sentence this case never
+  // looked at. The class is read here as the population, not as the locator.
+  //
+  // What that covers is the cell this fixture draws, not all ten hook sites: the action cell has
+  // nine branches and this row draws one of them, so a hook removed from a branch this fixture
+  // never renders stays green. The equality below is a guard on the shape of the cell, not proof
+  // that every branch is hooked.
+  const cappedByClass = Array.from(cells[6].querySelectorAll("[class*='max-w-[18rem]']"));
+  const capped = Array.from(cells[6].querySelectorAll('[data-testid="action-detail"]'));
   expect(capped.length).toBeGreaterThan(0);
+  expect(capped.length).toBe(cappedByClass.length);
   for (const el of capped) {
     expect({ text: el.textContent?.slice(0, 24), releases: classes(el).includes(`${NARROW}:max-w-none`) })
       .toEqual({ text: el.textContent?.slice(0, 24), releases: true });

@@ -103,14 +103,11 @@ describe("the demote prompt", () => {
     });
   };
 
+  // The control had no name at all: it was an icon and a handler, so the spec had to recognise the
+  // glyph by the icon library's own class. It is labelled now, and the case finds it the way a
+  // reader does.
   const openEdit = () => {
-    const edit = screen
-      .getAllByRole("button")
-      .find((button) =>
-        /lucide-(pencil|square-pen)/.test(button.querySelector("svg")?.getAttribute("class") || "")
-      );
-    expect(edit).toBeTruthy();
-    fireEvent.click(edit!);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   };
 
   const chooseRole = (role: string) => {
@@ -126,6 +123,26 @@ describe("the demote prompt", () => {
   });
 
   afterEach(() => cleanup());
+
+  it("names every control in the row, so a reader can tell the three apart", () => {
+    // The row is three icon buttons and a word. Two of them had no name at all: the spec used to
+    // recognise the edit control by the icon library's class, and could not name the other two.
+    // Each is asked for by the name it should have, so removing one reds here.
+    withRows([], [sellerRow]);
+    render(React.createElement(UsersPage));
+
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+    const view = screen.getByRole("button", { name: "View details" });
+    expect(view).toBeTruthy();
+    fireEvent.click(view);
+
+    // Delete opens the page's own confirm step rather than a browser confirm, so the click is
+    // proven by the question appearing.
+    const remove = screen.getByRole("button", { name: "Delete" });
+    expect(remove).toBeTruthy();
+    fireEvent.click(remove);
+    expect(screen.getByText(/Are you sure you want to delete this/)).toBeTruthy();
+  });
 
   it("warns before demoting a seller row, which carries no role field", () => {
     withRows([], [sellerRow]);

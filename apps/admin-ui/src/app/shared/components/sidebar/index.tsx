@@ -336,6 +336,11 @@ const SidebarWrapper = () => {
             <div className="relative">
               <Link
                 href="/dashboard/notifications"
+                aria-label={
+                  unreadCount !== null && unreadCount > 0
+                    ? `Notifications, ${unreadCount > 99 ? "more than 99" : unreadCount} unread`
+                    : "Notifications"
+                }
                 className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group ${
                   activeSidebar === "/dashboard/notifications"
                     ? "bg-red-50 text-red-600 shadow-sm"
@@ -345,7 +350,14 @@ const SidebarWrapper = () => {
                 <BellRing size={20} color={activeSidebar === "/dashboard/notifications" ? "#dc2626" : "#6b7280"} />
                 <span className="font-medium font-Roboto">Notifications</span>
                 {unreadCount !== null && unreadCount > 0 && (
-                  <span className="ml-auto bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium">
+                  // The badge is the picture of the count; the count as words lives in the link's
+                  // name, so a reader hears "Notifications, 3 unread" and the badge is not read
+                  // twice. It is not a live region here: this is a link in a sidebar, not the bell.
+                  <span
+                    data-testid="sidebar-unread-badge"
+                    aria-hidden="true"
+                    className="ml-auto bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium"
+                  >
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}

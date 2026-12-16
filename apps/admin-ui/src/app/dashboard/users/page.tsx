@@ -747,6 +747,7 @@ const UsersPage = () => {
                         <Button
                           variant="ghost"
                           size="sm"
+                          aria-label="Edit"
                           onClick={() => handleEditEntity(entity)}
                           className="text-blue-600 hover:text-blue-800"
                         >
@@ -755,6 +756,7 @@ const UsersPage = () => {
                         <Button
                           variant="ghost"
                           size="sm"
+                          aria-label="View details"
                           onClick={() => {
                             setViewEntityType(
                               isSellerRow(entity) ? "seller" : "user"
@@ -789,6 +791,7 @@ const UsersPage = () => {
                           <Button
                             variant="ghost"
                             size="sm"
+                            aria-label="Delete"
                             onClick={() => handleDeleteEntity(entity)}
                             className="text-red-600 hover:text-red-800"
                           >

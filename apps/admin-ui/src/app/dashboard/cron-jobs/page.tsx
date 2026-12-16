@@ -474,7 +474,7 @@ export default function CronJobsPage() {
                 <Activity className="h-6 w-6 text-blue-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-600">Total</p>
+                <p data-stat="Total" className="text-sm font-medium text-gray-600">Total</p>
                 <p className="text-2xl font-bold text-gray-900">{stats.total}</p>
               </div>
             </div>
@@ -486,7 +486,7 @@ export default function CronJobsPage() {
                 <CheckCircle className="h-6 w-6 text-green-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-600">Successful</p>
+                <p data-stat="Successful" className="text-sm font-medium text-gray-600">Successful</p>
                 <p className="text-2xl font-bold text-gray-900">{stats.successful}</p>
               </div>
             </div>
@@ -498,7 +498,7 @@ export default function CronJobsPage() {
                 <AlertCircle className="h-6 w-6 text-red-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-600">Failed</p>
+                <p data-stat="Failed" className="text-sm font-medium text-gray-600">Failed</p>
                 <p className="text-2xl font-bold text-gray-900">{stats.failed}</p>
               </div>
             </div>
@@ -510,7 +510,7 @@ export default function CronJobsPage() {
                 <Clock className="h-6 w-6 text-blue-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-600">Running</p>
+                <p data-stat="Running" className="text-sm font-medium text-gray-600">Running</p>
                 <p className="text-2xl font-bold text-gray-900">{stats.running}</p>
               </div>
             </div>
@@ -522,7 +522,7 @@ export default function CronJobsPage() {
                 <AlertTriangle className="h-6 w-6 text-amber-900" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-600">Overdue</p>
+                <p data-stat="Overdue" className="text-sm font-medium text-gray-600">Overdue</p>
                 <p className="text-2xl font-bold text-gray-900">{stats.overdue}</p>
               </div>
             </div>

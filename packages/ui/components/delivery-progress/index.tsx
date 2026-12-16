@@ -72,7 +72,10 @@ export const DeliveryProgress = ({
         const isCompleted = idx < current || isDelivered;
         return (
           <React.Fragment key={step}>
-            <div className="flex flex-col items-center flex-1">
+            <div
+              className="flex flex-col items-center flex-1"
+              aria-current={idx === current ? "step" : undefined}
+            >
               <div
                 className={`w-10 h-10 flex items-center justify-center rounded-full border-2 transition-all duration-200 font-[Work Sans] font-semibold
                 ${

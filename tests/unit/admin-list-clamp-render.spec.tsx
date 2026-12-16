@@ -323,7 +323,7 @@ describe("cron jobs", () => {
     // unmoved, with the label above them explaining the gap.
     const cardCounts = () =>
       Object.fromEntries(
-        Array.from(document.querySelectorAll("p.text-sm.font-medium")).map((el) => [
+        Array.from(document.querySelectorAll("[data-stat]")).map((el) => [
           el.textContent?.trim() ?? "",
           el.nextElementSibling?.textContent?.trim() ?? "",
         ]),

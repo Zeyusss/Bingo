@@ -145,7 +145,13 @@ it("says the reference is required where a payout is recorded, and does not read
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
 
-  expect(screen.getByLabelText("Transfer or receipt reference (required)")).toBeTruthy();
+  const referenceField = screen.getByLabelText("Transfer or receipt reference (required)") as HTMLInputElement;
+  expect(referenceField).toBeTruthy();
+  // The placeholder has to fit the field it sits in: the old string measured 508px against 334px
+  // of inner width (sm:w-96 minus px-3, Poppins at 16px, the app's compiled Tailwind) and clipped
+  // at "for the", so the guidance was hidden rather than shortened. This pins the string the
+  // measurement chose; the label above and the hint below say the rest.
+  expect(referenceField.getAttribute("placeholder")).toBe("Bank, wallet or receipt it came from");
   expect(screen.getByText(/refuses to record one without it/)).toBeTruthy();
   expect(screen.queryByText("Transfer or receipt reference (optional)")).toBeNull();
 
@@ -430,6 +436,11 @@ describe("the amount this screen tells a person to hand over", () => {
     // route keeps whatever is typed as a note on the case (case-decision.ts, refunded branch).
     expect(screen.queryByText(/Transfer or receipt reference/)).toBeNull();
     expect(screen.getByText("Note for the case (optional)")).toBeTruthy();
+    // This arm has no note under it, so its placeholder is the whole prompt: what to write as well
+    // as where. Both arms changed in one cut, so both are pinned here.
+    expect(
+      (screen.getByLabelText("Note for the case (optional)") as HTMLInputElement).getAttribute("placeholder"),
+    ).toBe("What you saw, and where");
     // Nothing is recorded as paid on this arm, so the reference is not required and
     // the label must not say it is (row 1442 asks for one only where money is recorded).
     expect(screen.queryByText(/\(required\)/)).toBeNull();

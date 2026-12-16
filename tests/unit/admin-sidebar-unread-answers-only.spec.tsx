@@ -9,7 +9,7 @@
 // It is the same defect and the same operator in a second place, so it is fixed in the same
 // cut and pinned the same way: a no-meta 200 keeps the last answered count, and a real zero
 // clears the badge without a later no-meta read resurrecting the old number.
-import { render, waitFor, cleanup } from "@testing-library/react";
+import { render, waitFor, cleanup, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 jest.mock("next/navigation", () => ({
@@ -41,8 +41,10 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 import Sidebar from "../../apps/admin-ui/src/app/shared/components/sidebar/index";
 
 // The badge is the only red pill in the sidebar, and it sits on the notifications row.
+// The badge is the picture of the count and the link's name carries it as words, so both are
+// read: the number by its hook, the announcement by the link's accessible name.
 const badge = () => {
-  const el = document.querySelector("span.bg-red-500");
+  const el = document.querySelector('[data-testid="sidebar-unread-badge"]');
   return el ? (el.textContent || "").trim() : null;
 };
 
@@ -72,6 +74,16 @@ it("keeps the last answered count when a 200 carries no meta", async () => {
   await client.refetchQueries({ queryKey: ["admin-unread-notifications-count"] });
   await new Promise((r) => setTimeout(r, 50));
 
+  expect(badge()).toBe("4");
+});
+
+it("puts the count in the link's name, not only in the badge", async () => {
+  // The badge is a picture of the count; a reader needs the words. The link's name carries them,
+  // and the badge is hidden from the reader so the number is not read twice.
+  getMock.mockResolvedValueOnce({ data: { meta: { unreadCount: 4 }, data: [] } });
+  mount();
+  await waitFor(() => expect(badge()).toBe("4"));
+  expect(screen.getByRole("link", { name: "Notifications, 4 unread" })).toBeTruthy();
   expect(badge()).toBe("4");
 });
 

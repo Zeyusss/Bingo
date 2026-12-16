@@ -47,7 +47,7 @@ const queueRow = {
 // "200.00 EGP" as the amount still owed, so a document-wide text match would pass on the row
 // and never look at the sentence this row is about.
 const noticeText = (container: HTMLElement): string =>
-  container.querySelector(".border-green-200")?.textContent ?? "";
+  container.querySelector('[data-testid="refund-settle-notice"]')?.textContent ?? "";
 
 it("asks for the reference the route requires, and sends it, before anything is recorded", async () => {
   // Row 1442. This screen posted an empty body, so the route had nothing to tie the
@@ -75,6 +75,21 @@ it("asks for the reference the route requires, and sends it, before anything is 
   // Trimmed on the way out: a trailing space is a different key from the one on the
   // bank line, and the ledger row keeps what it is given.
   expect(http.post.mock.calls[0][1]).toEqual({ reference: "VF-9" });
+});
+
+it("gives the reference field a placeholder that fits inside it", () => {
+  // The field is `sm:w-96` with `px-3`, so 334px of inner width in Poppins at 16px. The old
+  // placeholder measured 508px against it and clipped at "for the", so the guidance was hidden
+  // rather than shortened. jsdom does not lay out, so this pins the string the measurement chose;
+  // the fit itself was measured in the app's compiled Tailwind at that width, and a longer string
+  // fails here before it fails on a screen.
+  http.get.mockResolvedValue({ data: { orders: [queueRow], total: 1, totalPages: 1 } });
+  render(<RefundsNeedingAttentionPage />);
+  return screen.findByRole("button", { name: "Record a hand payout" }).then(() => {
+    fireEvent.click(screen.getByRole("button", { name: "Record a hand payout" }));
+    const field = screen.getByLabelText(/Transfer or receipt reference/) as HTMLInputElement;
+    expect(field.getAttribute("placeholder")).toBe("Bank, wallet or receipt it came from");
+  });
 });
 
 const settleAndReadNotice = async (answer: unknown): Promise<string> => {

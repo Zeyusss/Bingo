@@ -1823,7 +1823,17 @@ export default function CaseRefundPanel({
               id="settle-reference"
               value={reference}
               onChange={(e) => setReference(e.target.value)}
-              placeholder={closeOnly ? "Where you saw the refund, if you want it kept on the case" : "The bank, wallet or receipt reference for the transfer you made"}
+              // The field is 358px of usable width (sm:w-96's 384, minus px-3's 24, minus the 2px
+              // border), and its font is ui-sans-serif at 16px here and at 14px on the refunds page
+              // - both read from the computed style, not assumed. The old required string ran past
+              // that at every render tried (508px and 401px in two browsers), so it clipped at "for
+              // the" and the guidance was hidden rather than shortened. The replacement measures
+              // 287.6px here and 251.7px at 14px on the refunds page. The label above already says
+              // "Transfer or receipt reference" and the note below already says what the reference
+              // is for, so the placeholder only has to say where to find it. This arm has no note
+              // under it, so its placeholder carries the whole prompt and says what to write as
+              // well as where.
+              placeholder={closeOnly ? "What you saw, and where" : "Bank, wallet or receipt it came from"}
               className="block w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4"
             />
             {!closeOnly && (

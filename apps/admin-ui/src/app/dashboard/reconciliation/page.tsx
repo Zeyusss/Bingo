@@ -799,13 +799,17 @@ const ReconciliationQueuePage = () => {
                             for the reasons that are not one of those families. A lost-chargeback
                             row keeps its own note instead, because that note is this reason. */}
                         {ownReason(row) && !offersChargebackClose(row) && (
-                          <div className="mb-1 max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
+                          <div
+                            data-testid="action-detail"
+                            className="mb-1 max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
+                          >
                             {ownReason(row)}
                           </div>
                         )}
                         {isCompletionRefusedReconciliation(row) && (
                           <div
                             id={`completion-refused-why-${row.id}`}
+                            data-testid="action-detail"
                             className="mb-1 max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                           >
                             <span className="block font-medium text-gray-700">
@@ -817,6 +821,7 @@ const ReconciliationQueuePage = () => {
                         {isLostClaimReconciliation(row) && (
                           <div
                             id={`lost-claim-why-${row.id}`}
+                            data-testid="action-detail"
                             className="mb-1 max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                           >
                             <span className="block font-medium text-gray-700">
@@ -840,6 +845,7 @@ const ReconciliationQueuePage = () => {
                             </button>
                             <p
                               id={`action-why-${row.id}`}
+                              data-testid="action-detail"
                               className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                             >
                               {chargebackCloseNote(chargebackCloseAsksProvider(row))}
@@ -857,6 +863,7 @@ const ReconciliationQueuePage = () => {
                             </button>
                             <p
                               id={`action-why-${row.id}`}
+                              data-testid="action-detail"
                               className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                             >
                               The money has already gone back in full, so this closes the order as
@@ -866,7 +873,9 @@ const ReconciliationQueuePage = () => {
                         ) : rowMoney(row) === "partial" ? (
                           <div className="flex flex-col items-start gap-1">
                             <span className="whitespace-nowrap text-xs font-semibold text-gray-900">Refunded in part</span>
-                            <p className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
+                            <p
+                              data-testid="action-detail"
+                              className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
                               The money came back in part, so the order is still open: closing it
                               would say the buyer got all of it back.
                             </p>
@@ -876,7 +885,9 @@ const ReconciliationQueuePage = () => {
                             <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
                               Refund committed, not paid out
                             </span>
-                            <p className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
+                            <p
+                              data-testid="action-detail"
+                              className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
                               {committedRefusal(row)}
                             </p>
                           </div>
@@ -885,7 +896,9 @@ const ReconciliationQueuePage = () => {
                             <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
                               {onRecordLabel(row)}
                             </span>
-                            <p className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
+                            <p
+                              data-testid="action-detail"
+                              className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
                               {onRecordRefusal(row)}
                             </p>
                           </div>
@@ -896,6 +909,7 @@ const ReconciliationQueuePage = () => {
                             </span>
                             <p
                               id={`expiry-decision-owed-${row.id}`}
+                              data-testid="action-detail"
                               className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                             >
                               {decisionOwedSentence(row)}{" "}
@@ -933,6 +947,7 @@ const ReconciliationQueuePage = () => {
                             {!isLostClaimReconciliation(row) && (
                               <p
                                 id={`action-why-${row.id}`}
+                                data-testid="action-detail"
                                 className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                               >
                                 This asks the payment provider first. If the buyer has already been

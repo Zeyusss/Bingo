@@ -212,7 +212,11 @@ const RefundsNeedingAttentionPage = () => {
       )}
 
       {notice && (
-        <div className="mb-4 rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800">
+        <div
+          role="status"
+          data-testid="refund-settle-notice"
+          className="mb-4 rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800"
+        >
           {notice}
         </div>
       )}
@@ -228,7 +232,11 @@ const RefundsNeedingAttentionPage = () => {
             id="settle-reference"
             value={reference}
             onChange={(e) => setReference(e.target.value)}
-            placeholder="The bank, wallet or receipt reference for the transfer you made"
+            // The same field as the case panel's, with the same 358px of usable width, at 14px
+            // rather than 16px (read from the computed style). The old string measured 351px here
+            // and did not clip, so this one is changed for consistency rather than to fix a
+            // defect: one field, one prompt. The replacement measures 251.7px.
+            placeholder="Bank, wallet or receipt it came from"
             className="block w-full sm:w-96 rounded-lg border border-amber-300 bg-white px-3 py-2 text-amber-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
           />
           <p className="mt-1 mb-3 text-xs">
