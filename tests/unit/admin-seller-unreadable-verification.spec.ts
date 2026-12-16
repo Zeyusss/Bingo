@@ -125,7 +125,9 @@ describe("repairing the value", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     // The write is pinned to the version the repair read, so a second admin cannot land on top.
     expect(db.sellers.updateMany).toHaveBeenCalledWith({
-      where: { id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") },
+      // The version pin, and the approve path's own `isBlocked: false`: a blocked seller's
+      // verification is not something this console moves.
+      where: { id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z"), isBlocked: false },
       data: { verificationStatus: "Pending" },
     });
     // The record: who, what it was, what it became.
@@ -135,6 +137,35 @@ describe("repairing the value", () => {
       expect.objectContaining({ id: sellerId }),
       expect.objectContaining({ statusFrom: "Verified", statusTo: "Pending" }),
     );
+  });
+
+  it("refuses a row whose status reads, because that is a review and not a repair", async () => {
+    // The precondition that makes the endpoint do what its name says. Without it, POSTing
+    // Approved onto a row that reads Pending answers 200 and writes an audit row labelled
+    // "repair_unreadable" whose own statusFrom says Pending - and it would reach `Approved`
+    // without a reviewer, which is the value `accountCheckRefusal` reads as "a person reviewed
+    // the identity" when it decides whether a payout destination may be recorded as verified.
+    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: "Pending" }]);
+
+    const { res, next } = await repair({ verificationStatus: "Approved" });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0].message)).toMatch(/review decision rather than a repair/);
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the stored value cannot be read, rather than writing blind", async () => {
+    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    db.sellers.aggregateRaw.mockRejectedValue(new Error("connection reset"));
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it("refuses a value this build does not know", async () => {

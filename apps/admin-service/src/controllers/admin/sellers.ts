@@ -695,9 +695,41 @@ export const repairVerificationStatus = async (
       return res.status(404).json({ success: false, message: "Seller not found" });
     }
     const stored = await storedVerificationStatus(sellerId);
+    // A repair must verify the condition it repairs, or it is just a second writer of a column
+    // that has an owner. Three states are refused here and each one is a different mistake:
+    //
+    // - the stored value reads as a member of the enum: that row's status is a REVIEW DECISION,
+    //   not an unreadable record, and the verifications screen is the only path that records who
+    //   reviewed it, when, and why. Writing the column from here would be a second way to reach
+    //   `Approved` - and `accountCheckRefusal` (packages/utils/seller-payout-destinations.ts)
+    //   treats exactly that value as "a person reviewed the identity", while `isVerified`, the
+    //   reviewer and the timestamps stay untouched. A payout destination would be recordable as
+    //   verified on documents nobody looked at.
+    // - the stored value could not be read at all: nothing here knows whether there is anything
+    //   to repair, and a write on that information is a guess about a row.
+    // - the column is absent: it reads as its default, which is a legal state rather than an
+    //   unreadable one.
+    const storedValue = typeof stored.value === "string" ? stored.value : null;
+    if (stored.error) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "The stored verification status could not be read, so nothing was written. Reload the seller and check the row before trying again.",
+      });
+    }
+    if (!storedValue || (VERIFICATION_STATUSES as readonly string[]).includes(storedValue)) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "This seller's verification status is a value this build reads, so it is a review decision rather than a repair. Use the verifications screen: it records the reviewer, the time and the notes, and it sets the flags an approved seller needs.",
+      });
+    }
 
     const written = await prisma.sellers.updateMany({
-      where: { id: sellerId, updatedAt: current.updatedAt },
+      // `isBlocked: false` is the approve path's own intent (verifications.ts refuses a blocked
+      // seller outright), and matching it here costs nothing: a blocked seller's verification is
+      // not something this console should move.
+      where: { id: sellerId, updatedAt: current.updatedAt, isBlocked: false },
       data: { verificationStatus: value as VerificationStatusValue },
     });
     if ((written?.count ?? 0) === 0) {
