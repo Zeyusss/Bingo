@@ -322,3 +322,57 @@ describe("the raise writes the settlement into the order's own log", () => {
     expect(appendClaim).toEqual({ id: "order-refund-1", refundedMinor: TOTAL_MINOR });
   });
 });
+
+describe("the raise states the money that moved, not the column's shortfall", () => {
+  const settled = (double: any) => double.rows.order_events.filter((row: any) => row.kind === "refund_settled");
+
+  it("records the whole charge when a reservation had already committed part of it", async () => {
+    // Muse's row, traced: a case decision reserved 300.00 of a 1,000.00 order through
+    // `recordRefundedMinor` with no money moved, which raises the committed figure and leaves the
+    // marker at nothing. The provider then refunds the whole charge. The column's shortfall is
+    // 700.00 and the money that moved is 1,000.00; a marker written with the shortfall would record
+    // 700.00 of the 1,000.00 that went back, and `full` would read false over a fully refunded order.
+    const { tx, double } = install(
+      orderRow({ total: 1000, refundedMinor: 300_00, refundSettledMinor: null, refundStatus: "manual_pending" }),
+    );
+
+    const raised = await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: 1000_00, refundIds: ["re_1"] });
+
+    expect(raised).toEqual({ ok: true, refundedTotal: 1000_00 });
+    expect(double.rows.orders[0].refundSettledMinor).toBe(1000_00);
+    const events = settled(double);
+    expect(events).toHaveLength(1);
+    expect(events[0].data.amountMinor).toBe(1000_00);
+    expect(events[0].data.amountMinor).not.toBe(700_00);
+    expect(events[0].data.full).toBe(true);
+  });
+
+  it("adds only what the marker had not already counted", async () => {
+    // The other direction: 400.00 of real money is already in the marker on a 1,000.00 order, so
+    // this raise adds the remaining 600.00 - not the column's shortfall and not the total, either of
+    // which would count the 400.00 twice in the fold.
+    const { tx, double } = install(
+      orderRow({ total: 1000, refundedMinor: 400_00, refundSettledMinor: 400_00, refundStatus: "pending" }),
+    );
+
+    await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: 1000_00, refundIds: ["re_2"] });
+
+    expect(double.rows.orders[0].refundSettledMinor).toBe(1000_00);
+    const events = settled(double);
+    expect(events).toHaveLength(1);
+    expect(events[0].data.amountMinor).toBe(600_00);
+    expect(events[0].data.full).toBe(true);
+  });
+
+  it("appends nothing when the marker already stands at the total", async () => {
+    // A raise whose committed figure was behind a marker that already says the whole order settled
+    // moves no money: the column catches up with the marker and there is no settlement to record.
+    const { tx, double } = install(
+      orderRow({ total: 300, refundedMinor: 100_00, refundSettledMinor: 300_00, refundStatus: "manual_pending" }),
+    );
+
+    await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_3"] });
+
+    expect(settled(double)).toHaveLength(0);
+  });
+});

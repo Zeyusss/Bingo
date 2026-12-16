@@ -801,14 +801,26 @@ export const raiseRefundedMinorToTotal = async (input: {
       // An increment, never an assignment, except on a row that has no amount at
       // all - where there is nothing to lower.
       refundedMinor: unset ? input.totalMinor : { increment: differenceMinor },
-      // The settled marker rises by the same difference, never to the total: a part
-      // refund already settled 150 of a 300 order, and the write that settles the rest
-      // adds the other 150. Assigning the total here would read 450 settled on a 300
-      // order, which is the arithmetic that goes wrong in a part-then-full sequence.
+      // The settled marker rises by the money that moved, never by the column's shortfall.
+      //
+      // The two are different figures and the difference is a reservation: `recordRefundedMinor`
+      // raises `refundedMinor` without touching the marker when nothing has moved yet, so a case
+      // decision that reserved 300 of a 1,000 order leaves the column at 300 and the marker at 0.
+      // A provider refund of the whole charge then moves 1,000, and the column's shortfall is 700 -
+      // writing 700 to the marker would record 700 of the 1,000 that went back, word the buyer's
+      // page "partly refunded" over a fully refunded order, and price a later hand payout from a
+      // marker that undercounts the money. So the marker rises to the total, by what the marker has
+      // not yet counted: `totalMinor - markerBefore`, which is the money this refund moved and the
+      // record had not.
+      //
+      // It still never assigns the total: a part refund already settled 150 of a 300 order leaves
+      // the marker at 150, and the write that settles the rest adds the other 150. Assigning the
+      // total here would read 450 settled on a 300 order, which is the arithmetic that goes wrong
+      // in a part-then-full sequence.
       ...settledMarkerFor({
         currentMarker: fresh?.refundSettledMinor ?? null,
         statusBefore: fresh?.refundStatus ?? null,
-        amountMovedMinor: differenceMinor,
+        amountMovedMinor: Math.max(0, input.totalMinor - Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)))),
         committedTotalAfterMinor: input.totalMinor,
         now: new Date(),
         refundIds: input.refundIds ?? undefined,
@@ -824,17 +836,20 @@ export const raiseRefundedMinorToTotal = async (input: {
   // the refund as pending over money the provider had sent back. The append is inside the caller's
   // transaction, after the write it describes, so the two commit together or not at all.
   //
-  // The amount is the difference this write moved, never the order's total: on a row that already
-  // recorded part of its refund the total would count the earlier money a second time in the fold.
-  // `full` is read off the marker this write leaves, against the order's total, which is the same
-  // figure `settledMarkerFor` above just moved.
+  // The amount is the money that moved, which is what the marker above was raised by - not the
+  // column's shortfall, which is smaller by whatever a reservation had already committed without
+  // moving it. On a row where the marker already counted part of this money the figure is smaller
+  // than the order's total, and the fold adds it to what the log already carries. `full` is read off
+  // the marker this write leaves, against the order's total.
   const after = await input.tx.orders.findUnique({
     where: { id: input.orderId },
     select: { refundSettledMinor: true },
   });
+  const markerBeforeMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+  const movedMinor = Math.max(0, input.totalMinor - markerBeforeMinor);
   const markerAfterMinor = Math.max(0, Math.round(Number(after?.refundSettledMinor ?? 0)));
   const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0).sort();
-  const settledInOrderLog = await recordOrderEventIn(
+  const settledInOrderLog = movedMinor > 0 ? await recordOrderEventIn(
     input.tx,
     {
       orderId: input.orderId,
@@ -851,7 +866,7 @@ export const raiseRefundedMinorToTotal = async (input: {
           : `provider-refund:raise:${differenceMinor}:${markerAfterMinor}`,
       at: new Date(),
       data: {
-        amountMinor: differenceMinor,
+        amountMinor: movedMinor,
         full: input.totalMinor > 0 && markerAfterMinor >= input.totalMinor,
         // No case decided this money: a provider refund moved it.
         caseId: null,
@@ -872,7 +887,7 @@ export const raiseRefundedMinorToTotal = async (input: {
       where: { id: input.orderId, refundedMinor: input.totalMinor },
       data: {},
     },
-  );
+  ) : { count: 1, seq: null };
   if (settledInOrderLog.count !== 1) {
     // Committing the raise without the event is the defect this append closes, so the transaction
     // rolls back rather than recording money the order's log does not carry.
