@@ -9,6 +9,7 @@ import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { normalizeRoutePath } from "./normalize-path";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
+import { installChatSocketUpgrade } from "./chat-socket-upgrade";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import { createRateLimiter, createApiBackstopLimiter, createApiRouteLimiter, createDashboardBackstopLimiter, createDashboardRouteLimiter, limitFromEnv } from "./rate-limiters";
 import cookieParser from "cookie-parser";
@@ -456,8 +457,15 @@ const boot = async () => {
   const server = app.listen(port, () => {
     console.log(`api-gateway running on port ${port}`);
   });
+  // The chat socket is the one route an HTTP proxy cannot carry: a WebSocket asks
+  // the server to stop parsing HTTP at the upgrade, which is past the point
+  // express-http-proxy works at. It arrives on this same server and this same
+  // path, and is tunnelled to chatting-service from here. Every other route,
+  // including every HTTP request to /chatting, is untouched: this listens for
+  // upgrades only.
+  const closeChatTunnels = installChatSocketUpgrade(server, services.chatting);
   server.on("error", console.error);
-  installGracefulShutdown({ service: "api-gateway", server });
+  installGracefulShutdown({ service: "api-gateway", server, closeSockets: closeChatTunnels });
 };
 
 void boot();

@@ -15,6 +15,10 @@ const MAIL = "http://localhost:8025";
 const USER_UI = "http://localhost:3000";
 const SELLER_UI = "http://localhost:3001";
 const ADMIN_UI = "http://localhost:3002";
+// The chat socket the UIs are built with: the gateway's own address and the path
+// it upgrades. Derived rather than written out so a run against another gateway
+// measures that gateway.
+const CHAT_SOCKET = GATEWAY.replace("http", "ws") + "/chatting";
 const OUT = "tests/ui/out";
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -256,6 +260,49 @@ async function main() {
     expect(item && item.productId === data.product.id, "the order does not hold the product from the cart");
     const after = await prisma.products.findUnique({ where: { id: data.product.id } });
     expect(after.stock === 4, `stock is ${after.stock}, expected 4`);
+  });
+
+  // The chat socket a build opens has to arrive at the gateway, because that is
+  // the only address DEPLOY.md publishes and the gateway is what turns the
+  // upgrade into a connection to the chatting service. Both UIs used to be built
+  // with that service's own port, so this browser proved a shape the deployment
+  // cannot produce: the socket worked only where nothing else did. Two things are
+  // measured here - the app's own socket points at the gateway, and a handshake
+  // through the gateway opens and stays open, which a refused upgrade never does
+  // and a rejected session loses within a moment (the service closes 4001).
+  await flow("customer: the chat socket opens through the gateway and stays open", browser, async (p) => {
+    const appSocket = p.waitForEvent("websocket", {
+      predicate: (ws) => {
+        const url = new URL(ws.url());
+        return /^\/chatting\/?$/.test(url.pathname) && url.port === new URL(GATEWAY).port;
+      },
+      timeout: 60000,
+    }).catch(() => null);
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
+    const opened = await appSocket;
+    expect(opened, `the app opened no chat socket at ${CHAT_SOCKET} after login`);
+
+    // The event above fires when the browser sends the request, not when the
+    // socket opens, so on its own it would pass for an app socket that was
+    // requested and then died - which is the defect this cut exists for. So the
+    // app's own socket is watched: a refused upgrade never opens and a rejected
+    // session is closed 4001 within a moment, so "still not closed after five
+    // seconds" is the state a working socket is in. `close` on a Playwright
+    // WebSocket arrived in 1.48 and the run pins 1.49.1.
+    let appSocketClosed = null;
+    opened.on("close", () => { appSocketClosed = "closed"; });
+    await p.waitForTimeout(5000);
+    expect(!appSocketClosed, `the app's chat socket closed within 5s of opening: ${opened.url()}`);
+
+    const outcome = await p.evaluate((url) => new Promise((resolve) => {
+      const ws = new WebSocket(url);
+      const events = [];
+      ws.onopen = () => events.push("open");
+      ws.onerror = () => events.push("error");
+      ws.onclose = (e) => { events.push(`close:${e.code}`); resolve(events.join(",")); };
+      setTimeout(() => resolve(events.join(",") || "no event"), 6000);
+    }), CHAT_SOCKET);
+    expect(outcome === "open", `the chat socket through the gateway reported ${outcome}`);
   });
 
   await flow("seller: login and create a product with the form", browser, async (p) => {

@@ -24,7 +24,12 @@ const { summaryLines } = require("./results-summary.js");
 const { waitUntil, NOTIFY_MARKER_DEADLINE_MS, MAIL_DEADLINE_MS } = require("./wait-until.js");
 
 const GATEWAY = process.env.E2E_GATEWAY || "http://localhost:8080";
-const CHATTING_WS = process.env.E2E_CHATTING_WS || GATEWAY.replace("8080", "6006");
+// The chat socket goes through the gateway, because that is the only address a
+// deploy publishes and the only way the socket reaches the service there. This
+// used to be the chatting service's own port, so the check passed against a
+// shape DEPLOY.md forbids - a socket that only works on a private port says
+// nothing about the deployment, and the upgrade was never exercised.
+const CHATTING_WS = process.env.E2E_CHATTING_WS || `${GATEWAY}/chatting`;
 const MAIL = process.env.E2E_MAIL || "http://localhost:8025";
 const prisma = new PrismaClient();
 const redis = new Redis(process.env.REDIS_DATABASE_URL);
@@ -2677,16 +2682,22 @@ await check("chat websocket: bad token refused, a chat message reaches the selle
     w.on("error", () => done({ closed: -1 }));
     setTimeout(() => done({ closed: 0 }), 12000);
   });
+  // This socket now goes through the gateway, so a close that is not 4001 has two
+  // possible authors: the chat service refusing the token (4001, what this
+  // asserts) or the gateway failing the upgrade before the service saw it (a
+  // handshake error, a 502, a close with no code). The message names both, so a
+  // red here sends the reader to the right log instead of to the chat service
+  // for a fault in the door.
   const bad = await connect("access_token=forged-token");
-  expect(bad.closed === 4001, `forged token close code ${bad.closed}`);
+  expect(bad.closed === 4001, `forged token close code ${bad.closed} - 4001 is the chat service refusing the token; anything else can be the gateway failing the upgrade through ${CHATTING_WS} (check the api-gateway log as well as chatting-service's)`);
 
   const convo = await call("POST", "/chatting/api/create-user-conversationGroup", { jar: userJar, body: { sellerId: state.sellerId } });
   const convoId = convo.json?.conversation?.id || convo.json?.conversationGroup?.id || convo.json?.id;
   expect(convoId, `no conversation id in ${JSON.stringify(convo.json).slice(0, 150)}`);
   const sellerWs = await connect(sellerJar.header());
-  expect(!sellerWs.closed, `seller ws closed ${sellerWs.closed}`);
+  expect(!sellerWs.closed, `seller ws closed ${sellerWs.closed} through ${CHATTING_WS} - the upgrade can have failed at the gateway or the chat service`);
   const userWs = await connect(userJar.header());
-  expect(!userWs.closed, `user ws closed ${userWs.closed}`);
+  expect(!userWs.closed, `user ws closed ${userWs.closed} through ${CHATTING_WS} - the upgrade can have failed at the gateway or the chat service`);
   const body = `hello ${run}`;
   userWs.send(JSON.stringify({ type: "NEW_MESSAGE", fromUserId: state.userId, toUserId: state.sellerId, messageBody: body, conversationId: convoId, senderType: "user" }));
   let got = null;

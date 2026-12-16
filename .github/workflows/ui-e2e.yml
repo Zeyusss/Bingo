@@ -256,8 +256,15 @@ jobs:
           # one when it has no key to mount a form with, so this run does not
           # exercise the provider path at all. The refund flows in e2e.yml are
           # what exercise the stand-in.
-          start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:6006 NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000
-          start_ui seller-ui 3001 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:6006 NEXT_PUBLIC_SERVER_URL=http://localhost:3001 NEXT_PUBLIC_SERVER_URI=http://localhost:3001 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
+          # The chat socket points at the gateway, which is the only address
+          # DEPLOY.md publishes and the only one that can be: pointing it at
+          # the chatting service's own port built a storefront the documented
+          # deployment cannot produce, and a socket that only ever worked on
+          # that private port said nothing about the shape that ships. The
+          # click flow below opens one through the gateway and fails if it does
+          # not stay open, so this value is measured rather than assumed.
+          start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:8080/chatting NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000
+          start_ui seller-ui 3001 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:8080/chatting NEXT_PUBLIC_SERVER_URL=http://localhost:3001 NEXT_PUBLIC_SERVER_URI=http://localhost:3001 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           start_ui admin-ui 3002 NEXT_PUBLIC_SERVER_URI=http://localhost:8080 NEXT_PUBLIC_SOCKET_URI=ws://localhost:6008 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           down=0
           for p in 3000 3001 3002; do
