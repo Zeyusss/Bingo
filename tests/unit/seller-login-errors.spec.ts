@@ -140,8 +140,12 @@ describe("a seller row this build cannot read", () => {
     isDeleted: false,
     tokenVersion: 0,
   };
+  // The wording is the one this build's installed client actually produces, read off the live
+  // stack: the enum name and the value both arrive quoted. An unquoted fixture here is a shape
+  // nothing emits, and it is why the first cut of this refusal passed its cases and changed
+  // nothing a seller saw.
   const unreadable = () => {
-    const error: any = new Error("Value Escalated not found in enum VerificationStatus");
+    const error: any = new Error("Value 'Escalated' not found in enum 'VerificationStatus'");
     error.name = "PrismaClientUnknownRequestError";
     return error;
   };
@@ -210,6 +214,7 @@ describe("a seller row this build cannot read", () => {
     const wordings = [
       "Value Escalated not found in enum VerificationStatus",
       "Value 'Escalated' not found in enum VerificationStatus",
+      "Value 'Escalated' not found in enum 'VerificationStatus'",
     ];
     for (const wording of wordings) {
       const logged = jest.spyOn(console, "error").mockImplementation(() => {});

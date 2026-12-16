@@ -541,14 +541,19 @@ const unreadableVerificationStatus = (error: unknown): string | null => {
   const name = String((error as any)?.name ?? "");
   const message = String((error as any)?.message ?? "");
   if (name !== "PrismaClientUnknownRequestError") return null;
-  if (!/not found in enum VerificationStatus/i.test(message)) return null;
+  // The installed client puts single quotes round both the value and the enum name -
+  // `Value 'Verified' not found in enum 'VerificationStatus'`, measured on the live stack against
+  // this build's own client - so the enum name is matched with or without them. The unquoted form
+  // is matched too: a client that words it the older way is the same failure and takes the same
+  // path, and a message naming no enum at all still does not.
+  if (!/not found in enum [\x27\x22]?VerificationStatus[\x27\x22]?/i.test(message)) return null;
   // The value itself, which is the only place it appears: the log line an operator needs to
   // correct the row by hand.
   // The value, with or without the quotes a client version may put round it, because the log line
   // is the only place it appears and an operator needs it to find the row. A message this build
   // does not recognise still refuses by name - the failure is the same one - and the log says so
   // rather than inventing a value.
-  const named = /Value ['"]?([^'"]+?)['"]? not found in enum VerificationStatus/i.exec(message);
+  const named = /Value [\x27\x22]?([^\x27\x22]+?)[\x27\x22]? not found in enum [\x27\x22]?VerificationStatus[\x27\x22]?/i.exec(message);
   return named ? named[1] : "(value not named in the error)";
 };
 
