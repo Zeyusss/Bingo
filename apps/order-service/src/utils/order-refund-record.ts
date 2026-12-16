@@ -90,10 +90,14 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
 });
 
 /**
- * The states the refund recorder refuses to price again: money back, the bank's decision about the
- * same money, and a case that has already recorded the amount it is about to pay. Read from the
- * recorder's own early return rather than restated, so the obligation below and the record that
- * follows the send cannot drift about which rows are somebody else's answer.
+ * The states this write refuses to overwrite: money back, the bank's decision about the same money,
+ * and a case that has already recorded the amount it is about to pay - the three the refund recorder
+ * also refuses to price again (recordRefundFigures, orders.ts).
+ *
+ * A new literal array, not something read from the recorder. It is written beside the reason for
+ * each state so a reader can check it against the recorder by eye; do not read this as "derived
+ * from the recorder", because nothing here is. If the recorder's own early return grows a state,
+ * this array does not follow it on its own.
  */
 const REFUND_SETTLED_ELSEWHERE = ["refunded", "disputed", "manual_pending"] as const;
 
@@ -112,16 +116,30 @@ const REFUND_SETTLED_ELSEWHERE = ["refunded", "disputed", "manual_pending"] as c
  * what the sweep selects and what makes a crashed send recoverable rather than lost. The outcome
  * is still written after the send, by the claim that follows it.
  *
- * The guard is the recorder's own early-return set and nothing wider: this write skips a row only
- * where the record that follows the send would also refuse to price it - `refunded`, `disputed`,
- * `manual_pending` (recordRefundFigures, orders.ts). A row at `manual` or `unverified` is still a
- * row the recorder would write, so the obligation must land there too; skipping it would leave the
- * window open on exactly the rows a person is being asked to pay.
+ * The guard names only the three states above. A row at `manual` or `unverified` is still a row the
+ * recorder would write, so the obligation lands there too: skipping it would leave the window open
+ * on exactly the rows a person is being asked to pay, which is the state the cancel door is most
+ * expensive on. Claiming such a row is safe rather than destructive because the provider is asked
+ * before any send on it - the send carries an idempotency key stable across a redelivery
+ * (processRefund.ts, `order-refund-${order.id}`), and the sweep selects `pending` and `unverified`
+ * rows and records the provider's own answer instead of sending again. So claiming turns the row
+ * into `pending` and the next sweep asks the provider; skipping it would leave the row as it was
+ * and the next sweep would ask the provider. Neither loses money, which is why the choice here is
+ * about which row state is more useful, not about whether the money is safe.
  *
- * That is not hypothetical. This write stamps `pending` without moving the order's status, the
- * reconciliation sweep flips a `pending` row older than a day to `manual` on the status alone
- * (settle-pending-refund.ts:693), and a row left at `pending_payment` with `manual` is inside every
- * arm's selection here - so a redelivery would send, skip the obligation, and reopen the window.
+ * THIS IS A RECORD AND NOT A GATE. None of the three arms consults the ids this returns; the send
+ * happens whatever it answers. So the guard has no effect on the money - only on the row it leaves
+ * behind - and a reader should not take it for a send guard.
+ *
+ * Neither `manual` nor `unverified` is reachable from these arms today: both are Cancelled-row
+ * states, written inside settlePendingRefund, and the arms select `pending_payment` and `abandoned`
+ * rows (orders.ts and shared.ts), so a row carrying either state is outside every arm's selection.
+ * An earlier version of this comment claimed the sweep flips a stale pending row to `manual` on a
+ * pending_payment row; it does not - the sweep selects Cancelled rows only (order-lifecycle.job.ts)
+ * and never sees what this write leaves.
+ *
+ * `manual_settled` is deliberately absent, not forgotten: it is a case-row state and never an
+ * orders.refundStatus, so it falls through harmlessly.
  */
 export const recordRefundObligation = async (
   db: any,
