@@ -102,7 +102,15 @@ export const handlePaidOrderCannotComplete = async (details: {
   // no word to the buyer.
   statuses?: string[];
 }): Promise<"refunded" | "held" | "unread"> => {
-  const { processRefund } = require("../../utils/processRefund");
+  // Typed as the module's own shape, so the compiler sees the call below rather than an `any`: an
+  // untyped require is how the cancel path came to pass `amountMinor` inside the order object, where
+  // the send reads nothing at all and asked the provider for the order's whole total (row fixed in
+  // #1956). What the call depends on is the one-argument shape: no options, and `total: 0`, which
+  // processRefund reads as the whole intent - "A zero/unknown total means the call is for the whole
+  // intent (the out-of-stock path closes the entire session on purpose)" - so a later edit that
+  // moves a figure into the order object, or passes a total it means as money, is a type error here
+  // rather than a silent over-refund.
+  const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
   const statuses = details.statuses?.length ? details.statuses : ["pending_payment"];
   const couponUnavailable = details.reason === "coupon-unavailable";
   // The refund is idempotent per key, and the key names the reason so a session

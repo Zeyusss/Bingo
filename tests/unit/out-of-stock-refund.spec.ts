@@ -185,6 +185,27 @@ describe("handlePaidOrderCannotComplete", () => {
     });
   });
 
+  it("asks for the whole intent in one argument, which is what total 0 means", async () => {
+    // The shape this call depends on, pinned at runtime because the typing only makes it a compile
+    // error to get it wrong. This arm refunds the entire session in one send, so it passes the order
+    // with `total: 0` and NO options - processRefund reads a zero or unknown total as the whole
+    // intent ("A zero/unknown total means the call is for the whole intent (the out-of-stock path
+    // closes the entire session on purpose)"). A figure moved onto the order object here would be
+    // read as nothing at all and the send would still be for the whole intent, which is the shape
+    // that made the cancel path refund 300.00 for a 50.00 partial refund (#1956).
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "pending_payment", items: [{ productId: "p1", quantity: 1 }] },
+    ]);
+    await handlePaidOrderCannotComplete(details);
+
+    expect(processRefund).toHaveBeenCalledTimes(1);
+    const args = processRefund.mock.calls[0];
+    // One argument: the options are where an amount would go, and this arm has none to give.
+    expect(args).toHaveLength(1);
+    expect(args[0]).toMatchObject({ total: 0, paymentIntentId: "pi_1" });
+    expect(Object.keys(args[0])).not.toContain("amountMinor");
+  });
+
   it("refunds nothing and closes nothing while a case holds the money", async () => {
     // The refund covers the whole session in one provider call, so one held order
     // stops the run: paying here would sit outside the case's refund key and the

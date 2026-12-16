@@ -108,8 +108,13 @@ export const stripeProvider: PaymentProvider = {
     // Required here rather than imported at the top: processRefund builds a
     // Stripe client at module load, and a COD-only deployment has no key for it.
     // Same pattern the order controllers use for the same reason.
+    // Typed as the module's own shape, for the reason the order controllers give at their own
+    // requires: an untyped require erases the call's shape, which is how a partial refund came to be
+    // requested at the order's whole total (#1956). What this call depends on is the two-argument
+    // form: the order carries identity and its own total, and the figure this send moves is
+    // `amountMinor` in the options - the only place processRefund reads it.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { processRefund } = require("./processRefund");
+    const { processRefund } = require("./processRefund") as typeof import("./processRefund");
     let result: any;
     try {
       result = await processRefund(order, { amountMinor, idempotencyKey });
