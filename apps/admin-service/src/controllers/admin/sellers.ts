@@ -6,7 +6,7 @@ import { retireSeller } from "./seller-retirement";
 import { ConflictError, ValidationError } from "@packages/error-handler";
 import { auditAdminAction } from "../../utils/admin-audit";
 import { pathParam } from "@packages/middleware/params";
-import { notDeletedRequired } from "@packages/libs/mongo/unset";
+import { liveSellerIs, notDeletedRequired } from "@packages/libs/mongo/unset";
 import {
   pickFields,
   sellerDetailSelect,
@@ -726,10 +726,12 @@ export const repairVerificationStatus = async (
     }
 
     const written = await prisma.sellers.updateMany({
-      // `isBlocked: false` is the approve path's own intent (verifications.ts refuses a blocked
-      // seller outright), and matching it here costs nothing: a blocked seller's verification is
-      // not something this console should move.
-      where: { id: sellerId, updatedAt: current.updatedAt, isBlocked: false },
+      // The live-seller clause comes from the shared module, not written here: `isBlocked: false`
+      // and the not-deleted arm are one definition (packages/libs/mongo/unset.ts), and a second
+      // spelling in a controller is exactly what seller-not-deleted-absent.spec.ts exists to catch.
+      // It is also the approve path's own intent - verifications.ts refuses a blocked seller
+      // outright - so a blocked seller's verification is not something this console moves.
+      where: { id: sellerId, updatedAt: current.updatedAt, ...liveSellerIs },
       data: { verificationStatus: value as VerificationStatusValue },
     });
     if ((written?.count ?? 0) === 0) {

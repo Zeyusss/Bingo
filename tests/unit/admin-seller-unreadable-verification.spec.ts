@@ -127,7 +127,15 @@ describe("repairing the value", () => {
     expect(db.sellers.updateMany).toHaveBeenCalledWith({
       // The version pin, and the approve path's own `isBlocked: false`: a blocked seller's
       // verification is not something this console moves.
-      where: { id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z"), isBlocked: false },
+      where: {
+        id: sellerId,
+        updatedAt: new Date("2026-12-16T09:00:00Z"),
+        // From the shared module rather than spelled here: `isBlocked: false` plus the
+        // not-deleted arm is one definition, and a hand-written copy in a controller is the
+        // class seller-not-deleted-absent.spec.ts exists to catch.
+        isBlocked: false,
+        isDeleted: { not: true },
+      },
       data: { verificationStatus: "Pending" },
     });
     // The record: who, what it was, what it became.

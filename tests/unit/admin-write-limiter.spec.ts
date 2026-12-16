@@ -121,9 +121,9 @@ it("keys the four buyer notification writes on the buyer, not on an admin and no
 it("mounts the write limiter after authorization on every real write registration", () => {
   const source = readFileSync(join(__dirname, "../../apps/admin-service/src/routes/admin.routes.ts"), "utf8");
   const writes = source.match(/router\.(?:post|put|patch|delete)\([\s\S]*?\);/g) || [];
-  // 35 before the commission rate became a setting; the rate write is the 36th
-  // and the loop below is what checks it, not this number.
-  expect(writes.length).toBe(36);
+  // 35 before the commission rate became a setting; the rate write is the 36th, and the seller
+  // verification repair is the 37th. The loop below is what checks each one, not this number.
+  expect(writes.length).toBe(37);
   for (const route of writes) {
     expect(route).toContain("adminWriteLimiter");
     const roleAt = Math.max(route.indexOf("isAdmin,"), route.indexOf("hasUserAccount,"));
