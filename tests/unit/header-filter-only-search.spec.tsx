@@ -106,7 +106,7 @@ it("renders no blank row for a recent search already stored as empty", async () 
   const heading = await screen.findByText("Recent Searches");
   // The labels, not the buttons: each row is a button with a nested remove button, so counting
   // buttons counts two per entry and would call a single row "two".
-  const labels = heading.parentElement!.querySelectorAll("span.text-sm");
+  const labels = heading.parentElement!.querySelectorAll('[data-testid="recent-search-label"]');
   expect(labels.length).toBe(1);
   expect(labels[0].textContent).toBe("vase");
 });

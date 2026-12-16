@@ -17,7 +17,7 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ push, replace: jest.fn(), refresh: jest.fn() }),
 }));
 
-import { render, fireEvent } from "@testing-library/react";
+import { render, fireEvent, screen, within } from "@testing-library/react";
 import {
   CATEGORY_OPTIONS,
   resolveCategoryValues,
@@ -26,15 +26,35 @@ import SidebarMobile, { CATEGORY_SLUGS } from "../../apps/user-ui/src/shared/wid
 
 const CANONICAL_LABELS = new Set(CATEGORY_OPTIONS.map((option) => option.label));
 
+// The drawer names its two lists, so the entries are found by the list they belong to and their
+// role. They used to be found by the rule under each one, which is a styling change away from
+// matching nothing - and matching nothing made every case below pass over an empty array.
 const renderCategories = () => {
-  const { container } = render(<SidebarMobile isOpen onClose={jest.fn()} />);
-  return Array.from(container.querySelectorAll("li")).filter((node) =>
-    String(node.className).includes("border-b"),
-  );
+  render(<SidebarMobile isOpen onClose={jest.fn()} />);
+  return within(screen.getByRole("list", { name: "Categories" })).getAllByRole("listitem");
 };
 
 beforeEach(() => {
   push.mockClear();
+});
+
+it("says which of the two lists is showing", () => {
+  // Both tabs are drawn the same way apart from a rule under the active one, which is nothing to a
+  // reader. Pressed says which list is on screen; the rule stays as the picture of the same fact.
+  render(<SidebarMobile isOpen onClose={jest.fn()} />);
+  const categories = screen.getByRole("button", { name: "Categories" });
+  const menu = screen.getByRole("button", { name: "Menu" });
+  // The two are one choice, not two independent switches: the group is what makes the auto-unpress
+  // of the other button part of the model a reader hears.
+  const group = screen.getByRole("group", { name: "Drawer sections" });
+  expect(group.contains(categories)).toBe(true);
+  expect(group.contains(menu)).toBe(true);
+  expect(categories.getAttribute("aria-pressed")).toBe("true");
+  expect(menu.getAttribute("aria-pressed")).toBe("false");
+
+  fireEvent.click(menu);
+  expect(categories.getAttribute("aria-pressed")).toBe("false");
+  expect(menu.getAttribute("aria-pressed")).toBe("true");
 });
 
 it("names every entry by a canonical slug", () => {

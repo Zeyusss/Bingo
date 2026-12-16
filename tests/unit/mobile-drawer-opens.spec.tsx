@@ -33,7 +33,7 @@ jest.mock("../../apps/user-ui/src/styles/root.css", () => ({}));
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import React from "react";
-import { render, fireEvent, screen } from "@testing-library/react";
+import { render, fireEvent, screen, within } from "@testing-library/react";
 import Header from "../../apps/user-ui/src/shared/widgets/Header";
 
 const APP = join(__dirname, "../..", "apps/user-ui/src/app");
@@ -46,9 +46,9 @@ const drawer = (container: HTMLElement) =>
 it("opens the panel when the menu button is clicked", () => {
   const { container } = render(React.createElement(Header));
   expect(drawer(container)!.className).toContain("-translate-x-full");
-  const menu = container.querySelector("svg.lucide-menu");
+  const menu = screen.getByLabelText("Open menu");
   expect(menu).not.toBeNull();
-  fireEvent.click(menu!);
+  fireEvent.click(menu);
   // The class the frame never saw: the panel is on the page, not parked off the left edge.
   expect(drawer(container)!.className).toContain("translate-x-0");
   expect(drawer(container)!.className).not.toContain("-translate-x-full");
@@ -72,11 +72,11 @@ it("is opened by a real button with a name, not a bare icon", () => {
 
 it("closes it again from the panel's own close control", () => {
   const { container } = render(React.createElement(Header));
-  fireEvent.click(container.querySelector("svg.lucide-menu")!);
+  fireEvent.click(screen.getByLabelText("Open menu"));
   expect(drawer(container)!.className).toContain("translate-x-0");
-  const close = drawer(container)!.querySelector("svg.lucide-x") as Element | null;
+  const close = within(drawer(container)!).getByLabelText("Close menu");
   expect(close).not.toBeNull();
-  fireEvent.click(close!);
+  fireEvent.click(close);
   expect(drawer(container)!.className).toContain("-translate-x-full");
 });
 
@@ -84,9 +84,7 @@ it("keeps the mobile bar on screen after a downward scroll", () => {
   // The bar used to translate to -100% on any downward scroll. On a phone it is the only control
   // that opens the drawer, so that state is the state where the drawer is unreachable.
   const { container } = render(React.createElement(Header));
-  const bar = Array.from(container.querySelectorAll("div")).find((node) =>
-    String(node.className).includes("lg:hidden") && String(node.className).includes("fixed top-0"),
-  ) as HTMLElement | undefined;
+  const bar = container.querySelector('[data-testid="mobile-bar"]') as HTMLElement | null;
   expect(bar).toBeTruthy();
   const before = bar!.className;
   Object.defineProperty(window, "scrollY", { value: 600, configurable: true });
@@ -131,7 +129,7 @@ it("gives the way out of the drawer a square target the row cannot squash", () =
   expect(classes(close)).toContain("shrink-0");
 
   const row = close.parentElement!;
-  const searchIcon = row.querySelector("svg.lucide-search")!;
+  const searchIcon = row.querySelector('[data-icon="search"]')!;
   expect(searchIcon).not.toBeNull();
   expect(classes(searchIcon)).toContain("shrink-0");
   const input = row.querySelector("input")!;
@@ -176,13 +174,13 @@ it("draws a backdrop while the drawer is open, and not while it is closed", () =
     container.querySelector('[data-layer="drawer-backdrop"]') as HTMLElement | null;
 
   expect(backdrop()).toBeNull();
-  fireEvent.click(container.querySelector("svg.lucide-menu")!);
+  fireEvent.click(screen.getByLabelText("Open menu"));
   expect(backdrop()).not.toBeNull();
 });
 
 it("closes the drawer when the backdrop is tapped", () => {
   const { container } = render(React.createElement(Header));
-  fireEvent.click(container.querySelector("svg.lucide-menu")!);
+  fireEvent.click(screen.getByLabelText("Open menu"));
   const backdrop = container.querySelector('[data-layer="drawer-backdrop"]') as HTMLElement;
   expect(backdrop).not.toBeNull();
 
@@ -192,7 +190,7 @@ it("closes the drawer when the backdrop is tapped", () => {
 
 it("closes the drawer on Escape, the same way the filter panels do", () => {
   const { container } = render(React.createElement(Header));
-  fireEvent.click(container.querySelector("svg.lucide-menu")!);
+  fireEvent.click(screen.getByLabelText("Open menu"));
   expect(drawer(container)!.className).toContain("translate-x-0");
 
   fireEvent.keyDown(document, { key: "Escape" });
@@ -226,8 +224,8 @@ it("installs one listener for the open panel and takes it away again, so re-rend
   const addSpy = jest.spyOn(document, "addEventListener");
   const removeSpy = jest.spyOn(document, "removeEventListener");
   try {
-    const { container, rerender, unmount } = render(React.createElement(Header));
-    fireEvent.click(container.querySelector("svg.lucide-menu")!);
+    const { rerender, unmount } = render(React.createElement(Header));
+    fireEvent.click(screen.getByLabelText("Open menu"));
     rerender(React.createElement(Header));
     rerender(React.createElement(Header));
     rerender(React.createElement(Header));
