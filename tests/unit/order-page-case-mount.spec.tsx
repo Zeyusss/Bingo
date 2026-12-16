@@ -123,6 +123,6 @@ describe("the order page and the case on it", () => {
     // The panel draws nothing when there is no case: the page is what it was, and no
     // sentence about a case is invented for an order that has none.
     expect(screen.queryByText("Case on this order")).toBeNull();
-    expect(screen.queryByText("Refund by hand")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
   });
 });

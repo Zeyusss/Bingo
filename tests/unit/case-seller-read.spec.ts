@@ -14,6 +14,10 @@ jest.mock("@packages/libs/prisma", () => {
     // The admin's read now asks the order whether a chargeback stands in the way of
     // a hand payout, so the mock has to answer that query as well as the case one.
     orders: { findUnique: jest.fn() },
+    // The admin's read asks the ledger whether a person paid this by hand - the settle route's own
+    // cod_settlement debit - so the mock has to answer that query too. Without it the read throws
+    // before it answers, and every case here fails on a status it never called.
+    ledger_entries: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), aggregate: jest.fn() },
   };
   return { __esModule: true, default: prisma };
 });
@@ -86,6 +90,9 @@ beforeEach(() => {
     where.id === "shop-1" ? { id: "shop-1", sellerId: "seller-1" } : null,
   );
   db.orders.findUnique.mockResolvedValue(NO_DISPUTE);
+  // No settle-route debit on this case, which is what the ledger answers for a case no person paid
+  // by hand. Undefined would read as "a row came back" and make every case here a hand payout.
+  db.ledger_entries.findFirst.mockResolvedValue(null);
 });
 
 describe("who may read a case", () => {

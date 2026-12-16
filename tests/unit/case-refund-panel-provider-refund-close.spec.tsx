@@ -72,7 +72,7 @@ const unreadableBody = (extra: any = {}) => ({ data: { case: handCase(), ...extr
 
 const mount = async () => {
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
 };
 
 it("closes a covered case on a refunded order as a provider refund", async () => {

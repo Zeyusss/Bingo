@@ -146,10 +146,10 @@ it("takes the settled figures from the re-read, not the ones the panel priced be
   // The fresh read's case row is what the state cell and the reopen block are built from,
   // so a re-read that refreshed nothing would leave both on the pre-write answer.
   // The reopen control only exists because the re-read said the case can be reopened, so it
-  // is the surface that proves the fresh answer was taken - the state cell says "paid" from
-  // the recorded flag either way.
+  // is the surface that proves the fresh answer was taken - the state cell says "Refund issued"
+  // from the recorded flag either way.
   await waitFor(() => expect(screen.getByText("Reopen this case")).toBeTruthy());
-  expect(screen.queryByText(/waiting to be paid by hand/)).toBeNull();
+  expect(screen.getByText("Refund issued")).toBeTruthy();
   // And the cell names the refund the case settled, not a payout figure: once the money has
   // moved the question the cell answers changes from "how much do I hand over" to "what was
   // refunded", and the answer to the second is the decision.

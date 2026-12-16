@@ -8,6 +8,7 @@ import { toMinorUnits } from "@packages/utils/currency";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 import { caseRefusalCopy, splitRefusalText } from "./case-refusal-copy";
 import { caseHandRefundPrice, type CaseHandRefundPrice } from "@packages/utils/order-status";
+import { REFUND_STATES, refundLabelFor, type RefundState } from "@packages/utils/refund-copy";
 import {
   actorWords,
   ago,
@@ -161,10 +162,18 @@ type FailureSource = "close" | "part" | "refund" | "settle" | "reopen";
 
 type ReopenState = { available: boolean; refusal: { code: string; message: string } | null } | null;
 
+// The money's words come from `packages/utils/refund-copy`, which is where every state in the shared
+// union has a label already. This used to dress the two states that happened to be on hand here and
+// let every other value through as its own enum with the underscores swapped, which is how "manual
+// settled" reached an admin's screen while the order list called the same row "Refund paid by hand"
+// (row 2617). A value outside the union keeps the enum's words: the order's column can read
+// `partially_refunded`, which no case row carries and no label names, and inventing a word for it here
+// would be the second vocabulary this exists to remove.
 const stateWords = (status?: string | null): string => {
-  if (status === "manual_pending") return "waiting to be paid by hand";
-  if (status === "refunded") return "paid";
-  return (status ?? "no refund").replace(/_/g, " ");
+  if (!status) return "no refund";
+  return (REFUND_STATES as readonly string[]).includes(status)
+    ? refundLabelFor(status as RefundState)
+    : status.replace(/_/g, " ");
 };
 
 // Row 1326. The states that name no figure each end with the same second fact: what the
@@ -322,6 +331,9 @@ export default function CaseRefundPanel({
   const [baseMinor, setBaseMinor] = useState<number | null | undefined>(undefined);
   const [settledAt, setSettledAt] = useState<string | null | undefined>(undefined);
   const [orderRefundStatus, setOrderRefundStatus] = useState<string | null>(null);
+  // The ledger's own record of a hand payout, from the case read. Not inferred from the status:
+  // three writers set `manual_settled` and two of them pay nobody (row 2617).
+  const [handPayoutRecorded, setHandPayoutRecorded] = useState(false);
   // The figure the order records as still owed. It comes from the case route rather than from
   // the row, because the row is the case and this figure lives on the order. The clear control
   // is drawn from it, and its own two states are kept apart from the payout's: a clear that
@@ -448,6 +460,7 @@ export default function CaseRefundPanel({
           setBaseMinor(readMinor(res?.data?.refundSettledBaseMinor));
           setSettledAt(res?.data?.refundSettledAt ?? null);
           setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
+          setHandPayoutRecorded(res?.data?.handPayoutRecorded === true);
           setOrderRefundOwedMinor(readMinor(res?.data?.orderRefundOwedMinor));
         }
       } catch (err: any) {
@@ -602,6 +615,22 @@ export default function CaseRefundPanel({
   // money went back over. The figure the function already carries is what says so.
   const coveredMinor = price?.kind === "covered" ? price.settledSinceDecisionMinor : null;
   const waiting = row.refundStatus === "manual_pending" && !recorded && !taken && !blocked;
+  // Whether a person paid this by hand, from the case read's own record of the settle route's
+  // `cod_settlement` debit - a positive fact, not one inferred from the status. `recorded` and
+  // `taken` are both false on a reload of a case settled yesterday, which is the ordinary way an
+  // admin opens it, so the covered arm printed "No hand payout" under a card whose own log line said
+  // a hand payout had been recorded on that order (row 2617).
+  //
+  // The status cannot stand in for it: three writers set `manual_settled` and two of them pay
+  // nobody - the lost-chargeback close and the provider-paid close - so a status-based signal put a
+  // hand-payout claim on rows where no hand paid anything.
+  // A case that settled with no payout behind it is not a hand payout, whatever its status says.
+  // On the lost-chargeback close the order's own status is cleared to null, so the state word fell
+  // back to the case's `manual_settled` and the card said "Refund paid by hand" in the cell and
+  // quoted it in the sentence above - over a log line two rows below saying it was not paid by
+  // hand. The money is back either way, which is what that word is for.
+  const settledWord = (status?: string | null): string =>
+    status === "manual_settled" && !handPayoutRecorded ? stateWords("refunded") : stateWords(status);
   // A row this screen cannot price still has one exit on this screen: when the order reads
   // "refunded" the settle route closes the case without a figure (case-decision.ts, the
   // refunded branch, which runs before it prices anything and answers
@@ -1028,7 +1057,11 @@ export default function CaseRefundPanel({
     // not had. What it does have is its own state, and that is what a person needs
     // here: whose turn it is.
     if (undecided) return caseStateWord(row.status);
-    if (!waiting) return stateWords(row.refundStatus);
+    // The order's word, with the case's as the fallback - the same expression the decided
+    // paragraph below prints, so the cell and that sentence answer one question with one word.
+    // They used to read different fields: on a settled hand payout the order read "refunded" and
+    // the case read "manual_settled", and the panel printed both on one screen (row 2617).
+    if (!waiting) return settledWord(orderRefundStatus ?? row.refundStatus);
     if (noFigure === "covered") return "returned by the payment provider";
     if (noFigure === "no_decision") return "no refund agreed";
     // One word for one gap, whichever way the row reached it: money that went back and
@@ -1117,7 +1150,7 @@ export default function CaseRefundPanel({
         ) : (
           <p className="text-sm text-gray-400 mb-4">
             {row.refundStatus
-              ? `This case is decided, and the order's refund reads "${stateWords(orderRefundStatus ?? row.refundStatus)}". Nothing is paid by hand from this screen.`
+              ? `This case is decided, and the order's refund reads "${settledWord(orderRefundStatus ?? row.refundStatus)}". Nothing is paid by hand from this screen.`
               : "This case is decided and the order records no refund. Nothing is paid by hand from this screen."}
           </p>
         )}
@@ -1172,7 +1205,15 @@ export default function CaseRefundPanel({
                     formatEgp((recorded ? recordedMinor ?? decisionMinor : decisionMinor) / 100)
                   : amount ??
                   (noFigure === "covered"
-                    ? "No hand payout"
+                    ? // A settled row names the refund amount that is recorded, whatever paid it -
+                      // the ledger marker decides who paid, not whether an amount is shown. A row
+                      // still waiting on a hand payout keeps "No hand payout", where that is true:
+                      // the provider returned the decision and nobody paid by hand (row 2617).
+                      row.refundStatus === "manual_settled"
+                      ? coveredMinor !== null
+                        ? formatEgp(coveredMinor / 100)
+                        : "Not on record"
+                      : "No hand payout"
                     : noFigure === "no_decision"
                       ? "None agreed"
                       : noFigure === "unprovable"
@@ -1189,7 +1230,12 @@ export default function CaseRefundPanel({
             <dd className="font-semibold text-gray-200">{orderRef}</dd>
           </div>
           <div>
-            <dt className="text-xs uppercase tracking-wide text-gray-400">Case state</dt>
+            {/* The cell holds the case's own state only while nothing has been decided; once a
+                decision exists it holds the refund's state, and the label says so rather than
+                leaving a reader to guess which field the word came from (row 2617). */}
+            <dt className="text-xs uppercase tracking-wide text-gray-400">
+              {undecided ? "Case state" : "Refund state"}
+            </dt>
             <dd className="font-semibold text-gray-200">{stateCell()}</dd>
           </div>
         </dl>
