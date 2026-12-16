@@ -460,10 +460,11 @@ describe("cancelOrder", () => {
     // 50.00. The earlier case in this file carries refundedMinor 0, where the total and the room
     // are the same number and a cap that forgot the committed figure reads as a right one.
     //
-    // The base is 0 because it has to be: this door refuses a row where any money has settled
-    // (order-cancel-refund-on-record.ts), so a reachable cancellation always measures its cap from
-    // a marker of zero. The subtraction is the figure that can be wrong here, and that is what this
-    // case holds.
+    // The base is 0 on this row because nothing has settled on it, not because a settled row
+    // cannot reach this claim: the door refuses one only when nothing is left to send or when a
+    // remainder is left above zero (cancel-refusal.ts:107-108), and the case below carries a row
+    // that settles money and still reaches the claim. The subtraction of the committed figure is
+    // what this case holds.
     const order = {
       ...baseOrder,
       status: "Paid",
@@ -482,6 +483,41 @@ describe("cancelOrder", () => {
     // queued. A cap priced at the whole total would pin 10000 here and never match the row it wrote.
     expect(undo.where.AND).toEqual([{ refundOwedMinor: 5000 }, { refundSettledBaseMinor: 0 }]);
     expect(undo.data).toMatchObject({ refundOwedMinor: null, refundSettledBaseMinor: null });
+  });
+
+  it("pins the base the row actually carries when the committed figure already covers the total", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    // The row the door allows because nothing is left to commit: 300.00 is committed, 200.00 of it
+    // has settled, so this cancellation queues a cap of 0 while 100.00 is still owed to the buyer -
+    // the row cancel-refusal.ts:114-119 describes in its own words. The base is the marker the cap
+    // is measured from, and here it is 200.00: a release pinned to a constant zero would never
+    // match the row the claim wrote, and the cap would stay on a Paid order.
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      total: 300,
+      refundedMinor: 30000,
+      refundSettledMinor: 20000,
+    };
+
+    await run(order);
+
+    const [claim, undo] = tx.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(claim.data).toMatchObject({ refundOwedMinor: 0, refundSettledBaseMinor: 20000 });
+    expect(undo.where.AND).toEqual([{ refundOwedMinor: 0 }, { refundSettledBaseMinor: 20000 }]);
+    expect(undo.data).toMatchObject({ refundOwedMinor: null, refundSettledBaseMinor: null });
+
+    // The disagreement this row records rather than fixes. The claim queues a cap of 0 - the total
+    // less what is committed, which is all that is left to commit - while the request asks the
+    // provider for the 100.00 still outstanding, the total less what settled. Both are right for
+    // their own question and on this row they are different numbers. That divergence is filed as its
+    // own row; a case that builds this row and says nothing about it leaves it in a comment.
+    expect(processRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ id: oid }),
+      expect.objectContaining({ amountMinor: 10000 }),
+    );
   });
 
   it("leaves the row to the sweep when the undo's own pin misses, and does not retry it", async () => {
