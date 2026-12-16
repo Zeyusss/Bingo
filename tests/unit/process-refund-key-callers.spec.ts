@@ -152,6 +152,39 @@ const PER_ATTEMPT = [
  * at its callers; a local assignment is a value like any other and is checked here; anything the
  * scan cannot find is refused rather than assumed absent.
  */
+/**
+ * The parameter list of the block that actually encloses the call, or null when there is none.
+ *
+ * The braces are counted from the start of the file to find the innermost block containing the call,
+ * then the `(` immediately before that block's `{` is its parameter list. That is scope rather than
+ * proximity: the earlier version looked for the name anywhere in the 4000 characters above the call,
+ * which is a guess - a wrapper whose own parameter carried a per-attempt default read as forwarded.
+ */
+const enclosingParameterList = (text: string, at: number): string | null => {
+  // Every block the call sits inside, innermost last. A `try {` or an `if {` has no parameter list,
+  // so the search walks outward to the first block that is a function body - otherwise a call inside
+  // a try block in a wrapper would read as having no enclosing function at all.
+  const open: number[] = [];
+  for (let i = 0; i < at; i += 1) {
+    if (text[i] === "{") open.push(i);
+    else if (text[i] === "}") open.pop();
+  }
+  for (let k = open.length - 1; k >= 0; k -= 1) {
+    let i = open[k] - 1;
+    while (i >= 0 && /\s/.test(text[i])) i -= 1;
+    if (text[i] !== ")") continue;
+    let parenDepth = 0;
+    for (let j = i; j >= 0; j -= 1) {
+      if (text[j] === ")") parenDepth += 1;
+      else if (text[j] === "(") {
+        parenDepth -= 1;
+        if (parenDepth === 0) return text.slice(j + 1, i);
+      }
+    }
+  }
+  return null;
+};
+
 const resolveShorthand = (
   call: CallSite,
   name: string,
@@ -169,20 +202,30 @@ const resolveShorthand = (
     found = { value: (m[1] ?? m[2] ?? "").trim(), index: m.index };
   }
   if (found) return { kind: "value", value: found.value };
-  // A parameter of the enclosing function: the nearest destructured or plain parameter list above
-  // the call that names it. `async refund({ order, amountMinor, idempotencyKey })` is this shape.
-  const parameter = new RegExp(`[({,]\\s*${name}\\s*[,)}:]`);
-  const windowStart = Math.max(0, call.at - 4000);
-  const windowText = before.slice(windowStart);
-  if (parameter.test(windowText)) return { kind: "forwarded" };
+  // A parameter of the enclosing function, read from that function's own parameter list rather than
+  // from the text above the call. A parameter with a default is not a forward: the default is the key
+  // this function sends whenever its caller omits one, so it is checked like any other value.
+  const parameters = enclosingParameterList(call.text, call.at);
+  if (parameters !== null) {
+    const withDefault = new RegExp(`[({,]\\s*${name}\\s*=\\s*([^,})]+)`).exec(parameters);
+    if (withDefault) return { kind: "value", value: withDefault[1].trim() };
+    const bare = new RegExp(`[({,]\\s*${name}\\s*(?=[,})=])`);
+    if (bare.test(parameters)) return { kind: "forwarded" };
+  }
   return { kind: "unresolved" };
 };
 
-const offendersOf = (calls: CallSite[]): string[] => {
+/**
+ * The offenders in a set of calls. `optionsIsFirst` is for the provider wrapper, whose options are
+ * its only argument - `refund({ order, amountMinor, idempotencyKey })`. Without it the arity guard
+ * below skipped every provider call before the key was looked at, so that block could not fail.
+ */
+const offendersOf = (calls: CallSite[], optionsIsFirst = false): string[] => {
   const offenders: string[] = [];
   for (const call of calls) {
-    if (call.args.length < 2) continue;
-    const form = keyFormOf(call.args.slice(1).join(", "));
+    const optionsAt = optionsIsFirst ? 0 : 1;
+    if (call.args.length <= optionsAt) continue;
+    const form = keyFormOf(call.args.slice(optionsAt).join(", "));
     const where = `${call.file}:${call.line}`;
     if (form.kind === "none") continue;
     if (form.kind === "spread") {
@@ -254,7 +297,35 @@ describe("the wrapper's own callers", () => {
   });
 
   it("pass a key the scan can see, derived from the order or the case", () => {
-    expect(offendersOf(calls)).toEqual([]);
+    expect(offendersOf(calls, true)).toEqual([]);
+  });
+
+  it("would red a per-attempt key at the case decision, which the arity guard used to skip", () => {
+    // The reviewer's mutation, as a case: the provider call has one argument, so before this the
+    // loop `continue`d before the key was ever read and the block could not fail.
+    const site: CallSite = {
+      file: "apps/order-service/src/utils/case-decision.ts",
+      line: 1938,
+      text: "lookup.provider.refund({ order, amountMinor, idempotencyKey: `retry-${Date.now()}` })",
+      at: 0,
+      args: ["{ order, amountMinor, idempotencyKey: `retry-${Date.now()}` }"],
+    };
+    expect(offendersOf([site], true)).toEqual([
+      "apps/order-service/src/utils/case-decision.ts:1938 passes idempotencyKey `retry-${Date.now()}`",
+    ]);
+  });
+
+  it("would red a spread at the case decision, which the header says is refused by name", () => {
+    const site: CallSite = {
+      file: "apps/order-service/src/utils/case-decision.ts",
+      line: 1938,
+      text: "lookup.provider.refund({ ...options })",
+      at: 0,
+      args: ["{ ...options }"],
+    };
+    expect(offendersOf([site], true)).toEqual([
+      "apps/order-service/src/utils/case-decision.ts:1938 spreads the options, so the scan cannot see the key (...options)",
+    ]);
   });
 });
 
