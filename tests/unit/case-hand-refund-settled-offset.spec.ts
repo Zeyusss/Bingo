@@ -521,3 +521,21 @@ it("reaches the word the buyer's page prints for a whole order refunded by hand"
 
   expect(state?.moneyState).toBe("refunded");
 });
+
+it("claims the row it just settled when it appends the event", async () => {
+  // The writer's own claim is the `where` this append hands it, and it has to name the state this
+  // settle wrote: with the id alone the claim cannot miss on a row this transaction just updated, so
+  // the throw that answers a miss would be dead and the comment above it would be claiming protection
+  // the code does not provide.
+  readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
+
+  await settle();
+
+  const claims = db.__tx.orders.updateMany.mock.calls.map(([args]: any[]) => args?.where);
+  const appendClaim = claims[claims.length - 1];
+  expect(appendClaim).toEqual({
+    id: ORDER_ID,
+    refundStatus: "refunded",
+    refundedMinor: 300_00,
+  });
+});

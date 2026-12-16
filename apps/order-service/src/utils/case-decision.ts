@@ -1244,6 +1244,14 @@ export const settleManualRefund = async (input: {
     // ledger above uses for this payout - so it cannot collide with the decision's event, which is
     // keyed `case-decision:<case>[:<generation>]`, and a retry of this settle appends nothing twice.
     //
+    // `full` is read off the settled marker this write leaves, against the order's total, rather than
+    // derived from the log this event joins. The two can disagree - an earlier settlement on this order
+    // that never wrote an event leaves the log summing to less than the columns - and the disagreement
+    // is one-sided on purpose: a buyer whose money fully went back must not read "partly refunded"
+    // because an older writer was silent. The event says what the platform actually settled; the log's
+    // short sum is the incomplete side, and the webhook and sweep sites of row 1985 are what close it
+    // one writer at a time. Where they disagree, the fold catches up to the row, not the other way.
+    //
     // The retry is refused before it reaches here by the rearmed compare-and-set above, which throws
     // when the order is not waiting on a hand refund; that is what makes the second call a no-op
     // rather than a second settlement, and it is pinned by a case that settles twice.
@@ -1265,16 +1273,25 @@ export const settleManualRefund = async (input: {
         },
       },
       {
-        // The columns and the ledger row are this write's own, above, in this transaction. The append
-        // claims the row as they left it and writes only the projection and the version the event's
-        // seq is taken from.
-        where: { id: orderCase.orderId },
+        // The columns and the ledger row are this write's own, above, in this transaction, and this is
+        // the claim that says so: the row this event joins must still carry the status and the committed
+        // figure this settle just set, so a row some other writer moved is not described by this event.
+        // The writer also answers zero for a key its log already holds, which is the second way this
+        // claim misses and the one a retried settle would meet if it ever reached here.
+        where: {
+          id: orderCase.orderId,
+          refundStatus: "refunded",
+          refundedMinor: committedAfterMinor,
+        },
         data: {},
       },
     );
     if (settledInOrderLog.count !== 1) {
       // A claim that matched nothing would commit the payout with no event in the order's log, which
       // is the defect this append closes; throwing keeps the money and its record in one transaction.
+      // Two shapes reach here - the row no longer carries what this write set, or the log already holds
+      // this settle's key - and both are refusals rather than no-ops, because the columns, the ledger
+      // row and the case event above have already moved by the time this line runs.
       throw new Error(
         "the order this hand payout belongs to could not take its refund event, so nothing was settled",
       );
