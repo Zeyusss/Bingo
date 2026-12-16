@@ -193,38 +193,45 @@ it("hides the button on a row the route would now allow, because the page cannot
   expect(button()).toBeNull();
 });
 
-it("says who is finishing the rest of a partly refunded order", async () => {
-  // The buyer's only route when the cancel door is closed by the refund already on the order: the
-  // page printed "150.00 EGP of 500.00 EGP has been refunded" and then nothing about the other
-  // 350.00. The sentence says who is finishing it and prints the remainder rather than the total -
-  // both figures are on this page and only one of them is still owed.
+it("says nothing when every penny of the committed refund has settled", async () => {
+  // Absent because nothing is unpaid - the first of the two reasons this file pins, and the one
+  // about the figure rather than the gate. The row is built so the figure is the only thing that
+  // can suppress the sentence: `manual_pending` is a state the ledger reserves money against, so
+  // the gate passes, and 150.00 committed with 150.00 settled leaves 0 in flight.
+  //
+  // This case used to assert the opposite on the same fixture - "350 EGP", the order total less
+  // what had settled. That is the false promise the cut removes: the row's own committed figure
+  // leaves nothing to pay, so 350.00 was money nobody had agreed to send. Keeping the old name
+  // with the assertion inverted would have left the name claiming the remainder, so it is renamed
+  // for the fact it pins.
   route(
     row({
       total: 500,
+      refundStatus: "manual_pending",
       refundedMinor: 15000,
       refundSettledMinor: 15000,
-      state: state({ moneyState: "partly_refunded" }),
+      state: state({ moneyState: "partly_refunded", refundedMinor: 15000 }),
     }),
   );
   render(<OrderPage />);
   await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
 
-  const line = screen.getByTestId("refund-finishing");
-  // The remainder, not the order total: 350 is owed, 500 is what was paid.
-  expect(line.textContent).toContain("350 EGP");
-  expect(line.textContent).not.toContain("500 EGP");
-  // Nothing handed back to the buyer to do: the work is ours, so the sentence does not tell them
-  // to get in touch about something we already know.
-  expect(line.textContent?.toLowerCase()).not.toContain("contact");
-  // And the button is gone, which is why the sentence has to exist.
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  // The button is gone as well: the refund on record closes the cancel door, so the page has to be
+  // silent rather than offering a cancel the route refuses.
   expect(button()).toBeNull();
 });
 
-it("takes the remainder from the committed figure when the settlement is not recorded", async () => {
-  // The shape that shipped wrong: the state says money came back, the committed figure says 150.00,
-  // and the settlement marker is empty. Reading the settled figure alone put the whole 500 in the
-  // sentence, two elements under a line saying 150.00 had been refunded - two figures disagreeing on
-  // one screen. The record holds the answer, so the sentence prints it.
+it("says nothing when an amount is recorded and no state says a payment is under way", async () => {
+  // Absent because nothing says a payment is under way - the second reason, and the one that has to
+  // be separated from the first. 150.00 is committed and nothing is recorded as settled, so the
+  // arithmetic says 150.00 is unpaid; the row still carries no refund state and no case carries one
+  // either. The column records an amount, and a state is what says someone is paying it. A page
+  // that printed "150.00 EGP is still to be paid to you" here would promise a refund the platform
+  // has never said it is making, which is worse than the remainder sentence this cut removes.
+  //
+  // The gate is what suppresses it, not the figure arm: that is why the fixture keeps its empty
+  // settlement marker and its empty state, and why the case above it builds a row the gate passes.
   route(
     row({
       total: 500,
@@ -236,9 +243,8 @@ it("takes the remainder from the committed figure when the settlement is not rec
   render(<OrderPage />);
   await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
 
-  const line = screen.getByTestId("refund-finishing");
-  expect(line.textContent).toContain("350 EGP");
-  expect(line.textContent).not.toContain("500 EGP");
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(screen.queryByText(/still to be paid to you/)).toBeNull();
 });
 
 it("says nothing when neither figure records what came back", async () => {
