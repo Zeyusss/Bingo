@@ -474,13 +474,40 @@ export const getSellerDetails = async (
         .json({ status: "error", message: "Invalid sellerId format" });
     }
 
-    const seller: any = await prisma.sellers.findUnique({
-      // A whole-object detail screen, projected explicitly: the view is the
-      // response, and the query adds the shop's orders the totals below are
-      // summed from, which the response does not carry.
-      select: sellerDetailSelect(),
-      where: { id: sellerId },
-    });
+    // The panel that would let a person repair an unreadable verificationStatus was the read
+    // that threw: the detail view selects the enum column, so one value outside the enum made
+    // the whole row unopenable. The fallback is narrow on purpose - only the enum error takes
+    // it - and it returns the row without the column plus the stored value read raw, so an
+    // admin can see what is actually there before choosing a replacement.
+    let unreadableVerificationStatus: { storedValue: unknown; absent: boolean; error?: string } | null = null;
+    let seller: any;
+    try {
+      seller = await prisma.sellers.findUnique({
+        // A whole-object detail screen, projected explicitly: the view is the
+        // response, and the query adds the shop's orders the totals below are
+        // summed from, which the response does not carry.
+        select: sellerDetailSelect(),
+        where: { id: sellerId },
+      });
+    } catch (error) {
+      if (!isUnreadableVerificationStatus(error)) throw error;
+      const { verificationStatus: _unreadable, ...readableSelect } = sellerDetailSelect() as Record<string, unknown>;
+      seller = await prisma.sellers.findUnique({
+        where: { id: sellerId },
+        select: readableSelect as any,
+      });
+      if (seller) {
+        const stored = await storedVerificationStatus(sellerId);
+        unreadableVerificationStatus = {
+          storedValue: stored.value ?? null,
+          absent: Boolean(stored.absent),
+          ...(stored.error ? { error: stored.error } : {}),
+        };
+        // The column is not in the row the response is built from, so the view has nothing to
+        // project for it: an absent field would read as "never set", which is a different fact.
+        seller = { ...seller, verificationStatus: null };
+      }
+    }
     if (!seller)
       return res
         .status(404)
@@ -548,10 +575,176 @@ export const getSellerDetails = async (
     res.status(200).json({
       success: true,
       seller: pickFields(seller, sellerView("adminDetail")),
+      // Present only when the typed read refused the row: the panel shows this instead of a
+      // status, names the stored value, and offers the repair.
+      ...(unreadableVerificationStatus ? { verificationStatusUnreadable: unreadableVerificationStatus } : {}),
       totalShopSales,
       uniqueBuyersCount: buyerIds.size,
       totalProductValue,
       totalPurchasesAnalytics,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// ---------------------------------------------------------------------------
+// A seller row whose `verificationStatus` this build cannot read.
+//
+// The enum is a Prisma enum, so a row carrying a value outside it cannot be
+// deserialised at all: every read that selects the column throws
+// PrismaClientUnknownRequestError before any field is returned. The login refuses
+// such a seller by name and tells them to contact support; the admin list still
+// finds them, because its select omits the column; and this panel - the one that
+// would let a person repair the row - was the read that threw.
+//
+// The fallback is deliberately narrow. It fires on that error and no other, so a
+// database that is down, a query that is wrong or a permission that is missing
+// still reaches the error handler as the failure it is rather than being relabelled
+// "unreadable". What it returns is the row without the column plus the stored value
+// read through the raw client, because the typed client is the thing that refuses
+// it: an admin choosing a replacement value has to see what is actually there.
+
+/** The values this build's client knows. The repair refuses anything else. */
+export const VERIFICATION_STATUSES = [
+  "None",
+  "Pending",
+  "Approved",
+  "Rejected",
+  "RequiresResubmission",
+] as const;
+
+export type VerificationStatusValue = (typeof VERIFICATION_STATUSES)[number];
+
+/**
+ * Whether a failed read is the enum one: a value in the row that this build's
+ * generated client does not know. Nothing else takes the fallback below.
+ */
+export const isUnreadableVerificationStatus = (error: unknown): boolean => {
+  const name = String((error as any)?.name ?? "");
+  const message = String((error as any)?.message ?? "");
+  if (name !== "PrismaClientUnknownRequestError") return false;
+  // The client quotes the enum name; the quotes are optional here because a
+  // version that stops quoting it is the same failure, and a guard that expected
+  // one spelling is how the login fix missed every real row.
+  return /not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?/i.test(message);
+};
+
+/**
+ * The stored value of the column, read without the typed client.
+ *
+ * `absent` and a null `value` are different facts - a column never written versus
+ * one written empty - and an admin repairing the row needs the difference, so this
+ * reports both rather than flattening them. A read that fails says so instead of
+ * pretending the field is empty.
+ */
+export const storedVerificationStatus = async (
+  sellerId: string,
+): Promise<{ value?: unknown; absent?: boolean; error?: string }> => {
+  try {
+    const answer = (await (prisma as any).sellers.aggregateRaw({
+      pipeline: [{ $match: { _id: { $oid: sellerId } } }, { $project: { verificationStatus: 1 } }],
+    })) as any[];
+    const row = Array.isArray(answer) ? answer[0] : undefined;
+    if (!row) return { error: "the seller document was not found" };
+    if (row.verificationStatus === undefined) return { value: null, absent: true };
+    return { value: row.verificationStatus, absent: false };
+  } catch (error: any) {
+    return { error: `the stored value could not be read: ${error?.message ?? error}` };
+  }
+};
+
+/**
+ * Repair a verificationStatus this build cannot read.
+ *
+ * One value on one row, and refused if the row moved: the pin is the `updatedAt`
+ * the repair read, so two admins opening the same broken seller cannot both write
+ * and the second is told the row changed rather than silently overwriting the
+ * first. The write is followed by a read that converts - the repair is only
+ * reported as done when the row now deserialises, which is the same "verified"
+ * half `recordVerifiedRepair` uses for unreadable cases.
+ *
+ * The audit row is the record: it names the admin, the target and both values, in
+ * the vocabulary the audit log keeps (fixed words, never free text).
+ */
+export const repairVerificationStatus = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const sellerId = pathParam(req, "sellerId");
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return next(new ValidationError("Invalid seller id format"));
+    }
+    const value = String(req.body?.verificationStatus ?? "");
+    if (!(VERIFICATION_STATUSES as readonly string[]).includes(value)) {
+      return next(
+        new ValidationError(
+          `verificationStatus must be one of ${VERIFICATION_STATUSES.join(", ")}`,
+        ),
+      );
+    }
+
+    const current = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      // No enum column in this select: the row is unreadable precisely because of it.
+      select: { id: true, updatedAt: true },
+    });
+    if (!current) {
+      return res.status(404).json({ success: false, message: "Seller not found" });
+    }
+    const stored = await storedVerificationStatus(sellerId);
+
+    const written = await prisma.sellers.updateMany({
+      where: { id: sellerId, updatedAt: current.updatedAt },
+      data: { verificationStatus: value as VerificationStatusValue },
+    });
+    if ((written?.count ?? 0) === 0) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "This seller row changed while it was being repaired, so nothing was written. Reload and check the row before trying again.",
+      });
+    }
+
+    // The repair is only done when the row converts. A write that landed and still
+    // does not read back is a different fault, and saying "repaired" would be a
+    // claim about a state nobody checked.
+    let repaired = false;
+    try {
+      const check = await prisma.sellers.findUnique({
+        where: { id: sellerId },
+        select: { id: true, verificationStatus: true },
+      });
+      repaired = String(check?.verificationStatus ?? "") === value;
+    } catch (error) {
+      logger.error(
+        `Repair of seller ${sellerId} wrote ${value} and the row still does not read: ${String((error as any)?.message ?? error)}`,
+      );
+    }
+    if (!repaired) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "The new value was written but the seller row still cannot be read, so this is not reported as repaired. A person has to look at the document.",
+      });
+    }
+
+    await auditAdminAction(
+      req,
+      "verification.repair_unreadable",
+      { type: "verification", id: sellerId, label: null },
+      {
+        statusFrom: typeof stored.value === "string" ? stored.value : null,
+        statusTo: value,
+        wasAbsent: Boolean(stored.absent),
+      },
+    );
+
+    return res.status(200).json({
+      success: true,
+      seller: { id: sellerId, verificationStatus: value },
     });
   } catch (error) {
     return next(error);

@@ -1,0 +1,175 @@
+// The console side of an unreadable verificationStatus.
+//
+// The login refuses such a seller by name and tells them to contact support. Support can find the
+// seller in the admin list - that select omits the column - but the detail panel is the read that
+// selects it, so it threw the same exception the login did: the one screen that could have repaired
+// the row was the one screen that could not open it. Measured against the real client at 35db7a79d:
+// the detail select throws PrismaClientUnknownRequestError, the same select minus the column reads,
+// aggregateRaw returns the stored string, and a typed update writes a legal value.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  return { createLogger: () => logger };
+});
+jest.mock("../../apps/admin-service/src/controllers/admin/seller-retirement", () => ({
+  retireSeller: jest.fn(async () => ({})),
+}));
+jest.mock("../../apps/admin-service/src/utils/admin-audit", () => ({
+  auditAdminAction: jest.fn(async () => ({})),
+}));
+jest.mock("@packages/libs/imagekit", () => ({
+  __esModule: true,
+  imagekit: { url: jest.fn(), upload: jest.fn(), deleteFile: jest.fn() },
+}));
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    sellers: { findUnique: jest.fn(), updateMany: jest.fn(), aggregateRaw: jest.fn() },
+    productAnalytics: { findMany: jest.fn() },
+  },
+}));
+
+import prisma from "@packages/libs/prisma";
+import { auditAdminAction } from "../../apps/admin-service/src/utils/admin-audit";
+import { getSellerDetails, repairVerificationStatus } from "../../apps/admin-service/src/controllers/admin/sellers";
+
+const db = prisma as any;
+const audit = auditAdminAction as jest.Mock;
+const sellerId = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+// The client's own words, captured from @prisma/client 6.10.1: the enum name is quoted.
+const enumError = () =>
+  Object.assign(
+    new Error("\nInvalid `prisma.sellers.findUnique()` invocation:\n\n\nValue 'Verified' not found in enum 'VerificationStatus'"),
+    { name: "PrismaClientUnknownRequestError" },
+  );
+
+const readableSeller = () => ({
+  id: sellerId,
+  name: "S",
+  email: "s@example.com",
+  phone_number: "+201000000000",
+  country: "EG",
+  isBlocked: false,
+  isDeleted: false,
+  createdAt: new Date(),
+  shop: { id: "shop1", products: [], followers: [], orders: [] },
+});
+
+const answer = () => {
+  const res: any = { status: jest.fn(), json: jest.fn() };
+  res.status.mockReturnValue(res);
+  res.json.mockReturnValue(res);
+  return res;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.productAnalytics.findMany.mockResolvedValue([]);
+});
+
+describe("the seller detail panel and a verificationStatus this build cannot read", () => {
+  it("opens the row anyway, and names the stored value", async () => {
+    db.sellers.findUnique.mockRejectedValueOnce(enumError()).mockResolvedValueOnce(readableSeller());
+    db.sellers.aggregateRaw.mockResolvedValue([{ _id: { $oid: sellerId }, verificationStatus: "Verified" }]);
+    const res = answer();
+
+    await getSellerDetails({ params: { sellerId } } as any, res, jest.fn());
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const body = res.json.mock.calls[0][0];
+    // The row is readable in every other respect, so the panel is not blank.
+    expect(body.seller.name).toBe("S");
+    // And the stored value is named: an admin picking a replacement has to see what is there.
+    expect(body.verificationStatusUnreadable).toMatchObject({ storedValue: "Verified", absent: false });
+    // Null rather than absent on the row: the column was not read, and "never set" is a different fact.
+    expect(body.seller.verificationStatus).toBeNull();
+  });
+
+  it("does not relabel any other failure as unreadable", async () => {
+    // A broad catch here would hide a database that is down, a wrong query or a missing
+    // permission behind a label that tells an admin to repair a row that is fine.
+    const failure = new Error("connect ECONNREFUSED 127.0.0.1:27017");
+    db.sellers.findUnique.mockRejectedValueOnce(failure);
+    const res = answer();
+    const next = jest.fn();
+
+    await getSellerDetails({ params: { sellerId } } as any, res, next);
+
+    expect(next).toHaveBeenCalledWith(failure);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(db.sellers.aggregateRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe("repairing the value", () => {
+  const repair = async (body: any) => {
+    const res = answer();
+    const next = jest.fn();
+    await repairVerificationStatus({ params: { sellerId }, body, user: { id: "admin-1" } } as any, res, next);
+    return { res, next };
+  };
+
+  it("writes one value, verifies the row now reads, and records both values", async () => {
+    db.sellers.findUnique
+      .mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") })
+      .mockResolvedValueOnce({ id: sellerId, verificationStatus: "Pending" });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: "Verified" }]);
+    db.sellers.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res, next } = await repair({ verificationStatus: "Pending" });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The write is pinned to the version the repair read, so a second admin cannot land on top.
+    expect(db.sellers.updateMany).toHaveBeenCalledWith({
+      where: { id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") },
+      data: { verificationStatus: "Pending" },
+    });
+    // The record: who, what it was, what it became.
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ user: { id: "admin-1" } }),
+      "verification.repair_unreadable",
+      expect.objectContaining({ id: sellerId }),
+      expect.objectContaining({ statusFrom: "Verified", statusTo: "Pending" }),
+    );
+  });
+
+  it("refuses a value this build does not know", async () => {
+    const { next, res } = await repair({ verificationStatus: "Verified" });
+
+    expect(next).toHaveBeenCalled();
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalledWith(200);
+  });
+
+  it("tells the admin the row moved rather than overwriting a repair", async () => {
+    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: "Verified" }]);
+    db.sellers.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0].message)).toMatch(/changed while it was being repaired/);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("does not claim a repair the row cannot prove", async () => {
+    // The write landed and the row still does not read. Saying "repaired" would be a claim about
+    // a state nobody checked, which is the failure the whole row is about.
+    db.sellers.findUnique
+      .mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") })
+      .mockRejectedValueOnce(enumError());
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: "Verified" }]);
+    db.sellers.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0].message)).toMatch(/still cannot be read/);
+    expect(audit).not.toHaveBeenCalled();
+  });
+});

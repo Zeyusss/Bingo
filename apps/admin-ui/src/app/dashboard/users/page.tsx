@@ -32,6 +32,16 @@ import { formatDay, formatMoment } from "@packages/utils/date";
 // every action on every seller row to the users endpoints. When the two lists
 // merge, tag rows with their source and have this prefer the tag, keeping the
 // no-role test as the fallback.
+// The values this build's client knows for sellers.verificationStatus. The repair endpoint
+// refuses anything else, so this list is the screen's copy of the same closed set.
+export const VERIFICATION_STATUS_CHOICES = [
+  "None",
+  "Pending",
+  "Approved",
+  "Rejected",
+  "RequiresResubmission",
+] as const;
+
 export const isSellerRow = (entity: any): boolean =>
   !!entity && (entity.role === "seller" || !entity.role);
 
@@ -210,6 +220,9 @@ const UsersPage = () => {
         return {
           type: "seller",
           data: res.data.seller,
+          // Present only when the typed read refused the row: the panel shows the stored value
+          // and offers the repair instead of a status it cannot render.
+          verificationStatusUnreadable: res.data.verificationStatusUnreadable ?? null,
           totalShopSales: res.data.totalShopSales,
           uniqueBuyersCount: res.data.uniqueBuyersCount,
           totalProductValue: res.data.totalProductValue,
@@ -364,6 +377,43 @@ const UsersPage = () => {
       toast.error(error?.response?.data?.message || "Failed to update status");
     },
   });
+
+  // The repair for a verificationStatus this build cannot read. One value on one row; the
+  // server refuses if the row moved, so a second admin is told rather than overwriting.
+  const repairVerificationMutation = useMutation({
+    mutationFn: async ({
+      id,
+      verificationStatus,
+    }: {
+      id: string;
+      verificationStatus: string;
+    }) => {
+      const response = await axiosInstance.post(
+        `/admin/api/sellers/${id}/verification-status`,
+        { verificationStatus },
+        { withCredentials: true }
+      );
+      return response.data;
+    },
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({
+        queryKey: ["view-details", viewEntityType, viewEntityId],
+      });
+      queryClient.invalidateQueries({
+        queryKey: [roleFilter === "seller" ? "sellers" : "users"],
+      });
+      toast.success(data?.message || "Verification status repaired");
+    },
+    onError: (error: any) => {
+      toast.error(
+        error?.response?.data?.message || "Failed to repair the verification status"
+      );
+    },
+  });
+  // What the admin is about to write. Pending is the safest default: it puts the seller back in
+  // the review queue rather than granting or denying anything on a value nobody has read yet.
+  const [repairVerificationValue, setRepairVerificationValue] =
+    useState<string>("Pending");
 
   const deleteMutation = useMutation({
     mutationFn: async (entity: any) => {
@@ -1096,6 +1146,67 @@ const UsersPage = () => {
                     )}
                   </div>
                 </div>
+                {viewDetails.verificationStatusUnreadable ? (
+                  <div className="mb-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
+                    <div className="font-bold">Verification record cannot be read</div>
+                    <div className="mt-1">
+                      This row stores{" "}
+                      <code className="rounded bg-amber-100 px-1 font-mono">
+                        {viewDetails.verificationStatusUnreadable.absent
+                          ? "(absent)"
+                          : String(
+                              viewDetails.verificationStatusUnreadable.storedValue
+                            )}
+                      </code>{" "}
+                      for the verification status, which this build does not
+                      recognise, so the seller cannot sign in and the review queue
+                      will never list them. Choose the value the record should
+                      hold: the repair is written to one row, refused if the row
+                      changed since it was read, and recorded against your admin
+                      account with both values.
+                    </div>
+                    {viewDetails.verificationStatusUnreadable.error && (
+                      <div className="mt-1 text-amber-800">
+                        {viewDetails.verificationStatusUnreadable.error}
+                      </div>
+                    )}
+                    <div className="mt-2 flex items-center gap-2">
+                      <select
+                        value={repairVerificationValue}
+                        onChange={(e) =>
+                          setRepairVerificationValue(e.target.value)
+                        }
+                        className="rounded border border-amber-300 bg-white px-2 py-1"
+                      >
+                        {VERIFICATION_STATUS_CHOICES.map((choice) => (
+                          <option key={choice} value={choice}>
+                            {choice}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        variant="outline"
+                        disabled={repairVerificationMutation.isPending}
+                        onClick={() => {
+                          if (!viewEntityId) return;
+                          repairVerificationMutation.mutate({
+                            id: String(viewEntityId),
+                            verificationStatus: repairVerificationValue,
+                          });
+                        }}
+                      >
+                        {repairVerificationMutation.isPending
+                          ? "Repairing..."
+                          : "Repair"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mb-2">
+                    <b>Verification:</b>{" "}
+                    {viewDetails.data.verificationStatus ?? "-"}
+                  </div>
+                )}
                 {viewDetails.data.shop && (
                   <div className="mb-2">
                     <h3 className="font-bold text-lg mb-1">Shop Info</h3>

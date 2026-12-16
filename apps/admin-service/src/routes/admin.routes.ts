@@ -30,6 +30,7 @@ import {
   restoreSeller,
   getUserDetails,
   getSellerDetails,
+  repairVerificationStatus,
   promoteSellerToAdmin,
   getConfig,
   addCategory,
@@ -335,6 +336,16 @@ router.get(
   isAuthenticated,
   isAdmin,
   getSellerDetails,
+);
+// The repair for a verificationStatus this build cannot read. A write, so it takes the same
+// guards every other admin write does: a fresh session, the CSRF token, and the write limiter.
+router.post(
+  "/sellers/:sellerId/verification-status",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  repairVerificationStatus,
 );
 router.get("/config", isAuthenticated, isAdmin, getConfig);
 router.post("/config/category", isAuthenticatedFresh, isAdmin, adminCsrf, adminWriteLimiter, addCategory);

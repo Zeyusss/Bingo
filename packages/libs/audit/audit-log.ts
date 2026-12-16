@@ -21,7 +21,20 @@ const NAME = /^[A-Za-z_]{1,40}$/;
 // the point is that a key cannot be a paragraph.
 const FIELD_KEY = /^[A-Za-z0-9_-]{1,40}$/;
 // string values that are fixed vocabulary, never free text
-const ENUM_KEYS = new Set(["newRole", "roleFrom", "roleTo", "reviewType", "decision", "status", "documentType"]);
+const ENUM_KEYS = new Set([
+  "newRole",
+  "roleFrom",
+  "roleTo",
+  "reviewType",
+  "decision",
+  "status",
+  // A repair of an unreadable enum value names both sides of the change: what the row stored and
+  // what it was set to. Both are fixed vocabulary - a member of the enum - so they belong here
+  // rather than in a second convention for the same fact.
+  "statusFrom",
+  "statusTo",
+  "documentType",
+]);
 const NAME_LIST_KEYS = new Set(["fields", "changedFields"]);
 
 /**

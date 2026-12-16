@@ -23,7 +23,7 @@ export { deleteSeller } from "./sellers";
 export { updateSeller } from "./sellers";
 export { demoteSellerToUser } from "./sellers";
 export { restoreSeller } from "./sellers";
-export { getSellerDetails } from "./sellers";
+export { getSellerDetails, repairVerificationStatus } from "./sellers";
 export { getConfig } from "./categories";
 export { addCategory } from "./categories";
 export { addSubcategory } from "./categories";

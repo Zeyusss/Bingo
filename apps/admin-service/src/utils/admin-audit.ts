@@ -22,6 +22,9 @@ export type AdminAuditAction =
   | "verification.approve"
   | "verification.reject"
   | "verification.require_resubmission"
+  // A repair of a verificationStatus this build cannot read: the row is unopenable until the
+  // value is corrected, so the record of what it was and what it became is the whole point.
+  | "verification.repair_unreadable"
   | "review.hide"
   | "review.delete"
   | "chat.view"
