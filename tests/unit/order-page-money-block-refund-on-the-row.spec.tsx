@@ -521,6 +521,13 @@ it("promises the rest only when a payment is committed and unpaid", async () => 
   render(<OrderPage />);
   await screen.findByTestId("money-block");
 
+  // Both lines on one fixture, because the pair is the defect this row was written for: the cash
+  // the buyer still owes and the refund still to come, the same figure in opposite directions.
+  // The split moved the direction words to their own case, which left no single fixture holding
+  // the two together - so they are held here, on the row that also pins the promise.
+  expect(paragraphs("money-block").join(" ")).toContain(
+    "You still owe the courier 337.25 EGP in cash",
+  );
   const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
     .replace(/\s+/g, " ")
     .trim();
