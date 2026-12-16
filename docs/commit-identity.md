@@ -240,3 +240,18 @@ arrive in. A changed line whose own text begins with `--` or `++` is dropped alo
 `---`/`+++` file headers. And it answers one question only - whether the changed lines are the same
 lines. Everything else a reviewer reads, the code around the change and what it now sits next to, is
 still the reviewer's.
+
+## The other half of the same rule: what a message may credit
+
+`scripts/check-commit-identity.js` refuses a commit that is not Zeyad's. `scripts/check-attribution-names.js` refuses a record that credits someone else with it: a tool or model name, the editor's name in its own context, a claim that the work was written, generated or produced by an agent, an assistant, a bot or a model, a `co-authored-by` trailer, or the robot emoji.
+
+It runs in CI on the same range the identity gate resolved, and the landing lane calls it once per field it can see and CI cannot - the pull-request title and body, comments, reviews, review comments and the merged message:
+
+    node scripts/check-attribution-names.js --range <a..b>
+    node scripts/check-attribution-names.js --field pr-body --file <path>
+
+Each refusal names the field, the rule and the exact substring, so a landing can be fixed without a second read.
+
+What it does not refuse, and this is the part that matters to an author: ordinary technical prose. This repository's data layer is MongoDB, so "a cursor the server closed under it" is accurate and passes; so does the class name `cursor-pointer`; so do the words assistant, agent and bot on their own, which are product vocabulary here. The rule this replaced matched the bare word case-insensitively and refused all of them, which cost rewordings that made the record less precise than the code it described.
+
+It reads the record, not the change: code, comments and test names may name a tool.

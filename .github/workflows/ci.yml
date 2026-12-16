@@ -107,6 +107,21 @@ jobs:
           set -o pipefail
           node scripts/check-commit-identity.js --ci 2>&1 | tee /tmp/ci-logs/identity.log
 
+      # The other half of the same rule, on the same range: the identity gate refuses a commit that
+      # is not the user's, and this refuses a message that credits a tool with it. The range comes
+      # from the identity run's own line rather than being resolved twice - one range, one place.
+      #
+      # The fields a runner cannot see - the pull-request title and body, comments, reviews and the
+      # merged message - are the landing lane's call to this same script, one --field at a time.
+      - name: No commit message credits a tool
+        run: |
+          range=$(sed -n 's/.*commit(s) in \([^ ]*\) ok.*/\1/p' /tmp/ci-logs/identity.log | tail -1)
+          if [ -z "$range" ]; then
+            echo "::error::the identity step reported no range, so this measured nothing"
+            exit 2
+          fi
+          node scripts/check-attribution-names.js --range "$range"
+
       # A red identity check has to say which commit and which field. The gate prints exactly
       # that - the commit, what is wrong with it, and the command that sets both fields - and
       # GitHub's annotation for a failed step is "Process completed with exit code 1" with an

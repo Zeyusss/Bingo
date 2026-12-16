@@ -1,0 +1,210 @@
+// The attribution gate, both directions.
+//
+// This rule used to live only in the landing lane's sandbox, as one unanchored case-insensitive
+// alternation, and it refused accurate technical prose: a sentence about "a cursor the server
+// closed under it" and the class name cursor-pointer both had to be reworded to land. The record
+// ended up less precise than the code it described, which is the cost this file is about.
+//
+// The half that matters as much as the refusals is the passes: a case that only proves a real
+// attribution is caught would let the ban be deleted without anything noticing, and a case that
+// only proves the database word passes would let it over-match again. So every rule below has a
+// sentence a person would actually write here on the passing side, and a real attribution on the
+// refusing side.
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const ROOT = path.join(__dirname, "..", "..");
+const SCRIPT = path.join(ROOT, "scripts", "check-attribution-names.js");
+const NAME = "Zeyad  Ali";
+const EMAIL = "dght839@gmail.com";
+
+function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_DATE: "2026-12-16T00:00:00+0200",
+    GIT_COMMITTER_DATE: "2026-12-16T00:00:00+0200",
+    ...extra,
+  };
+}
+
+function git(dir: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd: dir, encoding: "utf8", env: env() }).trim();
+}
+
+function repo(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "attribution-names-"));
+  git(dir, "init", "--quiet", "--initial-branch=main");
+  git(dir, "config", "user.name", NAME);
+  git(dir, "config", "user.email", EMAIL);
+  return dir;
+}
+
+function commit(dir: string, subject: string, body?: string): string {
+  const args = ["commit", "--quiet", "--allow-empty", "-m", subject];
+  if (body) args.push("-m", body);
+  execFileSync("git", args, {
+    cwd: dir,
+    encoding: "utf8",
+    env: env({ GIT_AUTHOR_NAME: NAME, GIT_AUTHOR_EMAIL: EMAIL, GIT_COMMITTER_NAME: NAME, GIT_COMMITTER_EMAIL: EMAIL }),
+  });
+  return git(dir, "rev-parse", "HEAD");
+}
+
+type Run = { status: number; stderr: string };
+
+function run(dir: string, args: string[]): Run {
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: "utf8", env: env() });
+  return { status: result.status ?? -1, stderr: result.stderr ?? "" };
+}
+
+const field = (dir: string, label: string, text: string) => run(dir, ["--field", label, "--file", write(dir, text)]);
+
+function write(dir: string, text: string): string {
+  const file = path.join(dir, `field-${Math.random().toString(36).slice(2)}.txt`);
+  fs.writeFileSync(file, text);
+  return file;
+}
+
+describe("accurate technical prose passes", () => {
+  // Each of these is a sentence this repository would actually carry. The first two are the ones
+  // that were refused and reworded before this gate was tracked.
+  it("passes a sentence about a database cursor", () => {
+    const dir = repo();
+    const result = field(
+      dir,
+      "pr-body",
+      "The report pages by _id, because the rows came back on a cursor the server closed under it.",
+    );
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
+  it("passes the pointer class by name", () => {
+    const dir = repo();
+    const result = field(dir, "commit message", "The spec asserted the class cursor-pointer against an empty string.");
+    expect(result.status).toBe(0);
+  });
+
+  it("passes the words assistant, agent and bot in product prose", () => {
+    const dir = repo();
+    const result = field(
+      dir,
+      "pr-body",
+      "The assistant answers from the case history, the agent that runs the sweep logs its own failures, and the bot that pages the queue does the same.",
+    );
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
+  it("passes a sentence that starts with the technical word", () => {
+    const dir = repo();
+    const result = field(dir, "pr-body", "Cursor rows are paged in batches of a hundred, then the tail is read.");
+    expect(result.status).toBe(0);
+  });
+
+  it("passes a sentence about the editor's own caret", () => {
+    const dir = repo();
+    const result = field(dir, "review 1", "The editor cursor moves to the end of the line after the write.");
+    expect(result.status).toBe(0);
+  });
+});
+
+describe("a real attribution is refused, and the refusal names the field", () => {
+  it("refuses a tool name in the pull-request title", () => {
+    const dir = repo();
+    const result = field(dir, "pr-title", "Generated with Claude");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("NAME GATE FAIL [pr-title]");
+    expect(result.stderr).toContain("Claude");
+  });
+
+  it("refuses a claim that something else wrote it, whatever noun follows", () => {
+    const dir = repo();
+    const result = field(dir, "review 2", "This was written by an AI assistant overnight.");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("NAME GATE FAIL [review 2]");
+  });
+
+  it("refuses the editor's name in its own context", () => {
+    const dir = repo();
+    const result = field(dir, "comment 1", "The rules were set up in Cursor IDE beside the editor.");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Cursor");
+  });
+
+  it("refuses a co-authored-by trailer in a body the identity gate never sees", () => {
+    const dir = repo();
+    const result = field(dir, "pr-body", "Co-authored-by: someone <someone@example.com>");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("co-authored-by");
+  });
+
+  it("refuses the robot emoji", () => {
+    const dir = repo();
+    const result = field(dir, "commit message", "Land the sweep \u{1F916}");
+    expect(result.status).toBe(1);
+  });
+});
+
+describe("the commit half", () => {
+  it("refuses a commit message that credits a model", () => {
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "Written with Claude (#2)");
+    const result = run(dir, ["--range", `${base}..HEAD`]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("NAME GATE FAIL [commit message ");
+  });
+
+  it("passes a commit whose message uses the technical word", () => {
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "chat: page a thread by cursor so a message cannot be skipped (#600)", "The rows come back on a cursor the server closes under it.");
+    const result = run(dir, ["--range", `${base}..HEAD`]);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
+  it("delegates the identity half, so a refusal is worded once", () => {
+    // The identity gate already refuses a wrong author, a wrong committer and a subject with no PR
+    // number. This one does not re-implement any of that: it calls it, and its message reaches the
+    // caller.
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A subject with no pull-request number");
+    const result = run(dir, ["--range", `${base}..HEAD`]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("commit identity");
+    expect(result.stderr).toContain("(#<pr number>)");
+  });
+
+  it("exits 2 when it cannot read the range, rather than passing", () => {
+    const dir = repo();
+    commit(dir, "The base (#1)");
+    const result = run(dir, ["--range", "no-such-ref..HEAD"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("cannot read the range");
+  });
+});
+
+describe("it is a gate an author can read", () => {
+  it("is tracked in the repository, not only in a lane's sandbox", () => {
+    expect(fs.existsSync(SCRIPT)).toBe(true);
+    const tracked = execFileSync("git", ["ls-files", "scripts/check-attribution-names.js"], {
+      cwd: ROOT,
+      encoding: "utf8",
+    }).trim();
+    expect(tracked).toBe("scripts/check-attribution-names.js");
+  });
+
+  it("carries a guard-manifest entry that says what it does not cover", () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "guard-manifest.json"), "utf8"));
+    const entry = manifest.scripts["check-attribution-names.js"];
+    expect(entry).toBeTruthy();
+    expect(entry.doesNotCover).toMatch(/the diff/i);
+  });
+});
