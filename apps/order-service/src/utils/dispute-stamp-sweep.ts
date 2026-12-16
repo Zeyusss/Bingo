@@ -47,6 +47,7 @@ import {
 } from "@packages/utils/reconciliation-chargeback";
 import { recomputeChargebackLoss } from "./chargeback-loss-rollup";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { chargebackDisputeKeyOf } from "@packages/utils/seller-ledger";
 import { unset } from "@packages/libs/mongo/unset";
 
 /**
@@ -96,6 +97,25 @@ export type DisputeStampSweepDeps = {
   disputes: {
     list: (params: Record<string, unknown>) => Promise<{ data: Array<{ id: string; status?: string | null }> }>;
   };
+  /**
+   * The dispute records of the orders a repair pass looks at, read-only. The order row names dispute ids; only
+   * this model says whether each of them lost anything, and what the bank took. A repair that wrote a debit for a
+   * dispute that was won, or that never settled against the seller, would invent a loss.
+   */
+  disputeRows: {
+    findMany: (args: Record<string, unknown>) => Promise<Array<Record<string, unknown>>>;
+  };
+  /**
+   * The wallet sync, for the repair pass. It writes each dispute's debit from the dispute record - not from
+   * `chargebackLostMinor`, which is the column being repaired - so the amount comes from the source rather than from
+   * the figure under repair.
+   *
+   * It is not a guard on the outcome: `seller-ledger-write.ts:662` skips only a dispute whose state is `won`, and an
+   * open or `closed_other` dispute is debited by that writer by design. The state gate in this pass is therefore the
+   * whole of the protection against writing a debit for a loss the bank did not keep, and it must not be relaxed on
+   * the strength of the writer refusing anything.
+   */
+  syncLedger: (orderId: string) => Promise<void>;
   logger: {
     info: (...args: any[]) => void;
     warning: (...args: any[]) => void;
@@ -134,6 +154,38 @@ export const disputeStampSweepWhere = () => ({
     { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
     chargebackLossAbsentWhere(),
   ],
+});
+
+/**
+ * The rows a repair pass reads: stamped, and naming at least one dispute.
+ *
+ * `isEmpty: false` is the list filter's own argument for "names something". It is measured on a real client: an
+ * absent field matches neither `isEmpty: true` nor `isEmpty: false`, and `isSet` does not exist on a list filter at
+ * all, which is what refused an earlier head of row 2054.
+ */
+export const chargebackLossRepairWhere = () => ({
+  isDeleted: false,
+  chargebackLossIds: { isEmpty: false },
+  // A stamped row: the lost arm sets this marker as it writes the id, so a row naming a dispute without it is one
+  // a later arm is still working on and not this pass's to repair.
+  needsReconciliationAt: { isSet: true, not: null },
+});
+
+/**
+ * The row a win leaves when it pulls the last id and dies before its recompute: a figure and a date, no ids, and no
+ * dispute id.
+ *
+ * The dispute-id clause is the load-bearing one, not a belt beside the ids clause. A legacy loss - a figure, an
+ * absent id list, and the dispute it belongs to in the scalar column - is the same shape otherwise, and its loss
+ * must stand: it is a real loss nobody has named yet, not an orphan. `isEmpty: true` covers an empty array and an
+ * explicit null; an absent list field matches no list filter, which is measured, and a legacy row is excluded twice
+ * over because it still carries its dispute id.
+ */
+export const chargebackLossOrphanFigureWhere = () => ({
+  isDeleted: false,
+  chargebackLossIds: { isEmpty: true },
+  chargebackLostAt: { isSet: true, not: null },
+  OR: [{ chargebackDisputeId: null }, { chargebackDisputeId: { isSet: false } }],
 });
 
 /**
@@ -226,16 +278,248 @@ const disputeReader = (deps: DisputeStampSweepDeps): DisputeStampSweepDeps["disp
  * it. The handler's win arm clears exactly this stamp (`chargebackWinClearData`), so a
  * sweep that wrote it would be writing what the handler takes off.
  */
+/**
+ * One page of repair rows, rotated the way the queue page is: the rows no run has looked at first, then the ones
+ * looked at longest ago.
+ *
+ * The rotation is not a nicety. A row this pass *declines* - a figure that disagrees with its dispute record, or a
+ * dispute that did not lose - is never written, so ordering by `updatedAt` would leave it at the head of the page for
+ * ever: at the default page of twenty-five, twenty-five declined rows stop the pass examining anything else, silently,
+ * and every run reports the same warnings. Ordering by the marker this sweep already writes for the queue, and writing
+ * it on every row the pass declines, is what makes the window advance.
+ *
+ * Two queries rather than one sort on a nullable column, because where a missing value sorts against a date is the
+ * database's rule and not ours - the same reason `disputeStampSweepPage` reads it this way.
+ *
+ * `sweepAttemptedAt` is not this sweep's own column: the abandoned-order sweep rotates on it too
+ * (`order-lifecycle.job.ts:340-353` and `:458`), so this pass is a third writer on a marker two sweeps already share.
+ * The populations do not overlap - the abandoned-order page is a status filter this one never asks for - but the
+ * column's meaning is "a sweep looked at this row and left it", which is what makes writing it here honest.
+ */
+const repairPage = async (
+  deps: DisputeStampSweepDeps,
+  where: Record<string, unknown>,
+  select: Record<string, unknown>,
+  page: number
+): Promise<any[]> => {
+  const neverAsked = await deps.orders.findMany({
+    where: { ...where, sweepAttemptedAt: { isSet: false } },
+    select,
+    orderBy: { updatedAt: "asc" },
+    take: page,
+  });
+  if (neverAsked.length >= page) return neverAsked;
+  const askedBefore = await deps.orders.findMany({
+    where: { ...where, sweepAttemptedAt: { isSet: true } },
+    select,
+    orderBy: [{ sweepAttemptedAt: "asc" }, { updatedAt: "asc" }],
+    take: page - neverAsked.length,
+  });
+  return [...neverAsked, ...askedBefore];
+};
+
+/**
+ * Repair the two shapes a crash leaves behind, and say what it did.
+ *
+ * Both are windows rather than design faults: the id is pushed on the bare client and the debit is written in its
+ * own transaction, so a crash between them leaves a row naming a dispute whose debit never landed, and a win that
+ * pulls the last id and dies before its recompute leaves a figure with nothing naming it. Neither is reachable by a
+ * contention answer, so neither is repaired by the rollup's retry: the first answers `missing-ledger-row` and writes
+ * nothing, the second answers `no-ids` and keeps the figure.
+ *
+ * The two rules that make this safe to run unattended:
+ *
+ *   - the debit is written by the wallet sync, from the dispute record's own amount, never from
+ *     `chargebackLostMinor` - that column is the thing under repair, and reconstructing the ledger from it would
+ *     make the figure its own proof;
+ *   - a dispute that lost nothing is not repaired. The outcome is read from `chargeback_disputes` and a row whose
+ *     named dispute is won, open or `closed_other` is left alone, so this pass cannot write a debit for a loss the
+ *     bank handed back.
+ *
+ * A row naming one dispute whose figure disagrees with that dispute's amount is counted as flagged and left: one of
+ * the two is already wrong, and a sweep is not the place to pick which. On a row naming several the figure is a sum
+ * and there is nothing to compare it to, so the comparison is only made where it means something.
+ */
+const repairCrashedLossFigures = async (
+  deps: DisputeStampSweepDeps,
+  page: number,
+  now: Date
+): Promise<{ repaired: number; flagged: number; cleared: number }> => {
+  let repaired = 0;
+  let flagged = 0;
+  let cleared = 0;
+
+  // The orphan figure first: it is a figure nobody can name, and clearing it is a write this pass owns outright.
+  const orphans = await repairPage(deps, chargebackLossOrphanFigureWhere(), { id: true }, page);
+  for (const orphan of orphans) {
+    // Guarded on the same clause that selected it: a row that named a dispute between the read and this write keeps
+    // its figure, because it is no longer the shape this clears.
+    const clearedOne = await deps.orders.updateMany({
+      where: { id: String(orphan.id), AND: [chargebackLossOrphanFigureWhere()] },
+      data: { chargebackLostMinor: null, chargebackLostAt: null, chargebackDisputeId: null },
+    });
+    if (Number(clearedOne?.count ?? 0) === 1) cleared += 1;
+  }
+
+  const rows = (await repairPage(
+    deps,
+    chargebackLossRepairWhere(),
+    { id: true, chargebackLossIds: true, chargebackLostMinor: true, chargebackDisputeId: true },
+    page
+  )) as Array<{
+    id: string;
+    chargebackLossIds?: string[] | null;
+    chargebackLostMinor?: number | null;
+    chargebackDisputeId?: string | null;
+  }>;
+  if (rows.length === 0) return { repaired, flagged, cleared };
+
+  // Every row the pass examines gets the marker, whatever it finds: a row with nothing wrong is written by nothing, so
+  // its `updatedAt` never moves and it keeps the head of the never-asked group for ever - and a fresh crash row is the
+  // newest `updatedAt` in that group, so it is always last in line. Without this the coverage is worst exactly for the
+  // rows the pass exists to fix. The same marker the abandoned-order sweep rotates on, written the same way.
+  await deps.orders.updateMany({
+    where: { id: { in: rows.map((row) => String(row.id)) } },
+    data: { sweepAttemptedAt: now },
+  });
+
+  // One ledger read for the page: the debits the rows claim, by the key each dispute's loss is written under.
+  const keysOf = new Map<string, string[]>();
+  for (const row of rows) {
+    keysOf.set(
+      String(row.id),
+      (row.chargebackLossIds ?? []).map((disputeId) => chargebackDisputeKeyOf(String(row.id), String(disputeId)))
+    );
+  }
+  const held = (await deps.ledger.findMany({
+    where: { idempotencyKey: { in: [...keysOf.values()].flat() } },
+    select: { idempotencyKey: true },
+  })) as Array<{ idempotencyKey: string }>;
+  const have = new Set(held.map((entry) => String(entry.idempotencyKey)));
+
+  const missing = rows
+    .map((row) => {
+      const ids = (row.chargebackLossIds ?? []).map(String);
+      // Row 2656: the scalar column can name a loss the list does not, and the helper that names ids cannot decide
+      // that on its own - it cannot see whether the dispute lost. This pass can, so the legacy id is a candidate
+      // here and is only named once its own dispute row says `lost`.
+      const legacyId = String(row.chargebackDisputeId ?? "").trim();
+      const unnamedLegacy = legacyId.length > 0 && !ids.includes(legacyId) ? legacyId : "";
+      return {
+        id: String(row.id),
+        figure: Math.max(0, Math.round(Number(row.chargebackLostMinor ?? 0))),
+        ids,
+        legacyId: unnamedLegacy,
+        missingIds: ids.filter((disputeId) => !have.has(chargebackDisputeKeyOf(String(row.id), disputeId))),
+      };
+    })
+    .filter((row) => row.missingIds.length > 0 || row.legacyId.length > 0);
+  if (missing.length === 0) return { repaired, flagged, cleared };
+
+  // The dispute records behind the missing ids, one read for the page.
+  const disputeRows = (await deps.disputeRows.findMany({
+    where: {
+      OR: missing.map((row) => ({
+        orderId: row.id,
+        disputeId: { in: [...row.missingIds, ...(row.legacyId ? [row.legacyId] : [])] },
+      })),
+    },
+    select: { orderId: true, disputeId: true, state: true, lostMinor: true, providerAmountMinor: true },
+  })) as Array<{
+    orderId: string;
+    disputeId: string;
+    state?: string | null;
+    lostMinor?: number | null;
+    providerAmountMinor?: number | null;
+  }>;
+  const disputeOf = new Map(disputeRows.map((row) => [`${row.orderId}:${row.disputeId}`, row]));
+
+  for (const row of missing) {
+    // The legacy id is named only when its own dispute row says the bank kept the money. A win hands the loss back
+    // and pulls the id from the list, but it leaves the scalar column alone when the list still has others in it, so
+    // the scalar can point at a dispute that lost nothing: naming that one would add a debit the bank returned.
+    const legacyRecord = row.legacyId ? disputeOf.get(`${row.id}:${row.legacyId}`) : undefined;
+    const nameLegacy = Boolean(legacyRecord) && String(legacyRecord?.state ?? "") === "lost";
+    let ids = [...row.ids];
+    if (nameLegacy) {
+      // Guarded on the list this pass read, so a row that moved between the read and this write keeps what it has.
+      const named = await deps.orders.updateMany({
+        where: { id: row.id, chargebackLossIds: { equals: row.ids } },
+        data: { chargebackLossIds: { push: [row.legacyId] } },
+      });
+      if (Number(named?.count ?? 0) !== 1) continue;
+      ids = [...ids, row.legacyId];
+    }
+    // Naming a legacy id is work in its own right: the figure is a sum over the list, so the list changing without a
+    // recompute would leave the very understatement this naming exists to fix.
+    if (row.missingIds.length === 0 && !nameLegacy) continue;
+
+    const records = row.missingIds.map((disputeId) => disputeOf.get(`${row.id}:${disputeId}`));
+    // A dispute with no record, or one whose outcome is not a loss, is not this pass's to repair: nothing says the
+    // bank kept the money, and a debit written on a guess is the fault this pass exists to undo.
+    // Declined: nothing says the bank kept the money. The marker above already moved this row out of the head of the
+    // page, which is why the decline costs nothing per run.
+    if (records.some((record) => !record || String(record.state ?? "") !== "lost")) continue;
+
+    const amounts = records.map((record) =>
+      Math.max(0, Math.round(Number(record!.lostMinor ?? record!.providerAmountMinor ?? 0)))
+    );
+    // One dispute, and the figure disagrees with what the dispute record says the bank took: one of the two is
+    // already wrong, so this is a row for a person rather than a number for the sweep to pick.
+    // Only a figure that was actually written can disagree. Zero is the shape the crash leaves - the id landed and
+    // the figure never did - and that is the row this pass exists to repair, not one to hand to a person.
+    if (row.missingIds.length > 0 && ids.length === 1 && row.figure > 0 && row.figure !== amounts[0]) {
+      flagged += 1;
+      deps.logger.warning(
+        `[dispute-stamp-sweep] order ${row.id} carries ${row.figure} minor against dispute ${ids[0]}, whose record says ${amounts[0]}; left for a person rather than repaired from either.`
+      );
+      continue;
+    }
+
+    // The debit comes from the dispute record through the wallet sync, which writes it under its own key and
+    // refuses a dispute that lost nothing; the figure then follows the ledger, which is the same derivation every
+    // other arm uses.
+    await deps.syncLedger(row.id);
+    await recomputeChargebackLoss(
+      { orders: deps.orders, ledger_entries: deps.ledger } as unknown as Parameters<typeof recomputeChargebackLoss>[0],
+      { orderId: row.id, ids, now }
+    );
+    repaired += 1;
+    deps.logger.info(
+      `[dispute-stamp-sweep] order ${row.id} named ${row.missingIds.join(", ")} with no ledger debit; the debit was written from the dispute record and the figure recomputed.`
+    );
+  }
+
+  return { repaired, flagged, cleared };
+};
+
 export const stampDisputesTheWebhookMissed = async (
   deps: DisputeStampSweepDeps,
   options: { page?: number } = {}
-): Promise<{ looked: number; stamped: number; asked: number; won: number; failed: number }> => {
+): Promise<{
+  looked: number;
+  stamped: number;
+  asked: number;
+  won: number;
+  failed: number;
+  /** Rows whose figure was recomputed after this pass wrote the missing debit from the dispute record. */
+  repaired: number;
+  /** Rows left for a person because the figure and the dispute record disagree. */
+  flagged: number;
+  /** Rows whose figure nothing named any more, cleared. */
+  cleared: number;
+}> => {
   const page = options.page ?? DISPUTE_STAMP_SWEEP_PAGE;
   const now = deps.now ? deps.now() : new Date();
   const disputes = disputeReader(deps);
 
+  // The crash windows first, and whether or not the queue has anything on this page: a row left half-written by a
+  // crash is not a queued refund and never enters the page above, so a run that only read the queue would leave it
+  // for as long as nothing else happened to that order.
+  const repaired = await repairCrashedLossFigures(deps, page, now);
+
   const queued = await disputeStampSweepPage(deps, page);
-  if (queued.length === 0) return { looked: 0, stamped: 0, asked: 0, won: 0, failed: 0 };
+  if (queued.length === 0) return { looked: 0, stamped: 0, asked: 0, won: 0, failed: 0, ...repaired };
 
   // The provider is asked once per payment: orders of one intent share their disputes,
   // and a stamp is written by the payment, so one answer covers every order on it.
@@ -392,7 +676,7 @@ export const stampDisputesTheWebhookMissed = async (
   }
 
   deps.logger.info(
-    `[dispute-stamp-sweep] ${queued.length} queued refund row(s), ${asked} payment(s) asked (${failed} unreadable), ${stamped} order(s) stamped, ${won} payment(s) whose dispute was won.`
+    `[dispute-stamp-sweep] ${queued.length} queued refund row(s), ${asked} payment(s) asked (${failed} unreadable), ${stamped} order(s) stamped, ${won} payment(s) whose dispute was won, ${repaired.repaired} loss figure(s) repaired from a missing ledger debit, ${repaired.cleared} orphan figure(s) cleared, ${repaired.flagged} row(s) flagged for a person.`
   );
-  return { looked: queued.length, stamped, asked, won, failed };
+  return { looked: queued.length, stamped, asked, won, failed, ...repaired };
 };

@@ -1,3 +1,5 @@
+import { chargebackDisputeKeyOf } from "@packages/utils/seller-ledger";
+import { chargebackLossOrphanFigureWhere } from "../../apps/order-service/src/utils/dispute-stamp-sweep";
 import {
   DISPUTE_STAMP_SWEEP_DISPUTES,
   DISPUTE_STAMP_SWEEP_PAGE,
@@ -84,6 +86,9 @@ const makeDeps = (
   // Three reads now: the two page reads, and the per-order read of the loss a row already carries before
   // the stamp overwrites `chargebackDisputeId`. The third answers with the row it was asked about, in the
   // state the caller describes through `priorLoss`.
+  // The repair pass reads its own two pages through their own reader, so a case about the queue's reads counts the
+  // queue's reads and nothing else. Both answer empty here: a case about stamping has no crash to repair.
+  const repairFindMany = jest.fn(async (_args?: any) => [] as any[]);
   const findMany = jest.fn(async (args: any) => {
     if (args?.where?.id?.in) {
       return (args.where.id.in as string[]).map((id) => ({ id, ...(priorLoss[id] ?? {}) }));
@@ -106,20 +111,292 @@ const makeDeps = (
     return { data: rows.slice(0, Number(params.limit ?? rows.length)) };
   });
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
+  // The repair pass's two extra surfaces: the dispute records behind the ids a row names, and the wallet sync that
+  // writes a missing debit from the dispute record. Both are empty here - a case about stamping has no crash to
+  // repair - and the cases that do exercise them pass their own.
+  const disputeRows = jest.fn(async () => [] as any[]);
+  const syncLedger = jest.fn(async () => {});
   return {
     deps: {
-      orders: { findMany, updateMany },
+      // The repair pass's two pages go to their own reader, so the queue's reads are counted on their own.
+      orders: {
+        findMany: (args: any) => (args?.where?.chargebackLossIds ? repairFindMany(args) : findMany(args)),
+        updateMany,
+      },
       ledger: { findMany: ledgerFindMany },
+      disputeRows: { findMany: disputeRows },
+      syncLedger,
       disputes: { list },
       logger,
       now: () => now,
     },
     findMany,
+    repairFindMany,
     updateMany,
+    disputeRows,
+    syncLedger,
     list,
     logger,
   };
 };
+
+describe("the crash windows a loss figure can be left in", () => {
+  // A row whose ids are on the order and whose debits never reached the ledger, and a row a win left with a figure
+  // and nothing naming it. Neither is a contention answer: the rollup answers missing-ledger-row for the first and
+  // no-ids for the second, so neither is repaired by its retry.
+  const repairDeps = (
+    rows: {
+      repair?: any[];
+      orphan?: any[];
+      held?: any[];
+      heldAfterSync?: any[];
+      disputes?: any[];
+      /** The rows the second read returns: the ones a previous run looked at and left. */
+      markedRepair?: any[];
+    } = {}
+  ) => {
+    const made = makeDeps([]);
+    const repairReads: any[] = [];
+    (made.deps.orders as any).findMany = jest.fn(async (args: any) => {
+      // The rotation reads twice: the rows no run has looked at, then the ones looked at longest ago. A case that
+      // leaves `markedRepair` unset is the shape a first run sees; one that sets it proves the second read is reached.
+      if (args?.where?.sweepAttemptedAt?.isSet === true) return rows.markedRepair ?? [];
+      const isEmpty = args?.where?.chargebackLossIds?.isEmpty;
+      if (isEmpty === true) return rows.orphan ?? [];
+      if (isEmpty === false) {
+        repairReads.push(args);
+        return rows.repair ?? [];
+      }
+      return [];
+    });
+    // The ledger answers empty until the wallet sync has run, and holds the debits after it: that is the state the
+    // pass repairs, and a fake that answered the same way twice would never see the repair.
+    let synced = false;
+    (made.deps as any).syncLedger = jest.fn(async () => {
+      synced = true;
+    });
+    (made.deps.ledger as any).findMany = jest.fn(async () => (synced ? rows.heldAfterSync ?? rows.held ?? [] : rows.held ?? []));
+    (made.deps.disputeRows as any).findMany = jest.fn(async () => rows.disputes ?? []);
+    // The sync the pass actually calls: the one this helper installed, not the default makeDeps put there.
+    return { ...made, repairReads, syncLedger: (made.deps as any).syncLedger };
+  };
+
+  it("writes a missing debit from the dispute record and recomputes the figure", async () => {
+    const { deps, updateMany, syncLedger } = repairDeps({
+      repair: [{ id: "o1", chargebackLossIds: ["dp_2"], chargebackLostMinor: 0, chargebackDisputeId: null }],
+      held: [],
+      heldAfterSync: [
+        { idempotencyKey: chargebackDisputeKeyOf("o1", "dp_2"), amountMinor: 25000, direction: "debit" },
+      ],
+      disputes: [{ orderId: "o1", disputeId: "dp_2", state: "lost", lostMinor: 25000 }],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(result.repaired).toBe(1);
+    expect(result.flagged).toBe(0);
+    // The debit is written by the wallet sync, which takes the amount from the dispute record - never from the
+    // figure under repair.
+    expect(syncLedger).toHaveBeenCalledWith("o1");
+    // And the figure then follows the ledger, guarded on the ids it summed.
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: "o1", chargebackLossIds: { equals: ["dp_2"] } },
+      data: { chargebackLostMinor: 25000, chargebackLostAt: expect.any(Date) },
+    });
+  });
+
+  it("leaves a dispute that lost nothing alone, so no debit is written for a handed-back loss", async () => {
+    const { deps, updateMany, syncLedger } = repairDeps({
+      repair: [{ id: "o1", chargebackLossIds: ["dp_2"], chargebackLostMinor: 0, chargebackDisputeId: null }],
+      held: [],
+      disputes: [{ orderId: "o1", disputeId: "dp_2", state: "won", lostMinor: 25000 }],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(result.repaired).toBe(0);
+    expect(syncLedger).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ chargebackLostMinor: 25000 }) }));
+  });
+
+  it("flags a row whose figure disagrees with the one dispute it names, instead of picking one", async () => {
+    const { deps, updateMany, syncLedger, logger } = repairDeps({
+      repair: [{ id: "o1", chargebackLossIds: ["dp_2"], chargebackLostMinor: 40000, chargebackDisputeId: null }],
+      held: [],
+      disputes: [{ orderId: "o1", disputeId: "dp_2", state: "lost", lostMinor: 25000 }],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(result.flagged).toBe(1);
+    expect(result.repaired).toBe(0);
+    expect(syncLedger).not.toHaveBeenCalled();
+    // The row is left as it is and named where a person reads it, not quietly repaired from either number.
+    expect(updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ chargebackLostMinor: expect.any(Number) }) }));
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("left for a person"));
+    // And the flagged row is marked, like the not-lost one: it is the row that never changes, so without the marker it
+    // pins the head of the page for ever.
+    // The marker goes on the whole page the pass examined, not only on the row it declined: a row with nothing wrong
+    // is written by nothing else, and a fresh crash row is the newest `updatedAt` in the group - last in line exactly
+    // when it matters.
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["o1"] } },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
+  });
+
+  it("marks a row it declines, so the page moves past it instead of stopping on it", async () => {
+    // A declined row is never written by the repair itself, so without the marker it keeps its place at the head of
+    // the page and the pass reports the same warning for ever while examining nothing else.
+    const { deps, updateMany } = repairDeps({
+      repair: [{ id: "o1", chargebackLossIds: ["dp_2"], chargebackLostMinor: 0, chargebackDisputeId: null }],
+      held: [],
+      disputes: [{ orderId: "o1", disputeId: "dp_2", state: "open", lostMinor: 25000 }],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(result.repaired).toBe(0);
+    // The marker goes on the whole page the pass examined, not only on the row it declined: a row with nothing wrong
+    // is written by nothing else, and a fresh crash row is the newest `updatedAt` in the group - last in line exactly
+    // when it matters.
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["o1"] } },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
+  });
+
+  it("does not flag a row naming two disputes, where the figure is a sum and nothing can disagree", async () => {
+    const { deps, syncLedger } = repairDeps({
+      repair: [
+        {
+          id: "o1",
+          chargebackLossIds: ["dp_2", "dp_3"],
+          chargebackLostMinor: 10000,
+          chargebackDisputeId: null,
+        },
+      ],
+      held: [],
+      heldAfterSync: [
+        { idempotencyKey: chargebackDisputeKeyOf("o1", "dp_2"), amountMinor: 25000, direction: "debit" },
+        { idempotencyKey: chargebackDisputeKeyOf("o1", "dp_3"), amountMinor: 15000, direction: "debit" },
+      ],
+      disputes: [
+        { orderId: "o1", disputeId: "dp_2", state: "lost", lostMinor: 25000 },
+        { orderId: "o1", disputeId: "dp_3", state: "lost", lostMinor: 15000 },
+      ],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // The comparison is only made where it means something: on a multi-id row the figure is a sum, and 10000 is not a
+    // disagreement with either dispute - it is simply the figure the repair exists to correct.
+    expect(result.flagged).toBe(0);
+    expect(result.repaired).toBe(1);
+    expect(syncLedger).toHaveBeenCalledWith("o1");
+  });
+
+  it("reads the rows a previous run looked at, so a marked row is not lost to the pass", async () => {
+    // The second read of the rotation: the rows already carrying the marker. Without it every marked row becomes
+    // invisible to the repair for good, which is the failure the marker would otherwise introduce in place of the
+    // starvation it fixes.
+    const { deps, syncLedger } = repairDeps({
+      repair: [],
+      markedRepair: [
+        { id: "o2", chargebackLossIds: ["dp_2"], chargebackLostMinor: 0, chargebackDisputeId: null },
+      ],
+      held: [],
+      heldAfterSync: [
+        { idempotencyKey: chargebackDisputeKeyOf("o2", "dp_2"), amountMinor: 25000, direction: "debit" },
+      ],
+      disputes: [{ orderId: "o2", disputeId: "dp_2", state: "lost", lostMinor: 25000 }],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(result.repaired).toBe(1);
+    expect(syncLedger).toHaveBeenCalledWith("o2");
+  });
+
+  it("marks a row it examined and found nothing wrong, which is the ordinary page", async () => {
+    // The commonest page shape: a stamped row naming a dispute whose debit is already in the ledger, so there is
+    // nothing to repair. It is written by nothing else, so without the marker it keeps the head of the page for ever
+    // and a fresh crash row - the newest `updatedAt` in the group - is never reached.
+    const { deps, updateMany } = repairDeps({
+      repair: [{ id: "o1", chargebackLossIds: ["dp_2"], chargebackLostMinor: 0, chargebackDisputeId: null }],
+      held: [{ idempotencyKey: chargebackDisputeKeyOf("o1", "dp_2"), amountMinor: 25000, direction: "debit" }],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(result.repaired).toBe(0);
+    expect(result.flagged).toBe(0);
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["o1"] } },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
+  });
+
+  it("clears a figure nothing names, and only that shape", async () => {
+    const { deps, updateMany } = repairDeps({ orphan: [{ id: "o9" }] });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(result.cleared).toBe(1);
+    // Guarded on the clause that selected it: a row that named a dispute between the read and this write keeps its
+    // figure, because it is no longer the shape this clears.
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: "o9", AND: [chargebackLossOrphanFigureWhere()] },
+      data: { chargebackLostMinor: null, chargebackLostAt: null, chargebackDisputeId: null },
+    });
+  });
+
+  it("names a legacy loss the list does not carry, when its own dispute record says it was lost (row 2656)", async () => {
+    const { deps, updateMany, syncLedger } = repairDeps({
+      repair: [
+        { id: "o1", chargebackLossIds: ["dp_2"], chargebackLostMinor: 25000, chargebackDisputeId: "dp_1" },
+      ],
+      // dp_2's debit was already there; dp_1's is what this pass writes from the dispute record.
+      held: [{ idempotencyKey: chargebackDisputeKeyOf("o1", "dp_2"), amountMinor: 25000, direction: "debit" }],
+      heldAfterSync: [
+        { idempotencyKey: chargebackDisputeKeyOf("o1", "dp_2"), amountMinor: 25000, direction: "debit" },
+        { idempotencyKey: chargebackDisputeKeyOf("o1", "dp_1"), amountMinor: 15000, direction: "debit" },
+      ],
+      disputes: [{ orderId: "o1", disputeId: "dp_1", state: "lost", lostMinor: 15000 }],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // The legacy id is pushed onto the list under a guard on the list this pass read...
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: "o1", chargebackLossIds: { equals: ["dp_2"] } },
+      data: { chargebackLossIds: { push: ["dp_1"] } },
+    });
+    // ...and then the figure is the sum of both, which is the understatement row 2656 describes.
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: "o1", chargebackLossIds: { equals: ["dp_2", "dp_1"] } },
+      data: { chargebackLostMinor: 40000, chargebackLostAt: expect.any(Date) },
+    });
+    expect(syncLedger).toHaveBeenCalledWith("o1");
+    expect(result.repaired).toBe(1);
+  });
+
+  it("does not name a legacy id whose dispute was won", async () => {
+    const { deps, updateMany } = repairDeps({
+      repair: [
+        { id: "o1", chargebackLossIds: ["dp_2"], chargebackLostMinor: 25000, chargebackDisputeId: "dp_1" },
+      ],
+      held: [{ idempotencyKey: chargebackDisputeKeyOf("o1", "dp_2"), amountMinor: 25000, direction: "debit" }],
+      disputes: [{ orderId: "o1", disputeId: "dp_1", state: "won", lostMinor: 15000 }],
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // Naming it would add a debit the bank handed back, which is the overstatement the other direction.
+    expect(updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ data: { chargebackLossIds: { push: ["dp_1"] } } }));
+    expect(result.repaired).toBe(0);
+  });
+});
 
 describe("the sweep that stamps a dispute the webhook missed", () => {
   it("reads the queued refunds that carry no stamp and no loss, and the ones never asked first", async () => {
@@ -183,7 +460,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
         updatedAt: now,
       },
     });
-    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
     // The stamp is the whole point: the guard the payout routes ask now refuses the row.
     expect(
       handPayoutBlockedByDispute({
@@ -204,7 +481,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     // stops this row holding the head of every later page.
     expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
-    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 0, failed: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 0, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
   });
 
   it("stamps a lost dispute and leaves a won one alone", async () => {
@@ -227,7 +504,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     // And the won row is marked as asked instead of being re-asked every run.
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
     expect(list).toHaveBeenCalledTimes(2);
-    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 1, failed: 0 });
+    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 1, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
   });
 
   it("still stamps a dispute the provider reports as open, and marks the row asked", async () => {
@@ -243,7 +520,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: chargebackLossStampWhere("pi_1", "dp_1") })
     );
-    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
   });
 
   it("counts orders, not payments, when one payment stamps several of them", async () => {
@@ -258,7 +535,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     updateMany.mockResolvedValue({ count: 3 });
     const result = await stampDisputesTheWebhookMissed(deps);
 
-    expect(result).toEqual({ looked: 3, stamped: 3, asked: 1, won: 0, failed: 0 });
+    expect(result).toEqual({ looked: 3, stamped: 3, asked: 1, won: 0, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
     // The row was asked once and the stamp write covered all three orders in one statement. The
     // loss id is named per order rather than by that statement (row 2054: the id a legacy loss
     // carries is each row's own `chargebackDisputeId`), so the calls are the stamp plus one push
@@ -294,7 +571,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     // The one ask the provider refused is counted as refused, not as an ask that found
     // nothing: the caller needs the difference to tell a page it could not read from a page
     // with nothing on it.
-    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0, failed: 1 });
+    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0, failed: 1, repaired: 0, flagged: 0, cleared: 0 });
   });
 
   it("counts every ask the provider refused, so a page nothing could be read from is not an empty page", async () => {
@@ -309,7 +586,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
 
     // Nothing was read and nothing was stamped: all three asks are counted as refused, and
     // the only write is the mark that keeps the rows off the head of the next page.
-    expect(result).toEqual({ looked: 3, stamped: 0, asked: 3, won: 0, failed: 3 });
+    expect(result).toEqual({ looked: 3, stamped: 0, asked: 3, won: 0, failed: 3, repaired: 0, flagged: 0, cleared: 0 });
     expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1", "o2", "o3"]));
   });
@@ -327,7 +604,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: chargebackLossStampWhere("pi_1", "dp_lost") })
     );
-    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
     // One question, wide enough to see the second dispute.
     expect(list).toHaveBeenCalledWith({
       payment_intent: "pi_1",
@@ -346,7 +623,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     // than once per dispute.
     expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
-    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 1, failed: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 1, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
     expect(list).toHaveBeenCalledWith({
       payment_intent: "pi_1",
       limit: DISPUTE_STAMP_SWEEP_DISPUTES,
@@ -358,7 +635,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     const result = await stampDisputesTheWebhookMissed(deps);
     expect(list).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
-    expect(result).toEqual({ looked: 0, stamped: 0, asked: 0, won: 0, failed: 0 });
+    expect(result).toEqual({ looked: 0, stamped: 0, asked: 0, won: 0, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
   });
 
   it("refuses to run when the provider client carries no dispute reader", async () => {

@@ -1318,6 +1318,9 @@ export const cleanupAbandonedOrders = async () => {
 // would be one warning and no stamp, every twenty minutes, forever.
 export type DisputeStampSweepJobDeps = {
   orders: DisputeStampSweepDeps['orders'];
+  // The dispute records behind the ids an order names: the repair pass reads their outcome and amount, because a
+  // debit written on a guess is the fault it exists to undo.
+  disputeRows: DisputeStampSweepDeps['disputeRows'];
   // The ledger reader the sweep recomputes a loss figure from when its stamp lands on a row that
   // already carries a loss (row 2054).
   ledger: DisputeStampSweepDeps['ledger'];
@@ -1335,6 +1338,9 @@ export const runDisputeStampSweepJob = async (
     const swept = await stampDisputesTheWebhookMissed({
       orders: deps.orders,
       ledger: deps.ledger,
+      disputeRows: deps.disputeRows,
+      // The debit comes from the dispute record through this writer, never from the figure under repair.
+      syncLedger: (orderId: string) => syncSellerLedgerQuietly(orderId, deps.logger),
       // A missing reader is refused by the sweep before it reads a row, so it arrives here
       // as an error naming what is missing rather than as a page of warnings.
       disputes: deps.disputes as DisputeStampSweepDeps['disputes'],
@@ -1372,6 +1378,7 @@ export const disputeStampSweepJob = scheduleJob(
     runDisputeStampSweepJob({
       orders: prisma.orders as any,
       ledger: prisma.ledger_entries as any,
+      disputeRows: prisma.chargeback_disputes as any,
       disputes: (stripe as any).disputes,
       logger,
     })

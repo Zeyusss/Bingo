@@ -47,6 +47,9 @@ jest.mock("@packages/libs/prisma", () => ({
     // row that names a loss, the run records Failed, and every other case here passes because
     // none of them lands a stamp on such a row.
     ledger_entries: { findMany: jest.fn() },
+    // The repair pass reads the dispute records behind the ids an order names, to know whether each of them lost
+    // anything and what the bank took.
+    chargeback_disputes: { findMany: jest.fn() },
     reconciliation_work_items: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
   },
@@ -95,8 +98,13 @@ const db = prisma as any;
 const provider = stripe as any;
 
 // The page read twice: the never-asked rows, then the rest of the page.
+//
+// The repair pass reads its own two pages first, through the same model, so the queue is a list the reader shifts
+// from rather than a chain of `mockResolvedValueOnce` values the repair reads would eat.
+const pageQueue: Array<Array<Record<string, unknown>>> = [];
 const queued = (rows: Array<Record<string, unknown>>) => {
-  db.orders.findMany.mockResolvedValueOnce(rows).mockResolvedValue([]);
+  pageQueue.length = 0;
+  pageQueue.push(rows, []);
 };
 
 // The record the dashboard reads: the job id, and the run it wrote.
@@ -110,9 +118,15 @@ const recordedRun = () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockRecordJobRun.mockResolvedValue(undefined);
-  db.orders.findMany.mockResolvedValue([]);
+  pageQueue.length = 0;
+  db.orders.findMany.mockImplementation(async (args: any) => {
+    // The repair pass's pages are not the queue, and no case here has a crash to repair unless it says so.
+    if (args?.where?.chargebackLossIds) return [];
+    return pageQueue.shift() ?? [];
+  });
   db.orders.updateMany.mockResolvedValue({ count: 0 });
   db.ledger_entries.findMany.mockResolvedValue([]);
+  db.chargeback_disputes.findMany.mockResolvedValue([]);
   provider.disputes = { list: jest.fn().mockResolvedValue({ data: [] }) };
 });
 
@@ -170,27 +184,25 @@ describe("the dispute stamp sweep job", () => {
     // says one ask was refused.
     const run = recordedRun();
     expect(run.status).toBe("Success");
-    expect(run.details).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0, failed: 1 });
+    expect(run.details).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0, failed: 1, repaired: 0, flagged: 0, cleared: 0 });
   });
 
   it("recomputes a landing stamp's loss figure from the ledger, and records a success", async () => {
     // The row the page returns, then the rest of the page (empty), then the prior read the sweep
     // makes per order to learn which disputes the row already names.
-    db.orders.findMany
-      .mockResolvedValueOnce([{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }])
-      .mockResolvedValueOnce([])
-      // The legacy loss the row already carries: a figure, no ids, and the dispute it belongs to in
-      // the scalar column. That column is the only identity such a row has, which is why the sweep
-      // names it beside the one it stamps.
-      .mockResolvedValueOnce([
-        {
-          id: "o1",
-          chargebackLossIds: [],
-          chargebackDisputeId: "dp_1",
-          chargebackLostMinor: 15000,
-          chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
-        },
-      ]);
+    queued([{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }])
+    // The legacy loss the row already carries: a figure, no ids, and the dispute it belongs to in the
+    // scalar column. That column is the only identity such a row has, which is why the sweep names it
+    // beside the one it stamps.
+    pageQueue.push([
+      {
+        id: "o1",
+        chargebackLossIds: [],
+        chargebackDisputeId: "dp_1",
+        chargebackLostMinor: 15000,
+        chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
+      },
+    ]);
     // The stamp lands, so there is something to recompute a figure for.
     db.orders.updateMany.mockResolvedValue({ count: 1 });
     provider.disputes.list = jest.fn().mockResolvedValue({ data: [{ id: "dp_2", status: "lost" }] });
@@ -218,6 +230,32 @@ describe("the dispute stamp sweep job", () => {
     // And the run is a success with nothing refused, which is what the dashboard reads.
     const run = recordedRun();
     expect(run.status).toBe("Success");
-    expect(run.details).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0 });
+    expect(run.details).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0, repaired: 0, flagged: 0, cleared: 0 });
+  });
+
+  it("names only the stamped dispute when the row carried no figure, and sums that one", async () => {
+    // The other branch of the same arm: no legacy loss on the row, so there is no legacy id to name and the figure
+    // is the stamped dispute's own debit. The sweep layer proves both branches here rather than leaning on the arm's
+    // own spec for this one.
+    queued([{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }]);
+    pageQueue.push([{ id: "o1", chargebackLossIds: [], chargebackDisputeId: null }]);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    provider.disputes.list = jest.fn().mockResolvedValue({ data: [{ id: "dp_2", status: "lost" }] });
+    db.ledger_entries.findMany.mockResolvedValue([
+      { idempotencyKey: chargebackDisputeKeyOf("o1", "dp_2"), amountMinor: 25000, direction: "debit" },
+    ]);
+
+    await runSweep();
+
+    const figureWrites = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((args: any) => "chargebackLostMinor" in (args?.data ?? {}));
+    expect(figureWrites).toEqual([
+      {
+        where: { id: "o1", chargebackLossIds: { equals: ["dp_2"] } },
+        data: { chargebackLostMinor: 25000, chargebackLostAt: expect.any(Date) },
+      },
+    ]);
+    expect(recordedRun().status).toBe("Success");
   });
 });
