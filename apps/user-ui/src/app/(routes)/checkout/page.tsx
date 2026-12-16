@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import CheckoutForm from "apps/user-ui/src/shared/components/checkout/checkoutForm";
 import OrderSummary from "apps/user-ui/src/shared/components/checkout/orderSummary";
+import { hasRouteCode } from "@packages/utils/http/retry-policy";
 
 
 // The publishable key decides whether a card form can exist at all, and it is
@@ -153,13 +154,19 @@ function CheckoutContent() {
                         router.push(`/order/${refusal.details.orderId}`);
                         return;
                     }
-                    // A 5xx here is not a refusal - the error middleware fills the
-                    // body with "Internal Server Error", which the amber note used
-                    // to print to the buyer verbatim - and the same page can ask
-                    // again. Our own sentence, and the retry that comes with it.
-                    // A 4xx is a refusal, code or no code, and keeps its own
-                    // message or the page's generic sentence.
-                    if (!refusal || (intentError?.response?.status ?? 0) >= 500) {
+                    // A 5xx is not automatically a blip. The error middleware fills an
+                    // uncoded one with "Internal Server Error", which the amber note used to
+                    // print to the buyer verbatim - so that case gets our own sentence and the
+                    // retry that comes with it. But a route that decided something answers with
+                    // a code and its own sentence, and that sentence is the one the buyer needs:
+                    // RECORD_UNREADABLE says retrying will not clear it and to contact support,
+                    // and replacing it with "try again in a moment" invites exactly the retry the
+                    // code exists to stop. `hasRouteCode` is the retry policy's own answer to
+                    // this question - a coded failure is a decision, so asking again cannot
+                    // change it - and reading it a second way here is how the two drift apart.
+                    // A 4xx is a refusal, code or no code, and keeps its own message or the
+                    // page's generic sentence.
+                    if (!refusal || ((intentError?.response?.status ?? 0) >= 500 && !hasRouteCode(intentError))) {
                         setCardUnavailableReason(TRANSIENT_CARD_FAILURE);
                         setCardNotHeld(true);
                         setCardUnavailable(true);
@@ -216,16 +223,17 @@ function CheckoutContent() {
                     router.push(`/order/${refusal.details.orderId}`);
                     return;
                 }
-                // A 5xx, or a request that never landed, is not a refusal: the
-                // error middleware answers with "Internal Server Error" and no
-                // code. Nothing was charged and the same request can be asked
-                // again, so it gets a retry instead of a screen that says the
-                // payment failed.
-                if (!refusal || (error?.response?.status ?? 0) >= 500) {
+                // A 5xx with no code, or a request that never landed, is not a refusal: the
+                // error middleware answers with "Internal Server Error" and no code. Nothing was
+                // charged and the same request can be asked again, so it gets a retry instead of
+                // a screen that says the payment failed. A coded 5xx is a decision - the same
+                // distinction the retry policy makes with `hasRouteCode` - so it keeps the
+                // server's sentence rather than the page's, which is the whole point of the code.
+                if (!refusal || ((error?.response?.status ?? 0) >= 500 && !hasRouteCode(error))) {
                     setVerifyFailed(true);
                     return;
                 }
-                setError("Something went wrong while preparing your payment.")
+                setError(refusal?.message || "Something went wrong while preparing your payment.")
             } finally{
                 setLoading(false);
             }
