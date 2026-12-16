@@ -57,6 +57,7 @@ let prisma: any;
 let providerRefundWrite: any;
 let sameNumberAsRead: any;
 let raiseRefundedMinorToTotal: any;
+let lowerSettledMarkerForFailedRefund: any;
 
 beforeAll(async () => {
   assertTestDatabase(isolatedUrl, "tests/integration/provider-refund-marker-live.spec.ts");
@@ -69,7 +70,11 @@ beforeAll(async () => {
   process.env.DATABASE_URL = isolatedUrl;
   prisma = require("@packages/libs/prisma").default;
   ({ providerRefundWrite } = require("../../apps/order-service/src/utils/reconciliation-refund-write"));
-  ({ sameNumberAsRead, raiseRefundedMinorToTotal } = require("../../apps/order-service/src/utils/order-refund-record"));
+  ({
+    sameNumberAsRead,
+    raiseRefundedMinorToTotal,
+    lowerSettledMarkerForFailedRefund,
+  } = require("../../apps/order-service/src/utils/order-refund-record"));
   try {
     await prisma.$runCommandRaw({ drop: "orders" });
   } catch {
@@ -362,5 +367,153 @@ describe("the sweep, against a document whose id lists were never written", () =
     expect(after.refundStatus).toBe("refunded");
     expect(after.refundSettledMinor).toBe(5000);
     expect(after.refundSettledIds).toEqual(["re_sweep_1"]);
+  });
+});
+
+/**
+ * The release a `refund.failed` performs, against a real client.
+ *
+ * The unit spec drives this through `prismaDouble`, a hand-written double, and that is how a
+ * write Prisma refuses shipped green: the double accepted `refundSettledIds: { pull: id }`,
+ * which Prisma's Mongo String[] does not support, so the webhook answered 500 with
+ * `PrismaClientValidationError "Unknown argument pull. Did you mean push?"` and the marker never
+ * lowered. Nothing short of the real client can see that, so every shape below is driven here.
+ */
+describe("the failed-refund release, against a real server", () => {
+  const rowId = () => id();
+  const release = (orderId: string, refundId: string, amountMinor: number) =>
+    prisma.$transaction((tx: any) =>
+      lowerSettledMarkerForFailedRefund({ tx, orderId, refundId, amountMinor }),
+    );
+  const readRelease = async (orderId: string) =>
+    prisma.orders.findUnique({
+      where: { id: orderId },
+      select: {
+        refundSettledMinor: true,
+        refundSettledIds: true,
+        refundSettledMovements: true,
+        refundFailedIds: true,
+      },
+    });
+
+  it("releases a movement on a row that still carries the old bare id", async () => {
+    // The row that throws on master: a movement plus the id list #1947 kept for older rows. The
+    // update tried `pull` on that list, so the whole write was refused before anything lowered.
+    const orderId = rowId();
+    await prisma.orders.create({
+      data: row(orderId, {
+        refundStatus: "refunded",
+        refundedMinor: 30_000,
+        refundSettledMinor: 30_000,
+        refundSettledIds: ["re_old"],
+        refundSettledMovements: [{ refundId: "re_old", amountMinor: 5000, landedMinor: 30_000 }],
+        refundFailedIds: [],
+      }),
+    });
+
+    const outcome = await release(orderId, "re_old", 5000);
+    expect(outcome).toEqual({ ok: true, settledMinor: 25_000 });
+
+    const after = await readRelease(orderId);
+    expect(after.refundSettledMinor).toBe(25_000);
+    // Gone from the account, and named as dead in the tombstone.
+    expect(after.refundSettledMovements).toEqual([]);
+    expect(after.refundSettledIds).toEqual([]);
+    expect(after.refundFailedIds).toEqual(["re_old"]);
+  });
+
+  it("releases a row that has only the old bare id, which the landing note claimed already worked", async () => {
+    // The claim was wrong: this arm reached the same `pull`, so it threw too. Driven here so the
+    // note's promise is a fact rather than a reading.
+    const orderId = rowId();
+    await prisma.orders.create({
+      data: row(orderId, {
+        refundStatus: "refunded",
+        refundedMinor: 5000,
+        refundSettledMinor: 5000,
+        refundSettledIds: ["re_bare"],
+        refundFailedIds: [],
+      }),
+    });
+
+    const outcome = await release(orderId, "re_bare", 5000);
+    expect(outcome).toEqual({ ok: true, settledMinor: 0 });
+
+    const after = await readRelease(orderId);
+    expect(after.refundSettledMinor).toBe(0);
+    expect(after.refundSettledIds).toEqual([]);
+    expect(after.refundFailedIds).toEqual(["re_bare"]);
+  });
+
+  it("releases a movements-only row, which never sent the unsupported operator", async () => {
+    // The shape whose data never carried `pull`. Measured rather than assumed.
+    const orderId = rowId();
+    await prisma.orders.create({
+      data: row(orderId, {
+        refundStatus: "refunded",
+        refundedMinor: 5000,
+        refundSettledMinor: 5000,
+        refundSettledMovements: [{ refundId: "re_mv", amountMinor: 5000, landedMinor: 5000 }],
+        refundFailedIds: [],
+      }),
+    });
+
+    const outcome = await release(orderId, "re_mv", 5000);
+    expect(outcome).toEqual({ ok: true, settledMinor: 0 });
+
+    const after = await readRelease(orderId);
+    expect(after.refundSettledMovements).toEqual([]);
+    expect(after.refundSettledMinor).toBe(0);
+    expect(after.refundFailedIds).toEqual(["re_mv"]);
+  });
+
+  it("releases a movement the provider never named, by the failure's own amount", async () => {
+    // A movement with `refundId: null` is matched on its amount when exactly one entry carries it.
+    // It does not touch the ids list, so this arm was never the one that threw - measured here
+    // because nobody had driven it.
+    const orderId = rowId();
+    await prisma.orders.create({
+      data: row(orderId, {
+        refundStatus: "refunded",
+        refundedMinor: 10_000,
+        refundSettledMinor: 10_000,
+        refundSettledMovements: [{ refundId: null, amountMinor: 4000, landedMinor: 10_000 }],
+        refundFailedIds: [],
+      }),
+    });
+
+    const outcome = await release(orderId, "re_unnamed", 4000);
+    expect(outcome).toEqual({ ok: true, settledMinor: 6000 });
+
+    const after = await readRelease(orderId);
+    expect(after.refundSettledMovements).toEqual([]);
+    expect(after.refundSettledMinor).toBe(6000);
+    // The failure's id is tombstoned even though no entry carried it.
+    expect(after.refundFailedIds).toEqual(["re_unnamed"]);
+  });
+
+  it("lowers once when the same failure arrives twice, and tombstones it both times", async () => {
+    const orderId = rowId();
+    await prisma.orders.create({
+      data: row(orderId, {
+        refundStatus: "refunded",
+        refundedMinor: 30_000,
+        refundSettledMinor: 30_000,
+        refundSettledIds: ["re_twice"],
+        refundSettledMovements: [{ refundId: "re_twice", amountMinor: 5000, landedMinor: 30_000 }],
+        refundFailedIds: [],
+      }),
+    });
+
+    expect(await release(orderId, "re_twice", 5000)).toEqual({ ok: true, settledMinor: 25_000 });
+    // The redelivery has nothing left to release and says so; the figure does not move again.
+    expect(await release(orderId, "re_twice", 5000)).toEqual({
+      ok: false,
+      reason: "nothing_to_release",
+    });
+
+    const after = await readRelease(orderId);
+    expect(after.refundSettledMinor).toBe(25_000);
+    expect(after.refundFailedIds).toEqual(["re_twice"]);
   });
 });

@@ -122,9 +122,15 @@ describe("a refund the provider reports as failed after it was counted as settle
     expect(res.status).toHaveBeenCalledWith(200);
     const writes = orderWrites();
     expect(writes).toHaveLength(1);
-    // A compare-and-set on the figure that was read and on the id, with the id pulled and the
-    // tombstone pushed in the same write: a decrement could not express the floor, and a
-    // figure written without its id is how the two drift.
+    // A compare-and-set on the figure that was read and on the id, with the id taken out of the
+    // list and the tombstone pushed in the same write: a decrement could not express the floor, and
+    // a figure written without its id is how the two drift.
+    //
+    // The list is written as a set of what remains, not as a pull: Prisma's Mongo String[] supports
+    // `set` and `push`, and `pull` throws `Unknown argument pull` before anything is written - this
+    // case asserted the pull and stayed green because the store here is a double, which is exactly
+    // how the write shipped. What proves the client accepts the shape is the live case in
+    // tests/integration/provider-refund-marker-live.spec.ts; this one pins the document.
     expect(writes[0]).toEqual({
       where: {
         id: "o1",
@@ -133,7 +139,7 @@ describe("a refund the provider reports as failed after it was counted as settle
       },
       data: {
         refundSettledMinor: 20_000,
-        refundSettledIds: { pull: "re_1" },
+        refundSettledIds: { set: ["re_0"] },
         refundFailedIds: { push: "re_1" },
         updatedAt: expect.any(Date),
       },

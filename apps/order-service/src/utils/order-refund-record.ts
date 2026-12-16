@@ -353,6 +353,17 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
     ? (fresh as any).refundSettledMovements
     : []
   ).filter((_entry: unknown, index: number) => (matched ? index !== matched.index : true));
+  // The ids list without the released id. Read here and written as a set, because Prisma's Mongo
+  // String[] supports `set` and `push` and not `pull`: the update below threw
+  // PrismaClientValidationError "Unknown argument pull. Did you mean push?" on every row that
+  // still carried an id, so the arm could not release anything and the webhook answered 500.
+  //
+  // A set is safe under the pins this write already carries, for the reason the movements list
+  // above gives: an append that pushes an id is the same write that moves the marker, and the
+  // where holds `refundSettledMinor: marker`, so an append landing between this read and this
+  // write misses rather than being dropped. The `has` clause pins the same list for the id being
+  // released.
+  const remainingIds = settledIds.filter((id) => id !== input.refundId);
   const written = await input.tx.orders.updateMany({
     where: {
       id: input.orderId,
@@ -368,7 +379,7 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
       // The provider's own id comes off its list only when it was on it; a movement counted from a
       // figure never was, and pulling an id that is not there would be a claim about a write that
       // did not happen.
-      ...(namedInIds ? { refundSettledIds: { pull: input.refundId } } : {}),
+      ...(namedInIds ? { refundSettledIds: { set: remainingIds } } : {}),
       refundFailedIds: { push: input.refundId },
       updatedAt: input.now ?? new Date(),
     },
