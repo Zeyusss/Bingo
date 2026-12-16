@@ -19,6 +19,8 @@ const ADMIN_UI = "http://localhost:3002";
 // it upgrades. Derived rather than written out so a run against another gateway
 // measures that gateway.
 const CHAT_SOCKET = GATEWAY.replace("http", "ws") + "/chatting";
+// The admin console's log stream, on the same gateway and its own path.
+const LOG_SOCKET = GATEWAY.replace("http", "ws") + "/logs";
 const OUT = "tests/ui/out";
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -638,6 +640,45 @@ async function main() {
     await p.reload({ waitUntil: "domcontentloaded" });
     await p.getByRole("button", { name: /try again/i }).first().waitFor({ timeout: 30000 });
     expect(/dashboard/.test(p.url()), `a 500 on the session check sent the admin to ${p.url()}`);
+  });
+
+  // The second socket that cannot reach its service directly. The admin console
+  // builds its log socket from NEXT_PUBLIC_SOCKET_URI, and that used to be
+  // logger-service on 6008 - a port DEPLOY.md says must not be published, so on
+  // a real deployment the log viewer had no stream at all. Same two measurements
+  // as the chat flow: the console's own socket goes to the gateway, and a
+  // handshake through the gateway opens and stays open.
+  await flow("admin: the log socket opens through the gateway and stays open", browser, async (p) => {
+    const appSocket = p.waitForEvent("websocket", {
+      predicate: (ws) => {
+        const url = new URL(ws.url());
+        return /^\/logs\/?$/.test(url.pathname) && url.port === new URL(GATEWAY).port;
+      },
+      timeout: 90000,
+    }).catch(() => null);
+    await loginAdmin(p);
+    await open(p, `${ADMIN_UI}/dashboard/loggers`);
+    const opened = await appSocket;
+    expect(opened, `the admin console opened no log socket at ${LOG_SOCKET}`);
+
+    // As with the chat socket: the event fires when the request is sent, so the
+    // console's own socket is watched for five seconds. logger-service
+    // authenticates the upgrade before it accepts it, so a refusal arrives as a
+    // close, not as a socket that was never opened.
+    let appSocketClosed = null;
+    opened.on("close", () => { appSocketClosed = "closed"; });
+    await p.waitForTimeout(5000);
+    expect(!appSocketClosed, `the admin log socket closed within 5s of opening: ${opened.url()}`);
+
+    const outcome = await p.evaluate((url) => new Promise((resolve) => {
+      const ws = new WebSocket(url);
+      const events = [];
+      ws.onopen = () => events.push("open");
+      ws.onerror = () => events.push("error");
+      ws.onclose = (e) => { events.push(`close:${e.code}`); resolve(events.join(",")); };
+      setTimeout(() => resolve(events.join(",") || "no event"), 6000);
+    }), LOG_SOCKET);
+    expect(outcome === "open", `the admin log socket through the gateway reported ${outcome}`);
   });
 
   await browser.close();

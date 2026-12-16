@@ -9,7 +9,11 @@ import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { normalizeRoutePath } from "./normalize-path";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
-import { installChatSocketUpgrade } from "./chat-socket-upgrade";
+import {
+  CHAT_SOCKET_PATH,
+  LOG_SOCKET_PATH,
+  installWebSocketUpgrades,
+} from "./websocket-upgrade";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import { createRateLimiter, createApiBackstopLimiter, createApiRouteLimiter, createDashboardBackstopLimiter, createDashboardRouteLimiter, limitFromEnv } from "./rate-limiters";
 import cookieParser from "cookie-parser";
@@ -330,6 +334,7 @@ const services = {
   chatting: process.env.CHATTING_SERVICE_URL || "http://localhost:6006",
   recommendation: process.env.RECOMMENDATION_SERVICE_URL || "http://localhost:6007",
   blog: process.env.BLOG_SERVICE_URL || "http://localhost:6009",
+  logger: process.env.LOGGER_SERVICE_URL || "http://localhost:6008",
 };
 
 // routes
@@ -457,15 +462,19 @@ const boot = async () => {
   const server = app.listen(port, () => {
     console.log(`api-gateway running on port ${port}`);
   });
-  // The chat socket is the one route an HTTP proxy cannot carry: a WebSocket asks
-  // the server to stop parsing HTTP at the upgrade, which is past the point
-  // express-http-proxy works at. It arrives on this same server and this same
-  // path, and is tunnelled to chatting-service from here. Every other route,
-  // including every HTTP request to /chatting, is untouched: this listens for
-  // upgrades only.
-  const closeChatTunnels = installChatSocketUpgrade(server, services.chatting);
+  // The two sockets an HTTP proxy cannot carry: a WebSocket asks the server to
+  // stop parsing HTTP at the upgrade, which is past the point express-http-proxy
+  // works at. They arrive on this same server, on their own paths, and are
+  // tunnelled to the service behind each from here. Every other route, including
+  // every HTTP request on these paths, is untouched: this listens for upgrades
+  // only, and an upgrade on a path not named in the table is closed without an
+  // answer, as it was before either socket existed.
+  const closeWebSocketTunnels = installWebSocketUpgrades(server, [
+    { name: "chat", path: CHAT_SOCKET_PATH, target: services.chatting },
+    { name: "admin log", path: LOG_SOCKET_PATH, target: services.logger },
+  ]);
   server.on("error", console.error);
-  installGracefulShutdown({ service: "api-gateway", server, closeSockets: closeChatTunnels });
+  installGracefulShutdown({ service: "api-gateway", server, closeSockets: closeWebSocketTunnels });
 };
 
 void boot();

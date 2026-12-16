@@ -265,7 +265,10 @@ jobs:
           # not stay open, so this value is measured rather than assumed.
           start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:8080/chatting NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000
           start_ui seller-ui 3001 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:8080/chatting NEXT_PUBLIC_SERVER_URL=http://localhost:3001 NEXT_PUBLIC_SERVER_URI=http://localhost:3001 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
-          start_ui admin-ui 3002 NEXT_PUBLIC_SERVER_URI=http://localhost:8080 NEXT_PUBLIC_SOCKET_URI=ws://localhost:6008 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
+          # Same door as the chat socket below: the admin console's log stream goes
+          # to the gateway, which upgrades it and tunnels it to logger-service. The
+          # flow that runs below opens that socket and fails if it does not stay open.
+          start_ui admin-ui 3002 NEXT_PUBLIC_SERVER_URI=http://localhost:8080 NEXT_PUBLIC_SOCKET_URI=ws://localhost:8080/logs NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           down=0
           for p in 3000 3001 3002; do
             for i in $(seq 1 60); do curl -s -o /dev/null localhost:$p/ && break; sleep 2; done
