@@ -73,11 +73,18 @@ export const movementCandidatesByAmount = (input: {
 /**
  * The movement a failed refund releases, or null when it cannot be identified.
  *
- * Two rules, in order, and the second is the one that keeps this honest:
+ * A candidate entry qualifies when its refund id matches the failure's, or when it is id-less,
+ * carries the failing amount, and - if the entry and the failure both name a payment - the two
+ * payments are equal. Exactly one candidate releases; zero or several refuse.
  *
- *  1. an entry carrying this refund's own id, because the provider named it;
- *  2. otherwise the entries carrying no id whose amount is the amount the failure names - and only
- *     when there is exactly one.
+ * The payment is a veto and not a precondition, and the difference is the whole point: a payment can
+ * only ever EXCLUDE a candidate, never prove one. Two entries that both name the failing refund's
+ * payment are still ambiguous between themselves, so uniqueness does the releasing and the payment
+ * does the excluding. Written as a precondition it became a gate that two of the three writers of a
+ * movement can never pass - the clear route and the settle helper record no payment on the entry, so
+ * their movements could never be released however plainly the failure named its payment. What the
+ * veto keeps is everything the payment was added for: an entry naming a different payment is never
+ * released for this refund.
  *
  * Zero or several is a refusal. Two refunds of the same amount on one payment are ordinary, so the
  * amount alone does not identify a movement, and a release that took the best-looking entry would
@@ -91,7 +98,7 @@ export const movementReleasedByFailure = (input: {
   amountMinor: number;
   /** The payment the failing refund belongs to, from the failure's own refund object. */
   paymentIntentId?: string | null;
-}): { entry: SettledRefundMovement; index: number; matchedBy: "id" | "payment" } | null => {
+}): { entry: SettledRefundMovement; index: number; matchedBy: "id" | "payment" | "amount" } | null => {
   const entries: SettledRefundMovement[] = (input.movements ?? []).map((entry) => ({
     refundId:
       entry && typeof entry.refundId === "string" && entry.refundId.length > 0 ? entry.refundId : null,
@@ -102,27 +109,36 @@ export const movementReleasedByFailure = (input: {
         ? entry.paymentIntentId
         : null,
   }));
-  const namedIndex = entries.findIndex((entry) => entry.refundId === input.refundId);
-  if (namedIndex >= 0) return { entry: entries[namedIndex], index: namedIndex, matchedBy: "id" };
-
-  // An id-less entry is matched on the payment AND the amount, never the amount alone: two refunds
-  // of the same figure are ordinary, and a release that took the one entry carrying that figure
-  // would free money that settled and tombstone the refund that failed. An entry with no payment
-  // recorded cannot be checked, so it is refused - the money stays counted, which is the quiet
-  // direction, and the tombstone still stops that refund raising again. The refusal is reported as
-  // its own answer rather than as an empty path: see movementCandidatesByAmount below, which is what
-  // the arm uses to say "a movement may be this failure's and cannot be identified".
   const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
   const payment = typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0
     ? input.paymentIntentId
     : null;
-  if (!payment) return null;
-  const byPaymentAndAmount = entries
+
+  // One rule for both kinds of entry, so the id arm cannot quietly release the first of two entries
+  // that carry the same id either: the provider naming a refund twice is a row disagreeing with
+  // itself, and taking one of the two is the same fault the amount arm exists to avoid.
+  const candidates = entries
     .map((entry, index) => ({ entry, index }))
-    .filter(
-      ({ entry }) =>
-        entry.refundId === null && entry.amountMinor === amount && entry.paymentIntentId === payment,
-    );
-  if (byPaymentAndAmount.length === 1) return { ...byPaymentAndAmount[0], matchedBy: "payment" };
-  return null;
+    .filter(({ entry }) => {
+      const sameRefund = entry.refundId !== null && entry.refundId === input.refundId;
+      const idlessAtThisAmount = entry.refundId === null && entry.amountMinor === amount;
+      if (!sameRefund && !idlessAtThisAmount) return false;
+      // The veto: both sides naming a payment means they have to agree. A side that names none
+      // cannot disagree, which is what keeps a movement from a writer that records no payment
+      // releasable at all.
+      if (payment && entry.paymentIntentId && entry.paymentIntentId !== payment) return false;
+      return true;
+    });
+
+  if (candidates.length !== 1) return null;
+  const [only] = candidates;
+  return {
+    ...only,
+    matchedBy:
+      only.entry.refundId === input.refundId
+        ? "id"
+        : payment && only.entry.paymentIntentId === payment
+          ? "payment"
+          : "amount",
+  };
 };

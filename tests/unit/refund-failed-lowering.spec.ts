@@ -209,12 +209,18 @@ describe("two movements standing on one order, and which one a failure releases"
   });
 });
 
-describe("an id-less movement is matched on its payment, never on the amount alone", () => {
+describe("a payment vetoes a candidate, and uniqueness is what releases one", () => {
   // The shape the reviewer drove on the first version of this cut: the admin clear records money as
   // a movement with no refund id, and a release that matched on the amount alone freed it when a
   // DIFFERENT refund of the same figure failed. Both harms came back one layer down - money that
   // settled stopped being counted, and the refund that really failed was tombstoned, so it could
   // never be counted either.
+  //
+  // The fix for that was first written as a precondition - an id-less entry needs the payment on
+  // both sides or it is refused - and that was too wide, because only one of the three writers of a
+  // movement records a payment: the clear route and the settle helper do not, so their movements
+  // could never be released at all. The payment is a veto instead: it can only ever exclude a
+  // candidate, never prove one, and a side that names no payment cannot disagree.
   const oneMovement = () =>
     row({
       refundedMinor: 30_000,
@@ -266,10 +272,11 @@ describe("an id-less movement is matched on its payment, never on the amount alo
     expect(state.row.refundSettledMovements).toEqual([]);
   });
 
-  it("refuses when neither the entry nor the failure names a payment", async () => {
-    // The pair that would otherwise match on null === null: a row written before the entry carried a
-    // payment, and a failure whose refund object named none. Nothing ties them together, so the
-    // amount is the only thing left - and the amount alone is what this rule exists to refuse.
+  it("releases the one entry when neither side names a payment", async () => {
+    // A row written before the entry carried a payment, and a failure whose refund object names
+    // none. Neither side can disagree about a payment it does not have, and the entry is the only
+    // one of that amount, so it is released - refusing here was the precondition rule reaching past
+    // the defect and locking two of the three writers out of ever being released.
     const { state, tx } = install(
       row({
         refundedMinor: 30_000,
@@ -286,13 +293,15 @@ describe("an id-less movement is matched on its payment, never on the amount alo
       amountMinor: 30_000,
     });
 
-    expect(out).toMatchObject({ ok: false, reason: "unidentified_movement" });
-    expect(state.row.refundSettledMinor).toBe(30_000);
+    expect(out).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledMovements).toEqual([]);
   });
 
-  it("refuses an id-less movement that records no payment at all", async () => {
-    // A row written by the first version of this cut, or by anything that could not name a payment:
-    // nothing can check it against the failure, so it is refused rather than guessed at.
+  it("releases an entry that records no payment when the failure names one", async () => {
+    // The settle helper's entries are this shape - it is handed the order id and the refund ids, not
+    // the row, so it has no payment to write. The entry cannot disagree with a payment it never
+    // recorded, so the veto passes it and uniqueness releases it. This is the case the precondition
+    // rule got wrong: the release was unreachable for every movement these writers recorded.
     const { state, tx } = install(
       row({
         refundedMinor: 30_000,
@@ -310,8 +319,8 @@ describe("an id-less movement is matched on its payment, never on the amount alo
       paymentIntentId: "pi_1",
     });
 
-    expect(out).toMatchObject({ ok: false, reason: "unidentified_movement" });
-    expect(state.row.refundSettledMinor).toBe(30_000);
+    expect(out).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledMovements).toEqual([]);
   });
 
   it("keeps nothing_to_release for a row that records no movement of that amount", async () => {
