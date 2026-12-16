@@ -408,7 +408,15 @@ describe("a reopened case and the lines its abandoned round took", () => {
     expect(answer.answers[0].body).toMatchObject({ reopened: true });
 
     const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
-    expect(second).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    // The second decision, the reopen's answer and the first decision printed together: `toEqual`
+    // with `objectContaining` prints the whole received object when it fails, where a plain
+    // `toMatchObject` narrows the diff to the keys it was given. A one-key `{ ok: false }` named no
+    // arm, and these three at once separate "a delegated module returned a refusal" from "the value
+    // changed after the call". The assertion below still holds the same facts.
+    expect(JSON.parse(JSON.stringify({ second, reopen: answer.answers, first }))).toEqual(
+      expect.objectContaining({ second: expect.objectContaining({ ok: true }) }),
+    );
+    expect(second).toMatchObject({ refundStatus: "manual_pending" });
 
     const keys = store.order_events
       .filter((row: any) => row.kind === "refund_committed")
