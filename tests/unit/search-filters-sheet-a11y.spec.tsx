@@ -1,20 +1,50 @@
 /**
  * @jest-environment jsdom
  */
-// The filter sheet was a run of plain divs: no dialog role, no aria-modal, no focus movement and no
-// Escape handler. A screen reader got no announcement, a keyboard user stayed on the page behind the
-// sheet and could tab out into it - the reviewer measured tab 54 landing on a card's Quick View, so
-// Enter opened the product modal on top of the sheet - and Escape did nothing at all.
+// The filter sheet was a run of plain divs: no dialog role, no aria-modal, no focus movement, no
+// Escape handler and no focus trap. A screen reader got no announcement, a keyboard user stayed on
+// the page behind the sheet and could tab out into it - the UI reviewer measured the 14th Tab landing
+// on the page's menu button behind an opaque sheet, with no visible focus ring to say so - and Escape
+// did nothing at all.
 //
-// What jsdom can hold is the contract: the role and the aria-modal, focus landing in the sheet when it
-// opens, focus coming back to the control that opened it, and Escape calling close exactly once. What
-// it cannot hold is the trap itself - jsdom implements focus() but not Tab traversal or hit-testing -
-// so a keyboard user being unable to tab out is a browser measurement, not this file's claim.
+// Two halves, and this header names both, because a header that only states the first reads as "the
+// trap is out of this test's scope", and the trap was out of the code.
+//
+// Held here: the role and the aria-modal, focus landing in the sheet on open, focus coming back to the
+// control that opened it, Escape calling close exactly once, the topmost arbitration, the four
+// hidden-dialog signals, the detached-opener guard, the rung, and the trap's own edges - Tab from the
+// last stop wrapping to the first, Shift+Tab from the first wrapping to the last, and the first Tab
+// off the panel itself going in rather than out.
+//
+// Not held here, and a browser measurement: that a keyboard user cannot leave the sheet. jsdom
+// implements focus() but not Tab traversal or hit-testing, so the movement between the edges is the
+// browser's and what this file holds is the edges the handler is responsible for. The reviewer's walk
+// at 390x844 covers the composition; the reason it takes a person rather than a spec is that the
+// focus ring lands behind an opaque panel, so a frame of focus inside the sheet and a frame of focus
+// on the page behind it render identically.
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
-  default: { get: jest.fn(() => Promise.resolve({ data: { filters: {} } })), post: jest.fn() },
+  default: {
+    get: jest.fn(() =>
+      Promise.resolve({
+        data: {
+          filters: {
+            categories: [],
+            brands: [],
+            priceRange: { min: 0, max: 1000, average: 50 },
+            tags: [],
+            // One option, so the sheet renders the thirteen tab stops the reviewer walked. The tab
+            // order below is the DOM's, which is also a browser's: a section's toggle comes before
+            // the options it opens.
+            sortOptions: [{ value: "relevance", label: "Most Relevant" }],
+          },
+        },
+      }),
+    ),
+    post: jest.fn(),
+  },
 }));
 
 import SearchFiltersModal from "../../apps/user-ui/src/shared/components/search/SearchFiltersModal";
@@ -148,6 +178,138 @@ it("does not try to focus an opener that has left the document", () => {
 
   expect(spy).not.toHaveBeenCalled();
   spy.mockRestore();
+});
+
+// The trap, against the sheet the reviewer drove. What a DOM can answer is the edges: the thirteen
+// stops in order, Tab from the last wrapping to the first, Shift+Tab from the first wrapping to the
+// last, and the first Tab off the panel itself going in rather than out. A browser's own Tab moves
+// focus between those edges, which is the half no spec here claims.
+const nameOf = (el: HTMLElement): string => {
+  const wrapping = el.closest("label");
+  if (wrapping) return (wrapping.textContent || "").trim();
+  if (el.tagName === "BUTTON") return (el.textContent || "").trim();
+  const prev = el.previousElementSibling;
+  if (prev && prev.tagName === "LABEL") return (prev.textContent || "").trim();
+  return el.getAttribute("placeholder") || el.getAttribute("type") || "";
+};
+
+const controls = (panel: HTMLElement) =>
+  Array.from(panel.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")).filter(
+    (el) => el.tabIndex !== -1 && !el.hasAttribute("disabled"),
+  );
+
+// The sheet with its filter data in place, which is the state a buyer opens and the reviewer drove.
+const openPopulated = async () => {
+  render(sheet());
+  await screen.findByRole("radio", { name: "Most Relevant" });
+  return screen.getByRole("dialog");
+};
+
+it("has the thirteen tab stops the reviewer walked, in order", async () => {
+  const panel = await openPopulated();
+  const stops = controls(panel).map(nameOf);
+  // The first stop is the close control, which carries no accessible name today: its own defect, on
+  // its own row, and not fixed here. Naming it "" keeps the count and the order honest without
+  // pinning the gap as intended behaviour.
+  expect(stops).toEqual([
+    "",
+    "Sort By",
+    "Most Relevant",
+    "Category",
+    "All Categories",
+    "Price Range",
+    "Min Price",
+    "Max Price",
+    "range",
+    "Tags",
+    "In Stock Only",
+    "Clear All",
+    "Apply Filters",
+  ]);
+});
+
+it("wraps from the last stop back to the first", async () => {
+  // The 14th Tab in the reviewer's walk: from Apply Filters it put focus on BODY, and the 15th on the
+  // page's menu button behind the sheet.
+  const panel = await openPopulated();
+  const items = controls(panel);
+  const last = items[items.length - 1];
+  expect(nameOf(last)).toBe("Apply Filters");
+  last.focus();
+
+  fireEvent.keyDown(last, { key: "Tab" });
+  expect(document.activeElement).toBe(items[0]);
+});
+
+it("wraps back from the first stop to the last", async () => {
+  // Shift+Tab from the first control put focus on the page's "Add to comparison" button.
+  const panel = await openPopulated();
+  const items = controls(panel);
+  const first = items[0];
+  first.focus();
+
+  fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(items[items.length - 1]);
+});
+
+it("leaves a Tab in the middle of the sheet alone", async () => {
+  // This one does not red when the trap is removed - it is here for the opposite mistake, a trap that
+  // hijacks every Tab instead of only the two edges. It reds when the handler moves focus on a Tab it
+  // should have left to the browser.
+  const panel = await openPopulated();
+  const items = controls(panel);
+  const middle = items[Math.floor(items.length / 2)];
+  middle.focus();
+
+  fireEvent.keyDown(middle, { key: "Tab" });
+  expect(document.activeElement).toBe(middle);
+});
+
+it("takes the first Tab off the panel itself into the sheet", async () => {
+  // Opening leaves focus on the panel, which carries tabIndex={-1} and is in no focusable set, so
+  // without this arm Shift+Tab from there goes to the page behind the sheet - the reviewer's walk put
+  // it on "Add to comparison".
+  const panel = await openPopulated();
+  expect(document.activeElement).toBe(panel);
+  const items = controls(panel);
+
+  fireEvent.keyDown(panel, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(items[items.length - 1]);
+});
+
+it("skips a control that has become disabled", async () => {
+  // No control in the sheet is disabled today, so the state is set on a real one. A disabled control
+  // is not focusable, so a set that keeps it makes the wrap target a call that does nothing and the
+  // next Tab leaves the sheet - the usual way a hand-rolled trap fails.
+  const panel = await openPopulated();
+  const all = Array.from(panel.querySelectorAll<HTMLElement>("button"));
+  all[all.length - 1].setAttribute("disabled", "");
+  const items = controls(panel);
+  const secondToLast = items[items.length - 1];
+  expect(nameOf(secondToLast)).toBe("Clear All");
+  secondToLast.focus();
+
+  fireEvent.keyDown(secondToLast, { key: "Tab" });
+  expect(document.activeElement).toBe(items[0]);
+});
+
+it("reads the focusable set at the keypress, not when the sheet opened", async () => {
+  // The sheet's contents change while it is open - sections expand, the filter lists arrive - so a set
+  // captured on open is stale. A control inserted in front of the rest stands in for that: with the
+  // set read at the keypress it is the first stop, and a cached one still names the old first.
+  const panel = await openPopulated();
+  const inserted = document.createElement("button");
+  inserted.textContent = "Arrived after open";
+  inserted.setAttribute("data-probe", "late-control");
+  panel.insertBefore(inserted, panel.firstChild);
+
+  const items = controls(panel);
+  expect(items[0]).toBe(inserted);
+  const last = items[items.length - 1];
+  last.focus();
+
+  fireEvent.keyDown(last, { key: "Tab" });
+  expect(document.activeElement).toBe(inserted);
 });
 
 it("sits on the drawer rung, below the modal it can open", () => {
