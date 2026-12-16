@@ -1178,8 +1178,8 @@ export default function CaseRefundPanel({
             {row.refundStatus
               ? handPayoutRecorded
                 ? // The ledger decided this word, so the sentence may not attribute it to the order:
-                  // on an ordinary hand settle the order reads "refunded" and the card says "Refund
-                  // paid by hand", and quoting that as what the order reads would be the same false
+                  // on an ordinary hand settle the order reads "refunded" while the case records a
+                  // payout, and quoting the order's word as the case's would be the same false
                   // attribution the chargeback close had, one level down (row 2617).
                   // No "Nothing is paid by hand from this screen" here. That tail arrived with
                   // #1395 and is true wherever the sentence only quotes a word, but on a case that

@@ -243,6 +243,27 @@ it("prints the same word for an unanswered read on the card and in the panel", a
   expect(screen.queryByText(/Refund issued/)).toBeNull();
 });
 
+it("shows the bank's loss rather than the payer word when a row carries both", async () => {
+  // Row 2654's ordering, from the other side. A row can carry a chargeback loss and a settle debit at
+  // once, and the loss is the record of money gone: the card shows it first, because no claim about
+  // who sent a refund outranks the bank's decision. The case panel below still says the case records a
+  // hand payout - it is the case's own screen, and that is what the case records.
+  await renderHeader(
+    order({
+      refundStatus: "refunded",
+      chargebackLostAt: "2026-12-09T10:00:00Z",
+      refundCaseStatus: "manual_settled",
+      handPayoutRecorded: true,
+    }),
+  );
+  expect(screen.getByText("Chargeback lost")).toBeTruthy();
+  // Scoped to the card's own payer word rather than to the phrase anywhere on the screen. The panel
+  // below legitimately prints "Refund paid by hand" for a case that records one - this harness wires
+  // the case read to a 404, so a screen-wide absence assertion would be asserting the harness rather
+  // than the product, and would red for the wrong reason the day it served a case.
+  expect(screen.queryByText("Refund paid by hand (case on this order)")).toBeNull();
+});
+
 it("draws no refund row for a case state nobody has written copy for", async () => {
   // The read filters to the refund vocabulary, and this is the second guard: a token added
   // to the case writer without anyone adding it here must not be able to draw a row or move

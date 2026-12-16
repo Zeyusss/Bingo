@@ -4,6 +4,7 @@ import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
+import { ledgerNamesAPayer } from "@packages/utils/refund-copy";
 import { orderTotalMinorOf } from "@/utils/order-total-minor";
 import CaseRefundPanel from "./CaseRefundPanel";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
@@ -189,6 +190,22 @@ const Page = () => {
   // decision) from drawing a row or taking the "Total Paid" label off the card.
   const refundCaseWord =
     !refundWord && order ? caseRefundWord(order.refundCaseStatus, order.handPayoutRecorded) : null;
+  // Row 2654. A hand settle writes the order's own refund status as well as the case, so after a real
+  // payout the order reads "refunded" and `refundWord` won the row - "Refund issued" on the card, over
+  // a panel saying "Refund paid by hand" three inches below. No order refund state names a payer
+  // except `manual_settled`, and that is the one the order's column cannot prove, because three
+  // writers set it and two pay nobody. So the ledger's payer word outranks the order's word, and it is
+  // the only thing that does: every other state keeps the order's own word, which is the more precise
+  // fact about the order.
+  //
+  // The bank's loss stays ahead of both. `adminRefundStateWord` answers "Chargeback lost" from
+  // `chargebackLostAt` before it reads any status, and a row can carry a loss and a settle debit at
+  // once - so the loss is what the reader sees first, because it is the record of money gone and no
+  // claim about who sent a refund outranks it.
+  const refundPayerWord =
+    order && !order.chargebackLostAt && ledgerNamesAPayer(order.handPayoutRecorded)
+      ? caseRefundWord(order.refundCaseStatus, true)
+      : null;
   // Paid is the only status that has had the money, and a refunded order has had it taken
   // back, so neither a cash order waiting for the cash nor a refunded one may wear the
   // word. Same rule as the seller and buyer pages. The case is part of the label for the
@@ -447,7 +464,7 @@ const Page = () => {
                 <span className='font-semibold text-gray-300'>{paid ? 'Total Paid:' : 'Order total:'}</span>
                 <span className='font-bold text-blue-400'>{formatEgp(order.total)}</span>
               </div>
-              {(refundOnRecord || refundCaseWord) && (
+              {(refundOnRecord || refundCaseWord || refundPayerWord) && (
                 // The word, not the money: the amounts are their own row. Yellow is the
                 // colour this card already uses for the status that is not the good case
                 // (a refunded order's "Paid"), and green here would say the shop kept it.
@@ -460,7 +477,7 @@ const Page = () => {
                 <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refund:</span>
                   <span className='font-bold text-yellow-400'>
-                    {refundWord ?? refundCaseWord ?? refundWordFallback}
+                    {refundPayerWord ?? refundWord ?? refundCaseWord ?? refundWordFallback}
                   </span>
                 </div>
               )}
