@@ -90,6 +90,41 @@ export const MONEY_REFUSALS = {
    */
   deliveryStepNotIdentified:
     "We could not tell which order or which step this was for, so nothing was changed. Open the order again and set the step.",
+  /**
+   * The checkout has no order waiting to be placed. The read behind this answer filters
+   * `pending_payment` in the where, so it does not match an order that was already placed and
+   * paid: this click placed nothing and charged nothing, and that is what the sentence says.
+   *
+   * What it must not say is that the buyer has no order. A paid order on the same checkout is
+   * invisible to that read, so the next step sends them to their orders rather than asserting
+   * there is nothing there.
+   */
+  checkoutNoOrderToPlace:
+    "There is no order waiting to be placed for this checkout, so this click placed nothing and nothing was charged. If you have already placed it, it is on your orders page. Otherwise start again from your cart.",
+  /**
+   * The account has no shop behind it, on the route that asks for money. The shop lookup is that
+   * handler's first statement, before any read or write, so "nothing was requested" is literally
+   * true here - and it is the reassurance that matters on the arm where a seller is trying to get
+   * their money out. The one next step that exists is the account it was asked from.
+   */
+  withdrawalNoShopOnRequest:
+    "We could not find the shop this account sells through, so nothing was requested. If you sell under a different account, sign in with that one.",
+  /**
+   * The same fact on the route that lists the seller's own requests. "Nothing was requested" would
+   * describe an action the caller never took - a GET requests nothing - so it is left out and the
+   * sentence says what the arm actually has to say: there is nothing to show.
+   */
+  withdrawalNoShopOnRead:
+    "We could not find the shop this account sells through, so there is nothing to show here. If you sell under a different account, sign in with that one.",
+  /** The same fact on the route that cancels one: nothing was cancelled. */
+  withdrawalNoShopOnCancel:
+    "We could not find the shop this account sells through, so this request was not cancelled and nothing was changed. If you sell under a different account, sign in with that one.",
+  /**
+   * The cancel route arrived without a request to cancel. The seller named no request, so the
+   * sentence sends them back to the list they can name one from.
+   */
+  withdrawalRequestNotNamed:
+    "We could not tell which request this was, so nothing was changed. Open the request from the list and try again.",
 } as const;
 
 /**

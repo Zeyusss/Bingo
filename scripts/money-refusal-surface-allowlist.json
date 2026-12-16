@@ -1,0 +1,232 @@
+{
+  "entries": {
+    "apps/admin-ui/src/app/dashboard/reconciliation/page.tsx::clear::phrase": {
+      "count": 2,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
+    "apps/admin-ui/src/app/dashboard/reconciliation/page.tsx::recordChargebackLoss::phrase": {
+      "count": 1,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
+    "apps/admin-ui/src/app/dashboard/withdrawals/page.tsx::WithdrawalsQueuePage::phrase": {
+      "count": 1,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
+    "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx::clearRecordedOwed::phrase": {
+      "count": 1,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
+    "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx::reopenCase::phrase": {
+      "count": 1,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
+    "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx::stateCell::phrase": {
+      "count": 1,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
+    "apps/admin-ui/src/app/order/[id]/case-refusal-copy.ts::(top level)::phrase": {
+      "count": 1,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
+    "apps/auth-service/src/controllers/auth/follow.ts::followShop::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/blog-service/src/controllers/blog.ts::deleteBlogImage::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/analytics.ts::getSellerAbandonmentAnalytics::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/cases.ts::(top level)::phrase": {
+      "count": 1,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/controllers/order/cases.ts::clearRefundOwed::phrase": {
+      "count": 2,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/controllers/order/cases.ts::reopenCase::phrase": {
+      "count": 6,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/controllers/order/cases.ts::reopenRefusalMessage::phrase": {
+      "count": 2,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/controllers/order/cases.ts::reopenRefusalOf::phrase": {
+      "count": 1,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/controllers/order/checkout.ts::getOrderWhatsAppLink::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/orders.ts::closeUncollectedCodOrder::forbidden": {
+      "count": 2,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/orders.ts::getOrderDetails::forbidden": {
+      "count": 3,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/orders.ts::getSellerOrders::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/orders.ts::rowBody::phrase": {
+      "count": 1,
+      "reason": "seller and admin row text built from the order's own facts; the reader is a seller or an operator"
+    },
+    "apps/order-service/src/controllers/order/orders.ts::updateDeliveryStatus::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/orders.ts::updateDeliveryStatus::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/payout-destinations.ts::archivePayoutDestination::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/payout-destinations.ts::createPayoutDestination::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/payout-destinations.ts::listPayoutDestinations::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/reconciliation.ts::clearReconciliation::phrase": {
+      "count": 11,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/controllers/order/reconciliation.ts::closeLostChargeback::phrase": {
+      "count": 8,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/controllers/order/seller-payments.ts::getSellerPayments::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/wallet.ts::getSellerWallet::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/order-service/src/controllers/order/withdrawals.ts::adminDecideWithdrawal::phrase": {
+      "count": 1,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/controllers/order/withdrawals.ts::adminVerifyWithdrawalDestination::phrase": {
+      "count": 1,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/order-service/src/utils/coupon-usage-reconcile.ts::(top level)::phrase": {
+      "count": 1,
+      "reason": "deferred to cut B"
+    },
+    "apps/order-service/src/utils/order-expiry-decision.ts::money::phrase": {
+      "count": 3,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+    },
+    "apps/product-service/src/controllers/cart.ts::userId::phrase": {
+      "count": 1,
+      "reason": "deferred to cut B"
+    },
+    "apps/product-service/src/controllers/product/discounts.ts::deleteDiscountCode::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/product-service/src/controllers/product/images.ts::deleteProductImage::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/product-service/src/controllers/product/images.ts::updateProductImages::forbidden": {
+      "count": 2,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/product-service/src/controllers/product/products.ts::deleteProduct::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/product-service/src/controllers/product/products.ts::restoreProduct::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/product-service/src/controllers/product/products.ts::updateProduct::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/seller-service/src/controllers/seller/analytics.ts::trackShopVisitor::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/seller-service/src/controllers/seller/events.ts::createEvent::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/seller-service/src/controllers/seller/events.ts::removeEvent::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/seller-service/src/controllers/seller/events.ts::updateEvent::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/seller-service/src/controllers/seller/follows.ts::followShop::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/seller-service/src/controllers/seller/images.ts::updateProfilePictures::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/seller-service/src/controllers/seller/shop.ts::getSellerInfo::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/seller-ui/src/shared/utils/update-status-message.ts::(top level)::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/user-ui/src/app/(routes)/order/[orderId]/page.tsx::fetchOrder::forbidden": {
+      "count": 2,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/user-ui/src/app/(routes)/order/[orderId]/page.tsx::page::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "apps/user-ui/src/utils/shop-load-failure.ts::(top level)::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "apps/user-ui/src/utils/shop-load-failure.ts::shopLoadMessage::shop": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
+    },
+    "packages/middleware/check-internal-token.ts::checkInternalToken::forbidden": {
+      "count": 1,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "packages/middleware/isAuthenticated.ts::inspect::forbidden": {
+      "count": 2,
+      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
+    },
+    "packages/utils/reconciliation-chargeback.ts::lostChargebackCloseable::phrase": {
+      "count": 3,
+      "reason": "shared builder for the admin chargeback close; the reader is an operator"
+    },
+    "packages/utils/seller-withdrawal-decision.ts::decideWithdrawal::phrase": {
+      "count": 11,
+      "reason": "shared builder for the admin withdrawal decision; the reader is an operator, and the sentence names the state the request is in"
+    },
+    "packages/utils/write-conflict.ts::(top level)::phrase": {
+      "count": 1,
+      "reason": "a code comment quoting the sentence it discusses, not a sentence a person reads"
+    }
+  }
+}

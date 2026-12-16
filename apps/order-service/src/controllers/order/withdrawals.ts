@@ -254,7 +254,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
   try {
     const sellerId = String(req.seller.id);
     const shopId = await shopIdFor(sellerId);
-    if (!shopId) return sendApiError(res, 404, "Shop not found");
+    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.withdrawalNoShopOnRequest);
 
     const now = new Date();
     const body = req.body ?? {};
@@ -435,7 +435,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
 export const listShopWithdrawals = async (req: any, res: Response, next: any) => {
   try {
     const shopId = await shopIdFor(String(req.seller.id));
-    if (!shopId) return sendApiError(res, 404, "Shop not found");
+    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.withdrawalNoShopOnRead);
 
     const rows = await prisma.withdrawal_requests.findMany({
       where: { shopId },
@@ -676,7 +676,7 @@ const withdrawalView = (row: any) =>
 export const adminDecideWithdrawal = async (req: any, res: Response, next: any) => {
   try {
     const id = String(req.params.id ?? "").trim();
-    if (!id) return sendApiError(res, 400, "Which request? Nothing was changed.");
+    if (!id) return sendApiError(res, 400, MONEY_REFUSALS.withdrawalRequestNotNamed);
     const body = req.body ?? {};
     const action = String(body.action ?? "").trim();
 
@@ -751,8 +751,8 @@ export const sellerCancelWithdrawal = async (req: any, res: Response, next: any)
   try {
     const shopId = await shopIdFor(String(req.seller.id));
     const id = String(req.params.id ?? "").trim();
-    if (!shopId) return sendApiError(res, 403, "This account has no shop to withdraw from.");
-    if (!id) return sendApiError(res, 400, "Which request? Nothing was changed.");
+    if (!shopId) return sendApiError(res, 403, MONEY_REFUSALS.withdrawalNoShopOnCancel);
+    if (!id) return sendApiError(res, 400, MONEY_REFUSALS.withdrawalRequestNotNamed);
     const row = await prisma.withdrawal_requests.findUnique({
       where: { id },
       select: { id: true, shopId: true },

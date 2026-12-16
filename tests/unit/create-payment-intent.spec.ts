@@ -96,6 +96,7 @@ import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
 import { isStripeResourceMissing } from "../../apps/order-service/src/controllers/order/payment";
 import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-service/src/controllers/order";
+import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
 import { logger } from "../../apps/order-service/src/controllers/order/shared";
 import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtConfirmError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
@@ -460,6 +461,23 @@ describe("createPaymentIntent", () => {
       code: "checkout_session_gone",
     });
     expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // The verify route's own refusal when the call carries no checkout at all. It is the one
+  // sentence in the module that no case asserted at its site: the module's own case compares the
+  // module to itself, so without this the sentence could drift and the suite would stay green.
+  it("says which checkout it could not identify, and promises nothing it cannot confirm", async () => {
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession({ query: {}, user: { id: "user-1" } } as any, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: MONEY_REFUSALS.checkoutNotIdentifiedOnVerify,
+    });
   });
 
   // The same zero on the verify call: the page asks whether its window is still

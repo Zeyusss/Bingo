@@ -465,6 +465,18 @@ jobs:
       - name: Class assertions do not pass on a class they do not name
         run: node scripts/check-class-contains.js --fail-on-hazard
 
+      # A money-screen refusal written by hand in a handler keeps every case green, because the
+      # case that covers the module compares the module to itself. The module said so in its own
+      # header; the surface outside it was measured at 102 sentences across apps/ and packages/,
+      # including the packages where refusal sentences already live. This freezes that surface by
+      # declaration rather than claiming it is clean: each finding needs an allowlist entry keyed by
+      # file, enclosing function and shape, with an exact count and a reason, so an exception cannot
+      # grow, shrink or drift onto another sentence, and a sentence added tomorrow is a finding the
+      # day it lands. The phrase arm is a proxy rather than the surface, and the key pins the phrase
+      # and the count rather than the words, which the script's own header states.
+      - name: Money-screen refusals are written through the copy module
+        run: node scripts/check-money-refusal-surface.js
+
       # Money figures a test derives for itself instead of asking the code that owns
       # them. Twice in two days a money defect merged green this way; the shape is
       # tests/unit/case-decision.spec.ts, whose balance() counted a credit only

@@ -129,7 +129,7 @@ export const confirmCashOnDelivery = async (
       },
     });
     if (orders.length === 0) {
-      return sendApiError(res, 404, "No pending order found for this session.");
+      return sendApiError(res, 404, MONEY_REFUSALS.checkoutNoOrderToPlace);
     }
 
     // The card path refuses a blocked or deleted seller when the payment

@@ -38,6 +38,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order/checkout";
+import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
 
 const db = prisma as any;
 const cache = redis as any;
@@ -99,7 +100,7 @@ it("places the order once and refuses the second request for the same session", 
   // The sequential repeat is answered by the empty read, not by the claim.
   expect(second.res.status).toHaveBeenCalledWith(404);
   expect(second.res.json).toHaveBeenCalledWith(
-    expect.objectContaining({ message: "No pending order found for this session." }),
+    expect.objectContaining({ message: MONEY_REFUSALS.checkoutNoOrderToPlace }),
   );
   expect(completeOrders).toHaveBeenCalledTimes(1);
 });

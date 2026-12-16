@@ -16,6 +16,7 @@ import initializeConfig from "./libs/initializeSiteConfig";
 import { SITE_CONFIG_TIMEOUT_LINE, SITE_CONFIG_WAIT_MS, waitForConfig } from "./libs/site-config-wait";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { v4 as uuidv4 } from 'uuid';
+import { EDGE_REFUSALS } from "./utils/edge-refusal-copy";
 
 const app = express();
 
@@ -410,13 +411,13 @@ app.use("/", generalLimiter, proxy(services.auth, makeProxyOptions("/"))); // ge
 
 app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
   if (err?.type === 'entity.parse.failed') {
-    return res.status(400).json({ status: 'error', message: 'Invalid request body.' });
+    return res.status(400).json({ status: 'error', message: EDGE_REFUSALS.bodyUnreadable });
   }
   if (err?.type === 'entity.too.large') {
-    return res.status(413).json({ status: 'error', message: 'Request body is too large.' });
+    return res.status(413).json({ status: 'error', message: EDGE_REFUSALS.bodyTooLarge });
   }
   console.error('[api-gateway] Unhandled error:', err);
-  return res.status(500).json({ status: 'error', message: 'Internal gateway error' });
+  return res.status(500).json({ status: 'error', message: EDGE_REFUSALS.unhandled });
 });
 
 const port = process.env.PORT || 8080;
