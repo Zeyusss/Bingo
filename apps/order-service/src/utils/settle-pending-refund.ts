@@ -4,6 +4,7 @@
 import { unset } from "@packages/libs/mongo/unset";
 import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
 import { orderTotalMinor, settledMarkerFor } from './order-refund-record';
+import { settledRefundIdentity } from "@packages/utils/settled-refund-identity";
 import { formatEgp } from '@packages/utils/currency';
 import { refundStillOwedMinor } from '@packages/utils/order-status';
 import { recordOrderEventIn } from './order-events';
@@ -39,7 +40,7 @@ const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 *
 const recordSettledRefund = async (
   db: any,
   orderId: string,
-  data: Record<string, unknown>,
+  initialData: Record<string, unknown>,
   /**
    * The refund ids this write counts. Refused here, inside the write's own transaction, rather
    * than from the row the sweep loaded: the failure arm writes the marker and the tombstone and
@@ -67,18 +68,55 @@ const recordSettledRefund = async (
    */
   settlement?: { amountMovedMinor: number; at: Date },
 ): Promise<{ count: number }> => {
+  let data = initialData;
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
   return db.$transaction(async (tx: any) => {
-    if (refundIds.length > 0) {
-      const fresh = await tx.orders.findUnique({
-        where: { id: orderId },
-        select: { refundSettledIds: true, refundFailedIds: true },
-      });
-      const settledIds: string[] = Array.isArray(fresh?.refundSettledIds) ? fresh.refundSettledIds : [];
-      const failedIds: string[] = Array.isArray(fresh?.refundFailedIds) ? fresh.refundFailedIds : [];
-      if (refundIds.some((id) => settledIds.includes(id) || failedIds.includes(id))) {
+    const writtenMarker = (data as any)?.refundSettledMinor;
+    const movedMinor =
+      typeof writtenMarker === 'number'
+        ? Math.max(0, Math.round(Number(writtenMarker)))
+        : Math.max(0, Math.round(Number(writtenMarker?.increment ?? 0)));
+    // The row is read whenever the ids or the identity need it: the ids to refuse one already
+    // counted, and the identity to know the figure this write lands on.
+    const fresh =
+      refundIds.length > 0 || movedMinor > 0
+        ? await tx.orders.findUnique({
+            where: { id: orderId },
+            select: { refundSettledIds: true, refundFailedIds: true, refundSettledMinor: true },
+          })
+        : null;
+    const settledIds: string[] = Array.isArray(fresh?.refundSettledIds) ? fresh.refundSettledIds : [];
+    const failedIds: string[] = Array.isArray(fresh?.refundFailedIds) ? fresh.refundFailedIds : [];
+    if (refundIds.some((id) => settledIds.includes(id) || failedIds.includes(id))) {
+      return { count: 0 };
+    }
+    // The identity this settle records, so the marker's list is the account of what it counted even
+    // when the provider named no refund: the order and the figure it settled, which cannot repeat.
+    //
+    // The figure is the one the write LEAVES, not the increment it carries. A part-then-rest
+    // sequence settles two equal halves often enough that keying on the increment would read the
+    // second half as the first one counted twice and skip it - the money uncounted while the caller
+    // reports the order refunded. The raise path's order arm keys on the figure it lands on for the
+    // same reason, so the two writers agree.
+    //
+    // Only for a write that moves the figure - an identity recorded for money this write did not add
+    // is the list and the marker stating different things - and only when the provider named no
+    // refund, because a refund id is already its own identity and the refusal above covers it.
+    const markerBeforeMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+    const landedMinor =
+      typeof writtenMarker === 'number' ? Math.max(0, Math.round(Number(writtenMarker))) : markerBeforeMinor + movedMinor;
+    const identity =
+      refundIds.length === 0 && movedMinor > 0
+        ? settledRefundIdentity({ orderId, settledMinor: landedMinor })
+        : null;
+    if (identity) {
+      // The same money twice: the marker already counts this order at this figure, so the increment
+      // this write carries would count it again. Nothing to write, and the caller reports the skip
+      // rather than a settlement it did not record.
+      if (settledIds.includes(identity)) {
         return { count: 0 };
       }
+      data = { ...data, refundSettledIds: { push: [identity] } };
     }
     const marked = await tx.orders.updateMany({
       // Two things protect this write, and neither is an id clause in the where. The status
@@ -590,8 +628,19 @@ export const settlePendingRefund = async (
       // moved the order off "pending" between the read and the write, and this
       // run reconciled nothing. A wrong log leaves no trace of being wrong.
       deps.logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
+      return { state: 'refunded' };
     }
-    return { state: 'refunded' };
+    // The answer follows the count, because the count is the only thing that says this run
+    // recorded anything. A miss here is another writer moving the row off "pending" in the gap,
+    // or a marker that already counts this figure: nothing was written, and answering "refunded"
+    // over it tells the caller about a settlement this run did not make - the sentence the
+    // independent reviewer refused this cut for.
+    //
+    // It falls through rather than returning so the day-old hand-over below still runs: a row
+    // that no run can settle is a person's job, and that arm is the only thing that says so.
+    deps.logger.error(
+      `[order-lifecycle] Order ${order.id} was confirmed refunded at the provider, but the write that records it did not land: another writer moved the row off "pending", or the marker already counted this figure. Nothing was recorded by this run; the row keeps its status and the next run looks again.`,
+    );
   }
 
   if (answer === 'issued') {

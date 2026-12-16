@@ -2607,6 +2607,10 @@ export const createOrder = async (
               tx,
               orderId: order.id,
               totalMinor: orderMinor,
+              // The identity this raise records when the charge named no refund: the payment and the
+              // charge's own cumulative, which is the figure `refundedMinor` is written from.
+              paymentIntentId: (charge as any)?.payment_intent ?? null,
+              amountRefundedMinor: Math.round(Number(refundedMinor ?? 0)),
               guard: status === null
                 ? { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }
                 : { refundStatus: status },
@@ -6824,6 +6828,9 @@ export const settleManualOrderRefund = async (
             tx,
             orderId,
             totalMinor: orderTotalMinor(order.total),
+            // The provider answered for this order's own total, so that is the cumulative here.
+            paymentIntentId: order.paymentIntentId ?? null,
+            amountRefundedMinor: orderTotalMinor(order.total),
             guard: { refundStatus: order.refundStatus as string },
             refundIds: providerRefundIds,
           });

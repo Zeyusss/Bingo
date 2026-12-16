@@ -21,6 +21,7 @@ const mockRedis = { get: jest.fn(), set: jest.fn(), del: jest.fn(), ttl: jest.fn
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis }));
 
 jest.mock("@packages/libs/prisma", () => {
+  let versionSeq = 2;
   const client: any = {
     // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
     // the member is a TypeError rather than a silent empty answer.
@@ -44,6 +45,21 @@ jest.mock("@packages/libs/prisma", () => {
     coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
     coupon_user_usage: { updateMany: jest.fn() },
     discount_codes: { updateMany: jest.fn(), findUnique: jest.fn() },
+    // The raise appends its own event inside the transaction, so the double has to carry the log
+    // and the sequence read that goes with it - without them the real writer throws rather than
+    // writing, which is how this double first answered the identity cases.
+    order_events: {
+      findUnique: jest.fn(async () => null),
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    // The event writer advances the row's own version with a raw command and refuses an answer
+    // that holds none, so the double answers a version that moves.
+    $runCommandRaw: jest.fn(async () => {
+      versionSeq += 1;
+      return { value: { stateVersion: versionSeq }, ok: 1 };
+    }),
   };
   client.$transaction = (fn: any) => fn(client);
   return { __esModule: true, default: client };
@@ -299,6 +315,59 @@ describe("the marker the queue's hand settle writes (row 1303)", () => {
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
     expect(state.row.refundSettledMinor).toBe(30000);
     expect(state.row.refundSettledAt).toBe(whenTheMoneyCameBack);
+  });
+});
+
+describe("the identity the queue's hand settle records (the derived key)", () => {
+  // The route asks the provider what is on the intent and raises the marker by what it finds.
+  // When the provider answers with no refund id - which is the shape of an answer that names
+  // the state and not the refunds - the raise used to record the figure and nothing about it,
+  // so the marker's list was partial and a reader could not tell what the figure counted.
+  const pushedIdentity = (writes: any[]) =>
+    writes.map((write) => write.data?.refundSettledIds?.push).filter(Array.isArray).flat();
+
+  it("records the payment and the figure the raise settled when the provider names no refund", async () => {
+    const { state, apply } = rowStore(queuedRow({ paymentIntentId: "pi_1" }));
+    db.orders.findUnique.mockResolvedValue({ ...state.row });
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, state.row)) return { count: 0 };
+      apply(data);
+      state.writes.push({ where, data });
+      return { count: 1 };
+    });
+    // The provider says the money is back and names no refund: the identity has to come from
+    // the payment and the figure, not from an id list that is empty.
+    mockRefundState.mockResolvedValue("succeeded");
+
+    const res = await settle();
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, providerRefund: true, amountMinor: 30000 });
+    expect(pushedIdentity(state.writes)).toEqual(["charge:pi_1:30000"]);
+    expect(state.row.refundSettledMinor).toBe(30000);
+  });
+
+  it("counts nothing a second time when the marker already holds that identity", async () => {
+    // The same payment, the same figure, already counted: the raise must move nothing rather
+    // than add the 300 again under a list that already names it.
+    const { state, apply } = rowStore(
+      queuedRow({ paymentIntentId: "pi_1", refundSettledIds: ["charge:pi_1:30000"] }),
+    );
+    db.orders.findUnique.mockResolvedValue({ ...state.row });
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, state.row)) return { count: 0 };
+      apply(data);
+      state.writes.push({ where, data });
+      return { count: 1 };
+    });
+    mockRefundState.mockResolvedValue("succeeded");
+
+    await settle();
+
+    expect(pushedIdentity(state.writes)).toEqual([]);
+    // The status still closes the row - the money is recorded - but the marker did not move
+    // and the list did not grow.
+    expect(state.row.refundSettledMinor).toBeNull();
+    expect(state.row.refundStatus).toBe("refunded");
   });
 });
 

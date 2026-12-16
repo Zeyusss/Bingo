@@ -19,6 +19,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { orderEventKey, recordOrderEventIn } from "./order-events";
+import { settledRefundIdentity } from "@packages/utils/settled-refund-identity";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 
 /**
@@ -761,6 +762,12 @@ export const raiseRefundedMinorToTotal = async (input: {
   guard?: Record<string, unknown>;
   /** The provider refunds this raise counts; the write refuses ids already counted or failed. */
   refundIds?: string[] | null;
+  /**
+   * The payment the money moved on, and the charge's cumulative refunded figure, for the identity
+   * this raise records when the provider named no refund. See settledRefundIdentity.
+   */
+  paymentIntentId?: string | null;
+  amountRefundedMinor?: number | null;
 }): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "conflict" }> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
@@ -796,6 +803,28 @@ export const raiseRefundedMinorToTotal = async (input: {
     if (wantedIds.some((id) => settledIds.includes(id) || failedIds.includes(id))) {
       return { ok: false, reason: "conflict" };
     }
+  }
+  // The identity this raise records against the marker, and the duplicate refusal.
+  //
+  // Every writer now names what it raised, so `refundSettledIds` is the account of what the marker
+  // counts rather than a partial one. A movement whose identity the marker already holds is counted:
+  // the raise answers ok, moves nothing and appends nothing - a refusal here would leave money that
+  // moved unrecorded, which is the fault this family exists to stop.
+  // Only when the caller named no refund: a provider id is recorded as itself, one entry per id,
+  // because the failure arm pulls the id it names back off the marker - a combined key would leave
+  // that refund's money counted as settled for ever, which is the fault this family exists to stop.
+  const identity =
+    wantedIds.length === 0
+      ? settledRefundIdentity({
+          paymentIntentId: input.paymentIntentId,
+          amountRefundedMinor: input.amountRefundedMinor,
+          orderId: input.orderId,
+          settledMinor: input.totalMinor,
+        })
+      : null;
+  if (identity) {
+    const counted: string[] = Array.isArray((fresh as any)?.refundSettledIds) ? (fresh as any).refundSettledIds : [];
+    if (counted.includes(identity)) return { ok: true, refundedTotal: recorded };
   }
   const written = await input.tx.orders.updateMany({
     where: {
@@ -847,9 +876,11 @@ export const raiseRefundedMinorToTotal = async (input: {
         // The figure this raise moves, computed once above: the marker write and the event both
         // state it, and two inline copies of it are two places for a later edit to leave behind.
         amountMovedMinor: movedMinor,
+        // The identity rides the same write as the figure it describes, so the list and the marker
+        // cannot drift apart - and a raise with no provider ids still records what it counted.
+        refundIds: identity ? [identity] : wantedIds.length > 0 ? wantedIds : undefined,
         committedTotalAfterMinor: input.totalMinor,
         now: new Date(),
-        refundIds: input.refundIds ?? undefined,
       }).data,
       updatedAt: new Date(),
     },

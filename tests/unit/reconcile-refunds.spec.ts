@@ -225,6 +225,9 @@ describe("settlePendingRefund", () => {
           refundSettledMinor: 100_00,
           refundSettledAt: expect.any(Date),
           refundNote: null,
+          // The identity the marker records beside the figure: the order and what it settled, since
+          // the provider named no refund on this answer.
+          refundSettledIds: { push: ["order:order-1:10000"] },
         },
       },
     ]);
@@ -301,9 +304,10 @@ describe("settlePendingRefund", () => {
     expect(statusWrites(deps)).toHaveLength(0);
   });
 
-  it("writes no claim at all when the provider names no refunds", async () => {
-    // The negative direction: no ids, no claim, and the write is exactly what it was. That is
-    // what every other case here measures, and it is the reason the ids have to be threaded.
+  it("names the movement when the provider names no refund", async () => {
+    // No ids is no longer no claim: the marker records what it counted even when the provider named
+    // nothing, keyed on the order and the figure it settled - the grain that cannot repeat. Without
+    // it the list stays a partial account and a reader cannot tell whether the money was counted.
     const deps = makeDeps({
       refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
       refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
@@ -311,8 +315,106 @@ describe("settlePendingRefund", () => {
     await settlePendingRefund(makeOrder(), deps);
 
     const [write] = statusWrites(deps);
-    expect(write.data.refundSettledIds).toBeUndefined();
+    expect(write.data.refundSettledIds).toEqual({ push: ["order:order-1:10000"] });
     expect(JSON.stringify(write.where)).not.toContain("NOT");
+  });
+
+  it("counts nothing a second time when the marker already holds that order's identity", async () => {
+    // The same money, arriving again on the same order at the same figure: the marker already
+    // names it, so the increment this write carries would count it twice. Nothing is written and
+    // nobody is told - the buyer was told the first time.
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
+    });
+    deps.prisma.orders.findUnique.mockResolvedValue({
+      stateVersion: 2,
+      refundSettledIds: ["order:order-1:10000"],
+    });
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    // "pending", not "refunded": this run wrote nothing, and the answer follows the count. The
+    // row keeps its status for the next look, which is what a refusal means here.
+    expect(result.state).toBe("pending");
+    expect(statusWrites(deps)).toEqual([]);
+    expect(titles(deps)).toEqual([]);
+  });
+
+  it("does not answer refunded when the write that records the refund did not land", async () => {
+    // Another writer moved the row off "pending" between the read and the write. The provider did
+    // confirm the refund, but this run recorded nothing - so the answer must not be "refunded",
+    // which is the sentence the independent reviewer refused this cut for.
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
+    });
+    deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    expect(result.state).toBe("pending");
+    expect(titles(deps)).toEqual([]);
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("the write that records it did not land"),
+    );
+  });
+
+  it("records a second part of the same size, because the key is the figure it lands on", async () => {
+    // The independent reviewer's repro: 200.00 order, the first 100.00 settled and counted, the
+    // second 100.00 owed. Keyed on the increment, the second half carries the same figure as the
+    // first and reads as a duplicate - the status is never written and the money is uncounted.
+    // The key is the figure the write leaves, so the two halves are two keys.
+    const row: any = {
+      refundSettledMinor: 100_00,
+      refundSettledIds: ["order:order-1:10000"],
+      refundFailedIds: [],
+    };
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
+    });
+    // A row, not a queue of answers: the marker has to land where the write leaves it, or this is
+    // an assertion about a mock.
+    deps.prisma.orders.findUnique.mockImplementation(async () => ({ stateVersion: 2, ...row }));
+    deps.prisma.orders.updateMany.mockImplementation(async ({ data }: any) => {
+      if (data?.refundSettledMinor?.increment) row.refundSettledMinor += data.refundSettledMinor.increment;
+      if (data?.refundSettledIds?.push) row.refundSettledIds = [...row.refundSettledIds, ...data.refundSettledIds.push];
+      return { count: 1 };
+    });
+
+    const result = await settlePendingRefund(makeOrder({ total: 200, refundSettledMinor: 100_00 }), deps);
+
+    expect(result.state).toBe("refunded");
+    expect(statusWrites(deps)).toHaveLength(1);
+    expect(row.refundSettledMinor).toBe(200_00);
+    expect(row.refundSettledIds).toEqual(["order:order-1:10000", "order:order-1:20000"]);
+  });
+
+  it("completes the status write on a retry that moves nothing, rather than skipping it", async () => {
+    // The crash case: the marker write landed and the status write did not. The retry moves no
+    // figure, so it carries no identity and nothing can read it as a duplicate - the write that
+    // was lost goes through, and the row stops being pending.
+    const row: any = {
+      refundSettledMinor: 100_00,
+      refundSettledIds: ["order:order-1:10000"],
+      refundFailedIds: [],
+    };
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
+    });
+    deps.prisma.orders.findUnique.mockImplementation(async () => ({ stateVersion: 2, ...row }));
+    deps.prisma.orders.updateMany.mockImplementation(async ({ data }: any) => {
+      if (data?.refundSettledIds?.push) row.refundSettledIds = [...row.refundSettledIds, ...data.refundSettledIds.push];
+      return { count: 1 };
+    });
+
+    const result = await settlePendingRefund(makeOrder({ refundSettledMinor: 100_00 }), deps);
+
+    expect(result.state).toBe("refunded");
+    expect(statusWrites(deps)).toHaveLength(1);
+    expect(row.refundSettledIds).toEqual(["order:order-1:10000"]);
+    expect(row.refundSettledMinor).toBe(100_00);
   });
 
   it("does not repeat that notice when the order was already settled", async () => {
@@ -355,6 +457,8 @@ describe("settlePendingRefund", () => {
           refundSettledMinor: 100_00,
           refundSettledAt: expect.any(Date),
           refundNote: null,
+          // No refund id on this answer either, so the marker names the order and the figure it counted.
+          refundSettledIds: { push: ["order:order-1:10000"] },
         },
       },
     ]);

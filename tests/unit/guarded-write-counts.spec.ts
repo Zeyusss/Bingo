@@ -166,6 +166,10 @@ const SCHEMA = {
     "deliveryConfirmReminderSentAt", "deliveryConfirmReminderAttemptedAt", "deliveryDisputedAt", "deliveryDisputeNote", "items", "shop",
     "isDeleted", "deletedAt", "refundStatus", "refundUnattributedAt", "refundedMinor",
     "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "platformFeeMinor",
+    // The list the marker's money is named in, and the tombstone beside it. The raise reads both
+    // inside its transaction, so a double that does not know them rejects the read the way Prisma
+    // would and the caller reads that rejection as "nothing settled".
+    "refundSettledIds", "refundFailedIds",
     "fundsHeldBy", "cashRemittedAt", "cashRemittedBy", "platformFeeRecordedAt",
     "needsReconciliationAt", "reconciliationReason", "reconciliationKind",
     "reconciliationClearedAt", "reconciliationClearedBy", "reconciliationClearedReason",
@@ -362,6 +366,8 @@ const settleDeps = (overrides: any = {}) => {
           refundSettledMinor: null,
           refundSettledBaseMinor: null,
           refundSettledAt: null,
+          refundSettledIds: [],
+          refundFailedIds: [],
           refundNote: null,
           chargebackLostAt: null,
           chargebackLostMinor: null,
@@ -446,7 +452,10 @@ describe("row 596, second half: the reconciled-refund log follows the same count
 
     const result = await settlePendingRefund(refundOrder(), deps);
 
-    expect(result.state).toBe("refunded");
+    // "pending", not "refunded": this run recorded nothing, and the answer follows the count.
+    // Answering "refunded" here was the sentence that told the caller about a settlement this
+    // run did not make, on the one arm whose write is the only proof it happened.
+    expect(result.state).toBe("pending");
     expect(deps.logger.info).not.toHaveBeenCalledWith(
       expect.stringContaining("Reconciled refund"),
     );
