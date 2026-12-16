@@ -59,6 +59,9 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
   const [isListening, setIsListening] = useState(false);
 
   const [showFiltersModal, setShowFiltersModal] = useState(false);
+  // The control that opens the sheet, held here because the sheet cannot see it: a tap does not focus
+  // a button, so a capture from focus is empty on a phone.
+  const filtersTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const [filters, setFilters] = useState<SearchFilters>({
     categories: "",
@@ -350,6 +353,7 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
 
           {showFilters && (
             <button
+              ref={filtersTriggerRef}
               onClick={openFiltersModal}
               className="p-1.5 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
               title="Filters"
@@ -547,6 +551,7 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
           handleSearch();
         }}
         activeCount={countFiltersDiffering(filters, openedWith.current)}
+        openerRef={filtersTriggerRef}
       />
     </div>
   );

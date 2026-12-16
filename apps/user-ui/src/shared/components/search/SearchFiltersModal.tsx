@@ -50,6 +50,13 @@ interface SearchFiltersModalProps {
   onFiltersChange: (filters: any) => void;
   onApplyFilters: () => void;
   /**
+   * The control that opens this sheet. Its owner holds the ref, so the opener is known by identity
+   * rather than inferred from whatever happened to hold focus: a touch tap on iOS Safari does not
+   * focus a button, and a programmatic click does not either, so a capture from `activeElement` is
+   * empty on exactly the paths a phone takes.
+   */
+  openerRef?: React.RefObject<HTMLElement | null>;
+  /**
    * How many filters Apply would act on, computed by the drawer's owner with the same predicate the
    * Apply path uses. Passed in rather than counted here, so the badge cannot count something the
    * button beside it will discard.
@@ -63,7 +70,8 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   filters,
   onFiltersChange,
   onApplyFilters,
-  activeCount
+  activeCount,
+  openerRef
 }) => {
   const [filterData, setFilterData] = useState<FilterData>({
     categories: [],
@@ -148,8 +156,13 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!isOpen) return;
+    // The opener comes from the control that opened the sheet, not from focus. Focus is only the
+    // fallback, for a caller that has no ref to give: it is empty when the sheet was opened by a
+    // touch tap or by a programmatic click, and a restore that depended on it left the keyboard user
+    // at the top of the page on exactly those paths.
     const active = typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null);
-    returnFocusRef.current = active && active !== document.body ? active : null;
+    const fromOwner = openerRef?.current ?? null;
+    returnFocusRef.current = fromOwner ?? (active && active !== document.body ? active : null);
     panelRef.current?.focus();
     return () => {
       // The control can be gone by the time the sheet closes: applying a filter re-renders the page
@@ -209,6 +222,19 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
       first.focus();
     }
   };
+
+  // The page under the sheet keeps scrolling otherwise. The container is fixed and clips its own
+  // overflow, which says nothing about the document behind it, so a swipe on the scrim moved the list
+  // underneath and closing the sheet left the buyer somewhere they had not scrolled to. The previous
+  // value is restored rather than cleared, because the page may have been locked by something else.
+  useEffect(() => {
+    if (!isOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [isOpen]);
 
   const toggleSection = (section: keyof typeof expandedSections) => {
     setExpandedSections(prev => ({
@@ -282,6 +308,7 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
             </div>
             <button
               onClick={onClose}
+              aria-label="Close filters"
               className="p-2 hover:bg-gray-100 rounded-full transition-colors"
             >
               <X size={20} className="text-gray-500" />
@@ -386,8 +413,11 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                     <div className="space-y-3">
                       <div className="flex space-x-2">
                         <div className="flex-1">
-                          <label className="block text-xs text-gray-500 mb-1">Min Price</label>
+                          <label htmlFor="search-filters-min-price" className="block text-xs text-gray-500 mb-1">
+                            Min Price
+                          </label>
                           <input
+                            id="search-filters-min-price"
                             type="number"
                             placeholder="0"
                             value={filters.minPrice}
@@ -396,8 +426,11 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                           />
                         </div>
                         <div className="flex-1">
-                          <label className="block text-xs text-gray-500 mb-1">Max Price</label>
+                          <label htmlFor="search-filters-max-price" className="block text-xs text-gray-500 mb-1">
+                            Max Price
+                          </label>
                           <input
+                            id="search-filters-max-price"
                             type="number"
                             placeholder={filterData.priceRange.max.toString()}
                             value={filters.maxPrice}

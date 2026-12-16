@@ -7,7 +7,7 @@ import {
   filtersFromSearchParams,
 } from "apps/user-ui/src/utils/search-params";
 
-import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Grid, List, Filter } from 'lucide-react';
 import AdvancedSearchBar from '../../../shared/components/search/AdvancedSearchBar';
@@ -66,6 +66,9 @@ const SearchPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [showFilters, setShowFilters] = useState(false);
+  // The control that opens the sheet, held here because the sheet cannot see it: a tap does not focus
+  // a button, so a capture from focus is empty on a phone.
+  const filtersTriggerRef = useRef<HTMLButtonElement | null>(null);
   // The address is the source of truth. Every writer - the header door, this page's own bar, a chip's
   // x, the sort select, Apply - pushes a URL, and the search is what happens when that URL changes.
   // The page used to keep its own copy in state that some handlers updated and others did not: the
@@ -227,6 +230,7 @@ const SearchPage: React.FC = () => {
               </select>
 
               <button
+                ref={filtersTriggerRef}
                 onClick={() => {
                   // Open on the address: the drawer shows the search the buyer is looking at, not the
                   // defaults it happened to mount with.
@@ -414,6 +418,7 @@ const SearchPage: React.FC = () => {
         onFiltersChange={setDraftFilters}
         onApplyFilters={handleApplyFilters}
         activeCount={countFiltersDiffering(draftFilters, filters)}
+        openerRef={filtersTriggerRef}
       />
     </div>
   );

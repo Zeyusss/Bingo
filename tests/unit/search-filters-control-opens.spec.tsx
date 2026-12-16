@@ -65,3 +65,18 @@ it("opens the filter sheet when the Filters control is pressed", async () => {
   const applied = await screen.findByText(/Apply Filters/i);
   expect(applied).toBeTruthy();
 });
+
+it("returns focus to the Filters control when the sheet was opened with nothing focused", async () => {
+  render(<SearchPage />);
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toBeTruthy());
+  const label = screen.getByText(/^Filters$/, { selector: "span" });
+  const control = label.closest("button") as HTMLButtonElement;
+  // No focus() call and no pointer: this is the programmatic click a harness makes, and a touch tap
+  // on a platform that does not focus a button. Nothing holds focus when the sheet opens.
+  fireEvent.click(control);
+  await screen.findByRole("dialog");
+  expect(document.activeElement).not.toBe(control);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(control);
+});

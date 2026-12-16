@@ -312,6 +312,41 @@ it("reads the focusable set at the keypress, not when the sheet opened", async (
   expect(document.activeElement).toBe(inserted);
 });
 
+// The scroll lock, the close control's name, and the price labels' association: three visible
+// consequences of the same file, each one a thing a person notices rather than a claim about code.
+describe("the page behind the sheet, and the controls a screen reader reads", () => {
+  it("locks the page behind it while it is open, and puts the page back on close", () => {
+    const { rerender } = render(sheet());
+    expect(document.body.style.overflow).toBe("hidden");
+    rerender(sheet({ isOpen: false }));
+    expect(document.body.style.overflow).toBe("");
+  });
+
+  it("restores a lock the page already had rather than clearing it", () => {
+    // The sheet is not the only thing that can lock the page, and clearing the property on close
+    // would unlock a page something else still wants held.
+    document.body.style.overflow = "auto";
+    const { rerender } = render(sheet());
+    expect(document.body.style.overflow).toBe("hidden");
+    rerender(sheet({ isOpen: false }));
+    expect(document.body.style.overflow).toBe("auto");
+    document.body.style.overflow = "";
+  });
+
+  it("names its close control, which is an icon with no text of its own", () => {
+    render(sheet());
+    expect(screen.getByRole("button", { name: "Close filters" })).toBeTruthy();
+  });
+
+  it("associates the price labels with the inputs they describe", async () => {
+    // Against the sheet with its data in place: the price section renders only when the filters
+    // request has answered, and a label nobody can reach is not the thing under test.
+    await openPopulated();
+    expect(screen.getByRole("spinbutton", { name: "Min Price" })).toBeTruthy();
+    expect(screen.getByRole("spinbutton", { name: "Max Price" })).toBeTruthy();
+  });
+});
+
 it("sits on the drawer rung, below the modal it can open", () => {
   render(sheet());
   const scrim = screen.getByRole("dialog").parentElement as HTMLElement;
