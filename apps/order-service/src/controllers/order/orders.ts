@@ -6601,6 +6601,11 @@ const recordRefundOnOrder = async (
   // the log and the column could then commit two different amounts (row 1300).
   event?: (figures: { refundedMinor: number; refundSettledMinor: number }) => OrderEventInput,
 ): Promise<"recorded" | "settled-elsewhere" | "moved"> => {
+  // Re-read here, inside this call and AFTER anything that already wrote the row, because the claim
+  // below binds the status it finds: an arm that hands this a status read before its provider call
+  // would pin a stale value, and the write it needs would refuse itself - the money moving with
+  // nothing recorded. Three arms now write the refund obligation before they send, so this re-read
+  // is what lets their record still land. Do not replace it with a status the caller passed.
   const asRead = await client.orders
     .findUnique({
       where: { id: orderId },

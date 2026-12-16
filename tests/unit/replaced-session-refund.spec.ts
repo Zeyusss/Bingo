@@ -70,6 +70,15 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import { processRefund } from "../../apps/order-service/src/utils/processRefund";
+
+/** The obligation's guard: any status the record after the send would still price. */
+const NOTHING_SETTLED_ELSEWHERE = {
+  OR: [
+    { refundStatus: null },
+    { refundStatus: { isSet: false } },
+    { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+  ],
+};
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
@@ -165,8 +174,8 @@ describe("payment succeeded on a replaced session", () => {
     // row that carries no refund record yet. Without it a cancel inside the send's window reads the
     // row as an unpaid order and closes it with the refund lost.
     expect(writes.slice(0, 2).map((c: any) => c.where)).toEqual([
-      { id: "order-p", status: "pending_payment", AND: [unset("refundStatus")] },
-      { id: "order-a", status: "abandoned", AND: [unset("refundStatus")] },
+      { id: "order-p", status: "pending_payment", AND: [NOTHING_SETTLED_ELSEWHERE] },
+      { id: "order-a", status: "abandoned", AND: [NOTHING_SETTLED_ELSEWHERE] },
     ]);
     writes.slice(0, 2).forEach((c: any) => expect(c.data.refundStatus).toBe("pending"));
     // Then the claim that closes each order and records the outcome.
@@ -258,7 +267,7 @@ describe("payment succeeded on a replaced session", () => {
     expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
       id: "order-p",
       status: "pending_payment",
-      AND: [unset("refundStatus")],
+      AND: [NOTHING_SETTLED_ELSEWHERE],
     });
     expect(db.orders.updateMany.mock.calls[1][0].where).toEqual({
       id: "order-p",

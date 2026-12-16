@@ -96,6 +96,34 @@ describe("the refund obligation written before a send", () => {
     expect(double2.rows.orders[0]).toMatchObject({ refundStatus: "pending", refundedMinor: 10_000 });
   });
 
+  it("lands on a row a person is being asked to pay, because the record after the send would", async () => {
+    // `manual` is the sweep's mark for a refund a person must send. The recorder prices it (its
+    // early return is refunded, disputed and manual_pending only), so the obligation has to land
+    // here too - skipping it would leave the send's window open on the one row where a second
+    // payment is most expensive. This state is reachable: the obligation stamps pending without
+    // moving the order's status, and the sweep flips a day-old pending row to manual on the status
+    // alone, which leaves a pending_payment row carrying manual inside every arm's selection.
+    const double = install([seedRow({ refundStatus: "manual", refundOwedMinor: 10_000 })]);
+
+    const claimed = await recordRefundObligation(double.client, [
+      { id: "order-1", status: "pending_payment", total: 100 },
+    ]);
+
+    expect(claimed).toEqual(["order-1"]);
+    expect(double.rows.orders[0]).toMatchObject({ refundStatus: "pending", refundedMinor: 10_000 });
+  });
+
+  it("skips exactly the three states the recorder refuses to price again", async () => {
+    for (const settled of ["refunded", "disputed", "manual_pending"]) {
+      const double = install([seedRow({ refundStatus: settled, refundedMinor: 10_000 })]);
+      const claimed = await recordRefundObligation(double.client, [
+        { id: "order-1", status: "pending_payment", total: 100 },
+      ]);
+      expect({ settled, claimed }).toEqual({ settled, claimed: [] });
+      expect(double.rows.orders[0].refundStatus).toBe(settled);
+    }
+  });
+
   it("leaves a row another run already recorded alone", async () => {
     const double = install([seedRow({ refundStatus: "refunded", refundedMinor: 10_000 })]);
 

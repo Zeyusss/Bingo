@@ -90,6 +90,14 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
 });
 
 /**
+ * The states the refund recorder refuses to price again: money back, the bank's decision about the
+ * same money, and a case that has already recorded the amount it is about to pay. Read from the
+ * recorder's own early return rather than restated, so the obligation below and the record that
+ * follows the send cannot drift about which rows are somebody else's answer.
+ */
+const REFUND_SETTLED_ELSEWHERE = ["refunded", "disputed", "manual_pending"] as const;
+
+/**
  * The refund obligation, written before the send that will try to pay it.
  *
  * Three arms send the refund first and record it after: the replaced-session and
@@ -104,9 +112,16 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
  * what the sweep selects and what makes a crashed send recoverable rather than lost. The outcome
  * is still written after the send, by the claim that follows it.
  *
- * The guard is `unset("refundStatus")`: a row that already carries a refund record is one another
- * run owns, and this write must not overwrite it. A row it does not claim is a row the post-send
- * claim would have missed too.
+ * The guard is the recorder's own early-return set and nothing wider: this write skips a row only
+ * where the record that follows the send would also refuse to price it - `refunded`, `disputed`,
+ * `manual_pending` (recordRefundFigures, orders.ts). A row at `manual` or `unverified` is still a
+ * row the recorder would write, so the obligation must land there too; skipping it would leave the
+ * window open on exactly the rows a person is being asked to pay.
+ *
+ * That is not hypothetical. This write stamps `pending` without moving the order's status, the
+ * reconciliation sweep flips a `pending` row older than a day to `manual` on the status alone
+ * (settle-pending-refund.ts:693), and a row left at `pending_payment` with `manual` is inside every
+ * arm's selection here - so a redelivery would send, skip the obligation, and reopen the window.
  */
 export const recordRefundObligation = async (
   db: any,
@@ -116,7 +131,22 @@ export const recordRefundObligation = async (
   for (const order of orders ?? []) {
     if (!order?.id || !order.status) continue;
     const written = await db.orders.updateMany({
-      where: { id: order.id, status: order.status, AND: [unset("refundStatus")] },
+      where: {
+        id: order.id,
+        status: order.status,
+        AND: [
+          {
+            // No status at all, or any status the record that follows the send would still price.
+            // `notIn` alone does not match an absent field on Mongo, so the two absent arms are
+            // written out rather than implied.
+            OR: [
+              { refundStatus: null },
+              { refundStatus: { isSet: false } },
+              { refundStatus: { notIn: REFUND_SETTLED_ELSEWHERE } },
+            ],
+          },
+        ],
+      },
       data: { ...refundRecord(false, order.total), updatedAt: new Date() },
     });
     if (Number(written?.count ?? 0) > 0) claimed.push(order.id);
