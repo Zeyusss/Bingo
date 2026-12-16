@@ -411,6 +411,32 @@ describe("clearing an unattributed refund", () => {
     expect(settled[0].idempotencyKey).toContain("case-attributed:case-1:3000");
   });
 
+  it("reads full from the marker, not from the committed figure", async () => {
+    // The two sources disagree on this row: the add brings the committed figure to the order's
+    // total, while the marker this write leaves is still below it. A `full` read off `refundedMinor`
+    // would say the order was refunded in full; the marker says part of the money has not been
+    // recorded as settled, and the marker is what a hand payout is priced from.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 100_00,
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date(),
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+
+    await run({ amountMinor: 200_00 });
+
+    const settled = tx.order_events.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data?.kind === "refund_settled");
+    expect(settled).toHaveLength(1);
+    // The committed figure this write leaves is the total; the marker it reads back is 100.00.
+    expect(settled[0].data.full).toBe(false);
+  });
+
   it("clears the mark, adds the amount to the order and names the admin who did it", async () => {
     const res = await run({ amountMinor: 30_00 });
 

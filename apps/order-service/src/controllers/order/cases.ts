@@ -2441,6 +2441,14 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           // refundedMinor and this stays the one place that raises the marker without
           // moving money through that builder. The guard is the figure this transaction
           // just wrote: a row that moved since the add is not the row this clear is about.
+          // No cap at the order's total, on purpose. The marker records money that actually moved,
+          // and money that moved can exceed what the order was worth - the provider can return more
+          // than the charge, and `recordRefundedMinor` already allows that and reports it as
+          // `overTotal`. A cap here would record less than moved, which is an understatement of a
+          // true fact; an over-counted marker is caught where it matters, because
+          // `caseHandRefundPrice` prices it as `covered` and the settle route refuses
+          // `reservation_not_attributable` - the money has already gone back, so there is nothing
+          // left to pay by hand.
           const marked = await tx.orders.updateMany({
             where: { id: order.id, refundedMinor: refundedTotal },
             data: settledMarkerFor({
@@ -2491,6 +2499,10 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
               discriminator: `case-attributed:${orderCase.id}:${amountMinor}`,
               at: now,
               data: {
+                // The attributed money, which is what the marker above moved: the event states
+                // money that moved, and on a row whose marker already carried part of this money it
+                // is still the money this attribution accounts for. The committed column can move
+                // by less - it is the column the add writes - and the two answer different questions.
                 amountMinor,
                 full: orderTotalMinor(order.total) > 0 && markerAfterMinor >= orderTotalMinor(order.total),
                 // A case is what this money was attributed to, and the case stream records the same
