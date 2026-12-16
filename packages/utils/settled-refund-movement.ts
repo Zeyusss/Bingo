@@ -46,6 +46,31 @@ export const settledRefundMovement = (input: {
 });
 
 /**
+ * The id-less movements a failure's amount could be talking about, for the refusal that names them.
+ *
+ * Not a matcher: it decides nothing. An entry with no provider id cannot be proven to be the failed
+ * refund, so the release refuses and this is what it reports - the amount, the payments, and how
+ * many entries there are - so the person who releases the row by hand knows which entries stand.
+ */
+export const movementCandidatesByAmount = (input: {
+  movements?: (Partial<SettledRefundMovement> | null | undefined)[] | null;
+  amountMinor: number;
+}): { amountMinor: number; landedMinor: number; paymentIntentId: string | null }[] => {
+  const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
+  return (input.movements ?? [])
+    .filter((entry) => entry && (entry.refundId ?? null) === null)
+    .filter((entry) => Math.max(0, Math.round(Number(entry?.amountMinor ?? 0))) === amount)
+    .map((entry) => ({
+      amountMinor: amount,
+      landedMinor: Math.max(0, Math.round(Number(entry?.landedMinor ?? 0))),
+      paymentIntentId:
+        typeof entry?.paymentIntentId === "string" && entry.paymentIntentId.length > 0
+          ? entry.paymentIntentId
+          : null,
+    }));
+};
+
+/**
  * The movement a failed refund releases, or null when it cannot be identified.
  *
  * Two rules, in order, and the second is the one that keeps this honest:
@@ -82,10 +107,11 @@ export const movementReleasedByFailure = (input: {
 
   // An id-less entry is matched on the payment AND the amount, never the amount alone: two refunds
   // of the same figure are ordinary, and a release that took the one entry carrying that figure
-  // would free money that settled and tombstone the refund that failed - the fault this shape
-  // exists to stop. An entry with no payment recorded cannot be checked, so it is refused: the
-  // money stays counted, which is the quiet direction, and the tombstone still stops that refund
-  // raising again.
+  // would free money that settled and tombstone the refund that failed. An entry with no payment
+  // recorded cannot be checked, so it is refused - the money stays counted, which is the quiet
+  // direction, and the tombstone still stops that refund raising again. The refusal is reported as
+  // its own answer rather than as an empty path: see movementCandidatesByAmount below, which is what
+  // the arm uses to say "a movement may be this failure's and cannot be identified".
   const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
   const payment = typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0
     ? input.paymentIntentId

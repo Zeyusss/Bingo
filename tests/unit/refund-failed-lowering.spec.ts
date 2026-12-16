@@ -155,7 +155,9 @@ describe("two movements standing on one order, and which one a failure releases"
       amountMinor: 10_000,
     });
 
-    expect(refused).toEqual({ ok: false, reason: "nothing_to_release" });
+    // Candidates exist, so this is the collision reason rather than the empty path: a person can act
+    // on the first and cannot act on the second.
+    expect(refused).toMatchObject({ ok: false, reason: "unidentified_movement" });
     expect(state.row.refundSettledMinor).toBe(20_000);
     expect(state.row.refundSettledMovements).toHaveLength(2);
     expect(state.row.refundFailedIds).toEqual(["re_either"]);
@@ -234,7 +236,14 @@ describe("an id-less movement is matched on its payment, never on the amount alo
       paymentIntentId: "pi_2",
     });
 
-    expect(out).toEqual({ ok: false, reason: "nothing_to_release" });
+    // Its own reason, not nothing_to_release: the order DOES record the money, it just cannot be
+    // identified as this failure's, and a person reading the log has to be able to tell that apart
+    // from a row that recorded nothing.
+    expect(out).toEqual({
+      ok: false,
+      reason: "unidentified_movement",
+      candidates: [{ amountMinor: 30_000, landedMinor: 30_000, paymentIntentId: "pi_1" }],
+    });
     // The money stays counted, which is the quiet direction, and the entry is untouched.
     expect(state.row.refundSettledMinor).toBe(30_000);
     expect(state.row.refundSettledMovements).toHaveLength(1);
@@ -277,7 +286,7 @@ describe("an id-less movement is matched on its payment, never on the amount alo
       amountMinor: 30_000,
     });
 
-    expect(out).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(out).toMatchObject({ ok: false, reason: "unidentified_movement" });
     expect(state.row.refundSettledMinor).toBe(30_000);
   });
 
@@ -298,6 +307,23 @@ describe("an id-less movement is matched on its payment, never on the amount alo
       orderId: state.row.id,
       refundId: "re_1",
       amountMinor: 30_000,
+      paymentIntentId: "pi_1",
+    });
+
+    expect(out).toMatchObject({ ok: false, reason: "unidentified_movement" });
+    expect(state.row.refundSettledMinor).toBe(30_000);
+  });
+
+  it("keeps nothing_to_release for a row that records no movement of that amount", async () => {
+    // The three harmless truths stay on the old reason: nothing raised, already lowered, or a marker
+    // that predates the column. This is the shape that must not be reported as a collision.
+    const { state, tx } = install(oneMovement());
+
+    const out = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_unrelated",
+      amountMinor: 7_000,
       paymentIntentId: "pi_1",
     });
 

@@ -3695,19 +3695,20 @@ export const createOrder = async (
         typeof refund?.metadata?.orderId === "string" ? refund.metadata.orderId : "";
       if (failed && refundId && refundOrderId) {
         const amountMinor = Math.max(0, Math.round(Number(refund?.amount ?? 0)));
+        // The payment, from the failure's own refund object, read once: the release checks an id-less
+        // movement against it (the amount alone cannot separate two refunds of one figure) and the
+        // collision log below names it so a person knows which payment to look at.
+        const refundPaymentIntentId =
+          typeof refund?.payment_intent === "string"
+            ? refund.payment_intent
+            : typeof (refund?.payment_intent as any)?.id === "string"
+              ? (refund.payment_intent as any).id
+              : null;
         type Lowered = Awaited<ReturnType<typeof lowerSettledMarkerForFailedRefund>>;
         let outcome: Lowered | null = null;
         // Two attempts, and only for a lost claim: a conflict is another writer landing on the
         // same row at the same moment, and the second read sees what the winner committed.
         for (let attempt = 1; attempt <= 2; attempt += 1) {
-          // The payment, from the failure's own refund object: the release checks an id-less
-          // movement against it, because the amount alone cannot separate two refunds of one figure.
-          const refundPaymentIntentId =
-            typeof refund?.payment_intent === "string"
-              ? refund.payment_intent
-              : typeof (refund?.payment_intent as any)?.id === "string"
-                ? (refund.payment_intent as any).id
-                : null;
           outcome = await prisma.$transaction((tx: any) =>
             lowerSettledMarkerForFailedRefund({
               tx,
@@ -3722,6 +3723,14 @@ export const createOrder = async (
         if (outcome?.ok) {
           logger.warning(
             `Stripe refund ${refundId} is ${refundStatus} after it was counted as settled: order ${refundOrderId} no longer counts ${amountMinor} minor units as settled and now records ${outcome.settledMinor}.`,
+          );
+        } else if (outcome?.reason === "unidentified_movement") {
+          // The money is counted and cannot be proven to be this refund's, so nobody's code takes it
+          // off: a person does, and this line is what tells them which entries stand.
+          logger.warning(
+            `Stripe refund ${refundId} on payment ${refundPaymentIntentId ?? "unknown"} is ${refundStatus} at ${amountMinor} minor units, and order ${refundOrderId} holds ${outcome.candidates.length} settled movement(s) of that amount with no refund id (landed ${outcome.candidates
+              .map((candidate) => candidate.landedMinor)
+              .join(", ")}). Nothing was released: a person has to decide which entry this refund was.`,
           );
         } else if (outcome?.reason === "nothing_to_release") {
           // Three truths, none of them an error: the refund never raised this order's marker,

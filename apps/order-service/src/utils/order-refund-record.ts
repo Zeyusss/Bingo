@@ -19,7 +19,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { orderEventKey, recordOrderEventIn } from "./order-events";
-import { movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
+import { movementCandidatesByAmount, movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 
 /**
@@ -301,6 +301,11 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
 }): Promise<
   | { ok: true; settledMinor: number }
   | { ok: false; reason: "nothing_to_release" }
+  | {
+      ok: false;
+      reason: "unidentified_movement";
+      candidates: { amountMinor: number; landedMinor: number; paymentIntentId: string | null }[];
+    }
   | { ok: false; reason: "conflict" }
 > => {
   const fresh = await input.tx.orders.findUnique({
@@ -330,20 +335,28 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
   // it was yesterday, which is no worse than the day before this column.
   const namedInIds = settledIds.includes(input.refundId);
   if (!matched && !namedInIds) {
-    // Nothing this arm can identify as the failed movement: no entry carries the provider's id and
-    // no single entry without one carries this amount. The tombstone is still written, because the
-    // two lists answer different questions: the movements say what the marker counted, the failed
-    // list says which refunds are dead - and a refund the provider failed before it raised must
-    // never raise afterwards. Nothing touches the figure, so the money stays counted, which is the
-    // quiet direction and the right one when the movement cannot be identified.
+    // Nothing this arm can identify as the failed movement: no entry carries the provider's id, and
+    // no id-less entry of this amount can be proven to be this refund's. The tombstone is still
+    // written, because the two lists answer different questions: the movements say what the marker
+    // counted, the failed list says which refunds are dead - and a refund the provider failed before
+    // it raised must never raise afterwards. Nothing touches the figure.
     //
-    // Its own write, so a redelivery of the failure adds nothing - and the decision is made from
-    // the row this transaction read rather than from a where clause, for the reason the raise path
-    // above gives in its own words: Prisma's generated "this list does not contain X" filter ANDs
-    // the `$in` with a `$ne $$REMOVE` guard, so it excludes every document where the field is
-    // absent - which is every row that has never had a failed refund, i.e. the ordinary row. Written
-    // that way the tombstone silently never landed, and the raise's own refusal at the top of this
-    // function reads this list, so a failed refund could raise the marker afterwards. Measured on
+    // The answer is one of two, and they are different facts rather than one: a movement of this
+    // amount may be this failure's and cannot be identified, or there is no movement of that amount
+    // at all. A person can act on the first and cannot act on the second, so the first carries the
+    // candidates and its own reason; the three harmless truths - never raised, already lowered, a
+    // marker that predates the lists - stay on nothing_to_release.
+    const candidates = movementCandidatesByAmount({
+      movements,
+      amountMinor: input.amountMinor,
+    });
+    // Its own write, so a redelivery of the failure adds nothing - and the decision is made from the
+    // row this transaction read rather than from a where clause, for the reason the raise path above
+    // gives in its own words: Prisma's generated "this list does not contain X" filter ANDs the
+    // `$in` with a `$ne $$REMOVE` guard, so it excludes every document where the field is absent -
+    // which is every row that has never had a failed refund, i.e. the ordinary row. Written that way
+    // the tombstone silently never landed, and the raise's own refusal at the top of this function
+    // reads this list, so a refund the provider failed could raise the marker afterwards. Measured on
     // @prisma/client 6.10.1 against a replica set on 2026-12-16: field absent, no tombstone; field
     // materialised as [], tombstone written.
     const failedIds: string[] = Array.isArray(fresh.refundFailedIds) ? fresh.refundFailedIds : [];
@@ -352,6 +365,9 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
         where: { id: input.orderId },
         data: { refundFailedIds: { push: input.refundId }, updatedAt: input.now ?? new Date() },
       });
+    }
+    if (candidates.length > 0) {
+      return { ok: false, reason: "unidentified_movement", candidates };
     }
     return { ok: false, reason: "nothing_to_release" };
   }
