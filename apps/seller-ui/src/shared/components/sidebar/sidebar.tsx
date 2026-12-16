@@ -181,7 +181,16 @@ const SidebarBarWrapper = () => {
                 icon={<BellRing size={20} color={getIconColor("/dashboard/notifications")} />}
               />
               {unreadCount !== null && unreadCount > 0 && (
-                <span className="absolute top-2 right-2 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium">
+                // This badge is a sibling of the link rather than inside it, so it can be its own
+                // status: a reader hears "3 unread notifications" where the badge is, and the link
+                // keeps its own name. The admin sidebar's badge sits inside its link, which is why
+                // that one is hidden from the reader and counted in the link's name instead.
+                <span
+                  role="status"
+                  data-testid="sidebar-unread-badge"
+                  aria-label={`${unreadCount > 99 ? "More than 99" : unreadCount} unread notification${unreadCount === 1 ? "" : "s"}`}
+                  className="absolute top-2 right-2 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium"
+                >
                   {unreadCount > 99 ? '99+' : unreadCount}
                 </span>
               )}

@@ -58,17 +58,14 @@ const payload = {
   },
 };
 
-/** The pill that holds a given piece of text: the nearest ancestor that looks like one. */
+/** The pill that holds a given piece of text, by the name the page gives it. It used to be found by
+ *  walking up from the text until an ancestor carried `rounded-` and `border`, which described the
+ *  paint rather than the thing. Both pills the page names are searched, and the text decides. */
 const pillOf = (needle: string): HTMLElement | null => {
-  const all = Array.from(document.querySelectorAll("div,span"));
-  const leaf = all.find((node) => (node.textContent || "").includes(needle) && node.children.length === 0);
-  let at: HTMLElement | null = leaf instanceof HTMLElement ? leaf : null;
-  while (at) {
-    const cls = typeof at.className === "string" ? at.className : "";
-    if (cls.includes("rounded-") && cls.includes("border")) return at;
-    at = at.parentElement;
-  }
-  return null;
+  const pills = Array.from(
+    document.querySelectorAll('[data-testid="owed-pill"], [data-testid="count-pill"]'),
+  ) as HTMLElement[];
+  return pills.find((pill) => (pill.textContent || "").includes(needle)) ?? null;
 };
 
 afterEach(() => {

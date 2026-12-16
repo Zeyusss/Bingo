@@ -10,7 +10,7 @@
 // A case that drives a rejected request proves nothing here: react-query keeps the last
 // successful data on a failed refetch, so that case passes on master. The case that reds is a
 // good load carrying a count, followed by a 200 whose body does not answer the question.
-import { render, cleanup, waitFor } from "@testing-library/react";
+import { render, cleanup, waitFor, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 jest.mock("next/navigation", () => ({
@@ -58,8 +58,12 @@ import NotificationDropdown from "../../apps/user-ui/src/shared/components/notif
 const client = () =>
   new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
 
+// The bell's badge and the seller sidebar's badge are named by the components, so one helper reads
+// either without knowing which surface rendered it.
 const badgeText = () => {
-  const el = document.querySelector(".bg-red-500");
+  const el = document.querySelector(
+    '[data-testid="unread-badge"], [data-testid="sidebar-unread-badge"], [data-testid="profile-nav-badge"]',
+  );
   return el ? (el.textContent || "").trim() : null;
 };
 
@@ -93,6 +97,24 @@ describe("the seller's sidebar badge", () => {
 
     expect(badgeText()).toBe("3");
     expect(badgeText()).not.toBe("0");
+  });
+
+  it("names the count for a reader, in words, and says one in the singular", async () => {
+    // The badge is a picture; the name is the sentence. A test id query would pass whether or not
+    // the label exists, so this asks for the role and the name - which is the thing that has to be
+    // there for a screen reader.
+    const qc = client();
+    render(
+      <QueryClientProvider client={qc}>
+        <SellerSidebar />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByRole("status", { name: "3 unread notifications" })).toBeTruthy());
+
+    // The singular branch no other case reaches: one unread item reads as one notification.
+    notificationBody = { meta: { unreadCount: 1 }, data: [] };
+    await qc.refetchQueries({ queryKey: ["unread-notifications-count"] });
+    await waitFor(() => expect(screen.getByRole("status", { name: "1 unread notification" })).toBeTruthy());
   });
 
   it("clears the badge when a read answers with a real zero", async () => {
@@ -129,9 +151,55 @@ describe("the buyer's bell", () => {
     expect(badgeText()).toBe("3");
     expect(badgeText()).not.toBe("0");
   });
+
+  it("carries the count as words on the button, which the badge itself is hidden from", async () => {
+    // The badge is aria-hidden and the words live in the description the bell points at, so the
+    // reader here is the described element rather than a name query: the button's own name is
+    // "Notifications" and the count is what it describes.
+    const qc = client();
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationDropdown />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(badgeText()).toBe("3"));
+    const bell = screen.getByRole("button", { name: "Notifications" });
+    const describedBy = bell.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent?.trim()).toBe("3 unread notifications");
+
+    notificationBody = { meta: { unreadCount: 1 }, data: [] };
+    await qc.refetchQueries({ queryKey: ["unread-notifications"] });
+    await waitFor(() =>
+      expect(document.getElementById(bell.getAttribute("aria-describedby")!)?.textContent?.trim()).toBe(
+        "1 unread notification",
+      ),
+    );
+  });
 });
 
 describe("the buyer's profile nav badge", () => {
+  it("names the count for a reader, in words, and says one in the singular", async () => {
+    const qc = client();
+    render(
+      <QueryClientProvider client={qc}>
+        <ProfilePage />
+      </QueryClientProvider>,
+    );
+    // No status role on this one: the bell's announcer is mounted on every page by the root layout,
+    // and a second live region carrying the same sentence would say it twice. The label is what
+    // this surface keeps, so the label is what the reader asks for.
+    await waitFor(() => expect(screen.getByLabelText("3 unread notifications")).toBeTruthy());
+    // The absence is the decision: this surface deliberately carries no live role, because the bell
+    // mounted by the root layout already announces the same count. Nothing else holds that, so it
+    // is held here - and this mount has no bell in it, so the query is clean.
+    expect(screen.queryByRole("status")).toBeNull();
+
+    notificationBody = { meta: { unreadCount: 1 }, data: [] };
+    await qc.refetchQueries({ queryKey: ["userNotifications"] });
+    await waitFor(() => expect(screen.getByLabelText("1 unread notification")).toBeTruthy());
+  });
+
   it("keeps the count a read answered with when the next answer carries none", async () => {
     const qc = client();
     render(

@@ -129,7 +129,11 @@ describe("the seller orders table fits its card", () => {
     expect(host.textContent).not.toContain("Engrave the name");
     // The sentence that carries the money fact is on the row, not behind the affordance.
     expect(host.textContent).toContain("The money is still with the payment provider");
-  });
+    // The row is the control that opens it, so a closed row says it is closed - the affordance's own
+  // aria-expanded is a different element's state and would stay true here if this one broke.
+  const orderRow = host.querySelector("tbody tr");
+  expect(orderRow?.getAttribute("aria-expanded")).toBe("false");
+});
 
   it("prints the status sentence on the row's own line, not inside the cell, at every width", () => {
     // The sentence carries the money fact, so it has to be visible on the closed row. Inside the
@@ -176,11 +180,20 @@ describe("the seller orders table fits its card", () => {
     expect(host.querySelector('[data-testid="row-affordance"]')!.getAttribute("aria-expanded")).toBe("true");
     // The marker covers the whole row at this width: the cell band and the sub-line band that
     // carries the amount, the date and the money sentence. A tint that stops at the cells leaves
-    // the two things a seller opens the row to read outside it.
-    const openRows = Array.from(host.querySelectorAll("tr")).filter((tr) =>
-      tr.className.includes("bg-orange-50/60"),
-    );
+    // the two things a seller opens the row to read outside it. The rows are found by the state
+    // they declare, and the tint is then asserted on them - the tint is the picture, not the fact.
+    const openRows = Array.from(host.querySelectorAll('tr[data-open="true"]'));
     expect(openRows.length).toBe(2);
+    for (const tr of openRows) expect(tr.className).toContain("bg-orange-50/60");
+    // The row itself is the control that opens it, so the row is what says it is open - the
+    // affordance's own aria-expanded is a different element's state.
+    const openRowEl = host.querySelector('tbody tr[data-open="true"]');
+    expect(openRowEl?.getAttribute("aria-expanded")).toBe("true");
+    // The order row says it is open to a reader. The band is part of that row and carries no
+    // expanded state of its own, so only the row that holds cells is asked.
+    const openOrderRows = openRows.filter((tr) => tr.querySelector("td[colspan]") === null);
+    expect(openOrderRows).toHaveLength(1);
+    expect(openOrderRows[0].getAttribute("aria-expanded")).toBe("true");
     // The second tinted row is the band that carries the sentence, at every width now - the tint
     // still has to cover it, because the sentence is one of the things the row is opened to read.
     expect(openRows[1].querySelector('[data-testid="order-headline-sentence"]')).not.toBeNull();
@@ -206,8 +219,9 @@ describe("the seller orders table fits its card", () => {
     const panel = host.querySelector("#order-panel-66f1a2b3c4d5e6f708091200");
     expect(panel).not.toBeNull();
     expect(panel?.textContent).toContain("Engrave the name");
-    const tinted = Array.from(host.querySelectorAll("tr")).filter((tr) => tr.className.includes("bg-orange-50/60"));
-    expect(tinted.length).toBe(2);
+    const openRows = Array.from(host.querySelectorAll('tr[data-open="true"]'));
+    expect(openRows.length).toBe(2);
+    for (const tr of openRows) expect(tr.className).toContain("bg-orange-50/60");
   });
 
   it("gives the affordance column a label and a touch target", () => {

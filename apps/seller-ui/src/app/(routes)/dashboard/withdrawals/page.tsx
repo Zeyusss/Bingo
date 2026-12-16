@@ -1328,7 +1328,10 @@ const WithdrawalsPage = () => {
       {/* One card: the available figure is the top of it and the two waits sit inline beneath a
           rule. Two equal columns rather than flex-wrap, so a longer caption cannot push the second
           wait onto its own row and change the card's height with the copy (row 1220). */}
-      <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-4 sm:p-5 shadow-sm">
+      <div
+        data-testid="balance-card"
+        className="mt-6 rounded-2xl border border-gray-200 bg-white p-4 sm:p-5 shadow-sm"
+      >
         <div>
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <Wallet className="h-4 w-4" />
@@ -1779,7 +1782,10 @@ const WithdrawalsPage = () => {
                       row.settledMinor !== row.amountMinor ? (
                         <>
                           {formatEgp((row.settledMinor) / 100)}
-                          <span className="mt-0.5 block text-xs font-normal text-gray-500">
+                          <span
+                            data-testid="row-subline"
+                            className="mt-0.5 block text-xs font-normal text-gray-500"
+                          >
                             {/* "requested", not "paid": with the verb on the larger figure the
                                 fast read is that 450 was paid, and the number above says 400.
                                 The row can see only its own two amounts, so it says that and no
@@ -1809,7 +1815,7 @@ const WithdrawalsPage = () => {
                               // the rest of the sub-line uses. The amber clears AA on white at
                               // 5.02:1; the settled figure above it is gray-900, a different
                               // colour at a different ratio.
-                              <span className="font-medium text-amber-700">
+                              <span data-testid="chip-remainder" className="font-medium text-amber-700">
                                 {formatEgp((row.amountMinor - row.settledMinor) / 100)} was not
                                 paid out
                               </span>
@@ -1842,6 +1848,7 @@ const WithdrawalsPage = () => {
                         Status
                       </span>
                       <span
+                        data-testid="settlement-chip"
                         className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${chip.className}`}
                         // The note is the seller's own copy of a decision that went against
                         // them, printed under the chip for a declined or a failed row. On a

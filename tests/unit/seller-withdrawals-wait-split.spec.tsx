@@ -156,7 +156,7 @@ it("keeps the figure and the waits in one card, with the two waits in two column
     awaitingPaymentMinor: 50_000,
   });
 
-  const { container } = renderPage();
+  renderPage();
 
   await waitFor(() => expect(screen.getByText("To decide")).toBeTruthy());
   // Both waits are above zero in this fixture - 1,000.00 to decide and 500.00 to pay - so the card
@@ -167,12 +167,14 @@ it("keeps the figure and the waits in one card, with the two waits in two column
   // One card carries both: the available figure at the top, the two waits inline beneath it.
   // A figure in a box of its own is what left 165px of nothing under it at 1280 and 181px at
   // 1024, and what made the strip a 459x106 card beside a 221x256 one at 1024 (row 1220).
-  const card = screen.getByText("Available balance").closest(".rounded-2xl");
+  const card = screen.getByTestId("balance-card");
   expect(card).not.toBeNull();
-  expect(screen.getByText("To decide").closest(".rounded-2xl")).toBe(card);
-  expect(screen.getByText("To pay").closest(".rounded-2xl")).toBe(card);
-  // The two-card strip is gone, not merely un-stretched.
-  expect(container.querySelector(".mt-6.grid")).toBeNull();
+  expect(card.contains(screen.getByText("To decide"))).toBe(true);
+  expect(card.contains(screen.getByText("To pay"))).toBe(true);
+  // The two-card strip is gone, not merely un-stretched: there is one balance card on the page and
+  // both waits are inside it. The old line asserted that no element carried a grid class, which a
+  // renamed class satisfies while the second card comes back.
+  expect(screen.getAllByTestId("balance-card")).toHaveLength(1);
   // Two columns from 360 up, one below it: at 320 two columns leave 107px each and the figure
   // breaks as "400.00" then "EGP" on its own line, which reads as unfinished on a money page.
   // This asserts the class contract only; that the 360px query is really generated is checked in

@@ -321,6 +321,10 @@ const OrdersTable = () => {
                       select-none is this row's own styling; the panel below stays selectable,
                       because the personalization in it is what a seller copies out. */}
                   <TableRow
+                    // The open row says it is open, and so does the band under it: the two are one
+                    // row to a reader and the tint is the picture of that state, not the state.
+                    data-open={openRowId === (row.original as { id: string }).id ? "true" : undefined}
+                    aria-expanded={openRowId === (row.original as { id: string }).id}
                     className={`cursor-pointer select-none transition-colors ${
                       openRowId === (row.original as any).id
                         ? "bg-orange-50/60 hover:bg-orange-50/60"
@@ -349,6 +353,7 @@ const OrdersTable = () => {
                       // to a reader, so it carries the row's own click handler: a strip across every
                       // row that does nothing when clicked reads as a broken list.
                       <TableRow
+                        data-open={openRowId === (row.original as { id: string }).id ? "true" : undefined}
                         className={`cursor-pointer select-none hover:bg-transparent ${
                           openRowId === (row.original as any).id ? "bg-orange-50/60" : ""
                         }`}

@@ -187,7 +187,15 @@ function ProfileContent() {
       <Icon className={`w-5 h-5 ${isActive ? 'text-blue-700' : danger ? 'text-red-600' : 'text-gray-500'}`} />
       <span className="font-medium">{label}</span>
       {badge && badge > 0 && (
-        <span className="ml-auto bg-red-500 text-white text-xs font-bold px-2 py-1 rounded-full min-w-[20px] text-center">
+        <span
+          // No role="status" here: the root layout mounts the bell on every page, and its announcer
+          // is a live region that fills on a count change. Two regions carrying the same sentence
+          // and changing on the same refetch is a sentence a reader may hear twice. The label stays,
+          // so the count is still words rather than a bare number.
+          data-testid="profile-nav-badge"
+          aria-label={`${badge > 99 ? "More than 99" : badge} unread notification${badge === 1 ? "" : "s"}`}
+          className="ml-auto bg-red-500 text-white text-xs font-bold px-2 py-1 rounded-full min-w-[20px] text-center"
+        >
           {badge > 99 ? '99+' : badge}
         </span>
       )}

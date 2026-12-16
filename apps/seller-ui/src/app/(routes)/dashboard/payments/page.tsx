@@ -313,7 +313,10 @@ const SellerPayments = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+          <div
+            data-testid="count-pill"
+            className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm"
+          >
             <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{countText}</span>
           </div>
           {/* The only figure here that is money in hand, and the one a seller came to this
@@ -385,7 +388,10 @@ const SellerPayments = () => {
               may wrap inside itself and it may shrink; the radius goes from `rounded-full` to
               `rounded-2xl` because a two-line capsule has ends that clip the words. */}
           {((summary?.owedTotal || 0) > 0 || (summary?.owedUnknownCount || 0) > 0 || (summary?.owedVerifyingCount || 0) > 0) && (
-            <div className="bg-amber-50 min-w-0 max-w-full px-4 py-2 rounded-2xl border border-amber-200 shadow-sm">
+            <div
+              data-testid="owed-pill"
+              className="bg-amber-50 min-w-0 max-w-full px-4 py-2 rounded-2xl border border-amber-200 shadow-sm"
+            >
               <span className="text-sm text-amber-800 font-[Work Sans]">
                 {(summary?.owedTotal || 0) > 0
                   ? `Refunds still to send: ${formatEgp(summary?.owedTotal ?? 0)} (back to buyers)`

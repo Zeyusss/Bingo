@@ -75,8 +75,12 @@ it("shows a delivered parcel as delivered instead of saying it will not be deliv
   ]);
   const delivered = labels.find((el) => el.textContent === "Delivered")!;
   expect(delivered.className).toContain("text-green-600");
-  // Nothing is left "in progress" ahead of a parcel that already arrived.
-  expect(labels.some((el) => el.className.includes("text-orange-600"))).toBe(false);
+  // Nothing is left "in progress" ahead of a parcel that already arrived: the delivered step is the
+  // current one, and it is the only step that is. Asked as state rather than as "no label is
+  // orange", which a repaint would satisfy while the stepper still pointed at the wrong step.
+  const current = Array.from(stepper.querySelectorAll('[aria-current="step"]'));
+  expect(current).toHaveLength(1);
+  expect(current[0].textContent).toContain("Delivered");
 });
 
 it("still takes the control away, because the route refuses every change to a closed order", async () => {

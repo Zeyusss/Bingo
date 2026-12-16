@@ -97,24 +97,19 @@ const row = (over: Record<string, any>) => ({
 
 // One element per request row. A refused approval also renders a second <tr> for its
 // sentence, and that one has no chip, so the chip is what tells a row apart from its note.
+// Each of the three is found by the name the row gives it rather than by the shape its classes
+// happen to make: the chip was "the span that is rounded", the remainder "the span that is amber
+// and medium", and the sub-line "the span that starts with of" - three descriptions of paint.
 const rowsOf = (container: HTMLElement): HTMLElement[] =>
   (Array.from(container.querySelectorAll("tbody tr")) as HTMLElement[]).filter(
-    (tr) => tr.querySelector("span.rounded-full") !== null,
+    (tr) => tr.querySelector('[data-testid="settlement-chip"]') !== null,
   );
-const chipOf = (tr: HTMLElement): HTMLElement => tr.querySelector("span.rounded-full") as HTMLElement;
-// The chip is a span with font-medium and, when it is amber, text-amber-700 too. The remainder
-// span is the only other element with both, so the chip is excluded by its own rounded-full.
+const chipOf = (tr: HTMLElement): HTMLElement =>
+  tr.querySelector('[data-testid="settlement-chip"]') as HTMLElement;
 const amberRemaindersOf = (tr: HTMLElement): HTMLElement[] =>
-  (Array.from(tr.querySelectorAll("span")) as HTMLElement[]).filter(
-    (span) =>
-      span.classList.contains("font-medium") &&
-      span.classList.contains("text-amber-700") &&
-      !span.classList.contains("rounded-full"),
-  );
+  Array.from(tr.querySelectorAll('[data-testid="chip-remainder"]')) as HTMLElement[];
 const subLineOf = (tr: HTMLElement): HTMLElement =>
-  (Array.from(tr.querySelectorAll("span")) as HTMLElement[]).find(
-    (span) => (span.textContent ?? "").startsWith("of ") && span.classList.contains("block"),
-  ) as HTMLElement;
+  tr.querySelector('[data-testid="row-subline"]') as HTMLElement;
 
 afterEach(cleanup);
 
@@ -282,7 +277,7 @@ describe("a paid row that settled short on the seller's withdrawals page", () =>
 
     rows.forEach((tr, i) => {
       if (served[i].settledMinor != null) return;
-      expect([served[i].id, subLineOf(tr)]).toEqual([served[i].id, undefined]);
+      expect([served[i].id, subLineOf(tr)]).toEqual([served[i].id, null]);
     });
   });
 });

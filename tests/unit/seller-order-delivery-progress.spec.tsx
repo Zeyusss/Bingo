@@ -81,10 +81,12 @@ describe("the seller's delivery stepper", () => {
     expect(stepper).toBeTruthy();
     expect(screen.queryByTestId("delivery-cancelled")).toBeNull();
     // The step the order is on, marked active, and the four others still there.
-    const active = Array.from(stepper.querySelectorAll("span")).filter(
-      (el) => el.className.includes("text-orange-600"),
-    );
-    expect(active.map((el) => el.textContent)).toEqual(["Packed"]);
+    // The step the order is on says it is current. The label's colour was the only thing that
+    // carried this before, so a repaint or a theme change moved the answer.
+    const active = Array.from(stepper.querySelectorAll('[aria-current="step"]'));
+    expect(active).toHaveLength(1);
+    // The step container carries the number and the label; the label is what names the step.
+    expect(active[0].querySelector("span")?.textContent).toBe("Packed");
   });
 
   it("says a status it does not know is unknown rather than drawing nothing", async () => {

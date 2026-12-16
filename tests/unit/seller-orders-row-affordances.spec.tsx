@@ -14,9 +14,22 @@ const source = readFileSync(
   "utf8"
 );
 
-/** The class list of the row that toggles the panel on a click. */
+/**
+ * The class list of the row that toggles the panel on a click.
+ *
+ * Found wherever className sits inside the tag, because the row carries other attributes
+ * (data-open, aria-expanded) and their order is not a behaviour. The pattern this replaces anchored
+ * on `<TableRow className` and returned an empty string the moment an attribute was added in front
+ * of it - an empty class list rather than a parse failure. The tempered part keeps the search inside
+ * one tag: it may cross any attribute but stops at the next `<TableRow`, so it cannot wander into a
+ * later row to find a class list. That is still a text match and not a render: it does not parse
+ * JSX, it cannot tell a tag from the same text in a comment, and it takes the first className whose
+ * template starts with cursor-pointer.
+ */
 const clickableRowClass = (): string => {
-  const match = source.match(/<TableRow\s+className=\{`(cursor-pointer[^`]*)`/);
+  const match = source.match(
+    /<TableRow\b(?:(?!<TableRow\b)[\s\S])*?className=\{`(cursor-pointer[^`]*)`/
+  );
   return match ? match[1] : "";
 };
 
