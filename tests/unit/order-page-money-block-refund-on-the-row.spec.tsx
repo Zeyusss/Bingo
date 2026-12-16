@@ -498,6 +498,29 @@ it("puts the same figure on both lines and says which way each one points", asyn
   expect(paragraphs("money-block").join(" ")).toContain(
     "You still owe the courier 337.25 EGP in cash",
   );
+  // The direction words are this case's subject. The finishing line that used to be asserted here
+  // is now its own case, because a row in this state - the refund settled short of the total, the
+  // refundStatus saying refunded and nothing committed and unpaid - is a row the sentence must NOT
+  // appear on, and holding that assertion here would have made this case the only pin on a promise
+  // it was never written for.
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+});
+
+it("promises the rest only when a payment is committed and unpaid", async () => {
+  // The promise the row exists for, and the one row state that can make it true: the order's
+  // refund state says money is held and not settled. Everything else the page can show - a partial
+  // decision whose case is decided, a hand clear on a case still awaiting the seller - is an
+  // arithmetic remainder, and the page prints the two figures without promising a third payment.
+  route({
+    ...cashOrderWithState("Delivered"),
+    refundStatus: "manual_pending",
+    refundedMinor: 20000,
+    refundSettledMinor: 10000,
+  });
+
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
   const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
     .replace(/\s+/g, " ")
     .trim();

@@ -9,6 +9,7 @@ import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { outstandingRefundMinor, refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { refundInFlight } from "@packages/utils/refund-in-flight";
 import {
   caseHandPayoutAnswer,
   refundCaveatOf,
@@ -803,13 +804,20 @@ const page = () => {
         refundSettledMinor: moneyBackMinor,
         moneyState: order?.state?.moneyState,
       });
+  // The sentence is a promise, so it is gated on the row saying a payment is committed and unpaid -
+  // not on the settled figure being short of the total, which is an arithmetic remainder that any
+  // partial writer leaves behind. It used to ask `refundOnRecordRefusesCancel`, a cancel-door
+  // predicate, which is true on every row where money came back short of the total: it promised
+  // "the rest is still to be refunded" on a row whose case was decided and closed, and on a row
+  // where an operator had attributed a provider refund by hand while the case was still awaiting
+  // the seller. Nothing is printed when nothing is in flight: the page already states the money
+  // twice above this line - "50.00 EGP of 300.00 EGP has been refunded" and the block's Order
+  // total / Refunded / Remaining - and a third statement of one subtraction is not information.
   const refundFinishLine =
     order && refundRemainderMinor != null && refundRemainderMinor > 0 &&
-    refundOnRecordRefusesCancel({
-      refundSettledMinor: order?.refundSettledMinor,
-      moneyState: order?.state?.moneyState,
-      totalMinor: order?.total == null ? null : Math.round(Number(order.total) * 100),
-      refundedMinor: order?.refundedMinor,
+    refundInFlight({
+      refundStatus: order?.refundStatus,
+      caseRefundStatus: orderCase?.refundStatus,
     })
       ? `We are finishing the rest of the refund: ${formatEgp(refundRemainderMinor / 100)} is still to be refunded to you.`
       : null;
