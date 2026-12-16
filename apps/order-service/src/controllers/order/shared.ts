@@ -16,7 +16,7 @@ import { countHeldCouponUses, couponLimitRefusal, releaseCouponClaim, retakeCoup
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
-import { refundRecord, settledRefundRecord } from "../../utils/order-refund-record";
+import { recordRefundObligation, refundRecord, settledRefundRecord } from "../../utils/order-refund-record";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
@@ -416,6 +416,10 @@ export const handlePaidOrderCannotComplete = async (details: {
   // order's settled record so a refund the provider later fails can take its money back off the
   // marker; see the note where it is passed.
   let refundId: string | undefined;
+  // The obligation before the send, for the window the claim below cannot cover: with nothing
+  // written, a buyer's cancel reads this row as an unpaid order and closes it with no refund
+  // recorded. See recordRefundObligation.
+  await recordRefundObligation(prisma, cancelled);
   try {
     const result = await processRefund({
       id: `${refundKey}-${details.sessionId}`,

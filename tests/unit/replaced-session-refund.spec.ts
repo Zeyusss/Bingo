@@ -160,19 +160,28 @@ describe("payment succeeded on a replaced session", () => {
     expect(processRefund).toHaveBeenCalledTimes(1);
     // The refund carries a real order id so the reconcile job can find it.
     expect((processRefund as jest.Mock).mock.calls[0][0].id).toBe("order-p");
-    const claimed = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
-    expect(claimed.slice(0, 2).map((c: any) => c.where)).toEqual([
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The obligation first, one write per order, before the send: pending and the figure owed, on a
+    // row that carries no refund record yet. Without it a cancel inside the send's window reads the
+    // row as an unpaid order and closes it with the refund lost.
+    expect(writes.slice(0, 2).map((c: any) => c.where)).toEqual([
+      { id: "order-p", status: "pending_payment", AND: [unset("refundStatus")] },
+      { id: "order-a", status: "abandoned", AND: [unset("refundStatus")] },
+    ]);
+    writes.slice(0, 2).forEach((c: any) => expect(c.data.refundStatus).toBe("pending"));
+    // Then the claim that closes each order and records the outcome.
+    expect(writes.slice(2, 4).map((c: any) => c.where)).toEqual([
       { id: "order-p", status: "pending_payment" },
       { id: "order-a", status: "abandoned" },
     ]);
     // Then a sweep for an order the cron abandoned between the read and the claim.
     // One update per order, because each order records its own refundedMinor and
     // a session-wide write cannot carry a per-order amount.
-    expect(claimed.slice(2).map((c: any) => c.where)).toEqual([
+    expect(writes.slice(4).map((c: any) => c.where)).toEqual([
       { id: "order-p", status: "abandoned", AND: [unset("needsReconciliationAt")] },
       { id: "order-a", status: "abandoned", AND: [unset("needsReconciliationAt")] },
     ]);
-    claimed.forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
+    writes.slice(2).forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
     expect(res.status).toHaveBeenCalledWith(200);
     // Only the order still holding stock releases it.
     expect(releaseReservation).toHaveBeenCalledTimes(1);
@@ -245,7 +254,13 @@ describe("payment succeeded on a replaced session", () => {
     await run();
 
     expect(processRefund).toHaveBeenCalledTimes(1);
+    // The obligation before the send, then the claim that closes the order.
     expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
+      id: "order-p",
+      status: "pending_payment",
+      AND: [unset("refundStatus")],
+    });
+    expect(db.orders.updateMany.mock.calls[1][0].where).toEqual({
       id: "order-p",
       status: "pending_payment",
     });

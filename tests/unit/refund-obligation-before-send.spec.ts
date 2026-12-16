@@ -1,0 +1,147 @@
+// Three arms send a refund and record it afterwards: the replaced-session and seller-unavailable
+// arms of the payment webhook, and the completion-refused arm. Between the send and that record the
+// row still reads clean, and the buyer's own cancel is a door that reads only the row - its claim
+// requires no refundStatus - so a cancel inside the window closes the order as nothing-was-paid
+// while the money is on its way back, and the arm's own claim then misses.
+//
+// The obligation is now written before the send. These cases hold the two halves of that: what the
+// obligation write is (pending and owed, never refunded), and that it closes the door the window
+// left open, measured against the double's own matcher rather than against a stubbed answer.
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() }),
+}));
+
+import { readFileSync } from "fs";
+import { join } from "path";
+import { prismaDouble } from "../helpers/prisma-double";
+import { recordRefundObligation } from "../../apps/order-service/src/utils/order-refund-record";
+import { cancelSafetyArms } from "../../apps/order-service/src/utils/order-cancel";
+
+const SCHEMA = {
+  orders: [
+    "id",
+    "status",
+    "total",
+    "updatedAt",
+    "refundStatus",
+    "refundedMinor",
+    "deliveryStatus",
+    "chargebackLostAt",
+    "chargebackLostMinor",
+    "refundSettledMinor",
+    "fundsFrozenAt",
+    "openCaseId",
+    "refundOwedMinor",
+    "refundSettledBaseMinor",
+    "refundNote",
+    "refundAttempts",
+  ],
+};
+
+const seedRow = (over: Record<string, any> = {}) => ({
+  id: "order-1",
+  status: "pending_payment",
+  total: 100,
+  updatedAt: new Date("2026-12-16T10:00:00Z"),
+  ...over,
+});
+
+const install = (rows: Record<string, any>[]) => prismaDouble(SCHEMA, { orders: rows });
+
+describe("the refund obligation written before a send", () => {
+  it("records a pending refund and the figure owed, not a refunded one", async () => {
+    const double = install([seedRow()]);
+
+    const claimed = await recordRefundObligation(double.client, [
+      { id: "order-1", status: "pending_payment", total: 100 },
+    ]);
+
+    expect(claimed).toEqual(["order-1"]);
+    // Pending and owed: the sweep selects exactly this state, and no screen may read it as money
+    // returned. `refunded` here would be the mirror defect - a decision with no money behind it.
+    expect(double.rows.orders[0]).toMatchObject({
+      refundStatus: "pending",
+      refundedMinor: 10_000,
+    });
+  });
+
+  it("closes the door the window left open: the buyer's cancel claim no longer matches", async () => {
+    const double = install([seedRow()]);
+    const row = double.rows.orders[0];
+    const cancelClaim = {
+      id: row.id,
+      status: row.status,
+      AND: [...cancelSafetyArms(row as any)],
+    };
+
+    // Before the obligation is written the row reads as an unpaid order with nothing owed, which is
+    // what let a cancel inside the window close it and lose the refund.
+    const before = await double.client.orders.updateMany({
+      where: cancelClaim,
+      data: { status: "Cancelled" },
+    });
+    expect(before).toEqual({ count: 1 });
+
+    const double2 = install([seedRow()]);
+    await recordRefundObligation(double2.client, [
+      { id: "order-1", status: "pending_payment", total: 100 },
+    ]);
+    const after = await double2.client.orders.updateMany({
+      where: cancelClaim,
+      data: { status: "Cancelled" },
+    });
+    expect(after).toEqual({ count: 0 });
+    // The row the cancel could not take still says what is owed.
+    expect(double2.rows.orders[0]).toMatchObject({ refundStatus: "pending", refundedMinor: 10_000 });
+  });
+
+  it("leaves a row another run already recorded alone", async () => {
+    const double = install([seedRow({ refundStatus: "refunded", refundedMinor: 10_000 })]);
+
+    const claimed = await recordRefundObligation(double.client, [
+      { id: "order-1", status: "pending_payment", total: 100 },
+    ]);
+
+    expect(claimed).toEqual([]);
+    expect(double.rows.orders[0]).toMatchObject({ refundStatus: "refunded", refundedMinor: 10_000 });
+  });
+
+});
+
+describe("the obligation is written before the send in all three arms", () => {
+  const read = (file: string) => readFileSync(join(__dirname, "../..", file), "utf8");
+
+  // Each arm is found by a string that sits inside its own processRefund call, and the case asserts
+  // the obligation write is the nearest one BEFORE that send rather than merely present somewhere in
+  // the file. Moving a call after its send, or dropping it, reds here.
+  const arms: [string, string][] = [
+    ["apps/order-service/src/controllers/order/orders.ts", "A real order id, so a refund that reached Stripe"],
+    ["apps/order-service/src/controllers/order/orders.ts", "id: `seller-unavailable-${sessionId}`"],
+    ["apps/order-service/src/controllers/order/shared.ts", "id: `${refundKey}-${details.sessionId}`"],
+  ];
+
+  it.each(arms)("writes the obligation before the send in %s (%s)", (file, sendAnchor) => {
+    const source = read(file);
+    const sendAt = source.indexOf(sendAnchor);
+    expect(sendAt).toBeGreaterThan(-1);
+    // The send's own call, which begins before the argument that identified it.
+    const callAt = source.lastIndexOf("await processRefund(", sendAt);
+    expect(callAt).toBeGreaterThan(-1);
+    const obligationAt = source.lastIndexOf("recordRefundObligation(", callAt);
+    expect(obligationAt).toBeGreaterThan(-1);
+    // Written before this send, with no other send in between, so it is this arm's own call and
+    // not another arm's sitting earlier in the file.
+    expect(obligationAt).toBeLessThan(callAt);
+    expect(source.slice(obligationAt, callAt)).not.toContain("await processRefund(");
+    expect(callAt - obligationAt).toBeLessThan(1500);
+  });
+
+  it("has one obligation write per arm and no more, so a fourth arm cannot be added quietly", () => {
+    const orders = read("apps/order-service/src/controllers/order/orders.ts");
+    const shared = read("apps/order-service/src/controllers/order/shared.ts");
+    const count = (source: string) => (source.match(/recordRefundObligation\(/g) ?? []).length;
+    expect(count(orders)).toBe(2);
+    expect(count(shared)).toBe(1);
+  });
+});

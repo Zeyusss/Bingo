@@ -90,6 +90,7 @@ import {
   orderTotalMinor,
   raiseRefundedMinorToTotal,
   refundRecord,
+  recordRefundObligation,
   settledRefundRecord,
   refundRecordWhere,
   sameNumberAsRead,
@@ -1290,6 +1291,9 @@ export const createOrder = async (
           // into each order's settled record so a refund the provider later fails can take
           // its money back off the marker; see the note where it is passed.
           let refundId: string | undefined;
+          // The obligation before the send, so the window below is not one a reader of the row
+          // can mistake for an unpaid order. See recordRefundObligation.
+          await recordRefundObligation(prisma, orders);
           try {
             const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
             const result = await processRefund({
@@ -1484,6 +1488,8 @@ export const createOrder = async (
         // The provider's own id for the refund this arm issued, when it named one. Same use
         // as the replaced-session arm above.
         let refundId: string | undefined;
+        // The same obligation-first write as the replaced-session arm, for the same window.
+        await recordRefundObligation(prisma, orders);
         try {
           const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
           const result = await processRefund({

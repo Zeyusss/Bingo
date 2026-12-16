@@ -90,6 +90,41 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
 });
 
 /**
+ * The refund obligation, written before the send that will try to pay it.
+ *
+ * Three arms send the refund first and record it after: the replaced-session and
+ * seller-unavailable arms of the payment webhook, and the completion-refused arm. Between the send
+ * and that record the row still reads clean, and a door that reads only the row sees an unpaid
+ * order with nothing owed - the buyer's own cancel is that door, because its claim requires no
+ * refundStatus, so a cancel click inside the window closes the row as nothing-was-paid while the
+ * money is on its way back. The arm's claim then misses and the refund is never recorded.
+ *
+ * So the obligation goes down first: pending, with the figure owed. That is not a claim that money
+ * moved - `refundRecord(false, total)` says a refund is pending and this much is owed, which is
+ * what the sweep selects and what makes a crashed send recoverable rather than lost. The outcome
+ * is still written after the send, by the claim that follows it.
+ *
+ * The guard is `unset("refundStatus")`: a row that already carries a refund record is one another
+ * run owns, and this write must not overwrite it. A row it does not claim is a row the post-send
+ * claim would have missed too.
+ */
+export const recordRefundObligation = async (
+  db: any,
+  orders: { id?: string | null; status?: string | null; total?: number | null }[],
+): Promise<string[]> => {
+  const claimed: string[] = [];
+  for (const order of orders ?? []) {
+    if (!order?.id || !order.status) continue;
+    const written = await db.orders.updateMany({
+      where: { id: order.id, status: order.status, AND: [unset("refundStatus")] },
+      data: { ...refundRecord(false, order.total), updatedAt: new Date() },
+    });
+    if (Number(written?.count ?? 0) > 0) claimed.push(order.id);
+  }
+  return claimed;
+};
+
+/**
  * The write that lets an order's own status say what happened to its money, when the money a
  * route recorded brought the order to its total.
  *
