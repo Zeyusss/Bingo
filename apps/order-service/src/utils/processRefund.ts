@@ -213,29 +213,37 @@ export const processRefund = async (
   // legacy orders share one PaymentIntent, and cancelling one must not refund
   // the others. A zero/unknown total means the call is for the whole intent
   // (the out-of-stock path closes the entire session on purpose).
-  const amount =
-    typeof options.amountMinor === "number" && Number.isFinite(options.amountMinor)
-      ? Math.round(options.amountMinor)
-      : toMinorUnits(order.total);
-
-  // A caller that names an amount can name zero, and a refund of zero is not a refund: the
-  // provider refuses it, and the refusal comes back as an attempt against a row that owed
-  // nothing - a "failed" refund on a row with no money to send, which is a person's work for
-  // nothing. The cancellation door's figure is the order's total less what settled, and a total
-  // that reads as zero or not at all prices that figure at zero, so this is the one place that
-  // can stop the call for every caller rather than each one remembering to.
-  //
-  // Keyed on a supplied amount only. The arms that ask for the whole intent pass no amount at
-  // all (toMinorUnits refuses a total of 0, so `amount` is undefined and the body omits it),
-  // and those are deliberate sends of the whole payment, not zero refunds.
-  if (amount !== undefined && amount <= 0) {
-    return {
-      refunded: false,
-      pending: false,
-      message:
-        "Nothing was sent: the amount this refund would move is zero, and a provider refund of zero is refused rather than sent. Nothing has moved, so nothing is recorded against this order.",
-    };
+  // A caller that names an amount must name one that can be priced, and that is judged BEFORE the
+  // fallback rather than after it. The fallback is right for a caller that named nothing - the
+  // whole-intent arms pass no amount on purpose - but a named amount that is not a finite number
+  // is not "no amount": a NaN or an Infinity would be replaced by the order's total, and on a total
+  // that does not parse by the whole intent, which is the largest refund this door can send. A
+  // refund nobody can price is not sent at all.
+  const suppliedAmount = options.amountMinor;
+  if (suppliedAmount !== undefined) {
+    if (typeof suppliedAmount !== "number" || !Number.isFinite(suppliedAmount)) {
+      return {
+        refunded: false,
+        pending: false,
+        message:
+          "Nothing was sent: the amount this refund was given is not a finite number, so nobody can say what it would move. Nothing has moved, so nothing is recorded against this order.",
+      };
+    }
+    if (Math.round(suppliedAmount) <= 0) {
+      // A zero refund is not a refund: the provider refuses it, and the refusal comes back as an
+      // attempt against a row that owed nothing - a "failed" refund on money there was none of,
+      // which is a person's work for nothing. The cancellation door's figure is the order's total
+      // less what settled, and a total that reads as zero or not at all prices that figure at zero,
+      // so this is the one place that can stop the call for every caller.
+      return {
+        refunded: false,
+        pending: false,
+        message:
+          "Nothing was sent: the amount this refund would move is zero, and a provider refund of zero is refused rather than sent. Nothing has moved, so nothing is recorded against this order.",
+      };
+    }
   }
+  const amount = suppliedAmount === undefined ? toMinorUnits(order.total) : Math.round(suppliedAmount);
 
   // Before the first send, ask the question every other reader of this refund
   // already asks: is a refund for this order already at the provider? The two

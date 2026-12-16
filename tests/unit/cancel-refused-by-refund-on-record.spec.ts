@@ -110,6 +110,7 @@ import prisma from "@packages/libs/prisma";
 import { cancelOrder } from "../../apps/order-service/src/controllers/order/orders";
 import { CANCEL_REFUSED_BY_REFUND_ON_RECORD } from "../../apps/order-service/src/utils/order-cancel-refund-on-record";
 import { orderTotalMinor } from "../../apps/order-service/src/utils/order-refund-record";
+import { refundLineFor, HAND_REFUND_OWED_SENTENCE } from "@packages/utils/refund-copy";
 
 const mdb = prisma as any;
 
@@ -360,15 +361,36 @@ describe("a cancel on an order that has already had money back", () => {
     expect(mockProcessRefund).not.toHaveBeenCalled();
   });
 
-  it("cancels a zero-total order with no provider payment, sending nothing", async () => {
+  it("cancels a zero-total order with no provider payment and keeps recording the debt", async () => {
     const res = await runCancel({ ...paidCardOrder, total: 0, paymentIntentId: null });
 
-    // Nothing was charged through a provider, so there is nothing to send back and no person to
-    // ask: the cancel goes through and the row records no refund at all - not "manual", which
-    // would put a hand payout in front of an admin for money nobody paid.
+    // The refusal is about the amount and only where an intent exists. A row with no provider
+    // payment keeps recording exactly what it recorded before that refusal existed: the cancel
+    // goes through, and a paid row still records "manual" so the hand payout stays in front of a
+    // person. Treating an unreadable total as "nothing to refund" here would delete a debt record.
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(mockProcessRefund).not.toHaveBeenCalled();
-    expect(refundRecordWrites()[0].refundStatus).toBeNull();
+    expect(refundRecordWrites()[0].refundStatus).toBe("manual");
+  });
+
+  it("keeps a cash debt on a cash-on-delivery row whose total does not read", async () => {
+    const res = await runCancel({
+      ...paidCardOrder,
+      paymentMethod: "Cash on Delivery",
+      total: null,
+      paymentIntentId: null,
+    });
+
+    // The regression this refusal introduced: the arm sat ahead of the cash arm in the status
+    // expression, so a COD row whose cash was collected recorded null - the debt gone from the
+    // queue and from every screen that reads the column - and the buyer was told nothing was
+    // charged, which for cash is true of the provider and false of the money.
+    expect(res.status).toHaveBeenCalledWith(200);
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    // And the sentence that state shows is the hand-refund one, not the "nothing was charged"
+    // sentence this cut used to write.
+    expect(refundLineFor("manual")).toBe(HAND_REFUND_OWED_SENTENCE);
+    expect(HAND_REFUND_OWED_SENTENCE).toContain("still owed");
   });
 
   it("still cancels an order with no refund on it at all", async () => {

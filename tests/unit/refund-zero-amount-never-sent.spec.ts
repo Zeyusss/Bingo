@@ -58,6 +58,37 @@ describe("a refund that would move zero", () => {
     expect(result.refunded).toBe(false);
   });
 
+  // A supplied amount that cannot be priced must not be replaced by the order's total. The
+  // resolution runs the fallback when the supplied value is not finite, so a guard that reads the
+  // resolved figure never sees a NaN: it sees 50000 and sends it. This is the shape the money
+  // reviewer drove - a supplied NaN on a good total refunding the whole order.
+  it("does not send the order's total for a supplied NaN", async () => {
+    const result = await processRefund(paidCardOrder, { amountMinor: Number.NaN });
+
+    expect(refunds.list).not.toHaveBeenCalled();
+    expect(refunds.create).not.toHaveBeenCalled();
+    expect(result.refunded).toBe(false);
+    expect(result.message).toContain("finite");
+  });
+
+  // The same supplied NaN on a total that does not parse is a different failure: the fallback
+  // lands on undefined, which the body turns into the whole-intent refund - the largest refund
+  // this door can send, reached from the corrupted total the guard exists for.
+  it("does not send the whole intent for a supplied NaN on an unreadable total", async () => {
+    const result = await processRefund({ ...paidCardOrder, total: "abc" as any }, { amountMinor: Number.NaN });
+
+    expect(refunds.list).not.toHaveBeenCalled();
+    expect(refunds.create).not.toHaveBeenCalled();
+    expect(result.refunded).toBe(false);
+  });
+
+  it("does not send the order's total for a supplied Infinity", async () => {
+    const result = await processRefund(paidCardOrder, { amountMinor: Number.POSITIVE_INFINITY });
+
+    expect(refunds.create).not.toHaveBeenCalled();
+    expect(result.refunded).toBe(false);
+  });
+
   // The control, and the case that fails if the guard is written as "always refuse": the same
   // order and the same door with money to move still asks and still sends, with the supplied
   // figure in the body rather than the order's total.

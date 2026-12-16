@@ -7518,15 +7518,16 @@ export const cancelOrder = async (
     // a provider payment exists the difference is money the shop is holding, and cancelling with no
     // refund would keep it silently - worse than a cancellation that fails, which at least leaves
     // the order as it was. So the door refuses before the claim and the restock, rather than
-    // closing the order with no refund. A row with no provider payment has nothing to send back and
-    // takes the arm below.
+    // closing the order with no refund.
     //
-    // The intent is what tells the two apart, and it is not an arbitrary discriminator: an intent
-    // means a payment may have moved, so a total nobody can read is a question only a person can
-    // answer; no intent means nothing was ever charged through a provider, so there is nothing to
-    // send back and nothing to ask. The same zero therefore has two outcomes on purpose - refused
-    // with an intent, cancelled with no refund recorded without one - and the fact that separates
-    // them is whether money could be with us.
+    // The refusal is about the amount, and only where a provider payment exists - the intent is
+    // the discriminator, and it is not arbitrary: an intent means a payment may have moved, so a
+    // total nobody can read is a question only a person can answer. It deliberately does not
+    // extend to a row with no intent: cash that was collected is money the shop is holding and
+    // owes, and that row must keep recording the debt it recorded before this guard existed
+    // ("manual" for a paid cash order, null only where nothing was paid at all). Treating an
+    // unreadable total as "nothing to refund" there would delete a debt record from the queue and
+    // from every screen that reads the column, which is worse than the refund this guard stops.
     const totalReadsAsMoney = orderTotalMinor(order.total) > 0;
     if (!totalReadsAsMoney && order.paymentIntentId) {
       return sendApiError(
@@ -7656,9 +7657,7 @@ export const cancelOrder = async (
         ? { refunded: false, pending: false, message: "Nothing was paid on this order." }
         : lossRecorded
           ? { refunded: false, pending: false, message: CHARGEBACK_LOSS_NO_REFUND_NOTE }
-          : !totalReadsAsMoney
-            ? { refunded: false, pending: false, message: "Nothing was charged through a provider on this order, so there is nothing to send back." }
-            : await processRefund(
+          : await processRefund(
               {
                 id: order.id,
                 paymentMethod: order.paymentMethod,
@@ -8034,9 +8033,7 @@ export const cancelOrder = async (
     // first and the payment method decides only what is owed when there is no loss.
     const refundStatus = lossRecorded
       ? null
-      : !totalReadsAsMoney
-        ? null
-        : isCashOnDelivery
+      : isCashOnDelivery
         ? nothingWasPaid
           ? null
           : "manual"
