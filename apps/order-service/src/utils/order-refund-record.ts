@@ -18,7 +18,7 @@ import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
-import { recordOrderEventIn } from "./order-events";
+import { orderEventKey, recordOrderEventIn } from "./order-events";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 
 /**
@@ -758,7 +758,6 @@ export const raiseRefundedMinorToTotal = async (input: {
     select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true, refundSettledIds: true, refundFailedIds: true },
   });
   const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
-  if (recorded >= input.totalMinor) return { ok: true, refundedTotal: recorded };
   // The money this raise moves: what the marker has not yet counted, bounded by the order's total.
   // Not the column's shortfall, which is smaller by whatever a reservation committed without moving
   // it. Computed here so the marker write and the event below cannot state different figures.
@@ -766,7 +765,16 @@ export const raiseRefundedMinorToTotal = async (input: {
     0,
     input.totalMinor - Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0))),
   );
-  const differenceMinor = input.totalMinor - recorded;
+  const differenceMinor = Math.max(0, input.totalMinor - recorded);
+  // Nothing to do only when the column is already at the total AND the marker has counted it.
+  //
+  // The early return used to fire on the column alone, and that skipped the two facts that matter on
+  // the one shape it catches: a decision can reserve the whole order, which raises `refundedMinor`
+  // to the total without any money moving, and then a provider refund of the whole charge arrives.
+  // The column needs nothing, the marker needs everything, and the old return wrote neither - the
+  // caller marked the row refunded, the marker stayed at nothing, and the order's log said no
+  // settlement had happened.
+  if (differenceMinor === 0 && movedMinor === 0) return { ok: true, refundedTotal: recorded };
   const unset = fresh?.refundedMinor === null || fresh?.refundedMinor === undefined;
   // The ids this raise would count, refused in code rather than in the where: an id the row
   // already counts, or one the provider already reported failed, must not be counted again.
@@ -857,6 +865,10 @@ export const raiseRefundedMinorToTotal = async (input: {
 
   const markerAfterMinor = Math.max(0, Math.round(Number(after?.refundSettledMinor ?? 0)));
   const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0).sort();
+  const discriminator =
+    ids.length > 0
+      ? `provider-refund:${ids.join("+")}`
+      : `provider-refund:raise:${differenceMinor}:${markerAfterMinor}`;
   const settledInOrderLog = movedMinor > 0 ? await recordOrderEventIn(
     input.tx,
     {
@@ -868,10 +880,7 @@ export const raiseRefundedMinorToTotal = async (input: {
       // money, and a list is joined because the event is one fact about one raise. A charge that
       // names none falls back to the figures this write moved, which cannot repeat on this row
       // because the next raise on it returns above rather than writing.
-      discriminator:
-        ids.length > 0
-          ? `provider-refund:${ids.join("+")}`
-          : `provider-refund:raise:${differenceMinor}:${markerAfterMinor}`,
+      discriminator,
       at: new Date(),
       data: {
         amountMinor: movedMinor,
@@ -889,21 +898,37 @@ export const raiseRefundedMinorToTotal = async (input: {
       },
     },
     {
-      // The row this event describes, as this write left it: the raise ends at the order's total
-      // whichever arm wrote it, and the status is the caller's to move afterwards. A row another
-      // writer took past the total is not the row this event is about.
-      where: { id: input.orderId, refundedMinor: input.totalMinor },
+      // The row this event describes, as this write left it - the figure the write left, not the
+      // figure the caller asked for. They are the same on a row this raise took up to the total, and
+      // they differ on a row whose record was already ahead of it: the increment there is zero, so
+      // the column still holds the row's own larger figure, and a claim naming the total would miss
+      // and throw on a paid order the provider had refunded in full. The status is the caller's to
+      // move afterwards.
+      where: { id: input.orderId, refundedMinor: recorded + differenceMinor },
       data: {},
     },
   ) : { count: 1, seq: null };
   if (settledInOrderLog.count !== 1) {
-    // Committing the raise without the event is the defect this append closes, so the transaction
-    // rolls back rather than recording money the order's log does not carry.
-    throw new Error(
-      `order ${input.orderId}: the refunded total could not take its refund event, so nothing was recorded`,
-    );
+    // A zero here is two different facts, and this path is reached twice by design now that the
+    // whole-reserved row no longer returns early: the writer answers zero for a claim that missed and
+    // for a key its log already holds. A redelivered webhook finds its own event and must not fail -
+    // the money is recorded, and throwing would roll the marker raise back on every retry. A claim
+    // that missed is a row another writer moved, and that must refuse.
+    const recorded = await input.tx.order_events.findUnique({
+      where: { idempotencyKey: orderEventKey({ kind: "refund_settled", orderId: input.orderId, discriminator }) },
+    });
+    if (!recorded) {
+      // Committing the raise without the event is the defect this append closes, so the transaction
+      // rolls back rather than recording money the order's log does not carry.
+      throw new Error(
+        `order ${input.orderId}: the refunded total could not take its refund event, so nothing was recorded`,
+      );
+    }
   }
-  return { ok: true, refundedTotal: input.totalMinor };
+  // The figure the column holds afterwards: the total when this write raised it, and the record it
+  // already carried when it was ahead of the total. Answering the total on a row whose record is
+  // ahead would report less refunded than the row says (row 1371).
+  return { ok: true, refundedTotal: differenceMinor > 0 ? input.totalMinor : recorded };
 };
 
 /**

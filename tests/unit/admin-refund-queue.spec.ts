@@ -20,6 +20,14 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findMany: jest.fn() },
     ledger_entries: { create: jest.fn() },
     notifications: { create: jest.fn() },
+    // The order's own log: the provider-refund arm of this route raises the settled marker and
+    // appends the settlement in the same transaction.
+    order_events: {
+      findUnique: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
   };
   // The settle route writes the order and the ledger row in one transaction. The
   // flag is set only after the callback resolves, so a case can assert that the
@@ -1603,18 +1611,35 @@ describe("settleManualOrderRefund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(body(res)).toEqual({ settled: true, providerRefund: true, amountMinor: 40000 });
-    // The row already records the whole total, so the raise has nothing to add and
-    // the only write is the status: no amount is assigned here at all, which is
-    // what keeps a row that is ahead of the total from being taken down to it.
+    // The row already records the whole total, so the raise adds nothing to it - the increment is
+    // zero and no amount is assigned, which is what keeps a row that is ahead of the total from being
+    // taken down to it. What the raise does write is the settled marker, because the money moved and
+    // the marker had counted none of it, and the settlement goes to the order's log for the same
+    // reason; the status write follows both.
     const writes = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
-    expect(writes).toHaveLength(1);
-    expect(writes[0].where).toEqual({ id: "o1", refundStatus: "pending" });
-    expect(writes[0].data).toEqual({
-      refundStatus: "refunded",
-      refundOwedMinor: null,
-      refundSettledBaseMinor: null,
-      refundNote: null,
+    expect(writes).toHaveLength(3);
+    expect(writes[0].where).toEqual({ AND: [{ refundStatus: "pending" }, { refundedMinor: 40000 }], id: "o1" });
+    expect(writes[0].data.refundedMinor).toEqual({ increment: 0 });
+    expect(writes[0].data.refundSettledMinor).toBe(40000);
+    // The append's own claim on the row this write left, then the status.
+    expect(writes[1].where).toEqual({ id: "o1", refundedMinor: 40000 });
+    expect(writes[2]).toEqual({
+      where: { id: "o1", refundStatus: "pending" },
+      data: {
+        refundStatus: "refunded",
+        refundOwedMinor: null,
+        refundSettledBaseMinor: null,
+        refundNote: null,
+      },
     });
+    const settledEvents = db.order_events.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .filter((data: any) => data?.kind === "refund_settled");
+    expect(settledEvents).toHaveLength(1);
+    // `full` is not asserted here: this double answers the row as the route read it, so the post-write
+    // read it stands in for would say the marker is still empty. The word is pinned where the double
+    // applies the write - tests/unit/refund-settled-marker.spec.ts and the clear-route spec.
+    expect(settledEvents[0].data).toMatchObject({ amountMinor: 40000 });
     // No payout was made, so there is nothing to record.
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });

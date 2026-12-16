@@ -376,3 +376,125 @@ describe("the raise states the money that moved, not the column's shortfall", ()
     expect(settled(double)).toHaveLength(0);
   });
 });
+
+describe("a raise on a row whose decision reserved the whole order", () => {
+  const settled = (double: any) => double.rows.order_events.filter((row: any) => row.kind === "refund_settled");
+
+  it("records the movement the column could not, and the fold leaves refund_pending", async () => {
+    // The shape the early return used to swallow: a decision reserved the whole 300.00, so the
+    // committed column is at the total with no money moved and the marker at nothing. The provider
+    // then refunds the whole charge. The column needs nothing and the marker needs all of it, and the
+    // old return wrote neither - the caller marked the row refunded over a marker of 0 and a log
+    // whose last money fact was the commitment.
+    const { tx, double } = install(
+      orderRow({ total: 300, refundedMinor: TOTAL_MINOR, refundSettledMinor: null, refundStatus: "manual_pending" }),
+    );
+
+    const raised = await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] });
+
+    expect(raised).toEqual({ ok: true, refundedTotal: TOTAL_MINOR });
+    expect(double.rows.orders[0].refundSettledMinor).toBe(TOTAL_MINOR);
+    const events = settled(double);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ amountMinor: TOTAL_MINOR, full: true });
+
+    const at = new Date(events[0].at);
+    const state = deriveOrderState([
+      { seq: 1, kind: "order_placed", actorType: "buyer", at, data: null },
+      { seq: 2, kind: "payment_settled", actorType: "system", at, data: null },
+      { seq: 3, kind: "refund_committed", actorType: "system", at, data: { amountMinor: TOTAL_MINOR } },
+      { seq: 4, kind: events[0].kind, actorType: events[0].actorType, at, data: events[0].data },
+    ]);
+    expect(state?.moneyState).not.toBe("refund_pending");
+    expect(state?.moneyState).toBe("refunded");
+  });
+
+  it("counts a duplicate as success, and does not throw", async () => {
+    // The row a redelivery can leave behind: the event is in the log and the marker never caught up.
+    // The writer answers zero for a key it already holds, and that zero has to count as success here
+    // or the marker raise rolls back on every retry. The double is seeded with that event, keyed the
+    // way this raise keys it.
+    const { tx, double } = install(
+      orderRow({ total: 300, refundedMinor: TOTAL_MINOR, refundSettledMinor: null, refundStatus: "manual_pending" }),
+    );
+    double.rows.order_events.push({
+      id: "evt-existing",
+      orderId: "order-refund-1",
+      seq: 1,
+      at: new Date("2026-12-01T00:00:00Z"),
+      kind: "refund_settled",
+      actorType: "system",
+      actorId: null,
+      idempotencyKey: "refund_settled:order-refund-1:provider-refund:re_1",
+      data: { amountMinor: TOTAL_MINOR, full: true, caseId: null, refundKey: "re_1" },
+    });
+
+    const raised = await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] });
+
+    expect(raised).toEqual({ ok: true, refundedTotal: TOTAL_MINOR });
+    // The marker caught up, and no second event was written.
+    expect(double.rows.orders[0].refundSettledMinor).toBe(TOTAL_MINOR);
+    expect(double.rows.order_events.filter((row: any) => row.kind === "refund_settled")).toHaveLength(1);
+  });
+
+  it("still refuses when the append's claim misses", async () => {
+    // The other shape a zero can mean: the row moved under the write. That is a refusal, not a
+    // duplicate, and the transaction must not commit the raise without its event.
+    const { tx, double } = install(
+      orderRow({ total: 300, refundedMinor: TOTAL_MINOR, refundSettledMinor: null, refundStatus: "manual_pending" }),
+    );
+    // Another writer moves the committed figure right after this write's own update, so the claim
+    // the append hands the writer names a row that is no longer there.
+    const real = double.client.orders.updateMany.bind(double.client.orders);
+    let writes = 0;
+    double.client.orders.updateMany = jest.fn(async (args: any) => {
+      const out = await real(args);
+      writes += 1;
+      if (writes === 1) double.rows.orders[0].refundedMinor = TOTAL_MINOR + 1;
+      return out;
+    });
+
+    await expect(
+      raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] }),
+    ).rejects.toThrow(/could not take its refund event/);
+  });
+});
+
+describe("a raise on a row whose record is ahead of the order's total", () => {
+  const settled = (double: any) => double.rows.order_events.filter((row: any) => row.kind === "refund_settled");
+
+  it("settles the refund and claims the figure the write left, not the order's total", async () => {
+    // A decision recorded 400.00 on a 300.00 order, because that is what the provider actually paid,
+    // and the provider then refunds the whole charge. The column needs nothing - the increment is
+    // zero, which is what keeps the record from being taken down to the total - the marker needs all
+    // of it, and the append's claim has to name 400.00, the figure the write left. Naming the total
+    // made the claim miss on a paid order and the raise threw instead of settling it.
+    const { tx, double } = install(
+      orderRow({ total: 300, refundedMinor: 400_00, refundSettledMinor: null, refundStatus: "manual_pending" }),
+    );
+
+    const raised = await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] });
+
+    // The answer is the row's own figure, not the order's total: this is the ternary's right arm.
+    expect(raised).toEqual({ ok: true, refundedTotal: 400_00 });
+    expect(double.rows.orders[0].refundedMinor).toBe(400_00);
+    expect(double.rows.orders[0].refundSettledMinor).toBe(TOTAL_MINOR);
+    const events = settled(double);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ amountMinor: TOTAL_MINOR, full: true });
+  });
+
+  it("answers the record, not the total, when the column needs no raise", async () => {
+    // The same shape with nothing left to move: the marker already stands at the total, so the raise
+    // writes no marker and appends nothing, and the only thing it can still be asked is what the row
+    // records. Answering the total here would report less refunded than the row says.
+    const { tx, double } = install(
+      orderRow({ total: 300, refundedMinor: 400_00, refundSettledMinor: TOTAL_MINOR, refundStatus: "refunded" }),
+    );
+
+    const raised = await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_1"] });
+
+    expect(raised).toEqual({ ok: true, refundedTotal: 400_00 });
+    expect(settled(double)).toHaveLength(0);
+  });
+});
