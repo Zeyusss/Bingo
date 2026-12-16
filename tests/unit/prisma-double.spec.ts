@@ -4,7 +4,7 @@
 import { prismaDouble } from "../helpers/prisma-double";
 
 const SCHEMA = {
-  orders: ["id", "total", "status", "refundStatus", "refundedMinor", "refundNote", "shopId", "items", "shop", "refundSettledIds", "refundFailedIds"],
+  orders: ["id", "total", "status", "refundStatus", "refundedMinor", "refundNote", "shopId", "items", "shop", "refundSettledIds", "refundSettledMovements", "refundFailedIds"],
   order_events: ["id", "orderId", "seq", "kind"],
   shops: ["id", "sellerId", "name"],
 };

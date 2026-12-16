@@ -700,6 +700,18 @@ model orders {
   // counts refunds I cannot name" - so a failure never lowers it. That is the honest
   // reading of a row whose marker predates the ids, not a gap to be guessed at.
   refundSettledIds        String[]
+  // One entry per movement the marker counted, and the account the failure arm releases from:
+  // { refundId: String | null, amountMinor: Int, landedMinor: Int }.
+  //
+  // A string cannot say which movement failed. The provider's id can, when the writer held one -
+  // and `refundSettledIds` keeps that. When it held none, the movement has no name the provider
+  // will ever use, and every attempt to invent one out of the figure the marker stood at failed
+  // the same way: two movements standing on one order, and the invented key can only ever name
+  // the last one, so a failure of the earlier movement releases the later one's name and leaves
+  // the dead money counted. The amount the failure itself carries is the fact that identifies
+  // the movement, and it is only trustworthy together with a rule that refuses when it matches
+  // more than one entry.
+  refundSettledMovements  Json[]
   refundFailedIds         String[]
   // The platform's cut of this order's card payment, in minor units, as it was
   // recorded when the payment intent was minted (application_fee_amount while the

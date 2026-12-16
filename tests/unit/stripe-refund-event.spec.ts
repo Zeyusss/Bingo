@@ -196,6 +196,10 @@ describe("charge.refunded", () => {
       AND: [
         { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
         { refundedMinor: 0 },
+        // The marker as the transaction read it: the movement this write appends names the figure
+        // the marker stands at once it lands, so a marker that moved in between makes the write miss
+        // rather than leaving the entry naming a figure the row has left.
+        { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
       ],
     });
     // The status write carries no amount at all: two writes, each with the guard

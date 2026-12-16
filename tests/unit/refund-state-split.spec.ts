@@ -368,10 +368,17 @@ describe("settlePendingRefund only closes the order on money that is back", () =
           // the row already counts or already reported failed in code, from the row it loaded.
           // A where clause cannot say it - Prisma's "does not contain" filter excludes a
           // document whose list field is absent, and an omitted String[] is absent, not empty.
+          //
+          // The marker is pinned, though: the movement this write appends names the figure it
+          // lands on, so a marker that moved in between makes the write miss instead of recording
+          // an entry the row has left behind. This row carries 0, so the pin is that number.
+          refundSettledMinor: 0,
         },
         data: {
           refundStatus: "refunded",
           refundedMinor: 500_00,
+          // The movement this write counted, in the one shape a later failure can match on.
+          refundSettledMovements: { push: [{ refundId: "re_succeeded", amountMinor: 500_00, landedMinor: 500_00 }] },
           refundOwedMinor: null,
           refundSettledIds: { push: ["re_succeeded"] },
           // The marker and a 0 base: the money is back, and the cap this clears is gone

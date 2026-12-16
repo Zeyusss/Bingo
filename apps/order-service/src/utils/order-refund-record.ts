@@ -19,7 +19,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { orderEventKey, recordOrderEventIn } from "./order-events";
-import { settledRefundIdentity } from "@packages/utils/settled-refund-identity";
+import { movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 
 /**
@@ -299,22 +299,38 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
 > => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundSettledMinor: true, refundSettledIds: true, refundFailedIds: true },
+    select: { refundSettledMinor: true, refundSettledIds: true, refundSettledMovements: true, refundFailedIds: true },
   });
   // No row is not a row with no ids: there is nothing to lower and nothing to tombstone, and a
   // refund whose metadata names a session key rather than an order lands here. Said as the same
   // refusal the caller already handles, so a Stripe retry of it stays a no-op.
   if (!fresh) return { ok: false, reason: "nothing_to_release" };
   const settledIds: string[] = Array.isArray(fresh.refundSettledIds) ? fresh.refundSettledIds : [];
-  if (!settledIds.includes(input.refundId)) {
-    // The tombstone is written even though there is no money to take off, because the two
-    // lists answer different questions: the settled list is about the money this row counts,
-    // and the failed list is about the refund. A refund the provider failed before it raised
-    // must never raise afterwards - that is what the raise's own refusal reads - and a row
-    // that stayed silent here would let the next charge.refunded or sweep count it.
+  const movements = Array.isArray((fresh as any).refundSettledMovements) ? (fresh as any).refundSettledMovements : [];
+  // The movement this failure releases, matched on what the failure itself brings: the provider's
+  // id when the entry carries one, otherwise the single entry of that amount with no id. Several or
+  // none is a refusal - two refunds of the same amount on one payment are ordinary, and a release
+  // that took the best-looking entry would pull a live movement's name and leave the dead money
+  // counted, which is the fault this shape exists to stop one layer down.
+  const matched = movementReleasedByFailure({
+    movements,
+    refundId: input.refundId,
+    amountMinor: input.amountMinor,
+  });
+  // A row written before the movements column existed still releases by the provider's id alone:
+  // its marker counted that refund and the id is the only name it has. That is the migration rule -
+  // an old bare id keeps working exactly as it did, and an old derived string is as unreleasable as
+  // it was yesterday, which is no worse than the day before this column.
+  const namedInIds = settledIds.includes(input.refundId);
+  if (!matched && !namedInIds) {
+    // Nothing this arm can identify as the failed movement: no entry carries the provider's id and
+    // no single entry without one carries this amount. The tombstone is still written, because the
+    // two lists answer different questions: the movements say what the marker counted, the failed
+    // list says which refunds are dead - and a refund the provider failed before it raised must
+    // never raise afterwards. Nothing touches the figure, so the money stays counted, which is the
+    // quiet direction and the right one when the movement cannot be identified.
     //
-    // Its own guarded write, so a redelivery of the failure adds nothing, and it touches no
-    // figure: the marker is left exactly where the row had it.
+    // Its own guarded write, so a redelivery of the failure adds nothing.
     const failedIds: string[] = Array.isArray(fresh.refundFailedIds) ? fresh.refundFailedIds : [];
     if (!failedIds.includes(input.refundId)) {
       await input.tx.orders.updateMany({
@@ -325,16 +341,34 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
     return { ok: false, reason: "nothing_to_release" };
   }
   const marker = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
-  const lowered = Math.max(0, marker - Math.max(0, Math.round(input.amountMinor)));
+  // The money comes off by what the entry moved, not by what the failure says: the entry is what
+  // the marker counted, and the two agree except where a case decision recorded a figure the
+  // provider never sent. A row with no entry has only the failure's own amount to go on, which is
+  // what this arm used before the column existed.
+  const releaseAmountMinor = matched ? matched.entry.amountMinor : input.amountMinor;
+  const lowered = Math.max(0, marker - Math.max(0, Math.round(releaseAmountMinor)));
+  // Exactly the matched entry goes, by position: two entries can carry the same three numbers, and
+  // a filter on their contents would take both.
+  const remaining = (Array.isArray((fresh as any).refundSettledMovements)
+    ? (fresh as any).refundSettledMovements
+    : []
+  ).filter((_entry: unknown, index: number) => (matched ? index !== matched.index : true));
   const written = await input.tx.orders.updateMany({
     where: {
       id: input.orderId,
+      // The figure read in this transaction. Movements are only ever appended by a write that moves
+      // the marker, so this pins the account as well as the number: an append landing in between
+      // moves the figure and this write misses rather than dropping the entry it did not see.
       refundSettledMinor: marker,
-      refundSettledIds: { has: input.refundId },
+      ...(namedInIds ? { refundSettledIds: { has: input.refundId } } : {}),
     },
     data: {
       refundSettledMinor: lowered,
-      refundSettledIds: { pull: input.refundId },
+      ...(matched ? { refundSettledMovements: { set: remaining } } : {}),
+      // The provider's own id comes off its list only when it was on it; a movement counted from a
+      // figure never was, and pulling an id that is not there would be a claim about a write that
+      // did not happen.
+      ...(namedInIds ? { refundSettledIds: { pull: input.refundId } } : {}),
       refundFailedIds: { push: input.refundId },
       updatedAt: input.now ?? new Date(),
     },
@@ -804,28 +838,31 @@ export const raiseRefundedMinorToTotal = async (input: {
       return { ok: false, reason: "conflict" };
     }
   }
-  // The identity this raise records against the marker, and the duplicate refusal.
+  // The movement this raise counts, in the one shape a later failure can match on.
   //
-  // Every writer now names what it raised, so `refundSettledIds` is the account of what the marker
-  // counts rather than a partial one. A movement whose identity the marker already holds is counted:
-  // the raise answers ok, moves nothing and appends nothing - a refusal here would leave money that
-  // moved unrecorded, which is the fault this family exists to stop.
-  // Only when the caller named no refund: a provider id is recorded as itself, one entry per id,
-  // because the failure arm pulls the id it names back off the marker - a combined key would leave
-  // that refund's money counted as settled for ever, which is the fault this family exists to stop.
-  const identity =
-    wantedIds.length === 0
-      ? settledRefundIdentity({
-          paymentIntentId: input.paymentIntentId,
-          amountRefundedMinor: input.amountRefundedMinor,
-          orderId: input.orderId,
-          settledMinor: input.totalMinor,
-        })
-      : null;
-  if (identity) {
-    const counted: string[] = Array.isArray((fresh as any)?.refundSettledIds) ? (fresh as any).refundSettledIds : [];
-    if (counted.includes(identity)) return { ok: true, refundedTotal: recorded };
-  }
+  // It used to record a derived name instead - the payment or the order and the figure the marker
+  // stood at - and that name cannot say which movement failed: with two derived movements standing
+  // on one order the recomputed name can only ever be the last one's, so a failure of the earlier
+  // movement released the later one's name and left the dead money counted. The entry carries the
+  // provider's id when the caller has one, the amount that moved, and the figure it landed on, and
+  // the release matches on the facts the failure itself brings.
+  //
+  // A raise can name several refunds (the allocation branch places a list), and then no single id
+  // belongs to this entry: the ids list carries them and an id-keyed failure releases through that.
+  const marker = settledMarkerFor({
+    currentMarker: fresh?.refundSettledMinor ?? null,
+    statusBefore: fresh?.refundStatus ?? null,
+    // The figure this raise moves, computed once above: the marker write and the event both
+    // state it, and two inline copies of it are two places for a later edit to leave behind.
+    amountMovedMinor: movedMinor,
+    committedTotalAfterMinor: input.totalMinor,
+    now: new Date(),
+  });
+  const movement = settledRefundMovement({
+    refundId: wantedIds.length === 1 ? wantedIds[0] : null,
+    amountMinor: movedMinor,
+    landedMinor: marker.settledMinor,
+  });
   const written = await input.tx.orders.updateMany({
     where: {
       id: input.orderId,
@@ -837,6 +874,12 @@ export const raiseRefundedMinorToTotal = async (input: {
         unset
           ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
           : { refundedMinor: recorded },
+        // The marker as this transaction read it, because the entry this write appends names the
+        // figure the marker stands at once it lands. Without the pin, a marker that moved in
+        // between would leave the entry naming a figure the row has already left - a mislabelled
+        // movement, which is the quiet kind of wrong. Pinned, that write misses and the caller
+        // reports the conflict.
+        sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
         // The refusal is on the ids, never on the figure: a raise that refused because the
         // marker looked wrong would block a legitimate refund, while one that refuses
         // because this refund was already counted or already reported failed is the only
@@ -870,18 +913,12 @@ export const raiseRefundedMinorToTotal = async (input: {
       // the marker at 150, and the write that settles the rest adds the other 150. Assigning the
       // total here would read 450 settled on a 300 order, which is the arithmetic that goes wrong
       // in a part-then-full sequence.
-      ...settledMarkerFor({
-        currentMarker: fresh?.refundSettledMinor ?? null,
-        statusBefore: fresh?.refundStatus ?? null,
-        // The figure this raise moves, computed once above: the marker write and the event both
-        // state it, and two inline copies of it are two places for a later edit to leave behind.
-        amountMovedMinor: movedMinor,
-        // The identity rides the same write as the figure it describes, so the list and the marker
-        // cannot drift apart - and a raise with no provider ids still records what it counted.
-        refundIds: identity ? [identity] : wantedIds.length > 0 ? wantedIds : undefined,
-        committedTotalAfterMinor: input.totalMinor,
-        now: new Date(),
-      }).data,
+      ...marker.data,
+      // The movement rides the same write as the figure it describes, so the account and the marker
+      // cannot drift apart. Only when the figure moved: an entry recorded for money this write did
+      // not add is the account and the marker stating different things.
+      ...(marker.moved ? { refundSettledMovements: { push: [movement] } } : {}),
+      ...(marker.moved && wantedIds.length > 0 ? { refundSettledIds: { push: wantedIds } } : {}),
       updatedAt: new Date(),
     },
   });

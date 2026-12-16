@@ -212,7 +212,14 @@ describe("settlePendingRefund", () => {
     await settlePendingRefund(makeOrder(), deps);
     expect(statusWrites(deps)).toEqual([
       {
-        where: { id: "order-1", refundStatus: { in: ["pending", "unverified"] } },
+        where: {
+          id: "order-1",
+          refundStatus: { in: ["pending", "unverified"] },
+          // The marker as the transaction read it: the movement this write appends names the figure
+          // it lands on, so a marker that moved in between makes the write miss rather than leaving
+          // an entry naming a figure the row has left.
+          OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
+        },
         data: {
           refundStatus: "refunded",
           refundedMinor: 100_00,
@@ -227,7 +234,7 @@ describe("settlePendingRefund", () => {
           refundNote: null,
           // The identity the marker records beside the figure: the order and what it settled, since
           // the provider named no refund on this answer.
-          refundSettledIds: { push: ["order:order-1:10000"] },
+          refundSettledMovements: { push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000 }] },
         },
       },
     ]);
@@ -315,29 +322,34 @@ describe("settlePendingRefund", () => {
     await settlePendingRefund(makeOrder(), deps);
 
     const [write] = statusWrites(deps);
-    expect(write.data.refundSettledIds).toEqual({ push: ["order:order-1:10000"] });
+    expect(write.data.refundSettledMovements).toEqual({ push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000 }] });
     expect(JSON.stringify(write.where)).not.toContain("NOT");
   });
 
-  it("counts nothing a second time when the marker already holds that order's identity", async () => {
-    // The same money, arriving again on the same order at the same figure: the marker already
-    // names it, so the increment this write carries would count it twice. Nothing is written and
-    // nobody is told - the buyer was told the first time.
+  it("appends no second movement when a replay finds the figure already counted", async () => {
+    // The marker already stands at the total and the account already carries the movement. There is
+    // nothing to count, so nothing is appended: a second entry for the same money would let a later
+    // failure take it off twice. (The duplicate protection is the figure, not a name - the name a
+    // movement counted under no longer has to be unique for this write to be safe.)
     const deps = makeDeps({
       refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
       refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
     });
     deps.prisma.orders.findUnique.mockResolvedValue({
       stateVersion: 2,
-      refundSettledIds: ["order:order-1:10000"],
+      refundSettledMinor: 100_00,
+      refundSettledIds: [],
+      refundSettledMovements: [{ refundId: null, amountMinor: 100_00, landedMinor: 100_00 }],
     });
-    const result = await settlePendingRefund(makeOrder(), deps);
+    const result = await settlePendingRefund(makeOrder({ refundSettledMinor: 100_00 }), deps);
 
-    // "pending", not "refunded": this run wrote nothing, and the answer follows the count. The
-    // row keeps its status for the next look, which is what a refusal means here.
-    expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([]);
-    expect(titles(deps)).toEqual([]);
+    // Nothing moved, so the write states the figure it found and appends no entry. The status still
+    // closes the row, which is the write that was lost.
+    const writes = statusWrites(deps);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].data.refundSettledMovements).toBeUndefined();
+    expect(result.state).toBe("refunded");
+    expect(titles(deps)).toEqual([refundedSettledTitle()]);
   });
 
   it("does not answer refunded when the write that records the refund did not land", async () => {
@@ -366,7 +378,8 @@ describe("settlePendingRefund", () => {
     // The key is the figure the write leaves, so the two halves are two keys.
     const row: any = {
       refundSettledMinor: 100_00,
-      refundSettledIds: ["order:order-1:10000"],
+      refundSettledIds: [],
+      refundSettledMovements: [{ refundId: null, amountMinor: 100_00, landedMinor: 100_00 }],
       refundFailedIds: [],
     };
     const deps = makeDeps({
@@ -378,7 +391,7 @@ describe("settlePendingRefund", () => {
     deps.prisma.orders.findUnique.mockImplementation(async () => ({ stateVersion: 2, ...row }));
     deps.prisma.orders.updateMany.mockImplementation(async ({ data }: any) => {
       if (data?.refundSettledMinor?.increment) row.refundSettledMinor += data.refundSettledMinor.increment;
-      if (data?.refundSettledIds?.push) row.refundSettledIds = [...row.refundSettledIds, ...data.refundSettledIds.push];
+      if (data?.refundSettledMovements?.push) row.refundSettledMovements = [...row.refundSettledMovements, ...data.refundSettledMovements.push];
       return { count: 1 };
     });
 
@@ -387,7 +400,12 @@ describe("settlePendingRefund", () => {
     expect(result.state).toBe("refunded");
     expect(statusWrites(deps)).toHaveLength(1);
     expect(row.refundSettledMinor).toBe(200_00);
-    expect(row.refundSettledIds).toEqual(["order:order-1:10000", "order:order-1:20000"]);
+    // Two movements, each with its own amount and the figure it landed on: the second half is a
+    // movement of the same size, not a repeat of the first.
+    expect(row.refundSettledMovements).toEqual([
+      { refundId: null, amountMinor: 100_00, landedMinor: 100_00 },
+      { refundId: null, amountMinor: 100_00, landedMinor: 200_00 },
+    ]);
   });
 
   it("completes the status write on a retry that moves nothing, rather than skipping it", async () => {
@@ -396,7 +414,8 @@ describe("settlePendingRefund", () => {
     // was lost goes through, and the row stops being pending.
     const row: any = {
       refundSettledMinor: 100_00,
-      refundSettledIds: ["order:order-1:10000"],
+      refundSettledIds: [],
+      refundSettledMovements: [{ refundId: null, amountMinor: 100_00, landedMinor: 100_00 }],
       refundFailedIds: [],
     };
     const deps = makeDeps({
@@ -405,7 +424,7 @@ describe("settlePendingRefund", () => {
     });
     deps.prisma.orders.findUnique.mockImplementation(async () => ({ stateVersion: 2, ...row }));
     deps.prisma.orders.updateMany.mockImplementation(async ({ data }: any) => {
-      if (data?.refundSettledIds?.push) row.refundSettledIds = [...row.refundSettledIds, ...data.refundSettledIds.push];
+      if (data?.refundSettledMovements?.push) row.refundSettledMovements = [...row.refundSettledMovements, ...data.refundSettledMovements.push];
       return { count: 1 };
     });
 
@@ -413,7 +432,7 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("refunded");
     expect(statusWrites(deps)).toHaveLength(1);
-    expect(row.refundSettledIds).toEqual(["order:order-1:10000"]);
+    expect(row.refundSettledMovements).toEqual([{ refundId: null, amountMinor: 100_00, landedMinor: 100_00 }]);
     expect(row.refundSettledMinor).toBe(100_00);
   });
 
@@ -444,7 +463,14 @@ describe("settlePendingRefund", () => {
     // about a wait that is over.
     expect(statusWrites(deps)).toEqual([
       {
-        where: { id: "order-1", refundStatus: { in: ["pending", "unverified"] } },
+        where: {
+          id: "order-1",
+          refundStatus: { in: ["pending", "unverified"] },
+          // The marker as the transaction read it: the movement this write appends names the figure
+          // it lands on, so a marker that moved in between makes the write miss rather than leaving
+          // an entry naming a figure the row has left.
+          OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
+        },
         data: {
           refundStatus: "refunded",
           refundedMinor: 100_00,
@@ -458,7 +484,7 @@ describe("settlePendingRefund", () => {
           refundSettledAt: expect.any(Date),
           refundNote: null,
           // No refund id on this answer either, so the marker names the order and the figure it counted.
-          refundSettledIds: { push: ["order:order-1:10000"] },
+          refundSettledMovements: { push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000 }] },
         },
       },
     ]);

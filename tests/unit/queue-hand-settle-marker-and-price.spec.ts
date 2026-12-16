@@ -318,15 +318,15 @@ describe("the marker the queue's hand settle writes (row 1303)", () => {
   });
 });
 
-describe("the identity the queue's hand settle records (the derived key)", () => {
+describe("the movement the queue's hand settle records", () => {
   // The route asks the provider what is on the intent and raises the marker by what it finds.
   // When the provider answers with no refund id - which is the shape of an answer that names
   // the state and not the refunds - the raise used to record the figure and nothing about it,
   // so the marker's list was partial and a reader could not tell what the figure counted.
-  const pushedIdentity = (writes: any[]) =>
-    writes.map((write) => write.data?.refundSettledIds?.push).filter(Array.isArray).flat();
+  const pushedMovements = (writes: any[]) =>
+    writes.map((write) => write.data?.refundSettledMovements?.push).filter(Array.isArray).flat();
 
-  it("records the payment and the figure the raise settled when the provider names no refund", async () => {
+  it("records the amount and the figure it landed on when the provider names no refund", async () => {
     const { state, apply } = rowStore(queuedRow({ paymentIntentId: "pi_1" }));
     db.orders.findUnique.mockResolvedValue({ ...state.row });
     db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
@@ -342,33 +342,10 @@ describe("the identity the queue's hand settle records (the derived key)", () =>
     const res = await settle();
 
     expect(res.json.mock.calls[0][0]).toEqual({ settled: true, providerRefund: true, amountMinor: 30000 });
-    expect(pushedIdentity(state.writes)).toEqual(["charge:pi_1:30000"]);
+    expect(pushedMovements(state.writes)).toEqual([{ refundId: null, amountMinor: 30000, landedMinor: 30000 }]);
     expect(state.row.refundSettledMinor).toBe(30000);
   });
 
-  it("counts nothing a second time when the marker already holds that identity", async () => {
-    // The same payment, the same figure, already counted: the raise must move nothing rather
-    // than add the 300 again under a list that already names it.
-    const { state, apply } = rowStore(
-      queuedRow({ paymentIntentId: "pi_1", refundSettledIds: ["charge:pi_1:30000"] }),
-    );
-    db.orders.findUnique.mockResolvedValue({ ...state.row });
-    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
-      if (!matches(where, state.row)) return { count: 0 };
-      apply(data);
-      state.writes.push({ where, data });
-      return { count: 1 };
-    });
-    mockRefundState.mockResolvedValue("succeeded");
-
-    await settle();
-
-    expect(pushedIdentity(state.writes)).toEqual([]);
-    // The status still closes the row - the money is recorded - but the marker did not move
-    // and the list did not grow.
-    expect(state.row.refundSettledMinor).toBeNull();
-    expect(state.row.refundStatus).toBe("refunded");
-  });
 });
 
 describe("the price the queue's hand settle pays (row 1444)", () => {

@@ -30,7 +30,7 @@ import {
 const SCHEMA = {
   orders: [
     "id", "total", "status", "refundStatus", "refundedMinor", "refundSettledMinor",
-    "refundSettledAt", "refundSettledIds", "refundFailedIds", "refundSettledBaseMinor",
+    "refundSettledAt", "refundSettledIds", "refundSettledMovements", "refundFailedIds", "refundSettledBaseMinor",
     "refundOwedMinor", "refundNote", "updatedAt", "stateVersion", "lastEventAt", "stateProjection",
   ],
   order_events: ["id", "orderId", "seq", "at", "kind", "actorType", "actorId", "idempotencyKey", "data"],
@@ -70,6 +70,167 @@ const install = (initial: Record<string, any>) => {
 
 const orderWrites = (double: any) =>
   double.calls.filter((call: any) => call.model === "orders" && call.op === "updateMany");
+
+describe("two movements standing on one order, and which one a failure releases", () => {
+  // The case the design turns on. Two movements counted from figures - no provider id on either -
+  // and the earlier one fails. A release keyed on a name recomputed from the marker can only ever
+  // name the last movement, so it would take the later one's entry and leave the dead money counted
+  // while the figure read right. The entry carries the amount, and the release matches on it.
+  const twoStanding = () =>
+    row({
+      refundedMinor: 15_000,
+      refundSettledMinor: 15_000,
+      refundSettledIds: [],
+      refundSettledMovements: [
+        { refundId: null, amountMinor: 10_000, landedMinor: 10_000 },
+        { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
+      ],
+    });
+
+  it("releases the earlier movement's own entry and leaves the later one standing", async () => {
+    const { state, tx } = install(twoStanding());
+
+    const first = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_first",
+      amountMinor: 10_000,
+    });
+
+    expect(first).toEqual({ ok: true, settledMinor: 5_000 });
+    expect(state.row.refundSettledMinor).toBe(5_000);
+    // The later movement is untouched: its name, its amount and its figure are all still there, so
+    // its own failure can still find it.
+    expect(state.row.refundSettledMovements).toEqual([
+      { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
+    ]);
+  });
+
+  it("then releases the later movement when that one fails too", async () => {
+    const { state, tx } = install(twoStanding());
+
+    await lowerSettledMarkerForFailedRefund({ tx, orderId: state.row.id, refundId: "re_first", amountMinor: 10_000 });
+    const second = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_second",
+      amountMinor: 5_000,
+    });
+
+    expect(second).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledMinor).toBe(0);
+    expect(state.row.refundSettledMovements).toEqual([]);
+    expect(state.row.refundFailedIds).toEqual(["re_first", "re_second"]);
+  });
+
+  it("refuses when two movements carry the same amount, rather than guessing which one failed", async () => {
+    // Two refunds of the same amount on one payment are ordinary. The amount does not identify a
+    // movement by itself, so a release that took the best-looking entry would pull a live
+    // movement's name and leave the dead money counted. Nothing moves, and the tombstone still
+    // stops the failed refund raising again.
+    const { state, tx } = install(
+      row({
+        refundedMinor: 20_000,
+        refundSettledMinor: 20_000,
+        refundSettledIds: [],
+        refundSettledMovements: [
+          { refundId: null, amountMinor: 10_000, landedMinor: 10_000 },
+          { refundId: null, amountMinor: 10_000, landedMinor: 20_000 },
+        ],
+      }),
+    );
+
+    const refused = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_either",
+      amountMinor: 10_000,
+    });
+
+    expect(refused).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundSettledMinor).toBe(20_000);
+    expect(state.row.refundSettledMovements).toHaveLength(2);
+    expect(state.row.refundFailedIds).toEqual(["re_either"]);
+  });
+
+  it("releases an entry that carries the provider's own id, whatever else stands", async () => {
+    const { state, tx } = install(
+      row({
+        refundedMinor: 15_000,
+        refundSettledMinor: 15_000,
+        refundSettledIds: ["re_first"],
+        refundSettledMovements: [
+          { refundId: "re_first", amountMinor: 10_000, landedMinor: 10_000 },
+          { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
+        ],
+      }),
+    );
+
+    const released = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_first",
+      amountMinor: 10_000,
+    });
+
+    expect(released).toEqual({ ok: true, settledMinor: 5_000 });
+    expect(state.row.refundSettledIds).toEqual([]);
+    expect(state.row.refundSettledMovements).toEqual([
+      { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
+    ]);
+  });
+
+  it("still releases a row written before the column existed, by its bare id", async () => {
+    // The migration rule: an old row has ids and no movements. It releases exactly as it did
+    // yesterday, on the failure's own amount, and nothing about it gets worse.
+    const { state, tx } = install(
+      row({ refundSettledMinor: 30_000, refundSettledIds: ["re_1"], refundSettledMovements: [] }),
+    );
+
+    const released = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+    });
+
+    expect(released).toEqual({ ok: true, settledMinor: 20_000 });
+    expect(state.row.refundSettledIds).toEqual([]);
+  });
+});
+
+describe("an append that would land with a stale figure", () => {
+  it("misses rather than recording a movement that names a figure the row has left", async () => {
+    // A concurrent write lands between this raise's read and its write. The entry names the figure
+    // the marker stands at after the write, priced from the read, so a marker that moved in that
+    // window would leave the entry naming a figure the row has already left. The write pins the
+    // marker, so it misses and the caller reports a conflict - and no entry is appended.
+    const { state, tx } = install(
+      row({ refundedMinor: 0, refundSettledMinor: 0, refundSettledIds: [], refundSettledMovements: [] }),
+    );
+    let moved = false;
+    const racy = {
+      orders: {
+        ...tx.orders,
+        findUnique: async (args: any) => {
+          const read = await tx.orders.findUnique(args);
+          if (!moved) {
+            moved = true;
+            // The other writer's movement lands with the figure already counted.
+            await tx.orders.updateMany({ where: { id: state.row.id }, data: { refundSettledMinor: 25_000 } });
+          }
+          return read;
+        },
+      },
+    };
+
+    const raised = await raiseRefundedMinorToTotal({ tx: racy, orderId: state.row.id, totalMinor: 30_000 });
+
+    expect(raised).toEqual({ ok: false, reason: "conflict" });
+    expect(state.row.refundSettledMinor).toBe(25_000);
+    expect(state.row.refundSettledMovements).toEqual([]);
+  });
+});
 
 describe("a refund the provider failed after it was counted as settled", () => {
   it("takes its money off once, and a replayed failure takes nothing", async () => {

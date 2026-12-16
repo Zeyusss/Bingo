@@ -129,9 +129,9 @@ const orderWrites = () => db.orders.updateMany.mock.calls.map((call: any) => cal
 const markerWrites = () =>
   orderWrites().filter((write: any) => write.data && "refundSettledMinor" in write.data);
 
-const pushedIds = () =>
+const pushedMovements = () =>
   orderWrites()
-    .map((write: any) => write.data?.refundSettledIds?.push)
+    .map((write: any) => write.data?.refundSettledMovements?.push)
     .filter((push: any) => Array.isArray(push))
     .flat();
 
@@ -155,33 +155,36 @@ beforeEach(() => {
 });
 
 describe("the identity the webhook's raise records when the charge names no refund", () => {
-  it("records the payment and the charge's cumulative, not nothing", async () => {
+  it("records the movement - the amount that moved and the figure it landed on - not nothing", async () => {
     await deliverChargeRefunded();
 
     expect(markerWrites()).toHaveLength(1);
     // The charge's own statement of what it returned on this payment, which is the figure
     // `refundedMinor` is written from - so the identity and the figure come from one read.
-    expect(pushedIds()).toEqual(["charge:pi_1:10000"]);
+    expect(pushedMovements()).toEqual([{ refundId: null, amountMinor: 10_000, landedMinor: 10_000 }]);
     // The marker itself, for the record: the raise moved the whole total, and a row with no
     // marker at all takes it as the first value rather than an increment.
     expect(markerWrites()[0].data.refundSettledMinor).toBe(10_000);
   });
 
-  it("counts nothing a second time when the marker already holds that identity", async () => {
+  it("appends no second entry when a replay moves no figure", async () => {
     // The same delivery again, against a row that already counts this money. The column and the
     // marker are still at nothing, so the early "nothing to do" return cannot be what refuses it:
     // the refusal has to come from the identity.
     db.orders.findUnique.mockResolvedValue({
-      refundedMinor: null,
-      refundStatus: null,
-      refundSettledMinor: null,
-      refundSettledIds: ["charge:pi_1:10000"],
+      refundedMinor: 10_000,
+      refundStatus: "refunded",
+      refundSettledMinor: 10_000,
+      refundSettledIds: [],
+      refundSettledMovements: [{ refundId: null, amountMinor: 10_000, landedMinor: 10_000 }],
       refundFailedIds: [],
     });
 
     await deliverChargeRefunded();
 
-    expect(pushedIds()).toEqual([]);
+    // Nothing moved, so nothing is appended: a second entry for the same money would let a later
+    // failure take it off twice.
+    expect(pushedMovements()).toEqual([]);
     expect(markerWrites()).toEqual([]);
   });
 });

@@ -1618,7 +1618,17 @@ describe("settleManualOrderRefund", () => {
     // reason; the status write follows both.
     const writes = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
     expect(writes).toHaveLength(3);
-    expect(writes[0].where).toEqual({ AND: [{ refundStatus: "pending" }, { refundedMinor: 40000 }], id: "o1" });
+    expect(writes[0].where).toEqual({
+      AND: [
+        { refundStatus: "pending" },
+        { refundedMinor: 40000 },
+        // The marker as the transaction read it: the movement this write appends names the figure
+        // it lands on, so a marker that moved in between makes the write miss rather than leaving
+        // an entry naming a figure the row has left.
+        { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+      ],
+      id: "o1",
+    });
     expect(writes[0].data.refundedMinor).toEqual({ increment: 0 });
     expect(writes[0].data.refundSettledMinor).toBe(40000);
     // The append's own claim on the row this write left, then the status.

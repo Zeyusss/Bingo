@@ -3,8 +3,8 @@
 // provider-client imports that module carries: the job re-exports it.
 import { unset } from "@packages/libs/mongo/unset";
 import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
-import { orderTotalMinor, settledMarkerFor } from './order-refund-record';
-import { settledRefundIdentity } from "@packages/utils/settled-refund-identity";
+import { orderTotalMinor, sameNumberAsRead, settledMarkerFor } from './order-refund-record';
+import { settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { formatEgp } from '@packages/utils/currency';
 import { refundStillOwedMinor } from '@packages/utils/order-status';
 import { recordOrderEventIn } from './order-events';
@@ -105,19 +105,15 @@ const recordSettledRefund = async (
     const markerBeforeMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
     const landedMinor =
       typeof writtenMarker === 'number' ? Math.max(0, Math.round(Number(writtenMarker))) : markerBeforeMinor + movedMinor;
-    const identity =
-      refundIds.length === 0 && movedMinor > 0
-        ? settledRefundIdentity({ orderId, settledMinor: landedMinor })
+    const movement =
+      movedMinor > 0
+        ? settledRefundMovement({
+            refundId: refundIds.length === 1 ? refundIds[0] : null,
+            amountMinor: movedMinor,
+            landedMinor,
+          })
         : null;
-    if (identity) {
-      // The same money twice: the marker already counts this order at this figure, so the increment
-      // this write carries would count it again. Nothing to write, and the caller reports the skip
-      // rather than a settlement it did not record.
-      if (settledIds.includes(identity)) {
-        return { count: 0 };
-      }
-      data = { ...data, refundSettledIds: { push: [identity] } };
-    }
+    if (movement) data = { ...data, refundSettledMovements: { push: [movement] } };
     const marked = await tx.orders.updateMany({
       // Two things protect this write, and neither is an id clause in the where. The status
       // clause is the compare-and-set: a row a sweep or a person moved meanwhile matches
@@ -130,7 +126,15 @@ const recordSettledRefund = async (
       // ever passed it: the clause was described in a comment and present in no where. It is
       // gone rather than wired, because a second claim mechanism nothing exercises is worse
       // than the one refusal that does.
-      where: { id: orderId, refundStatus: { in: ["pending", "unverified"] } },
+      where: {
+        id: orderId,
+        refundStatus: { in: ["pending", "unverified"] },
+        // The marker as this transaction read it. The movement this write appends names the figure
+        // the marker stands at once it lands, priced from that read, so a marker that moved in
+        // between would leave the entry naming a figure the row has already left. Pinned, that
+        // write misses and the run reports a skip; the next run names the figure it finds.
+        ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
+      },
       data,
     });
     if (marked?.count !== 1) return marked ?? { count: 0 };

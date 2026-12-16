@@ -231,9 +231,9 @@ const ALLOW = [
     stmt:
       "input.tx.orders.updateMany({ where: { id: input.orderId, NOT: [{ refundFailedIds: { has: input.refundId } }] }, data: { refundFailedIds: { push: input.refundId }, updatedAt: input.now ?? new Date() }, })",
     reason:
-      "The tombstone-only write: a refund the provider failed before anything counted it has no money to take off, so this write pushes the id that stops it being counted later and reads no count. A miss means the tombstone was already there, which is the same fact, and the caller answers the same refusal either way. The figure it does not touch is why there is nothing to prove about the where: the push is guarded on the id not being present, and a duplicate would be the only harm.",
-    fnHash: "3fd8f63669b52c87",
-    claimHash: "3f8e326b5424033b",
+      "The tombstone-only write: a refund the provider failed before anything counted it has no money to take off, so this write pushes the id that stops it being counted later and reads no count. A miss means the tombstone was already there, which is the same fact, and the caller answers the same refusal either way. The figure it does not touch is why there is nothing to prove about the where: the push is guarded on the id not being present, and a duplicate would be the only harm. The hash moved again on 2026-12-16 and this entry was re-read on that move: the account became a structured list of movements, and the refusal above this write now covers a movement it cannot identify as well as a row whose id it does not carry - neither of which touches this statement, which is still the id not being present in refundFailedIds, still the push of the bare id, still no figure touched.",
+    fnHash: "e0638e929488e5b0",
+    claimHash: "109fdb107a99998e",
   },
   {
     rule: "A",

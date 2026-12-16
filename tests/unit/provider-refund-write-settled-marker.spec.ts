@@ -27,7 +27,7 @@ import { prismaDouble } from "../helpers/prisma-double";
 
 const SCHEMA = {
   orders: [
-    "id", "refundedMinor", "refundSettledMinor", "refundSettledAt", "refundSettledIds",
+    "id", "refundedMinor", "refundSettledMinor", "refundSettledAt", "refundSettledIds", "refundSettledMovements",
     "refundFailedIds", "refundStatus", "refundOwedMinor", "refundSettledBaseMinor", "updatedAt",
   ],
 };
