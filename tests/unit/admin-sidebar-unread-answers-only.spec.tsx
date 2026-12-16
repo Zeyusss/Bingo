@@ -102,3 +102,18 @@ it("treats a real zero as an answer, and does not resurrect the old count afterw
   await new Promise((r) => setTimeout(r, 50));
   expect(badge()).toBeNull();
 });
+
+it("sizes the badge to its content, so a hundred unread still fit the pill", async () => {
+  // The same fixed 20x20 pill the seller sidebar and the bells carried: at three digits the text
+  // needs 25.3px and the box gives 20, spilling 3px out of the circle. The floor replaces the width.
+  getMock.mockResolvedValueOnce({ data: { meta: { unreadCount: 120 }, data: [] } });
+  mount();
+  await waitFor(() => expect(badge()).toBe("99+"));
+
+  const el = document.querySelector('[data-testid="sidebar-unread-badge"]') as HTMLElement;
+  const tokens = el.className.split(/\s+/);
+  expect(tokens).toContain("min-w-5");
+  expect(tokens).toContain("px-0.5");
+  expect(tokens).toContain("h-5");
+  expect(tokens).not.toContain("w-5");
+});

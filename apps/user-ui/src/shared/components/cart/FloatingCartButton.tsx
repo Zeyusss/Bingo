@@ -33,7 +33,7 @@ export default function FloatingCartButton({ onClick }: FloatingCartButtonProps)
       <div className="relative">
         <ShoppingBag size={24} className="transition-transform duration-300 group-hover:scale-110" />
         {totalItems > 0 && (
-          <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full h-6 w-6 flex items-center justify-center font-medium animate-pulse shadow-lg">
+          <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full h-6 min-w-6 px-0.5 flex items-center justify-center font-medium animate-pulse shadow-lg">
             {totalItems > 99 ? '99+' : totalItems}
           </span>
         )}

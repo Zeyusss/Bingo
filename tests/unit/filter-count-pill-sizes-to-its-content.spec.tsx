@@ -52,8 +52,9 @@ describe("the filter count pill", () => {
     // Both pills are up, so the assertion below cannot pass by finding none of them.
     expect(pills).toHaveLength(2);
     const printed = pills.map((pill) => (pill.textContent || "").trim());
-    expect(printed).toContain("99+");
-    expect(printed).toContain("100");
+    // Both pills clamp now: the panel used to print the raw count, which made it the only one of
+    // the eight count surfaces in these apps that did not say "99+".
+    expect(printed).toEqual(["99+", "99+"]);
 
     for (const pill of pills) {
       const tokens = pill.className.split(/\s+/);
@@ -65,7 +66,7 @@ describe("the filter count pill", () => {
     }
   });
 
-  it("keeps a two-digit count inside the same 20px pill", async () => {
+  it("still prints a two-digit count as the number, on both pills", async () => {
     currentQuery = `country=${COUNTRIES.slice(0, 12).join(",")}`;
     const { container } = render(<ShopsPage />);
     const pills = (Array.from(container.querySelectorAll(".bg-blue-600")) as HTMLElement[]).filter(

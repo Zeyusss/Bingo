@@ -356,7 +356,7 @@ const SidebarWrapper = () => {
                   <span
                     data-testid="sidebar-unread-badge"
                     aria-hidden="true"
-                    className="ml-auto bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium"
+                    className="ml-auto bg-red-500 text-white text-xs rounded-full h-5 min-w-5 px-0.5 flex items-center justify-center font-medium"
                   >
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
