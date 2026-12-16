@@ -392,20 +392,28 @@ export type SettleRefundDeps = {
     paymentIntentId: string | null;
     total?: number;
   }) => Promise<{ state: RefundProviderState; refundIds: string[] }>;
-  processRefund: (order: {
-    id: string;
-    paymentMethod: string | null;
-    paymentIntentId: string | null;
-    total: number;
-    // The sweep asked refundAlreadyIssued itself before it got here, so the send
-    // must not list the same intent again in one pass. Declared here because the
-    // send is injected: a caller that leaves it out gets the check.
-    providerChecked?: boolean;
+  // The send takes the order and its options as two arguments, which is the signature the
+  // real `processRefund` has. It was declared here as one object, and the job passes the
+  // real function straight in - so every option this sweep set landed on the order and was
+  // read as nothing: `providerChecked` never reached the check it turns off, and the figure
+  // this sweep computed never reached the send. A double answers whatever shape it is
+  // handed, which is why the specs agreed with the wrong contract for as long as they did.
+  processRefund: (
+    order: {
+      id: string;
+      paymentMethod: string | null;
+      paymentIntentId: string | null;
+      total: number;
+    },
+    // The sweep asked refundAlreadyIssued itself before it got here, so the send must not
+    // list the same intent again in one pass. And the figure it moves is what this row
+    // still owes, not what the order cost.
+    options?: { amountMinor?: number; providerChecked?: boolean },
     // `manual` and `manualReason` are declared because the sweep branches on them: an
     // unread provider is its own state, and the type said the answer could not carry
     // the fact that made it manual. The specs never saw it - the injected double
     // answers whatever the test hands it - and the typecheck did.
-  }) => Promise<{
+  ) => Promise<{
     refunded: boolean;
     pending?: boolean;
     /** The provider's id for the refund this send issued, when it issued one. */
@@ -592,11 +600,14 @@ export const settlePendingRefund = async (
       refundOwedMinor: null,
       refundSettledBaseMinor: 0,
       refundNote: null,
-      // The marker goes with the status. The provider answered for this order's own
-      // total, which is the proof backfill-refund-settled.js demands and the only place
-      // it exists; without it the row records the outcome and not the money, and the
-      // hand payout is priced from the marker (caseHandRefundPrice), so the decision
-      // would be paid again over a refund that had already gone back.
+      // This arm sends nothing: the provider already holds the refund and this write only records it.
+      // It cannot read the amount either - `refundAtProvider` answers the state and the refund ids,
+      // and no figures - so the figure below is the order's remainder, which is a choice between two
+      // ways of being wrong rather than a measurement. The remainder overstates on a row whose cap
+      // sits below it; the cap understates whenever the provider paid the whole remainder. The hand
+      // payout is priced from the marker (caseHandRefundPrice), so an understatement there is a
+      // double pay, while an overstatement is a figure no reader pays on. The remainder is the quiet
+      // direction.
       //
       // The base is 0 here and not null, and this is the one write that departs from
       // "a cleared cap clears its base with it". To caseHandRefundPrice a null base does
@@ -789,15 +800,26 @@ export const settlePendingRefund = async (
   }
 
   try {
-    const result = await deps.processRefund({
-      id: order.id,
-      paymentMethod: order.paymentMethod,
-      paymentIntentId: order.paymentIntentId,
-      total: order.total,
-      // This function asked refundAlreadyIssued above and answered "not-issued"
-      // to get here, so the send must not list the same intent a second time.
-      providerChecked: true,
-    });
+    const result = await deps.processRefund(
+      {
+        id: order.id,
+        paymentMethod: order.paymentMethod,
+        paymentIntentId: order.paymentIntentId,
+        total: order.total,
+      },
+      {
+        // The figure to send, which is what this row still owes and not what it cost.
+        // Without it the send is priced by the order's total, so an order queued with a cap
+        // below its total - cancelled after part of the money had already gone back - asks
+        // the provider for the whole total and pays the buyer more than the order owes.
+        amountMinor: owedMinor,
+        // This function asked refundAlreadyIssued above and answered "not-issued" to get
+        // here, so the send must not list the same intent a second time. In the options,
+        // where the real send reads it: in the order it was read as nothing and every
+        // retry listed the intent twice in one pass.
+        providerChecked: true,
+      },
+    );
     // The provider took the refund but has not settled it. That is not a
     // failure and not a person's job: the status stays "pending" so the next
     // sweep looks again, and refundAlreadyIssued sees the live refund at the
@@ -834,10 +856,17 @@ export const settlePendingRefund = async (
     }
 
     if (result.refunded) {
-      const movedMinor = Math.max(
-        0,
-        orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
-      );
+      // What moved is what this pass asked the provider to send - `owedMinor`, the same figure the
+      // send above uses - and not the order's remainder. `total - refundSettledMinor` answers "how
+      // much of the order the marker has not counted yet", a different quantity: on a row whose cap
+      // sits below that remainder it states money nobody was asked for. A row with a 50.00 cap and
+      // nothing settled was sent 50.00 and, priced that way, recorded 300.00 as moved, and the
+      // record then said the whole order had come back. The marker is the money that moved:
+      // `owedAgainstRecordedCapMinor` subtracts settled-minus-base as what went back,
+      // `refundStillOwedMinor`'s no-cap fallback is the total less settled, and the event's `full`
+      // is the marker against the total. So it is cumulative across passes, and each pass adds what
+      // that pass moved. One expression, read by the marker write and by the settlement the event is
+      // written from, so the two cannot drift apart.
       const recorded = await recordSettledRefund(db, order.id, {
         // The order records how much of it was refunded, the same field a case
         // decision caps itself at. A settled refund that leaves it out would let
@@ -847,11 +876,12 @@ export const settlePendingRefund = async (
         refundOwedMinor: null,
         refundSettledBaseMinor: 0,
         refundNote: null,
-        // The marker goes with the status. The provider answered for this order's own
-        // total, which is the proof backfill-refund-settled.js demands and the only place
-        // it exists; without it the row records the outcome and not the money, and the
-        // hand payout is priced from the marker (caseHandRefundPrice), so the decision
-        // would be paid again over a refund that had already gone back.
+        // The marker goes with the status. The provider answered for the amount this pass asked it
+        // to send - the cap, not the order's total - and that figure is the money the marker
+        // counts, which is the proof backfill-refund-settled.js demands and the only place it
+        // exists; without it the row records the outcome and not the money, and the hand payout is
+        // priced from the marker (caseHandRefundPrice), so the decision would be paid again over a
+        // refund that had already gone back.
         //
         // The base is 0 here and not null, and this is the one write that departs from
         // "a cleared cap clears its base with it". To caseHandRefundPrice a null base does
@@ -859,12 +889,13 @@ export const settlePendingRefund = async (
         // whole marker is then read as money that settled before the decision. On a row this
         // write has just settled that prices the entire decision as still owed, which is the
         // double pay the marker was added to prevent - measured on the same row, base null
-        // answers owed 30000 and base 0 answers covered 30000. 0 states what is true of this
-        // write: the money arrived after any decision on the row, and the cap this clears goes
-        // in the same data, so nothing is left for a baseline to be a baseline of. A base and
-        // a live cap never coexist: every writer that sets a cap sets the base beside it
-        // (order-cancel.ts:190, this file:368 and :547, orders.ts:2367), and every other
-        // clear sets both to null.
+        // answers owed 30000 and base 0 answers covered 30000. 0 is what is true of this write for
+        // the rows that reach it: the money arrived in this write, after any decision on the row,
+        // and a row that arrives with a base already set had it written by the same writer that set
+        // the cap it is measured from (order-cancel.ts:190 and :312, this file:368 and :547,
+        // orders.ts:2367) - and the cap this write clears goes in the same data, so nothing is left
+        // for a baseline to be a baseline of. A base and a live cap never coexist: every writer that
+        // sets a cap sets the base beside it, and every other clear sets both to null.
         ...settledMarkerFor({
           currentMarker: order.refundSettledMinor,
           // "pending" is what this write finds, not what the row said when it was read:
@@ -872,12 +903,12 @@ export const settlePendingRefund = async (
           // that moved in the gap matches nothing and writes nothing. Taking this from the
           // loaded row would let a stale read decide what the write means.
           statusBefore: 'pending',
-          amountMovedMinor: movedMinor,
+          amountMovedMinor: owedMinor,
           committedTotalAfterMinor: orderTotalMinor(order.total),
           now: new Date(now),
           refundIds: result.refundId ? [result.refundId] : undefined,
         }).data,
-      }, result.refundId ? [result.refundId] : [], { amountMovedMinor: movedMinor, at: new Date(now) });
+      }, result.refundId ? [result.refundId] : [], { amountMovedMinor: owedMinor, at: new Date(now) });
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another
       // writer moved the order off "pending" between the read and this write, so

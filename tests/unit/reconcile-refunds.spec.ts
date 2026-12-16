@@ -436,6 +436,29 @@ describe("settlePendingRefund", () => {
     expect(row.refundSettledMinor).toBe(100_00);
   });
 
+  it("asks the provider for what the row still owes, not for the order's whole total", async () => {
+    // The row the verifier drove on the live stack: total 300.00, a recorded cap of 50.00,
+    // nothing settled and nothing at the provider, so the queue has a row to send. The send
+    // was priced by `total` and asked for 300.00 - the buyer paid five times what the order
+    // owed back, and the seller carried it. A plain cancel writes the cap as the whole total,
+    // which is why every other case here agreed with the wrong figure.
+    const deps = makeDeps();
+    const order = makeOrder({
+      total: 300,
+      refundedMinor: 0,
+      refundOwedMinor: 5000,
+      refundSettledMinor: 0,
+      refundSettledBaseMinor: 0,
+    });
+
+    await settlePendingRefund(order, deps);
+
+    expect(deps.processRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ total: 300 }),
+      expect.objectContaining({ amountMinor: 5000 }),
+    );
+  });
+
   it("does not repeat that notice when the order was already settled", async () => {
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("issued"), refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }) });
     deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
@@ -448,16 +471,28 @@ describe("settlePendingRefund", () => {
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("refunded");
-    expect(deps.processRefund).toHaveBeenCalledWith({
-      id: "order-1",
-      paymentMethod: "Credit Card",
-      paymentIntentId: "pi_1",
-      total: 100,
-      // This sweep asked refundAlreadyIssued itself and answered "not-issued" to
-      // get here, so the send must not ask the provider the same question again
-      // in the same pass (row 1472).
-      providerChecked: true,
-    });
+    // Two arguments, which is the shape the real send reads: the order, then its options.
+    // Handed one object, every option below landed on the order and was read as nothing -
+    // the send was priced by the total and asked the provider the question this sweep had
+    // just asked (row 1472), and no case could see it because a double answers any shape.
+    expect(deps.processRefund).toHaveBeenCalledWith(
+      {
+        id: "order-1",
+        paymentMethod: "Credit Card",
+        paymentIntentId: "pi_1",
+        total: 100,
+      },
+      {
+        // The figure to send, named rather than left to the order's total. On this row the
+        // two agree - the cap is the whole total - which is why the send could be wrong for
+        // years without a case noticing; the case below is the row where they disagree.
+        amountMinor: 100_00,
+        // This sweep asked refundAlreadyIssued itself and answered "not-issued" to
+        // get here, so the send must not ask the provider the same question again
+        // in the same pass (row 1472).
+        providerChecked: true,
+      },
+    );
     // The reservation and the note the cancellation claim wrote go with the
     // refund: a settled row that keeps "still with the provider" is a sentence
     // about a wait that is over.
