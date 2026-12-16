@@ -629,8 +629,15 @@ export default function CaseRefundPanel({
   // back to the case's `manual_settled` and the card said "Refund paid by hand" in the cell and
   // quoted it in the sentence above - over a log line two rows below saying it was not paid by
   // hand. The money is back either way, which is what that word is for.
+  // The ledger decides who paid, not the status and not the order's word. A person paid by hand, so
+  // that is what the card says about the money whatever the order reads - and a settled case with no
+  // ledger row says the money is back without claiming who sent it.
   const settledWord = (status?: string | null): string =>
-    status === "manual_settled" && !handPayoutRecorded ? stateWords("refunded") : stateWords(status);
+    handPayoutRecorded
+      ? stateWords("manual_settled")
+      : status === "manual_settled"
+        ? stateWords("refunded")
+        : stateWords(status);
   // A row this screen cannot price still has one exit on this screen: when the order reads
   // "refunded" the settle route closes the case without a figure (case-decision.ts, the
   // refunded branch, which runs before it prices anything and answers
@@ -1051,7 +1058,7 @@ export default function CaseRefundPanel({
   // arguing with itself.
   const stateCell = (): string => {
     if (blocked && !recorded && !taken) return "not payable by hand";
-    if (recorded || taken) return stateWords("refunded");
+    if (recorded || taken) return settledWord("refunded");
     // An undecided case has no refund state to print, and printing the absence as
     // "no refund" reads like a decision of no refund - the one thing this case has
     // not had. What it does have is its own state, and that is what a person needs
@@ -1150,7 +1157,13 @@ export default function CaseRefundPanel({
         ) : (
           <p className="text-sm text-gray-400 mb-4">
             {row.refundStatus
-              ? `This case is decided, and the order's refund reads "${settledWord(orderRefundStatus ?? row.refundStatus)}". Nothing is paid by hand from this screen.`
+              ? handPayoutRecorded
+                ? // The ledger decided this word, so the sentence may not attribute it to the order:
+                  // on an ordinary hand settle the order reads "refunded" and the card says "Refund
+                  // paid by hand", and quoting that as what the order reads would be the same false
+                  // attribution the chargeback close had, one level down (row 2617).
+                  `This case is decided, and this case records a hand payout: its refund reads "${settledWord(orderRefundStatus ?? row.refundStatus)}". Nothing is paid by hand from this screen.`
+                : `This case is decided, and the order's refund reads "${settledWord(orderRefundStatus ?? row.refundStatus)}". Nothing is paid by hand from this screen.`
               : "This case is decided and the order records no refund. Nothing is paid by hand from this screen."}
           </p>
         )}

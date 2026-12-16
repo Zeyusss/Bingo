@@ -882,48 +882,57 @@ it("dresses a state the panel never used to name, from the same vocabulary", asy
 
 // Row 2617, the settled half. On a reload `recorded` and `taken` are both false, so the amount cell
 // fell to the pricer's `covered` arm and printed "No hand payout" under a card whose own log line
-// said a hand payout had been recorded on that order: the loudest cell denying the quieter one.
+// said a hand payout had been recorded on that order.
 //
 // The signal is the case read's `handPayoutRecorded`, which is the settle route's own `cod_settlement`
 // debit - a positive recorded fact. The case status cannot carry it: three writers set
-// `manual_settled` and two of them pay nobody, and this read strips `refundCloseReason`, so the panel
-// cannot tell them apart from the row.
+// `manual_settled` and two of them pay nobody, and this read strips `refundCloseReason`.
+//
+// The ledger also decides who paid. Four shapes, and the word and the sentence above it are asserted
+// together in each, because that pair is what can disagree: a word decided by the ledger under a
+// sentence that attributes it to the order is a false attribution.
 describe("a settled hand payout, read from the settle route's own ledger row", () => {
   const settled = (moneyExtra: any = {}) =>
     panelBody(handCase({ refundStatus: "manual_settled" }), {
-      orderRefundStatus: "refunded",
       refundSettledMinor: 125000,
       refundSettledAt: "2026-12-10T09:00:00.000Z",
+      refundSettledBaseMinor: 0,
       ...moneyExtra,
     });
 
-  it("names the figure that settled when the ledger says a person paid it", async () => {
-    getMock.mockResolvedValue(settled({ handPayoutRecorded: true, refundSettledBaseMinor: 0 }));
+  const mount = async (body: any) => {
+    getMock.mockResolvedValue(body);
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await screen.findByText("Refund state");
+  };
 
-    expect(refundStateCell()).toBe("Refund issued");
+  it("says a person paid, on the ledger's word, when the order also reads refunded", async () => {
+    await mount(settled({ handPayoutRecorded: true, orderRefundStatus: "refunded" }));
+
+    expect(refundStateCell()).toBe("Refund paid by hand");
+    expect(
+      screen.getByText(/this case records a hand payout: its refund reads "Refund paid by hand"/),
+    ).toBeTruthy();
+    // The sentence may not hand that word to the order: the order reads "refunded" here.
+    expect(screen.queryByText(/the order's refund reads/)).toBeNull();
     expect(amountCell()).toBe("1,250.00 EGP");
-    expect(screen.queryByText("No hand payout")).toBeNull();
   });
 
-  it("names the figure on a legacy row that carries the marker and no base", async () => {
-    getMock.mockResolvedValue(settled({ handPayoutRecorded: true, refundSettledBaseMinor: null }));
-    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await screen.findByText("Refund state");
+  it("says a person paid when the order says nothing at all", async () => {
+    await mount(settled({ handPayoutRecorded: true, orderRefundStatus: null }));
 
+    expect(refundStateCell()).toBe("Refund paid by hand");
+    expect(
+      screen.getByText(/this case records a hand payout: its refund reads "Refund paid by hand"/),
+    ).toBeTruthy();
     expect(amountCell()).toBe("1,250.00 EGP");
-    expect(screen.queryByText("No hand payout")).toBeNull();
   });
 
   it("claims no hand payout on the lost-chargeback close, and does not dress it as one", async () => {
     // case-decision.ts:737-741 settles the case and clears the ORDER's status to null, so the state
     // word used to fall back to the case's `manual_settled` and print "Refund paid by hand" in the
-    // cell and in the sentence above, over a log line saying it was not paid by hand. No ledger row,
-    // so nothing here may claim a hand payout - and the money that did go back is still named.
-    getMock.mockResolvedValue(settled({ handPayoutRecorded: false, refundSettledBaseMinor: 0, orderRefundStatus: null }));
-    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await screen.findByText("Refund state");
+    // cell and in the sentence above, over a log line saying it was not paid by hand.
+    await mount(settled({ handPayoutRecorded: false, orderRefundStatus: null }));
 
     expect(refundStateCell()).toBe("Refund issued");
     expect(screen.queryByText(/Refund paid by hand/)).toBeNull();
@@ -932,29 +941,15 @@ describe("a settled hand payout, read from the settle route's own ledger row", (
     expect(screen.queryByText("No hand payout")).toBeNull();
   });
 
-  it("keeps the hand payout's own word when the order says nothing", async () => {
-    // The other direction of the same rule: the ledger says a person paid it, so a fallback to
-    // manual_settled may name that, and does.
-    getMock.mockResolvedValue(
-      settled({ handPayoutRecorded: true, refundSettledBaseMinor: 0, orderRefundStatus: null }),
-    );
-    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await screen.findByText("Refund state");
-
-    expect(refundStateCell()).toBe("Refund paid by hand");
-    expect(amountCell()).toBe("1,250.00 EGP");
-  });
-
   it("keeps the provider-paid close's own figure and its order word", async () => {
     // case-decision.ts:897-909 settles the case with the order already reading refunded. Nothing
     // here claims a hand payout either, and the figure the row records is the answer.
-    getMock.mockResolvedValue(settled({ handPayoutRecorded: false, refundSettledBaseMinor: null }));
-    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await screen.findByText("Refund state");
+    await mount(settled({ handPayoutRecorded: false, orderRefundStatus: "refunded" }));
 
     expect(refundStateCell()).toBe("Refund issued");
+    expect(screen.getByText(/the order's refund reads "Refund issued"/)).toBeTruthy();
     expect(amountCell()).toBe("1,250.00 EGP");
-    expect(screen.queryByText("No hand payout")).toBeNull();
     expect(screen.queryByText(/Refund paid by hand/)).toBeNull();
+    expect(screen.queryByText("No hand payout")).toBeNull();
   });
 });
