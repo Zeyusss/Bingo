@@ -456,6 +456,15 @@ jobs:
       - name: Withdrawal reads share the freeze builder
         run: node scripts/check-withdrawal-freeze-read.js
 
+      # `expect(el.className).toContain("x")` is a substring test on a space-separated list, so it
+      # passes on any class that starts with x: toContain("group") stayed green on an element
+      # carrying only group-focus-visible:ring-2, with the focus ring gone (row 1859). This refuses
+      # a new site of that shape and any site whose asserted class a longer class in the tree
+      # extends. The reader is scripts/check-class-contains.js; the four sites it found are fixed
+      # and a deliberate prefix assertion is declared with its reason in the script.
+      - name: Class assertions do not pass on a class they do not name
+        run: node scripts/check-class-contains.js --fail-on-hazard
+
       # Money figures a test derives for itself instead of asking the code that owns
       # them. Twice in two days a money defect merged green this way; the shape is
       # tests/unit/case-decision.spec.ts, whose balance() counted a credit only

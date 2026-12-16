@@ -184,7 +184,9 @@ it("keeps the figure and the waits in one card, with the two waits in two column
   expect(waits.className).toContain("min-[360px]:grid-cols-2");
   // The rule is the shape, not decoration: it separates what is yours from what is ours inside
   // one card.
-  expect((waits.parentElement as HTMLElement).className).toContain("border-t");
+  // The token: border-transparent and border-t-2 both start with border-t and neither
+  // is a top border.
+  expect((waits.parentElement as HTMLElement).className.split(/\s+/)).toContain("border-t");
 });
 
 it("says nothing is waiting rather than printing two zeroes over two captions", async () => {

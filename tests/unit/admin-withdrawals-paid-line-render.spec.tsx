@@ -144,7 +144,8 @@ it("prints the admin's sentence on the paid row itself, so a hand settlement doe
   const sentence = await screen.findByText("Paid by hand from the ops account.");
   expect(sentence.tagName).toBe("P");
   expect(sentence.className).toContain("text-xs");
-  expect(sentence.className).toContain("mt-1");
+  // A token, because mt-1.5 exists in this table and starts with mt-1.
+  expect(sentence.className.split(/\s+/)).toContain("mt-1");
   // And it is not stated twice: the settled line is its own element and it stops at the
   // reference, so the sentence lives in exactly one place on the row.
   const line = screen.getByText(/settled 445\.00 EGP/).closest("div") as HTMLElement;

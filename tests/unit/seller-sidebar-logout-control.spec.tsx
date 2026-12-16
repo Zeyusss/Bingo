@@ -149,7 +149,9 @@ it("draws the focus ring on the row, where the hover fill cannot paint over it",
   expect(row.className).toContain("hover:bg-gray-50");
   // And the button carries the group the row reads its focus state from, with no second ring of its
   // own: one indicator, and it is the one that cannot be covered.
-  expect(button.className).toContain("group");
+  // The token, not a prefix: the row above carries group-focus-visible:ring-*, so
+  // toContain("group") would stay green on a button with no group of its own (row 1859).
+  expect(button.className.split(/\s+/)).toContain("group");
   expect(button.className).not.toContain("focus-visible:ring");
 });
 
