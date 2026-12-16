@@ -484,7 +484,7 @@ describe("settlePendingRefund", () => {
     expect(result.state).toBe("refunded");
     expect(deps.processRefund).toHaveBeenCalledWith(
       expect.objectContaining({ id: "order-1" }),
-      expect.objectContaining({ idempotencyKey: "pending-request:10000:4000" }),
+      expect.objectContaining({ idempotencyKey: "pending-request:order-1:10000:4000" }),
     );
   });
 
@@ -519,7 +519,7 @@ describe("settlePendingRefund", () => {
         // The promise this send belongs to, from the same pair the refund_committed event
         // discriminates on. A key naming only the order made a second promise on one order a
         // replay of the first at the provider.
-        idempotencyKey: "pending-request:10000:0",
+        idempotencyKey: "pending-request:order-1:10000:0",
         // This sweep asked refundAlreadyIssued itself and answered "not-issued" to
         // get here, so the send must not ask the provider the same question again
         // in the same pass (row 1472).

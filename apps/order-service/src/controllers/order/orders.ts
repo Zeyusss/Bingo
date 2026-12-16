@@ -7655,6 +7655,7 @@ export const cancelOrder = async (
                 // promise on the same order the same request as the first, so the provider answered
                 // with the first refund and the new amount never left.
                 idempotencyKey: refundPromiseKey(
+                  order.id,
                   refundOnRecord.outstandingMinor,
                   (order as any).refundSettledMinor ?? 0,
                 ),

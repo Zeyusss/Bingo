@@ -820,6 +820,7 @@ export const settlePendingRefund = async (
         // re-queued - was the same request to the provider as the first: the provider answered with
         // the first refund, this pass read success carrying its id, and the new amount never left.
         idempotencyKey: refundPromiseKey(
+          order.id,
           Math.max(0, Math.round(Number(order.refundOwedMinor ?? owedMinor))),
           order.refundSettledMinor,
         ),
@@ -856,13 +857,14 @@ export const settlePendingRefund = async (
           orderId: order.id,
           kind: 'refund_committed',
           actorType: 'system',
-          // The same builder the send uses, so "which promise" has one definition. The first input
-          // differs on purpose on a row with no cap: the event records what the row held
-          // (`refundOwedMinor ?? 0`), while the send must name the figure it moves, which on such a
-          // row is the priced remainder (`refundOwedMinor ?? owedMinor`) that the row does not
-          // carry. Everything else about the pair - the settled half above all - is the same
-          // reading, and a re-queued refund after a settlement is a different pair on both sides.
-          discriminator: refundPromiseKey(order.refundOwedMinor ?? 0, order.refundSettledMinor),
+          // The same pair the send's key names, without the order: this row is already one order's,
+          // so the scope is implicit here and would be noise in the discriminator. The two sides
+          // read the same figures, with one deliberate difference on a row with no cap - the event
+          // records what the row held (`refundOwedMinor ?? 0`) and the send names the figure it
+          // moves (`refundOwedMinor ?? owedMinor`), so on such a row the event cannot tell two
+          // promises apart that differ only in the remainder while the provider can. Smaller than
+          // the hole this row is about, and named rather than left to be discovered.
+          discriminator: `pending-request:${Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)))}:${Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))}`,
           at: new Date(now),
           data: { amountMinor: owedMinor },
         },

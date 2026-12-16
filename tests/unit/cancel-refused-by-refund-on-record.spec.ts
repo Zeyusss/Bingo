@@ -334,7 +334,7 @@ describe("a cancel on an order that has already had money back", () => {
         // The promise, not the order: the key names what this send owes and what had settled when it
         // was made, the same pair the order log's refund_committed discriminator uses. A key naming
         // only the order made a second promise on one order a replay of the first at the provider.
-        idempotencyKey: "pending-request:50000:0",
+        idempotencyKey: `pending-request:${ORDER_ID}:50000:0`,
       }),
     );
   });

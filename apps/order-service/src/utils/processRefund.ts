@@ -332,7 +332,7 @@ export const processRefund = async (
   // sweep's backoff sends the same `amountMinor` every pass - and a different figure is a different
   // request. A caller that knows better passes its own key, as a case decision does.
   const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
-    idempotencyKey: options.idempotencyKey || refundPromiseKey(amount ?? 0, 0),
+    idempotencyKey: options.idempotencyKey || refundPromiseKey(order.id, amount ?? 0, 0),
   });
 
   // The answer decides what is true, not the fact that the call returned. A
@@ -547,10 +547,11 @@ export const refundAlreadyIssued = async (
   // default, and its idempotency key carried the attempt count so even a legitimate repair could not
   // be deduplicated at the provider. Both callers that reached it from an error path - the
   // cancellation door's catch and the refund sweep - already have their own send: the sweep retries
-  // with a backoff, an attempt counter and a key that names the order (settle-pending-refund.ts:803
-  // passes amountMinor and providerChecked and no key, so processRefund's own order-refund-<id> is
-  // what it sends under), and the cancellation door hands the row to a person. So the repair was a
-  // second send path that existed to duplicate the first, and it is gone rather than gated.
+  // on its own backoff with an attempt counter, and its send carries the promise key
+  // (settle-pending-refund.ts:803-822 passes amountMinor, providerChecked and the key), so a retry
+  // of one promise is one request at the provider. The cancellation door hands a row whose send
+  // failed to a person. So the repair was a second send path that duplicated the first, and it is
+  // gone rather than gated.
   return "not-issued";
 };
 
