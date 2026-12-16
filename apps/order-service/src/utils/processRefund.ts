@@ -333,7 +333,14 @@ export const processRefund = async (
   // no options (`total: 0`, the whole-intent arms, the cancel and dispute sends) name no amount, so
   // their fallback is the promise of the whole payment, which is what they send.
   const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
-    idempotencyKey: options.idempotencyKey || refundPromiseKey(order.id, order.paymentIntentId, amount ?? 0, 0),
+    idempotencyKey:
+      options.idempotencyKey ||
+      // The arms that send no amount refund the whole payment, so the key says that rather than
+      // naming the order's total, which on a payment covering several orders is not this order's
+      // money. The settled segment is 0 because these callers read no settled figure: the payment
+      // and "whole-intent" already make the key unique per promise, and the 0 is a constant, not a
+      // claim about the row.
+      refundPromiseKey(order.id, order.paymentIntentId, amount === undefined ? "whole-intent" : amount, 0),
   });
 
   // The answer decides what is true, not the fact that the call returned. A

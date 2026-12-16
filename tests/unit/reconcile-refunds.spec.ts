@@ -482,9 +482,16 @@ describe("settlePendingRefund", () => {
     );
 
     expect(result.state).toBe("refunded");
+    // The key and the body together: the key's amount segment must be the figure the body moves, and
+    // on this row that is the cap less what has settled since the base - 6000, not the 10000 cap.
+    // Asserting the key alone let the key describe an amount the send did not move, which is the
+    // defect this cut exists for.
     expect(deps.processRefund).toHaveBeenCalledWith(
       expect.objectContaining({ id: "order-1" }),
-      expect.objectContaining({ idempotencyKey: "pending-request:order-1:pi_1:10000:4000" }),
+      expect.objectContaining({
+        amountMinor: 6000,
+        idempotencyKey: "pending-request:order-1:pi_1:6000:4000",
+      }),
     );
   });
 

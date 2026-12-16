@@ -15,6 +15,13 @@
  * the order could not tell those apart: the provider returned the first refund for the second
  * promise, the caller read success carrying the old refund's id, and the new amount never left.
  *
+ * Every segment is a fact the SEND carries, not a fact the row carries: the order, the payment, the
+ * figure this send moves, and the settled figure the promise was priced against. The first version of
+ * this key named the row's cap while the body sent the cap less what had settled, so on a capped row
+ * with money already settled the key described an amount the send did not move; and the fallback
+ * named the order's total for the callers that send no amount at all. A segment that describes a
+ * figure the send does not carry is a segment that lies about the request.
+ *
  * One notion of "which promise", not two: the event side and the provider side read the same inputs. *
  * The payment intent IS in the key, because an intent swap means a different payment is being
  * refunded, and two sends of two payments are two promises - a different key there is the key doing
@@ -31,13 +38,14 @@
  * to replace, one field longer - and the replaced-session arm and a later cancellation would collide
  * on it with different payment_intents, which the provider refuses.
  */
+export type RefundPromiseAmount = number | "whole-intent";
+
 export const refundPromiseKey = (
   orderId: string,
   paymentIntentId: string | null | undefined,
-  owedMinor: number,
+  amount: RefundPromiseAmount,
   settledMinor: number | null | undefined,
 ): string =>
-  `pending-request:${orderId}:${paymentIntentId ?? ""}:${Math.max(0, Math.round(Number(owedMinor ?? 0)))}:${Math.max(
-    0,
-    Math.round(Number(settledMinor ?? 0)),
-  )}`;
+  `pending-request:${orderId}:${paymentIntentId ?? ""}:${
+    amount === "whole-intent" ? amount : Math.max(0, Math.round(Number(amount ?? 0)))
+  }:${Math.max(0, Math.round(Number(settledMinor ?? 0)))}`;

@@ -819,12 +819,10 @@ export const settlePendingRefund = async (
         // key naming the order, so a second promise on one order - a partial settled and the rest
         // re-queued - was the same request to the provider as the first: the provider answered with
         // the first refund, this pass read success carrying its id, and the new amount never left.
-        idempotencyKey: refundPromiseKey(
-          order.id,
-          order.paymentIntentId,
-          Math.max(0, Math.round(Number(order.refundOwedMinor ?? owedMinor))),
-          order.refundSettledMinor,
-        ),
+        // The figure in the key is the figure in the body: `owedMinor`, which is the cap less what has
+        // settled since the base. Keying on the cap instead described an amount this send does not
+        // move on every capped row with money already settled.
+        idempotencyKey: refundPromiseKey(order.id, order.paymentIntentId, owedMinor, order.refundSettledMinor),
         // This function asked refundAlreadyIssued above and answered "not-issued" to get
         // here, so the send must not list the same intent a second time. In the options,
         // where the real send reads it: in the order it was read as nothing and every
