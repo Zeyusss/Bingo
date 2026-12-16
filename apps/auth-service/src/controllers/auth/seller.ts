@@ -541,14 +541,24 @@ const unreadableVerificationStatus = (error: unknown): string | null => {
   const name = String((error as any)?.name ?? "");
   const message = String((error as any)?.message ?? "");
   if (name !== "PrismaClientUnknownRequestError") return null;
-  if (!/not found in enum VerificationStatus/i.test(message)) return null;
-  // The value itself, which is the only place it appears: the log line an operator needs to
-  // correct the row by hand.
-  // The value, with or without the quotes a client version may put round it, because the log line
-  // is the only place it appears and an operator needs it to find the row. A message this build
-  // does not recognise still refuses by name - the failure is the same one - and the log says so
-  // rather than inventing a value.
-  const named = /Value ['"]?([^'"]+?)['"]? not found in enum VerificationStatus/i.exec(message);
+  // The enum name arrives quoted by the client this build installs: captured on 2026-12-16 from
+  // @prisma/client 6.10.1 against a seeded row, the message reads Value, the value in single
+  // quotes, then "not found in enum" and the enum name in single quotes. A pattern that expected
+  // the bare name matched nothing, so the refusal never fired and the login still answered the 500
+  // it was added to replace - which is why the quotes are optional here rather than assumed absent.
+  //
+  // The quote characters are written as \u0027 and \u0022 rather than literally: the count-guard's
+  // comment stripper reads a quote character as the start of a string literal, so a literal quote
+  // inside a regex here blinds it to every statement after this line in the file, and it reported
+  // this function's counted write as a dead entry. The escapes match the same characters.
+  if (!/not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?/i.test(message)) return null;
+  // The value itself, with or without the quotes a client version may put round it, because the
+  // log line is the only place it appears and an operator needs it to find the row. A message this
+  // build does not recognise still refuses by name - the failure is the same one - and the log says
+  // so rather than inventing a value.
+  const named = /Value [\u0027\u0022]?([^\u0027\u0022]+?)[\u0027\u0022]? not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?/i.exec(
+    message,
+  );
   return named ? named[1] : "(value not named in the error)";
 };
 

@@ -140,8 +140,16 @@ describe("a seller row this build cannot read", () => {
     isDeleted: false,
     tokenVersion: 0,
   };
+  // Captured, not written by hand. On 2026-12-16 a sellers row was seeded with
+  // verificationStatus "Verified" through the raw driver, read back to confirm the value, then read
+  // through @prisma/client 6.10.1 with the enum selected: the client throws this, with the leading
+  // invocation line and quotes round both the value and the enum name. The hand-written fixture
+  // this file used before had no quotes round the enum name, which is why it stayed green while the
+  // live stack answered 500.
+  const CAPTURED =
+    "\nInvalid `prisma.sellers.findMany()` invocation:\n\n\nValue 'Escalated' not found in enum 'VerificationStatus'";
   const unreadable = () => {
-    const error: any = new Error("Value Escalated not found in enum VerificationStatus");
+    const error: any = new Error(CAPTURED);
     error.name = "PrismaClientUnknownRequestError";
     return error;
   };
@@ -207,9 +215,13 @@ describe("a seller row this build cannot read", () => {
     // line is the operator's only handle for the hand fix. A Prisma version that rewords this
     // message would otherwise degrade the line silently to a sentence naming no value, so both
     // wordings are pinned, and so is the fallback's absence.
+    // The first is the captured message above, verbatim: the shape the installed client produces.
+    // The others are rewordings this build does not produce today but must not go silent on - a
+    // client that drops the quotes round the enum name, or round the value, still names the value.
     const wordings = [
-      "Value Escalated not found in enum VerificationStatus",
+      CAPTURED,
       "Value 'Escalated' not found in enum VerificationStatus",
+      "Value Escalated not found in enum VerificationStatus",
     ];
     for (const wording of wordings) {
       const logged = jest.spyOn(console, "error").mockImplementation(() => {});
