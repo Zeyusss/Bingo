@@ -54,18 +54,31 @@ const prismaCalls = () => (global as any).__prismaCalls as any[];
 /** A transaction that records the where clauses it was asked to write with. */
 const recordingTx = () => {
   const calls: any[] = [];
+  // The row the writes land on, so the re-read after the id write answers what the write did.
+  const row: { chargebackLossIds: string[] } = { chargebackLossIds: [] };
   return {
     calls,
     tx: {
       orders: {
+        // The decided arms read each order's loss ids before the stamp write, because the stamp
+        // overwrites `chargebackDisputeId` and that column is a legacy loss's only identity (row 2054).
+        findMany: async () => [],
+        // And they re-read the row after naming the dispute, so the figure follows the row rather than
+        // the list the arm read (the decided paths run on a bare client, so those are separate commits).
+        findUnique: async () => ({ chargebackLossIds: row.chargebackLossIds }),
         updateMany: async (args: any) => {
           calls.push(args);
+          const write = args?.data?.chargebackLossIds;
+          if (write?.push) row.chargebackLossIds = [...row.chargebackLossIds, ...write.push];
+          else if (write?.set) row.chargebackLossIds = [...write.set];
           return { count: 0 };
         },
       },
       // The decided arms write the event that records what they applied; nothing is claimed
       // here (every count is zero), so the stub only has to exist.
       order_events: { createMany: async () => ({ count: 0 }), create: async () => ({}) },
+      // And the loss figure is recomputed from the ledger for the disputes the order names.
+      ledger_entries: { findMany: async () => [] },
     } as any,
   };
 };

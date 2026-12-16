@@ -12,6 +12,8 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { releaseExcessUnits } from "../../utils/stock-reservation";
+import { chargebackLossIdsOf, chargebackLossIdsToName } from "@packages/utils/reconciliation-chargeback";
+import { recomputeChargebackLoss } from "../../utils/chargeback-loss-rollup";
 import {
   describeShortfalls,
   shortfallsAtClear,
@@ -1158,6 +1160,10 @@ export const closeLostChargeback = async (
         }
       }
 
+      // The dispute ids this close names: its own, plus the one a legacy loss still carries in
+      // `chargebackDisputeId`, so that loss stays in the roll-up instead of being replaced by this one.
+      const lossIdsToName = disputeId ? chargebackLossIdsToName(order, disputeId) : [];
+
       const closed = await tx.orders.updateMany({
         where: closeWhere,
         data: {
@@ -1165,8 +1171,17 @@ export const closeLostChargeback = async (
           reconciliationClearedAt: now,
           reconciliationClearedBy: req.user.id,
           reconciliationClearedReason: reason.slice(0, 500),
-          chargebackLostMinor: amountMinor,
-          chargebackLostAt: now,
+          // The loss is named, not written as a bare figure (row 2054). The columns are the roll-up of
+          // the disputes the order names, and this close can land on a row that already carries an
+          // earlier loss on the same payment: writing the figure here would replace that loss with
+          // this one. The id is named with this write and the figure recomputed from the ledger below,
+          // which is the same derivation every other arm uses.
+          //
+          // A row whose dispute id cannot be read keeps the old write, because a figure with no
+          // identity cannot be recomputed and dropping it would report the seller's revenue as whole.
+          ...(lossIdsToName.length > 0
+            ? { chargebackLossIds: { push: lossIdsToName } }
+            : { chargebackLostMinor: amountMinor, chargebackLostAt: now }),
           // The queued refund ends here. Nothing is sent and nothing is owed: the
           // provider holds no refund on this payment, and the buyer's money came back
           // through the bank. Left behind, the status would keep the row in the refund
@@ -1237,6 +1252,22 @@ export const closeLostChargeback = async (
         throw new ChargebackCloseMovedOn(
           `order ${order.id} was no longer the row this close read when the loss was written, so the close wrote nothing on the order`,
         );
+      }
+
+      // The figure last, derived: the id this close named is written above, and the ledger already
+      // holds each lost dispute's debit under its own key, so the sum is the roll-up rather than a
+      // second guess at it. Idempotent - a re-delivered close recomputes the same number.
+      //
+      // It sits after the miss check, not before it, because it is not a write a returning arm commits:
+      // it only runs once the claim matched, and a close that missed has already thrown. Written before
+      // the check it reads as a pre-claim write to anything that scans this block, which is how
+      // tests/unit/transaction-miss-rollback-shape.spec.ts reads it.
+      if (lossIdsToName.length > 0) {
+        await recomputeChargebackLoss(tx, {
+          orderId: order.id,
+          ids: [...chargebackLossIdsOf(order), ...lossIdsToName],
+          now,
+        });
       }
 
       // The seller's money, released in the same commit as the loss. The reservation came
