@@ -73,6 +73,8 @@ const order = (row: {
   foldMoneyState?: string;
   /** How the money went back, when the row says. Absent means the card wording. */
   refundMethod?: "card" | "cash";
+  /** The row's own committed figure, which is what a promise of further money is measured from. */
+  rowRefundedMinor?: number;
 }) => ({
   id: mockOrderId,
   status: "Paid",
@@ -81,6 +83,7 @@ const order = (row: {
   total: 500,
   refundStatus: row.refundStatus,
   refundSettledMinor: row.refundSettledMinor,
+  ...(row.rowRefundedMinor === undefined ? {} : { refundedMinor: row.rowRefundedMinor }),
   ...(row.refundMethod ? { refundMethod: row.refundMethod } : {}),
   items: [],
   createdAt: CREATED_AT,
@@ -531,9 +534,71 @@ it("promises the rest only when a payment is committed and unpaid", async () => 
   const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
     .replace(/\s+/g, " ")
     .trim();
+  // 200.00 committed and 100.00 settled, so 100.00 is the money in flight - not the 337.25 the
+  // remainder over the total would give.
   expect(finishing).toBe(
-    "We are finishing the rest of the refund: 337.25 EGP is still to be refunded to you.",
+    "We are finishing the rest of the refund: 100 EGP is still to be refunded to you.",
   );
+});
+
+describe("the figure the promise prints is the money committed and unpaid", () => {
+  // The mixed row: part of the order committed, part of that settled, and a part nobody agreed to
+  // refund at all. Every one of these printed the wrong number while the sentence read the
+  // remainder over the total, which is why the fixtures have to carry both figures.
+  it("prints what is committed and unpaid, not the remainder over the total", async () => {
+    route(order({ refundStatus: "pending", refundSettledMinor: 15000, rowRefundedMinor: 30000 }));
+
+    render(<OrderPage />);
+    await screen.findByTestId("money-block");
+
+    const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    // 300.00 committed, 150.00 settled. The remainder over the total would have been 350.00.
+    expect(finishing).toBe(
+      "We are finishing the rest of the refund: 150 EGP is still to be refunded to you.",
+    );
+  });
+
+  it("prints the whole committed figure when nothing has settled", async () => {
+    route(order({ refundStatus: "manual_pending", refundSettledMinor: null as any, rowRefundedMinor: 30000 }));
+
+    render(<OrderPage />);
+    await screen.findByTestId("money-block");
+
+    const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    // 300.00 committed and nothing settled, so all 300.00 is in flight. Reading the committed
+    // figure as "money already back" gave 200.00 here, understating the payment by 100.00.
+    expect(finishing).toBe(
+      "We are finishing the rest of the refund: 300 EGP is still to be refunded to you.",
+    );
+  });
+
+  it("still prints it when the state says money came back and the settled figure is zero", async () => {
+    route(
+      order({
+        refundStatus: "unverified",
+        refundSettledMinor: 0,
+        rowRefundedMinor: 30000,
+        foldMoneyState: "partly_refunded",
+      }),
+    );
+
+    render(<OrderPage />);
+    await screen.findByTestId("money-block");
+
+    // The arm that suppressed the line here answered "the state says money came back and no figure
+    // records how much" - a question about the money that already moved. The promise is about the
+    // money that has not moved, so 300.00 committed and nothing settled prints.
+    const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    expect(finishing).toBe(
+      "We are finishing the rest of the refund: 300 EGP is still to be refunded to you.",
+    );
+  });
 });
 
 it("says nothing about cash owed on a cash order that is already Paid with no timestamp", async () => {

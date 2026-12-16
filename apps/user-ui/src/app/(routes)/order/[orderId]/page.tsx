@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderReferenceOf } from "@packages/utils/order-number";
-import { outstandingRefundMinor, refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { refundInFlight } from "@packages/utils/refund-in-flight";
 import {
   caseHandPayoutAnswer,
@@ -776,50 +776,37 @@ const page = () => {
   // rest is ours to finish rather than theirs to ask for - and until this line the page printed the
   // two figures and then said nothing about the difference. The figure is the remainder, not the
   // order's total: both are on this page and only one of them is still owed.
-  // What has actually come back, from the two places it can be recorded. The settled figure is the
-  // one that is money, and it is the one this sentence used to read alone - which put the whole
-  // order in the sentence on a row whose settlement was never recorded, two elements under a line
-  // saying 150.00 had been refunded. The committed figure is the fallback: on a partly refunded row
-  // the record says what went back even when the settlement marker is empty. With neither, the
-  // figure is unknown and the sentence is suppressed rather than printed against the total.
-  const moneyBackMinor =
-    order?.refundSettledMinor != null
-      ? order.refundSettledMinor
-      : order?.refundedMinor != null
-        ? order.refundedMinor
-        : null;
-  // A money state that says money came back with no figure recording how much is the amountless
-  // legacy arm: the fold adds `amountMinor ?? 0`, so the committed figure is 0 while the state says
-  // part of the payment returned. The remainder is then unknown, and the sentence is suppressed -
-  // it printed the whole order there, which is the same disagreement the figures had.
-  const refundAmountUnknown =
-    Boolean(order?.state) &&
-    (order?.state?.moneyState === "partly_refunded" || order?.state?.moneyState === "refunded") &&
-    Math.max(0, Math.round(Number(moneyBackMinor ?? 0))) === 0;
-  const refundRemainderMinor =
-    moneyBackMinor == null || refundAmountUnknown
+  // What has actually come back is no longer computed here: the promise below is measured from
+  // the row's committed and settled figures, and the amountless-legacy arm that used to suppress
+  // it answered a question about the money that had already moved rather than the money still to
+  // come. The other sentences that need the settled figure read it where they use it.
+  // The figure the sentence prints is the money the row says is committed and not yet paid: what a
+  // decision or a hand payout put on the order (`refundedMinor`) less what has actually settled.
+  // Both figures are already in this payload. The remainder over the total is a different question
+  // - the part of the order nobody agreed to refund - and interpolating it here was wrong in three
+  // directions at once: it printed 350.00 on a row where 150.00 was committed and unpaid, 200.00
+  // where 300.00 was, and nothing at all on the one mixed row where the sentence was true. The
+  // gate and the figure have to answer the same question or the sentence is wrong whichever way
+  // the row is shaped.
+  const refundInFlightMinor =
+    order?.refundedMinor == null
       ? null
-      : outstandingRefundMinor({
-        totalMinor: order?.total == null ? null : Math.round(Number(order.total) * 100),
-        refundSettledMinor: moneyBackMinor,
-        moneyState: order?.state?.moneyState,
-      });
-  // The sentence is a promise, so it is gated on the row saying a payment is committed and unpaid -
-  // not on the settled figure being short of the total, which is an arithmetic remainder that any
-  // partial writer leaves behind. It used to ask `refundOnRecordRefusesCancel`, a cancel-door
-  // predicate, which is true on every row where money came back short of the total: it promised
-  // "the rest is still to be refunded" on a row whose case was decided and closed, and on a row
-  // where an operator had attributed a provider refund by hand while the case was still awaiting
-  // the seller. Nothing is printed when nothing is in flight: the page already states the money
-  // twice above this line - "50.00 EGP of 300.00 EGP has been refunded" and the block's Order
-  // total / Refunded / Remaining - and a third statement of one subtraction is not information.
+      : Math.max(
+          0,
+          Math.round(Number(order.refundedMinor)) - Math.round(Number(order.refundSettledMinor ?? 0)),
+        );
+  // Zero while the state says something is in flight is a row disagreeing with itself - a promise
+  // of a payment and no figure for it - so the sentence is absent rather than falling back to the
+  // remainder over the total. `refundAmountUnknown` is deliberately not consulted here: it answers
+  // "the state says money came back and no figure records how much", which is a question about the
+  // money that already moved, while this sentence is about the money that has not moved yet.
   const refundFinishLine =
-    order && refundRemainderMinor != null && refundRemainderMinor > 0 &&
+    order && refundInFlightMinor != null && refundInFlightMinor > 0 &&
     refundInFlight({
       refundStatus: order?.refundStatus,
       caseRefundStatus: orderCase?.refundStatus,
     })
-      ? `We are finishing the rest of the refund: ${formatEgp(refundRemainderMinor / 100)} is still to be refunded to you.`
+      ? `We are finishing the rest of the refund: ${formatEgp(refundInFlightMinor / 100)} is still to be refunded to you.`
       : null;
   const partialRefundLine = refundView.kind === "partial"
     ? refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))
