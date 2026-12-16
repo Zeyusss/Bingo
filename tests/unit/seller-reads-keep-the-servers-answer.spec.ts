@@ -26,6 +26,7 @@
 // therefore retryable, as it always was; a 500 that carries a code is a decision.
 import { readFileSync } from "fs";
 import { join } from "path";
+import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
 import {
   hasRouteCode,
   isRetryableRequest,
@@ -42,7 +43,7 @@ const routeAnswer = () => ({
     data: {
       status: "error",
       message:
-        "Something on our side could not be read, so this could not be completed. We cannot confirm what changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.",
+        RECORD_UNREADABLE_MESSAGE,
       code: "RECORD_UNREADABLE",
     },
   },

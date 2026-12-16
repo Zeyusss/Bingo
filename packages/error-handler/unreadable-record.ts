@@ -9,15 +9,40 @@
  * The sentence both unreadable-row branches send.
  *
  * One sentence, because the class is one class: a row on our side that the client cannot read or
- * convert, reached through a read or through a write. It has to be true on both arms - a `findMany`
- * that throws, and an `update` that throws with the change not persisted - so it cannot promise the
- * account is unchanged, which is what both arms used to say and what was false on the write arm:
- * a delete whose returning read fails has already happened. What it can say is the limit (what
- * changed cannot be confirmed), the dead end (a retry cannot clear it) and the way out (support,
- * because a record has to be repaired).
+ * convert, reached through a read or through a write, on any screen in any service. It has to be
+ * true on both arms - a `findMany` that throws, and an `update` that throws with the change not
+ * persisted - so it cannot promise the account is unchanged, which is what both arms used to say and
+ * what was false on the write arm: a delete whose returning read fails has already happened.
  *
- * Exported so the seller's withdrawals panel prints this sentence rather than a second one beside
- * it: two sentences on one screen about one failure is how a reader is told two different things.
+ * It is read by a buyer on a checkout, a seller on their withdrawals, and an operator in the admin
+ * console, so it names nothing that belongs to one of them: no order, no balance, no case. What it
+ * names is where their request stopped, because at that moment the reader wants to know what failed
+ * and "this" tells them nothing.
+ *
+ * It says what can be said on both arms. The same sentence is sent for a read and for a write, and
+ * on the write arm the write can have committed before its returning read threw: "what you asked
+ * for did not go through" was a draft of this line and the reviewer refused it for that reason.
+ * Staying silent about it was refused for the same reason in fewer words - on a write, silence reads
+ * as "nothing happened", which is the claim that was false - so the first sentence says the request
+ * stopped and may have gone through. "May" is the whole of what the middleware knows: it cannot see
+ * which operation it is answering, so it cannot say whether anything was written. No case in the
+ * tree separates the read arm from the write arm; that is the gap this wording is written around.
+ *
+ * It is short on purpose. An earlier rewrite of it ran to forty words and was measured on the three
+ * surfaces it lands on: seven lines of red in a 294px checkout card at 390, eight lines on the admin
+ * expiry screen, and one panel where it happened to read well. Length was the defect, and the
+ * five-word beat that was added to manage it was machinery for a symptom, so both are gone.
+ * Thirty words, two sentences and an action: that is the ceiling, and the five words that say a
+ * write may have gone through are the last of the room the render showed on the buyer's card.
+ *
+ * What it keeps from every version before it: the dead end. "Retrying will not clear it" is the
+ * most useful thing it says and the reason it exists - a seller who retries a broken row loses a
+ * day - and the seller's withdrawals panel reads this text for that fact, so the wording of that
+ * clause is load-bearing there. `wallet-dead-end-affordance.spec.tsx` is the case that notices when
+ * it moves.
+ *
+ * The version this replaced said "so this could not be completed" and then "We cannot confirm what
+ * changed on your account", which is a system reporting its own state in two voices.
  */
 export const RECORD_UNREADABLE_MESSAGE =
-  "Something on our side could not be read, so this could not be completed. We cannot confirm what changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.";
+  "Something on our side could not be read, so this request stopped and may have gone through. Retrying will not clear it. Contact support and say what you were doing.";

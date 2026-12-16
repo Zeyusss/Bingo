@@ -23,6 +23,7 @@ import { render, waitFor, cleanup, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
 
 const http = axiosInstance as any;
 
@@ -151,7 +152,7 @@ it("treats a corrupt row the same way, because retrying it cannot work either", 
   refuse(500, {
     status: "error",
     message:
-      "Something on our side could not be read, so this could not be completed. We cannot confirm what changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.",
+      RECORD_UNREADABLE_MESSAGE,
     code: "RECORD_UNREADABLE",
   });
 

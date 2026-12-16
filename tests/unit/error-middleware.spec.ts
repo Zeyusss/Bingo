@@ -2,6 +2,7 @@
 import { errorMiddleware } from "../../packages/error-handler/error-middleware";
 import { ValidationError } from "../../packages/error-handler";
 import { INTERNAL_SERVER_ERROR_MESSAGE } from "../../packages/error-handler/generic-messages";
+import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
 
 const makeRes = () => {
   const res: any = {};
@@ -50,8 +51,8 @@ describe("a row the client could not deserialize", () => {
     const body = res.json.mock.calls[0][0];
     // The code, not just the status: the panel keys on it.
     expect(body.code).toBe("RECORD_UNREADABLE");
-    expect(body.message).toContain("trying again will not clear it");
-    expect(body.message).toContain("please contact support");
+    expect(body.message).toMatch(/retrying will not clear it/i);
+    expect(body.message).toMatch(/contact support/i);
     expect(body.message).not.toBe(INTERNAL_SERVER_ERROR_MESSAGE);
     expect(body.message).not.toMatch(/Internal Server Error/);
   });
@@ -75,7 +76,42 @@ describe("a row the client could not deserialize", () => {
     const body = res.json.mock.calls[0][0];
     expect(body.code).toBe("RECORD_UNREADABLE");
     expect(body.message).toBe(
-      "Something on our side could not be read, so this could not be completed. We cannot confirm what changed on your account, and trying again will not clear it: a record has to be repaired, so please contact support.",
+      "Something on our side could not be read, so this request stopped and may have gone through. Retrying will not clear it. Contact support and say what you were doing.",
     );
+  });
+
+  it("does not go back to the two-voice rhythm this sentence was rewritten out of", () => {
+    // The sentence a buyer, a seller and an operator all read when a stored row cannot be read.
+    // It was rewritten because the old one read machine-made: "so this could not be completed"
+    // followed by "We cannot confirm what changed on your account" is a system reporting its own
+    // state in two voices, and every sentence was the same length. The pin above holds the words;
+    // this holds the decision behind them, so a future edit cannot quietly restore the shape.
+    expect(RECORD_UNREADABLE_MESSAGE).not.toMatch(/could not be completed/i);
+    expect(RECORD_UNREADABLE_MESSAGE).not.toMatch(/We cannot confirm what changed/i);
+    // And the part that must never go: the dead end. A seller who retries a broken row loses a day.
+    expect(RECORD_UNREADABLE_MESSAGE).toMatch(/retrying will not clear it/i);
+    // And it may not claim what did or did not happen to the request. The same sentence is sent for
+    // a read and a write, and on the write arm the write can have committed before its returning
+    // read threw, so a first clause that says the request did not go through is false there. The
+    // first draft of this line did exactly that and the reviewer refused it. These three are the
+    // shapes we have seen, not the shapes there are: the property has no shape to match, so a
+    // reword to "was not applied" or "nothing was sent" passes this and only the whole-string pin
+    // catches it. The list is a reminder for the author who rewrites, not a check on them.
+    for (const claim of [/did not go through/i, /nothing (?:was|has) changed/i, /nothing happened/i]) {
+      expect({ claim: String(claim), said: claim.test(RECORD_UNREADABLE_MESSAGE) }).toEqual({
+        claim: String(claim),
+        said: false,
+      });
+    }
+    // Length is the property the three surfaces measured, so it is held as a number: the sentence
+    // has to fit a 294px card at 390, and the version that did not was forty words. Thirty here, at
+    // the ceiling, and a rewrite that grows it past thirty has to say why.
+    //
+    // The number is a proxy for that measurement, not the measurement. The sentence fits the card
+    // because of how long these words are, not because thirty is where it breaks: thirty short
+    // words and thirty long ones are different shapes, so a twenty-nine-word rewrite can still
+    // overflow and this line passes it. Only the render sees the real defect, and it is the render a
+    // rewrite of this sentence has to be checked against.
+    expect(RECORD_UNREADABLE_MESSAGE.split(/\s+/).length).toBeLessThanOrEqual(30);
   });
 });

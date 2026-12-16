@@ -53,24 +53,32 @@ it("does not blame the request for a row it could not read", async () => {
   expect(body.message).not.toMatch(/invalid|malformed|bad request/i);
 });
 
-it("says something on our side could not be read, and does not promise the account is unchanged", async () => {
+it("says something on our side could not be read, and says out loud that a write may have landed", async () => {
   const { body } = await readCorrupt();
 
-  expect(body.message).toContain("could not be read");
+  expect(body.message).toMatch(/could not be read/i);
   // The claim this used to make - "Nothing has changed on your account" - is false on the write arm:
   // measured on a replica set, an `update` that throws leaves the change unpersisted but a delete
   // whose returning read fails has already happened, and the middleware cannot tell which operation
-  // it is answering. The honest sentence states the limit and the way out instead.
+  // it is answering. So it may not say nothing changed, and it may not say nothing at all: silence
+  // on a write reads as "nothing happened", which is the same claim in fewer words. This case used
+  // to be named "promises nothing about what changed", which a sentence that says nothing about it
+  // satisfies just as well - a name that read as coverage the assertions did not give. It holds the
+  // fact being stated now, not merely left unstated.
   expect(body.message).not.toContain("Nothing has changed");
-  expect(body.message).toContain("We cannot confirm what changed");
-  expect(body.message).toContain("please contact support");
+  expect(body.message).not.toMatch(/nothing (?:was|has) changed/i);
+  expect(body.message).toMatch(/may have gone through/i);
+  // As a possibility, because a possibility is what the middleware has: a sentence that hardened
+  // this into "went through" would be false on the read arm, where nothing was written.
+  expect(body.message).not.toMatch(/\b(?:did|has) go(?:ne)? through\b/i);
+  expect(body.message).toMatch(/contact support/i);
   // No library prose and no column name: the seller gets a sentence, the log keeps the detail.
   expect(body.message).not.toContain("Inconsistent column data");
   expect(body.message).not.toMatch(/availableAt|P2023/);
 });
 
 it("answers 500, because the request was not the fault", async () => {
-  // A 4xx next to a sentence that says "something on our side could not be read" is the status and
+  // A 4xx next to a sentence that says part of what we keep cannot be read is the status and
   // the body disagreeing about who is at fault, and the client reads the status.
   const { status } = await readCorrupt();
 
