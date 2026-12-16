@@ -133,7 +133,7 @@ describe("getSellerPayments summary", () => {
     expect(res.body.payments.map((payment: any) => payment.paymentWord)).toEqual([
       "Refund issued",
       "Refund not confirmed",
-      "Refund amount not recorded",
+      "Refund pending",
       "Paid",
     ]);
     // And the status those rows carry is still "Paid" on every one of them, which is what the

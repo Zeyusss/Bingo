@@ -93,10 +93,16 @@ describe("the word the seller's payments table prints", () => {
     expect(sellerPaymentWordOf({ status: "Paid", total: 500, refundStatus: "unverified", refundOwedMinor: 50000 })).toBe(
       "Refund not confirmed"
     );
-    // A refund is owed and nobody recorded its amount - the row the pill counts as "we could
-    // not price". It is not a figure and it is not "Paid".
+    // A refund is owed and nobody recorded its amount. The pill names the state of the refund,
+    // not the missing cap: it used to read "Refund amount not recorded", which described the cap
+    // two columns from a Refunded figure and read as a contradiction. The cap's absence is the
+    // Owed back column's sentence. It is still not "Paid" - a refund is outstanding here.
     expect(sellerPaymentWordOf({ status: "Paid", total: 500, refundStatus: "manual", refundOwedMinor: null })).toBe(
-      "Refund amount not recorded"
+      "Refund pending"
+    );
+    // A failed attempt says so rather than reading as a queue that is still moving.
+    expect(sellerPaymentWordOf({ status: "Paid", total: 500, refundStatus: "failed", refundOwedMinor: null })).toBe(
+      "Refund failed"
     );
     // A queued refund with a recorded cap is priced, so it keeps the refund word and is not
     // called unpriced.
@@ -115,7 +121,7 @@ describe("the word the seller's payments table prints", () => {
       payload([
         row("a", { paymentWord: "Refund issued" }),
         row("b", { paymentWord: "Refund not confirmed" }),
-        row("c", { paymentWord: "Refund amount not recorded" }),
+        row("c", { paymentWord: "Refund pending" }),
         row("d"),
       ])
     );
@@ -124,7 +130,7 @@ describe("the word the seller's payments table prints", () => {
     // Every one of these rows carries status "Paid", so a cell printing the status would show
     // four green "Paid" badges and none of these words.
     expect(text()).toContain("Refund not confirmed");
-    expect(text()).toContain("Refund amount not recorded");
+    expect(text()).toContain("Refund pending");
     // The row with nothing to say still reads Paid - once, not four times.
     expect((text().match(/Paid/g) ?? []).length).toBe(1);
   });

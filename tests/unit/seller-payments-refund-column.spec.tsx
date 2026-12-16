@@ -29,6 +29,7 @@ import { render, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import SellerPayments from "../../apps/seller-ui/src/app/(routes)/dashboard/payments/page";
+import { sellerPaymentWordOf } from "../../packages/utils/refund-status";
 
 const http = axiosInstance as any;
 
@@ -184,8 +185,39 @@ describe("the refund amount on the seller's payments table", () => {
     );
     renderPage();
     await waitFor(() => expect(text()).toContain("450.00"));
-    expect(cellsOf(0)[OWED]).toBe("Not priced");
+    // "Not priced" read as a price for the refund rather than as the cap's absence. The
+    // column owns the quantity, so it names it.
+    expect(cellsOf(0)[OWED]).toBe("No cap recorded");
     expect(cellsOf(1)[OWED]).toBe("Waiting on provider");
+  });
+
+  it("does not let one row make two statements about the same money", async () => {
+    // The defect this pins: a row printed "Refunded 150.00 EGP" under Refunded and a pill
+    // reading "Refund amount not recorded" two columns over, because the pill was built from
+    // the OWED reading and no cap had been recorded. A seller cannot reconcile "150 went back"
+    // with "the amount is not recorded". One row, one quantity per statement: the Refunded
+    // column says what went back, the Owed back column says nothing recorded what is still
+    // owed, and the pill says the refund is still in the air - it does not speak about a figure.
+    const order = {
+      total: 500,
+      refundedMinor: 15000,
+      refundSettledMinor: 15000,
+      refundOwedMinor: null,
+      refundStatus: "manual",
+    };
+    http.get.mockResolvedValue(
+      payload([row("x", { ...order, paymentWord: sellerPaymentWordOf({ ...order, status: "Paid" }) })]),
+    );
+    renderPage();
+    await waitFor(() => expect(text()).toContain("150.00"));
+
+    const cells = cellsOf();
+    expect(cells[REFUNDED]).toContain("150.00");
+    expect(cells[OWED]).toBe("No cap recorded");
+    expect(cells[6]).toBe("Refund pending");
+    // And the words that contradicted the figure are gone from the row entirely.
+    expect(cells.join(" ")).not.toContain("not recorded");
+    expect(cells.join(" ")).not.toContain("Not priced");
   });
 
   it("renders both columns on every table, so the table does not reflow between pages", async () => {

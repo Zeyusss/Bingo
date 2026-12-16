@@ -240,7 +240,10 @@ const SellerPayments = () => {
             return <span className="text-gray-700 font-semibold">{formatEgp(reading.owedMinor / 100)}</span>;
           }
           if (reading.kind === "unpriced") {
-            return <span className="text-gray-500 font-semibold">Not priced</span>;
+            // "Not priced" read as a price for the refund, not as the cap's absence. The
+            // column owns the quantity, so it names it: nothing recorded what this row's
+            // refund is owed at, and that is a sentence rather than a dash.
+            return <span className="text-gray-500 font-semibold">No cap recorded</span>;
           }
           if (reading.kind === "verifying") {
             return <span className="text-gray-500 font-semibold">Waiting on provider</span>;

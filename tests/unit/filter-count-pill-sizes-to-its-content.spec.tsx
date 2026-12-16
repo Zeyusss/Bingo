@@ -10,7 +10,7 @@
 //
 // The two pills are the Filters button's, which clamps at "99+", and the panel's own, which prints
 // the raw count. Both carried the fixed width.
-import { render, cleanup } from "@testing-library/react";
+import { render, cleanup, screen } from "@testing-library/react";
 
 let currentQuery = "";
 jest.mock("next/navigation", () => ({
@@ -64,6 +64,19 @@ describe("the filter count pill", () => {
       // The fixed width is what a three-digit count could not fit.
       expect(tokens).not.toContain("w-5");
     }
+  });
+
+  it("carries the real count for a reader, because the pill clamps what it prints", async () => {
+    // The panel's pill is the only one of the clamped count surfaces where the printed number is
+    // the sole carrier: the admin sidebar's link says "more than 99 unread" and the cart button's
+    // name carries no count. So a hundred reads "99+" to the eye, and the label is where the
+    // exact figure survives.
+    currentQuery = `country=${COUNTRIES.join(",")}`;
+    render(<ShopsPage />);
+    expect(screen.getByLabelText("100 filters applied")).toBeTruthy();
+    // And it is the panel's pill that carries it, not the button's: the button has its own pill
+    // and no label, which is why this asks for the label rather than for any "99+" on the page.
+    expect(screen.queryByLabelText("99+ filters applied")).toBeNull();
   });
 
   it("still prints a two-digit count as the number, on both pills", async () => {

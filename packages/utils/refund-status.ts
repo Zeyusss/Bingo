@@ -313,7 +313,16 @@ export const sellerPaymentWordOf = (
 ): string => {
   const owed = refundOwedReading(order);
   if (owed.kind === "verifying") return "Refund not confirmed";
-  if (owed.kind === "unpriced") return "Refund amount not recorded";
+  if (owed.kind === "unpriced") {
+    // The pill names the state of the refund, never the missing cap. It used to read "Refund
+    // amount not recorded", which is a statement about the cap - and it sat two columns from a
+    // Refunded figure, so a row printing "Refunded 150.00 EGP" carried a pill saying no amount
+    // was recorded. The amount's absence belongs to the Owed back column, which says so in its
+    // own words; this cell says whether a refund is still in the air. It is not "Paid" either:
+    // a row here has a refund outstanding, and a green Paid on it is the defect this word was
+    // introduced to fix.
+    return String(order.refundStatus ?? "") === "failed" ? "Refund failed" : "Refund pending";
+  }
   return refundWordInsteadOfPaid(order, order.status) ?? order.status ?? "";
 };
 
