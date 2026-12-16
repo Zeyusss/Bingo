@@ -329,6 +329,37 @@ describe("the wrapper's own callers", () => {
   });
 });
 
+describe("the shapes this scan refuses on purpose", () => {
+  it("refuses a key forwarded from an outer parameter through an arrow block", () => {
+    // The known limit, stated as a decision rather than left in a message. A call sitting in an arrow
+    // body has the arrow's parameter list as its enclosing scope, and the walk does not attribute a
+    // key to the function that produced the arrow, so this shape cannot be established - and an
+    // unestablished key is refused, never assumed safe.
+    //
+    // It is a legitimate forward, so the refusal costs a red on correct code. That is the trade the
+    // scan makes deliberately: the other direction is a green on a per-attempt key, and that is the
+    // one that pays a buyer twice. If someone widens the walk to make this pass, they have to add the
+    // real attribution with it - and this case is where they will find out that they must.
+    const text = [
+      "export const outer = (idempotencyKey: string, rows: Row[]) =>",
+      "  rows.map((row) => {",
+      "    return processRefund(row, { idempotencyKey });",
+      "  });",
+    ].join("\n");
+    const at = text.indexOf("processRefund(");
+    const site: CallSite = {
+      file: "apps/order-service/src/utils/example.ts",
+      line: 3,
+      text,
+      at,
+      args: ["row", "{ idempotencyKey }"],
+    };
+    expect(offendersOf([site])).toEqual([
+      "apps/order-service/src/utils/example.ts:3 passes a shorthand idempotencyKey this scan cannot resolve",
+    ]);
+  });
+});
+
 describe("the default the callers rely on", () => {
   it("is the order's own id, so a retry of one order asks for one refund", () => {
     const text = fs.readFileSync(DEFINITION, "utf8");
