@@ -59,7 +59,7 @@ const panelBody = (caseRow: any, extra: any = {}) => ({
 
 const mount = async () => {
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
 };
 
 const recordButton = () => screen.getByText("Yes, record the payout") as HTMLButtonElement;

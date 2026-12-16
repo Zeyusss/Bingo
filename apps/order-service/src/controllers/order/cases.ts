@@ -60,7 +60,7 @@ import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
-import { SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
+import { LEDGER_DIRECTION, SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
 import { refundStillOwedMinor } from "@packages/utils/order-status";
@@ -1346,6 +1346,13 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // control without knowing one is there: the route refuses a row that records none, and a
     // button whose only outcome is a refusal is worse than no button.
     let orderRefundOwedMinor: number | null = null;
+    // Whether a person paid this by hand, from the row the settle route writes for it: the
+    // `cod_settlement` debit it creates in the same transaction that settles the case
+    // (case-decision.ts). A positive recorded fact, because the case status cannot carry this one -
+    // three writers set `manual_settled` and two of them pay nobody (the lost-chargeback close and
+    // the provider-paid close) - and this read strips `refundCloseReason` before it answers, so the
+    // panel cannot tell them apart from the case row (row 2617).
+    let handPayoutRecorded = false;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
@@ -1377,6 +1384,15 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         reconciliationKind: order?.reconciliationKind ?? null,
         reconciliationReason: order?.reconciliationReason ?? null,
       };
+      const handPayout = await prisma.ledger_entries.findFirst({
+        where: {
+          caseId: orderCase.id,
+          entryType: "cod_settlement",
+          direction: LEDGER_DIRECTION.debit,
+        },
+        select: { id: true },
+      });
+      handPayoutRecorded = handPayout !== null;
       refundSettledMinor = order?.refundSettledMinor ?? null;
       refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
       refundSettledAt = order?.refundSettledAt ?? null;
@@ -1444,6 +1460,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       refundSettledAt,
       orderRefundStatus,
       orderRefundOwedMinor,
+      handPayoutRecorded,
       orderStamp,
       reopen,
       role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",

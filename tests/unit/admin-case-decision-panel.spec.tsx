@@ -131,8 +131,9 @@ it("offers no close on a case that is already decided", async () => {
 
   mount("Paid");
   // Wait for the panel to have rendered its case: asserting absence before that proves
-  // nothing, because the loading state also has no close button.
-  await screen.findByText(/case state/i);
+  // nothing, because the loading state also has no close button. On a decided case the cell
+  // holds the refund's state, so its label says so.
+  await screen.findByText(/refund state/i);
   expect(screen.queryByRole("button", { name: /close with no refund/i })).toBeNull();
   expect(screen.queryByRole("button", { name: /close as a replacement/i })).toBeNull();
 });
