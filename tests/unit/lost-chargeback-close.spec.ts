@@ -16,6 +16,10 @@ jest.mock("@packages/libs/prisma", () => {
     // The close asks its guard as a read before it releases anything; these fixtures are the
     // row the close is for, so it answers one.
     orders: { findUnique: jest.fn(), updateMany: jest.fn(), count: jest.fn().mockResolvedValue(1) },
+    // The close names the dispute it records and the figure is recomputed from the seller ledger
+    // (row 2054), so the ledger read has to answer. Empty by default: a case that wants a figure
+    // supplies its own debits.
+    ledger_entries: { findMany: jest.fn(async () => []) },
     // The close writes the loss onto the order's own log, in the same transaction as the
     // columns. These cases assert on the columns, so the fake answers a fresh append.
 // A row carrying the version the write lands on. An empty `{ value: {} }` is a row with no
@@ -862,7 +866,17 @@ describe("a chargeback loss that is delivered twice", () => {
       chargebackLostMinor: 20_000,
       chargebackLostAt: new Date("2026-12-06T09:00:00.000Z"),
     };
-    const won = { ...closed, ...chargebackWinClearData() };
+    // `chargebackWinClearData` clears the stamp and nothing else now: the loss columns and the
+    // dispute identity are the per-order arm's, which pulls this dispute's id and recomputes the
+    // figure (row 2054). So a won row is the stamp cleared *and* the loss cleared, and this fixture
+    // has to say both rather than borrow the helper for a job it no longer does.
+    const won = {
+      ...closed,
+      ...chargebackWinClearData(),
+      chargebackLostMinor: null,
+      chargebackLostAt: null,
+      chargebackDisputeId: null,
+    };
 
     expect(won.chargebackLostMinor).toBeNull();
     expect(matchesWhere(chargebackLossStampWhere("pi_1"), won)).toBe(true);

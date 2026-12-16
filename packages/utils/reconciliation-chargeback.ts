@@ -153,10 +153,69 @@ export type HandPayoutBlock =
 export const chargebackLossRecorded = (order: {
   chargebackLostAt?: Date | string | null;
   chargebackLostMinor?: number | null;
+  chargebackLossIds?: string[] | null;
 }): boolean => {
   const lostMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
-  return Boolean(order.chargebackLostAt) || lostMinor > 0;
+  // The ids arm is the same fact said earlier: the arm that records a loss names the dispute
+  // before the roll-up is recomputed from the ledger, and a row in that window is a row the bank
+  // has taken money back on. Asking only the figure would report "no loss recorded" for the length
+  // of one transaction - the exact sentence row 2053 is about.
+  return Boolean(order.chargebackLostAt) || lostMinor > 0 || chargebackLossIdsOf(order).length > 0;
 };
+
+/** The disputes whose losses the two loss columns are the sum of, as the row carries them. */
+export const chargebackLossIdsOf = (order: {
+  chargebackLossIds?: string[] | null;
+}): string[] => {
+  const ids = (Array.isArray(order.chargebackLossIds) ? order.chargebackLossIds : []).filter(
+    (id): id is string => typeof id === "string" && id.length > 0,
+  );
+  // De-duplicated on read rather than on write: the push is a `push`, and a re-delivered event
+  // pushes the same id twice. The list is an identity set, so a repeat is the same fact.
+  return [...new Set(ids)];
+};
+
+/**
+ * The list with one dispute's loss in it, once.
+ *
+ * Idempotent by identity rather than by arithmetic: the arms that call it run inside a transaction
+ * that can be retried, and a push that lands twice would make the roll-up count one dispute's loss
+ * twice. The provider's own `pull`/`push` on the column is the same idea; this is what the callers
+ * hand it.
+ */
+export const chargebackLossIdsWith = (ids: readonly string[], disputeId: string): string[] =>
+  ids.includes(disputeId) ? [...ids] : [...ids, disputeId];
+
+/**
+ * The ids a writer has to name when it records this dispute's loss, beyond the ones already there.
+ *
+ * A row written before the list existed carries a figure and no ids, and its loss still has an
+ * identity: `chargebackDisputeId`, which every arm that recorded a loss wrote. Naming it here is what
+ * keeps that loss in the roll-up when a second dispute lands - the alternative is a figure nobody can
+ * name, which is the shape this column was added to get rid of.
+ *
+ * Returns only the ids the row does not already carry, so the caller can `push` the result without
+ * duplicating a re-delivery.
+ */
+export const chargebackLossIdsToName = (
+  prior: {
+    chargebackLossIds?: string[] | null;
+    chargebackLostMinor?: number | null;
+    chargebackLostAt?: Date | string | null;
+    chargebackDisputeId?: string | null;
+  },
+  disputeId: string,
+): string[] => {
+  const named = chargebackLossIdsOf(prior);
+  const carriesFigure = Boolean(prior.chargebackLostAt) || Math.max(0, Math.round(Number(prior.chargebackLostMinor ?? 0))) > 0;
+  const legacyId = named.length === 0 && carriesFigure ? String(prior.chargebackDisputeId ?? "").trim() : "";
+  const wanted = [legacyId, disputeId].filter((id) => id.length > 0);
+  return wanted.filter((id, index) => wanted.indexOf(id) === index && !named.includes(id));
+};
+
+/** The list without one dispute's loss, for a win that hands the money back. */
+export const chargebackLossIdsWithout = (ids: readonly string[], disputeId: string): string[] =>
+  ids.filter((id) => id !== disputeId);
 
 /**
  * The same question as a filter: the rows on which no loss is recorded.
@@ -197,6 +256,9 @@ export const chargebackLossRecordedWhere = () => ({
   OR: [
     { chargebackLostAt: { isSet: true, not: null } },
     { chargebackLostMinor: { gt: 0 } },
+    // The named losses, for the window between the id landing and the roll-up being recomputed
+    // from the ledger. Same fact as the two above, said by the identity list.
+    { chargebackLossIds: { isEmpty: false } },
   ],
 });
 
@@ -215,6 +277,10 @@ export const handPayoutBlockedByDispute = (order: {
   reconciliationKind?: string | null;
   chargebackLostAt?: Date | string | null;
   chargebackLostMinor?: number | null;
+  // The disputes whose losses make up that figure (row 2054). The guard asks the same question it always
+  // asked - has the bank taken this payment - and the roll-up answers it on the identity as well as the
+  // amount, so a row in the window between the id landing and the figure being recomputed is still blocked.
+  chargebackLossIds?: string[] | null;
 }): HandPayoutBlock => {
   if (chargebackLossRecorded(order)) {
     return {
@@ -336,11 +402,12 @@ export const chargebackLossStampWhere = (
 export const chargebackWinClearData = () => ({
   needsReconciliationAt: null,
   reconciliationReason: null,
-  chargebackLostMinor: null,
-  chargebackLostAt: null,
-  // The identity goes with the loss it belonged to. Left behind, it would make a
-  // later dispute on this payment read as a re-delivery of the one that was won.
-  chargebackDisputeId: null,
+  // The loss columns and the dispute identity are not cleared here (row 2054). They are the roll-up of
+  // the disputes the order names, and one payment can carry more than one loss: this write goes to
+  // every order of the payment at once, so clearing here would take a loss off an order whose money
+  // the bank kept on a different dispute. The win arm clears them per order, after pulling the one id
+  // it is about and recomputing the figure from the ledger - which is also what makes the clearing
+  // idempotent rather than an arithmetic guess.
 });
 
 /**
