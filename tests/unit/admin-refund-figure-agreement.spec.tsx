@@ -92,7 +92,7 @@ const serve = (figures: Figures) => {
 const mountDetail = async (figures: Figures) => {
   serve(figures);
   render(<OrderPage />);
-  await screen.findByText("Payment Status:");
+  await screen.findByText("Order status:");
 };
 
 // The figure the detail prints, or null when it prints none. The row itself is always

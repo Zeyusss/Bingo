@@ -52,7 +52,7 @@ it("shows the buyer's name and email on the admin order detail", async () => {
 it("shows no buyer line when the response carries no buyer", async () => {
   getMock.mockResolvedValue({ data: { order: order() } });
   render(React.createElement(OrderPage));
-  await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
   expect(screen.queryByText("Buyer:")).toBeNull();
 });
 
@@ -71,6 +71,6 @@ it("shows the shop's name on the admin order detail", async () => {
 it("shows no shop line when the response carries no shop", async () => {
   getMock.mockResolvedValue({ data: { order: order() } });
   render(React.createElement(OrderPage));
-  await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
   expect(screen.queryByText("Shop:")).toBeNull();
 });

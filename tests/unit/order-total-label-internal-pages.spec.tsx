@@ -133,7 +133,7 @@ describe("admin order page", () => {
 
     render(<AdminOrderPage />);
 
-    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
     expect(screen.getByText("Order total:")).toBeTruthy();
     expect(screen.queryByText("Total Paid:")).toBeNull();
     expect(screen.getByText("Pending").className).not.toContain("green");
@@ -160,7 +160,7 @@ describe("admin order page", () => {
 
     render(<AdminOrderPage />);
 
-    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
     expect(screen.getByText("Order total:")).toBeTruthy();
     expect(screen.queryByText("Total Paid:")).toBeNull();
     expect(screen.getByText("Paid").className).not.toContain("green");

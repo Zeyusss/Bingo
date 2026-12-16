@@ -63,7 +63,7 @@ const wire = (orderBody: any) => {
 const renderHeader = async (orderBody: any) => {
   wire(orderBody);
   render(React.createElement(OrderPage));
-  await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
 };
 
 it("names both refund facts when the order carries a status and the money", async () => {
@@ -74,6 +74,17 @@ it("names both refund facts when the order carries a status and the money", asyn
   expect(screen.getByText("Refunded:")).toBeTruthy();
   // A commitment with nothing settled says so: the figure alone would claim 80.00 came back.
   expect(screen.getByText("80.00 EGP committed, nothing settled")).toBeTruthy();
+});
+
+it("prints the order's stored status under a label that is not a payment claim", async () => {
+  // The card called this row "Payment Status" and printed `order.status`, which is the
+  // order's one status column: a refund does not move it, so a refunded order said Paid
+  // under a payment label while its Refund row said the money went back. The label now
+  // names the field it reads; the money is the Refund row's job.
+  await renderHeader(order({ refundStatus: "refunded", refundedMinor: 8000 }));
+  expect(screen.getByText("Order status:")).toBeTruthy();
+  expect(screen.getByText("Paid")).toBeTruthy();
+  expect(screen.queryByText("Payment Status:")).toBeNull();
 });
 
 it("still draws the refund row when the money is on the order and the status is not", async () => {

@@ -451,7 +451,15 @@ const Page = () => {
                 </div>
               )}
               <div className="flex items-start gap-2">
-                <span className='font-semibold text-gray-300'>Payment Status:</span>
+                {/* The label follows the field it reads. `order.status` is the order's one
+                    status column: the delivery ladder's steps and the payment words
+                    (Paid, Cancelled) live in it, and a refund does not move it - a
+                    refunded order still reads Paid there, which the card's own comment
+                    below says. Called "Payment Status" it read as a claim about the
+                    money, so a refunded order said Paid under it. The money is the
+                    Refund row's job, below, and this row says what the stored order
+                    status is. */}
+                <span className='font-semibold text-gray-300'>Order status:</span>
                 {/* Green is the page's verdict on the money, so it follows the
                     same predicate as the label below: a refunded order still
                     reads Paid in the database and must not wear green. */}

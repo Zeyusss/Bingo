@@ -84,7 +84,7 @@ const mountWith = async (orderExtra: any, caseResponse: () => Promise<any>) => {
       : Promise.resolve({ data: { order: order(orderExtra) } })
   );
   render(React.createElement(OrderPage));
-  await screen.findByText("Payment Status:");
+  await screen.findByText("Order status:");
 };
 
 describe("the order page and the case on it", () => {
@@ -119,7 +119,7 @@ describe("the order page and the case on it", () => {
     await mountWith({ refundStatus: "refunded" }, async () => {
       throw { response: { status: 404, data: { message: "No case is open for this order." } } };
     });
-    await screen.findByText("Payment Status:");
+    await screen.findByText("Order status:");
     // The panel draws nothing when there is no case: the page is what it was, and no
     // sentence about a case is invented for an order that has none.
     expect(screen.queryByText("Case on this order")).toBeNull();

@@ -133,7 +133,7 @@ it("does not label an unpriced waiting row as an amount", async () => {
 it("shows no panel on an order that needs no hand refund", async () => {
   wire(order({ refundStatus: "refunded" }), handCase({ refundStatus: "refunded" }));
   render(React.createElement(OrderPage));
-  await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
   expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
 });
 

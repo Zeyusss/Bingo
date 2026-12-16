@@ -52,7 +52,7 @@ const order = (extra: any = {}) => ({
 const mountWith = async (extra: any = {}) => {
   getMock.mockResolvedValue({ data: { order: order(extra) } });
   render(React.createElement(OrderPage));
-  await screen.findByText("Payment Status:");
+  await screen.findByText("Order status:");
 };
 
 // The refund row: the label, and the word printed beside it.
@@ -108,7 +108,7 @@ describe("the admin order detail prints the refund state", () => {
 
   it("prints no refund row on an order that was never refunded", async () => {
     await mountWith();
-    expect(screen.getByText("Payment Status:")).toBeTruthy();
+    expect(screen.getByText("Order status:")).toBeTruthy();
     expect(refundRow()).toBeNull();
     expect(screen.getByText("Total Paid:")).toBeTruthy();
   });
