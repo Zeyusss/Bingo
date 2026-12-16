@@ -2284,6 +2284,14 @@ const rolledBackTransaction = () => {
         }),
       },
       case_events: { create: stage("case_events.create", prisma.__tx.case_events.create) },
+      // The settle appends its `refund_settled` to the ORDER's log too (row 2657), so the staged
+      // transaction has to carry the writer's models and the version mover.
+      order_events: {
+        findMany: (...args: any[]) => prisma.__tx.order_events.findMany(...args),
+        findUnique: (...args: any[]) => prisma.__tx.order_events.findUnique(...args),
+        create: stage("order_events.create", prisma.__tx.order_events.create),
+      },
+      $runCommandRaw: (...args: any[]) => prisma.__tx.$runCommandRaw(...args),
       ledger_entries: { create: stage("ledger_entries.create", prisma.__tx.ledger_entries.create) },
     };
     const result = await fn(inner);
@@ -2371,6 +2379,10 @@ describe("a transaction whose order write matches nothing", () => {
       "orders.updateMany",
       "orders.updateMany",
       "case_events.create",
+      // And the order's own log, in the same transaction (row 2657): the projection write the
+      // event's seq is taken from, then the append itself.
+      "orders.updateMany",
+      "order_events.create",
     ]);
   });
 });

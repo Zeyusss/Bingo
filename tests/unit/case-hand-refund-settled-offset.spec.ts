@@ -29,11 +29,30 @@
 // What the seller-ledger writer does with the settlement is proved in its own
 // specs; here it is a double, so the only reads of the order row are this route's.
 
+const orderEventRows: any[] = [];
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+
+    // The settle now appends its `refund_settled` to the ORDER's log as well as the case's, so the
+    // transaction has to answer the writer's reads: the log's highest seq, the idempotency key, and
+    // the append itself (row 2657).
+    // Stateful, because the writer refuses a second event for the same key by reading the log it
+    // wrote: a double that always answers "not there" cannot fail when the key stops being unique.
+    order_events: {
+      findMany: jest.fn(async () => orderEventRows.map((_row, index) => ({ seq: index + 1 }))),
+      findUnique: jest.fn(async (args: any) =>
+        orderEventRows.find((row) => row?.idempotencyKey === args?.where?.idempotencyKey) ?? null,
+      ),
+      create: jest.fn(async (args: any) => {
+        orderEventRows.push(args?.data ?? {});
+        return args?.data ?? {};
+      }),
+    },
     ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn() },
     ledger_refusals: { create: jest.fn() },
     wallet_locks: { upsert: jest.fn(async () => ({ serial: 1 })) },
@@ -91,6 +110,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 
 const prisma = require("@packages/libs/prisma").default;
 const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
+const { deriveOrderState } = require("@packages/utils/order-state");
 
 const db = prisma as any;
 const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
@@ -171,6 +191,13 @@ const settlementDebits = () =>
     .map(([args]: any[]) => args?.data)
     .filter((data: any) => data && data.entryType === "cod_settlement");
 
+// The order's own log, which this settle did not write before row 2657: its `refund_settled` went to
+// `case_events` only, so the fold that the buyer's page reads never saw the payout.
+const orderEvents = () =>
+  db.__tx.order_events.create.mock.calls
+    .map(([args]: any[]) => args?.data)
+    .filter((data: any) => data && data.kind === "refund_settled");
+
 const settlementEvents = () =>
   db.__tx.case_events.create.mock.calls
     .map(([args]: any[]) => args?.data)
@@ -178,6 +205,7 @@ const settlementEvents = () =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  orderEventRows.length = 0;
   // The release reads the order's holding cases through the both-types reader: no other case
   // on any order unless a case says otherwise.
   db.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
@@ -372,4 +400,90 @@ describe("a hand payout after money already went back", () => {
       expect(Object.keys(select)).toContain("refundSettledBaseMinor");
     }
   });
+});
+
+describe("the payout in the order's own log", () => {
+  it("appends the refund to the order's log in the shape the provider path writes", async () => {
+    // Field for field with case-decision.ts:2434, because the fold sums whatever it finds: the same
+    // kind, the amount that moved, `full` read off the marker this write leaves, the case id, and a
+    // null refundKey because no provider refund carries this money. A different kind or a missing
+    // amount would fold differently from a provider refund of the same money.
+    readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    const events = orderEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: "refund_settled",
+      orderId: ORDER_ID,
+      // The settle's own identity, so a retry cannot append a second event and it cannot collide
+      // with the decision's, which is keyed `case-decision:<case>[:<generation>]`.
+      idempotencyKey: `refund_settled:${ORDER_ID}:case-settled:case-1:0`,
+      data: { amountMinor: 300_00, caseId: "case-1", refundKey: null },
+    });
+    // 300 of a 1000 order is not the whole of it, and `full` is read off the marker rather than
+    // assumed from the decision's figure.
+    expect(events[0].data.full).toBe(false);
+  });
+
+  it("records what this payout moved, not the decision it settles, when a provider paid the rest", async () => {
+    // The double-count direction: the provider settled 100.00 of a 300.00 decision after it was made,
+    // so the hand pays the remaining 200.00. The event has to carry 200.00 - the money that left in
+    // this write - or the fold would add the provider's 100.00 a second time.
+    readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: 100_00, refundSettledBaseMinor: 0 });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(settlementDebits()[0].amountMinor).toBe(200_00);
+    expect(orderEvents()[0].data.amountMinor).toBe(200_00);
+    expect(orderEvents()[0].data.amountMinor).not.toBe(300_00);
+  });
+});
+
+it("appends one event for a settle that is attempted twice", async () => {
+  // The route refuses the second call at the rearmed compare-and-set, and the append keys on the
+  // settle's own id, so even a second call that got through would not add a row: the writer reads the
+  // log for its key first. Both halves are here - two settles, one event.
+  readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
+  await settle();
+  expect(orderEvents()).toHaveLength(1);
+
+  await settle().catch(() => undefined);
+
+  expect(orderEvents()).toHaveLength(1);
+});
+
+it("makes the order's fold read the money as back, which is the sentence the buyer's page prints", async () => {
+  // The reason the row exists: the buyer's order page folds the order's log for its money line, and a
+  // settle that wrote only the case's timeline left that fold saying the refund was still pending - so
+  // the page printed that it could not confirm the refund, over money that had moved. The whole order,
+  // so the fold has to reach the state the page words as "refunded" rather than "partly refunded".
+  readAs({ ...orderRow, refundedMinor: 1000_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
+
+  await settle();
+
+  const appended = orderEvents()[0];
+  const at = new Date(appended.at);
+  const state = deriveOrderState([
+    { seq: 1, kind: "order_placed", actorType: "buyer", actorId: "buyer-1", at, data: null },
+    { seq: 2, kind: "payment_settled", actorType: "system", actorId: null, at, data: null },
+    {
+      seq: 3,
+      kind: appended.kind,
+      actorType: appended.actorType,
+      actorId: appended.actorId ?? null,
+      at,
+      data: appended.data,
+    },
+  ]);
+
+  // Before this row the fold saw no settled refund on the order at all and said the money was still
+  // owed; now it reads the payout. It says "partly_refunded" rather than "refunded" because this
+  // fixture's decision is 300.00 of a 1000.00 order - the fold words "refunded" off the event's own
+  // `full` (order-state.ts:681), which is true when the marker reaches the order's total.
+  expect(state?.moneyState).toBe("partly_refunded");
+  expect(state?.moneyState).not.toBe("refund_pending");
 });

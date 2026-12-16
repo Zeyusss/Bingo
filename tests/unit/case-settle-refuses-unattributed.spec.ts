@@ -20,6 +20,14 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    // The settle appends its `refund_settled` to the ORDER's log too (row 2657), so this transaction
+    // answers the writer's reads and the version mover.
+    order_events: {
+      findMany: jest.fn(async () => []),
+      findUnique: jest.fn(async () => null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn() },
     ledger_refusals: { create: jest.fn() },
     wallet_locks: { upsert: jest.fn(async () => ({ serial: 1 })) },

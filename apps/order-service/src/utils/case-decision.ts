@@ -1230,6 +1230,55 @@ export const settleManualRefund = async (input: {
               : null,
       },
     });
+    // The refund is a fact in the order's log, not only on the case's own timeline (row 2657). Every
+    // reader that folds the order - the buyer's page, anything reconciling from the events - reads
+    // money that moved from a `refund_settled` event, and this write appended one to `case_events`
+    // only. So the order's log said nothing had come back while its columns said the payout had, and
+    // the buyer's page printed "we have not been able to confirm this refund yet" over money a person
+    // had already sent.
+    //
+    // The shape is the provider path's, field for field (case-decision.ts:2434): the same kind, the
+    // amount that actually moved, `full` read off the settled marker this write leaves rather than
+    // assumed from the decision's figure, the case id, and a null `refundKey` because no provider
+    // refund carries this money. The discriminator is the settle's own - the same string the seller
+    // ledger above uses for this payout - so it cannot collide with the decision's event, which is
+    // keyed `case-decision:<case>[:<generation>]`, and a retry of this settle appends nothing twice.
+    //
+    // The retry is refused before it reaches here by the rearmed compare-and-set above, which throws
+    // when the order is not waiting on a hand refund; that is what makes the second call a no-op
+    // rather than a second settlement, and it is pinned by a case that settles twice.
+    const settledInOrderLog = await recordOrderEventIn(
+      tx,
+      {
+        orderId: orderCase.orderId,
+        kind: "refund_settled",
+        actorType: "admin",
+        actorId: input.adminId ?? null,
+        discriminator: caseSettledRefundEventId(input.caseId, generation),
+        at: now,
+        data: {
+          amountMinor: payoutMinor,
+          full:
+            orderTotalMinorOf(order.total) > 0 && markerAfterMinor >= orderTotalMinorOf(order.total),
+          caseId: input.caseId,
+          refundKey: null,
+        },
+      },
+      {
+        // The columns and the ledger row are this write's own, above, in this transaction. The append
+        // claims the row as they left it and writes only the projection and the version the event's
+        // seq is taken from.
+        where: { id: orderCase.orderId },
+        data: {},
+      },
+    );
+    if (settledInOrderLog.count !== 1) {
+      // A claim that matched nothing would commit the payout with no event in the order's log, which
+      // is the defect this append closes; throwing keeps the money and its record in one transaction.
+      throw new Error(
+        "the order this hand payout belongs to could not take its refund event, so nothing was settled",
+      );
+    }
     });
   } catch (error: any) {
     if (isDuplicateKey(error)) return alreadySettled;
