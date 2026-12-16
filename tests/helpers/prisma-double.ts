@@ -107,9 +107,34 @@ const OPERATORS = ["increment", "decrement", "multiply", "divide", "set", "push"
  * would stop being read as an operator and fall through to a plain value write, which the
  * double would accept. A pull shipped green once because the double answered a write the
  * client refuses, so the refusal has to be explicit.
+ *
+ * A Map rather than an object, because the lookup is a key the caller supplies: on an object,
+ * `{ field: { toString: x } }` walked the prototype, read the inherited `toString` as a refused
+ * operator, and threw a validation error whose message was the string "undefined".
  */
-const REFUSED_OPERATORS: Record<string, string> = {
-  pull: "Unknown argument `pull`. Did you mean `push`?",
+const REFUSED_OPERATORS = new Map<string, string>([
+  ["pull", "Unknown argument `pull`. Did you mean `push`?"],
+]);
+
+/**
+ * Refuse a data object naming an operator the client refuses, before any field of it is applied.
+ *
+ * The client validates the whole argument before it sends anything, so a refused operator on the
+ * last field of a write leaves the earlier fields untouched - and a double that checked per field
+ * would have written them. This runs once over the whole object, ahead of applyData, on every path
+ * that writes: create, createMany, update, updateMany, and both arms of upsert. Only applyData's
+ * three callers used to consult it, which left a create's data - the shape a pull shipped in -
+ * stored as a plain value.
+ */
+const refuseRefusedOperators = (data: any): void => {
+  if (!data || typeof data !== "object") return;
+  for (const value of Object.values(data)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    for (const key of Object.keys(value)) {
+      const refusal = REFUSED_OPERATORS.get(key);
+      if (refusal) fail(refusal);
+    }
+  }
 };
 
 /** The filter operators this double evaluates. Anything else throws. */
@@ -486,8 +511,6 @@ export const prismaDouble = (
   const applyData = (row: Row, data: any) => {
     for (const [field, value] of Object.entries(data ?? {})) {
       if (value && typeof value === "object" && !Array.isArray(value)) {
-        const refused = Object.keys(value).find((k) => k in REFUSED_OPERATORS);
-        if (refused) fail(REFUSED_OPERATORS[refused]);
         const op = Object.keys(value).find((k) => (OPERATORS as readonly string[]).includes(k));
         if (!op) {
           row[field] = clone(value);
@@ -649,6 +672,7 @@ export const prismaDouble = (
       updateMany: async (args: any) => {
         checkFields(model, args?.where, "where");
         checkFields(model, args?.data, "data");
+        refuseRefusedOperators(args?.data);
         entry("updateMany", args);
         const hit = table().filter((r) => matches(r, args?.where));
         for (const row of hit) applyData(row, args?.data);
@@ -660,6 +684,7 @@ export const prismaDouble = (
         checkFields(model, args?.where, "where");
         checkFields(model, args?.data, "data");
         checkFields(model, args?.select, "select");
+        refuseRefusedOperators(args?.data);
         entry("update", args);
         const row =
           table().find((r) => matches(r, args?.where)) ??
@@ -674,6 +699,7 @@ export const prismaDouble = (
       },
       create: async (args: any) => {
         checkFields(model, args?.data, "data");
+        refuseRefusedOperators(args?.data);
         entry("create", args);
         const row = { ...clone(args?.data) };
         table().push(row);
@@ -682,12 +708,17 @@ export const prismaDouble = (
       createMany: async (args: any) => {
         const data = Array.isArray(args?.data) ? args.data : [args?.data];
         for (const one of data) checkFields(model, one, "data");
+        for (const one of data) refuseRefusedOperators(one);
         entry("createMany", args);
         for (const one of data) table().push({ ...clone(one) });
         return { count: data.length };
       },
       upsert: async (args: any) => {
         checkFields(model, args?.where, "where");
+        // Both arms are validated before either runs: the client checks the argument it was
+        // handed, not the branch it takes.
+        refuseRefusedOperators(args?.update);
+        refuseRefusedOperators(args?.create);
         entry("upsert", args);
         const row = table().find((r) => matches(r, args?.where));
         if (row) {

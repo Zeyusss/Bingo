@@ -355,8 +355,9 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
   ).filter((_entry: unknown, index: number) => (matched ? index !== matched.index : true));
   // The ids list without the released id. Read here and written as a set, because Prisma's Mongo
   // String[] supports `set` and `push` and not `pull`: the update below threw
-  // PrismaClientValidationError "Unknown argument pull. Did you mean push?" on every row that
-  // still carried an id, so the arm could not release anything and the webhook answered 500.
+  // PrismaClientValidationError with the client's own words, `Unknown argument \`pull\`. Did you
+  // mean \`push\`?` (captured from @prisma/client 6.10.1 on 2026-12-16), on every row that still
+  // carried an id, so the arm could not release anything and the webhook answered 500.
   //
   // A set is safe under the pins this write already carries, for the reason the movements list
   // above gives: an append that pushes an id is the same write that moves the marker, and the

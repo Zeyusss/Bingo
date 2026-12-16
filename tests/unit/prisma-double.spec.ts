@@ -46,6 +46,41 @@ describe("a double that reads its argument", () => {
     expect(db.rows.orders[0].refundSettledIds).toBeUndefined();
   });
 
+  it("refuses the whole write, so a field before the refused one is not written", async () => {
+    // The client validates the argument before it sends anything, so a refused operator on a
+    // later field leaves the earlier ones untouched. A check inside the per-field loop would
+    // have written refundNote before throwing, which is a half-write production never makes.
+    const db = prismaDouble(SCHEMA, seed());
+    await expect(
+      db.client.orders.updateMany({
+        where: { id: "o1" },
+        data: { refundNote: "half written", refundSettledIds: { pull: "m1" } },
+      }),
+    ).rejects.toThrow(/Unknown argument `pull`/);
+    expect(db.rows.orders[0].refundNote).toBeNull();
+  });
+
+  it("refuses a refused operator in a create, and adds no row", async () => {
+    // The shape a pull actually shipped in: a create's data, which never reached applyData, so
+    // the value was stored as a plain write and the case went green.
+    const db = prismaDouble(SCHEMA, seed());
+    await expect(
+      db.client.orders.create({ data: { id: "o3", total: 100, status: "Paid", refundSettledIds: { pull: "m1" } } }),
+    ).rejects.toThrow(/Unknown argument `pull`/);
+    expect(db.rows.orders).toHaveLength(2);
+  });
+
+  it("does not read an inherited key on a data value as a refused operator", async () => {
+    // The refusal lookup is a key the caller supplies, so on an object it walked the prototype:
+    // a data value carrying its own `toString` was read as a refused operator and threw a
+    // validation error whose message was the string "undefined". A Map only knows its own keys.
+    const db = prismaDouble(SCHEMA, seed());
+    await expect(
+      db.client.orders.updateMany({ where: { id: "o1" }, data: { refundNote: { toString: "not an operator" } } }),
+    ).resolves.toBeDefined();
+    expect(db.rows.orders[0].refundNote).not.toBeNull();
+  });
+
   it("throws a queued write failure and leaves the row alone", async () => {
     // Fault injection, the one thing a case may tell the double: a write that fails
     // in production must reach the caller's error path, and the row must not carry
