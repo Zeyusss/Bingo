@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useId, useRef } from "react";
 import { Bell, X, Trash2, Check, Settings, CheckCheck } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "../../../utils/axiosInstance";
@@ -15,6 +15,16 @@ interface Notification {
   createdAt: string;
   creatorId?: string;
 }
+
+// What a count is worth saying in words, in one place: "1 unread notification", "3 unread
+// notifications", "More than 99 unread notifications". A badge that is a sentence to a screen reader
+// has to be a sentence.
+const unreadLabelFor = (count: number | null): string | null =>
+  count === null || count <= 0
+    ? null
+    : count > 99
+      ? "More than 99 unread notifications"
+      : `${count} unread notification${count === 1 ? "" : "s"}`;
 
 const NotificationDropdown = () => {
   const [isOpen, setIsOpen] = useState(false);
@@ -132,20 +142,65 @@ const NotificationDropdown = () => {
     deleteNotificationMutation.mutate(notificationId);
   };
 
+  const unreadLabel = unreadLabelFor(unreadCount);
+
+  // The count is said twice, to two different readers, and neither is the other's echo.
+  //
+  // The description is what a reader hears when they reach the bell - "Notifications, 3 unread
+  // notifications, button" - so it carries the count whenever there is one, and it is a plain span
+  // rather than a live region: a described element that is also live speaks on mount.
+  //
+  // The announcement is the change. It is a live region that stays mounted and empty, and it fills
+  // only when the count differs from the one it last carried - skipping the first fill, because the
+  // first fill is the page already showing what it shows, and a region that speaks it talks over
+  // every navigation. A cleared inbox is a change and is announced as one.
+  const descriptionId = useId();
+  const [announcement, setAnnouncement] = useState("");
+  const lastAnnounced = useRef<number | null>(null);
+  useEffect(() => {
+    if (unreadCount === null) return;
+    if (lastAnnounced.current === null) {
+      lastAnnounced.current = unreadCount;
+      return;
+    }
+    if (lastAnnounced.current === unreadCount) return;
+    lastAnnounced.current = unreadCount;
+    setAnnouncement(unreadLabelFor(unreadCount) ?? "No unread notifications");
+  }, [unreadCount]);
+
   return (
     <div className="relative" ref={dropdownRef}>
       {/* Bell Button with Badge */}
       <button
         onClick={() => setIsOpen(!isOpen)}
+        aria-label="Notifications"
+        aria-expanded={isOpen}
+        aria-describedby={unreadLabel ? descriptionId : undefined}
         className="relative w-10 h-10 bg-gray-100 rounded-full flex items-center justify-center hover:bg-gray-200 transition-all duration-200 group"
       >
         <Bell className={`w-5 h-5 transition-colors ${isOpen ? 'text-blue-600' : 'text-gray-700 group-hover:text-gray-900'}`} />
-        {!isOpen && unreadCount !== null && unreadCount > 0 && (
-          <div className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] w-5 h-5 rounded-full flex items-center justify-center border-2 border-white font-semibold animate-pulse">
-            {unreadCount > 99 ? "99+" : unreadCount}
+        {!isOpen && unreadLabel && (
+          <div
+            data-testid="unread-badge"
+            aria-hidden="true"
+            className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] w-5 h-5 rounded-full flex items-center justify-center border-2 border-white font-semibold animate-pulse"
+          >
+            {unreadCount !== null && unreadCount > 99 ? "99+" : unreadCount}
           </div>
         )}
       </button>
+      {/* The count as a reader hears it. A live region outside the button, because inside it the
+          region's text became the button's name - "3 unread notifications, button" - and the
+          announcement read the content rather than the label. The badge above is the same fact for
+          the eye and is hidden from the reader so it is not counted twice. */}
+      {unreadLabel && (
+        <span id={descriptionId} data-testid="unread-description" className="sr-only">
+          {unreadLabel}
+        </span>
+      )}
+      <span role="status" className="sr-only">
+        {announcement}
+      </span>
 
       {/* Modern Dropdown */}
       {isOpen && (

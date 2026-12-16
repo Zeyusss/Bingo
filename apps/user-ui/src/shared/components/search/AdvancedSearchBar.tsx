@@ -479,7 +479,9 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
                   onClick={() => handleSearch(search)}
                   className="w-full flex items-center justify-between px-3 py-2 hover:bg-gray-50 rounded-md text-left"
                 >
-                  <span className="text-sm text-gray-900">{search}</span>
+                  <span data-testid="recent-search-label" className="text-sm text-gray-900">
+                    {search}
+                  </span>
                   <button
                     onClick={(e) => {
                       e.stopPropagation();

@@ -114,7 +114,8 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
 
   return (
     <>
-      <div 
+      <div
+        data-testid="catalogue-filter-backdrop"
         className={`fixed inset-0 bg-black bg-opacity-50 z-40 transition-opacity duration-300 ${
           isOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
