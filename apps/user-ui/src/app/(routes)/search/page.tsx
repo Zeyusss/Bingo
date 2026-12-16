@@ -182,7 +182,7 @@ const SearchPage: React.FC = () => {
         </div>
 
         <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-col mb-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h1 className="text-2xl font-bold text-gray-900">
                 {query ? `Search Results for "${query}"` : 'Browse Products'}
@@ -197,7 +197,7 @@ const SearchPage: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex items-center space-x-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
               <div className="flex items-center border border-gray-300 rounded-md">
                 <button
                   onClick={() => setViewMode('grid')}
