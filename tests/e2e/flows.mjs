@@ -1333,7 +1333,14 @@ await check("a paid order cancelled refunds through the provider and settles", a
   expect(refund.params.amount === String(Math.round(total * 100)), `refund amount is ${refund.params.amount}, expected ${Math.round(total * 100)}`);
   expect(refund.params.payment_intent === intentId, `refund intent is ${refund.params.payment_intent}`);
   expect(refund.params["metadata[orderId]"] === order.id, `refund metadata orderId is ${refund.params["metadata[orderId]"]}`);
-  expect(refund.idempotencyKey === `order-refund-${order.id}`, `idempotency key is ${refund.idempotencyKey}`);
+  // The key names the promise, not the order: the order, the payment, the figure this send moves
+  // and what had settled when it was made. Per-order was wrong in both directions - a second promise
+  // on one order replayed the first at the provider, and two orders refunding the same amount
+  // collided inside the provider's idempotency window.
+  expect(
+    refund.idempotencyKey === `pending-request:${order.id}:${intentId}:${Math.round(total * 100)}:0`,
+    `idempotency key is ${refund.idempotencyKey}`,
+  );
   // A plain charge moved no money to a seller and took no fee, so neither flag
   // may be sent: Stripe rejects both on such an intent.
   expect(!("reverse_transfer" in refund.params), `a plain charge sent reverse_transfer=${refund.params.reverse_transfer}`);
@@ -2149,11 +2156,12 @@ await check("a provider silent on the reads cannot hold a refund request open ei
   }
 });
 
-// A refund whose answer was lost, or that the provider declined, is recovered
-// through refundAlreadyIssued: it reads the intent's refunds and, when every
-// attempt failed, issues exactly one more for this order's own share with the
-// repair key. Without it a buyer whose first refund failed waits forever.
-await check("a declined refund is retried once, with the repair key", async () => {
+// A declined refund, after the repair send was deleted. The check that follows a failed send no
+// longer issues a second refund of its own: a send inside a question, under a key carrying the
+// attempt count, was the double-refund path. So the door refuses - the order is left as it was -
+// and the money still has to land. This case follows it the whole way: the refusal, the row the
+// retry depends on, and a second attempt sending exactly once under the promise key.
+await check("a declined refund leaves the order uncancelled, and the retry sends once under the promise key", async () => {
   const product = state.productA;
   const quantity = 1;
   const total = product.regular_price * quantity;
@@ -2177,30 +2185,54 @@ await check("a declined refund is retried once, with the repair key", async () =
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
   });
-  // An earlier attempt on this intent failed, and the next create declines too,
-  // which is what sends the cancel down the recovery path.
+  // An earlier attempt on this intent failed, and the next create declines too, which is what sends
+  // the cancel down the recovery path.
   stripeStub.seedRefund(intentId, { status: "failed", amount: Math.round(total * 100), metadata: { orderId: order.id } });
   stripeStub.failNextCreates(intentId, 1);
 
   const before = stripeStub.calls.length;
   const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
-  expectStatus(r, [200], "cancel after a declined refund");
+  // The refusal, not a success: the refund did not happen and the order was put back.
+  expectStatus(r, [502], "cancel after a declined refund");
   const creates = stripeStub.calls.slice(before).filter((c) => c.method === "POST" && c.path === "/v1/refunds");
-  expect(creates.length === 2, `${creates.length} refund creates, expected the declined attempt and one repair`);
-  expect(creates[0].failed === true, "the first create was not the declined one");
-  expect(creates[1].failed !== true, "the repair create was declined too");
+  expect(creates.length === 1, `${creates.length} refund creates, expected only the declined attempt`);
+  expect(creates[0].failed === true, "the one create was not the declined one");
+  // No repair send: the deleted block would have issued a second create here, under a key of its
+  // own, on a row whose first attempt may have landed.
   expect(
-    creates[1].idempotencyKey === `order-refund-repair-${order.id}-1`,
-    `repair idempotency key is ${creates[1].idempotencyKey}`
+    !creates.some((c) => String(c.idempotencyKey || "").startsWith("order-refund-repair-")),
+    "a repair create was sent after the declined one",
   );
-  expect(creates[1].params.amount === String(Math.round(total * 100)), `repair amount is ${creates[1].params.amount}`);
-  // A repair for the wrong intent would refund money that was never taken for
-  // this order, and every other assertion here would still pass.
-  expect(creates[1].params.payment_intent === intentId, `repair intent is ${creates[1].params.payment_intent}, expected ${intentId}`);
+
+  // The row the retry depends on: the cancellation was undone, and the failed attempt is at the
+  // provider for the next attempt's pre-send question to find.
+  const after = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(after.status === "Paid", `order status after the refusal is ${after.status}`);
+  expect(after.refundStatus === null, `refundStatus after the refusal is ${after.refundStatus}`);
+
+  // The retry: the buyer cancels again, nothing fails this time, and the money lands under the
+  // promise key - one send, not two.
+  const beforeRetry = stripeStub.calls.length;
+  const retry = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(retry, [200], "the retry cancel");
+  const retryCreates = stripeStub.calls.slice(beforeRetry).filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(retryCreates.length === 1, `${retryCreates.length} refund creates on the retry, expected one`);
+  expect(
+    retryCreates[0].idempotencyKey === `pending-request:${order.id}:${intentId}:${Math.round(total * 100)}:0`,
+    `retry idempotency key is ${retryCreates[0].idempotencyKey}`,
+  );
+  expect(
+    retryCreates[0].params.payment_intent === intentId,
+    `retry intent is ${retryCreates[0].params.payment_intent}, expected ${intentId}`,
+  );
+  expect(
+    retryCreates[0].params.amount === String(Math.round(total * 100)),
+    `retry amount is ${retryCreates[0].params.amount}`,
+  );
   const settled = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(settled.status === "Cancelled", `order status is ${settled.status}`);
   expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
-  expect(r.json?.refund?.refunded === true, `the response says refunded=${JSON.stringify(r.json?.refund)}`);
+  expect(retry.json?.refund?.refunded === true, `the response says refunded=${JSON.stringify(retry.json?.refund)}`);
 });
 
 // ---------- a coupon applied at checkout, and given back on cancel ----------
