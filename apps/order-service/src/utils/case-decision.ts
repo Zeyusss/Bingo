@@ -1849,7 +1849,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // is an answer that no money moved; "unknown" is a call that never came back. The case records
   // them as different states, because one is a failure a person can act on and the other is a refund
   // that may already have landed.
-  let providerOutcome: "refused" | "unknown" | null = null;
+  let providerOutcome: "refused" | "not_sent" | "unknown" | null = null;
   let providerName: string | null = null;
   let providerReference: string | undefined;
   let providerError: string | null = null;
@@ -1954,7 +1954,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       if (refundStatus === "failed") providerError = result.message;
     } catch (error: any) {
       providerError = String(error?.message || error);
-      providerOutcome = "unknown";
+      // A throw that says nothing was sent is not an unreadable answer: the provider was never
+      // asked, so the money certainly did not move and a person can send the refund. Recorded as
+      // "unknown" it told an admin to reconcile with a provider nobody had called, which is a
+      // different next action for a different problem. The flag is read rather than the error's
+      // class, so any provider that cannot send can carry it.
+      providerOutcome = error?.refundNotSent ? "not_sent" : "unknown";
       refundStatus = "failed";
     }
 
@@ -1973,11 +1978,17 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       //     connection, a provider 500. Nothing is known; the refund may have gone through with
       //     only the answer lost. This is the one case where deciding again is the right advice,
       //     and the same key is what makes it safe even if the first attempt landed.
+      //   not_sent - the call threw a marker saying the provider was never asked, because it is not
+      //     set up. Nothing was sent and nothing can be: that is a definite no, so it is `failed`
+      //     with the two above rather than an unknown. It keeps its own word in the kind's note, the
+      //     notice and the response, because "we never asked" and "we asked and it said no" are
+      //     fixed by different people.
       // So the state, the event kind and the response all follow the answer rather than the branch,
       // and a returned result the wrapper did not type reads as unknown: a provider nobody can
       // quote is not a provider that said no.
       const refused = providerOutcome === "refused";
-      const recordedStatus = refused ? "failed" : "unverified";
+      const notSent = providerOutcome === "not_sent";
+      const recordedStatus = refused || notSent ? "failed" : "unverified";
       // The case and its log commit together or not at all. They were two writes on the bare
       // client, and this was the only mover of the case's refund status in the tree outside a
       // transaction. The old path was not a clean 502 either: a throw from the event insert
@@ -2024,14 +2035,16 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               actorType,
               actorId: input.actorId,
               // The kind is the fact, not the branch. "refund_failed" is the vocabulary's word
-              // for a provider that answered no; the unknown case has its own kind, because the
+              // for a refund that did not happen at the provider, and it covers the never-sent arm
+              // too: the state and the kind answer the same question, and the note is where the two
+              // ways of failing are told apart. The unknown case has its own kind, because the
               // admin's timeline reads the kind and would otherwise print "The refund failed at
               // the payment provider" about a provider that never answered.
-              kind: refused ? "refund_failed" : "refund_unverified",
+              kind: refused || notSent ? "refund_failed" : "refund_unverified",
               fromStatus: existing.status,
               toStatus: existing.status,
               reasonCode: input.reasonCode ?? null,
-              note: `${refused ? "The provider answered that no refund was made" : "The provider could not be read, so whether the money moved is unknown"}: ${message}`.slice(0, 500),
+              note: `${notSent ? "The provider was never asked, because it is not set up, so no refund was sent" : refused ? "The provider answered that no refund was made" : "The provider could not be read, so whether the money moved is unknown"}: ${message}`.slice(0, 500),
             },
           });
         });
@@ -2049,17 +2062,19 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // carry two cases, and two notices naming only the order are two notices an admin cannot
           // tell apart.
           caseType: (existing as { type?: string | null }).type ?? null,
-          arm: refused ? "failed" : "unverified",
+          arm: notSent ? "not_sent" : refused ? "failed" : "unverified",
           message,
         });
       }
       return {
         ok: false,
         code: 502,
-        reason: refused ? "refund_failed" : "refund_unverified",
-        message: refused
-          ? `The refund did not go through: ${message} The provider answered, so no money moved. The case is still open, but deciding it again asks the provider for the same refund and gets the same answer: a person has to send it.`
-          : `We could not confirm the refund: ${message} The case is still open and can be decided again; nothing is counted as refunded until the provider confirms it.`,
+        reason: refused || notSent ? "refund_failed" : "refund_unverified",
+        message: notSent
+          ? `The refund did not go through: ${message} Nothing was asked of the payment provider, because it is not set up for this order, so no money moved. The case is still open and a person has to send this refund.`
+          : refused
+            ? `The refund did not go through: ${message} The provider answered, so no money moved. The case is still open, but deciding it again asks the provider for the same refund and gets the same answer: a person has to send it.`
+            : `We could not confirm the refund: ${message} The case is still open and can be decided again; nothing is counted as refunded until the provider confirms it.`,
       };
     }
   }

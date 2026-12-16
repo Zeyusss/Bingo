@@ -1389,6 +1389,67 @@ describe("an admin is told when a refund attempt ends without a confirmed payout
 });
 
 describe("a provider answer and a provider call that threw are recorded differently", () => {
+  // A Paymob order reaching the refund path: the provider is registered as a refusal rather than
+  // omitted, so the call throws rather than falling through to Stripe. What it throws says something
+  // specific - nothing was sent and nothing can be - and the three cases below are the three surfaces
+  // a person reads, each pinned separately so a failure names the surface that broke.
+  //
+  // The provider is the real one, not a double: both halves of the contract are under test, the
+  // marker on the throw and the reading of it here.
+  const decidePaymobRefund = async () => {
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "paymob",
+      paymentIntentId: null,
+    });
+    return decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+  };
+
+  it("records a provider that was never asked as failed, not as an unreadable answer", async () => {
+    // The state answers one question: did the money move. It did not, and the provider was never
+    // asked, so this is a definite no rather than the unknown a throw used to record. Recording it
+    // as unverified told an admin to reconcile with a provider nobody had called.
+    const result = await decidePaymobRefund();
+
+    expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ refundStatus: "failed" }),
+    });
+    // And the log says which kind of failure it was, in words, without opening anything else: a
+    // configuration fault is fixed by setting Paymob up, a refusal by asking them.
+    expect(prisma.__tx.case_events.create.mock.calls[0][0].data.kind).toBe("refund_failed");
+    expect(prisma.__tx.case_events.create.mock.calls[0][0].data.note).toMatch(
+      /The provider was never asked, because it is not set up, so no refund was sent/,
+    );
+  });
+
+  it("says nothing was sent, rather than that the provider answered", async () => {
+    // The assertion this cut exists for. Mapping the throw onto the refusal arm gets the state right
+    // and prints "The provider answered, so no money moved" about a provider that was never called,
+    // so a status assertion alone would pass on a fix that trades one false record for another.
+    const result = await decidePaymobRefund();
+
+    expect(result.message).not.toMatch(/The provider answered/);
+    expect(result.message).toMatch(/Nothing was asked of the payment provider/);
+    expect(result.message).toMatch(/not set up for this order/);
+    expect(result.message).toMatch(/a person has to send this refund/);
+  });
+
+  it("tells the admin the refund was never sent, not that the provider refused it", async () => {
+    // The queue row is where an admin acts on this, and its refusal title is a false one here.
+    await decidePaymobRefund();
+
+    const notices = prisma.notifications.create.mock.calls.map((call: any[]) => call[0]?.data);
+    const mine = notices.filter((data: any) => data?.title === REFUND_OUTCOME_TITLES.not_sent);
+    expect(mine).toHaveLength(1);
+    expect(mine[0].message).toMatch(/Nothing was asked of the payment provider/);
+    expect(notices.map((data: any) => data?.title)).not.toContain(REFUND_OUTCOME_TITLES.failed);
+  });
+
   it("records an answered no-refund as failed, and says the provider answered", async () => {
     provider(async () => ({
       provider: "stripe",

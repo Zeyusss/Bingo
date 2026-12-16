@@ -50,6 +50,15 @@ describe("Paymob refuses until it exists", () => {
       /not configured/,
     );
   });
+
+  it("marks the throw as nothing sent, so the decision path cannot read it as an unreadable answer", async () => {
+    // The flag is the whole contract between this provider and the decision path: without it a
+    // Paymob order's refund was recorded as unverified, which tells an admin to reconcile with a
+    // provider nobody called. A bare Error carries the message and nothing else.
+    await expect(paymobProvider.refund({ order, idempotencyKey: "case-refund-1" })).rejects.toMatchObject({
+      refundNotSent: true,
+    });
+  });
 });
 
 describe("the card provider is the refund path the service already has", () => {

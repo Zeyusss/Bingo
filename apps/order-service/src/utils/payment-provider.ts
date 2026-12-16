@@ -83,14 +83,37 @@ export const codProvider: PaymentProvider = {
 };
 
 /**
+ * A provider that was never asked, because it is not set up. This is not a refusal: a refusal is an
+ * answer, and this is the absence of one. It is still a definite "no refund was sent", which is what
+ * makes it a failure a person can act on rather than an unknown - the difference the decision path
+ * draws between `failed` and `unverified`.
+ *
+ * The caller reads the flag rather than the class, so a provider that cannot throw this class can
+ * still carry the fact on any error it throws.
+ */
+export class ProviderNotConfiguredError extends Error {
+  readonly refundNotSent = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ProviderNotConfiguredError";
+  }
+}
+
+/**
  * Paymob, when it exists. Registered as a refusal rather than omitted, so a
  * Paymob order reaching the refund path fails loudly with a reason instead of
  * falling through to another provider's API.
+ *
+ * It throws a marker rather than a bare Error because the throw means something specific: nothing
+ * was sent and nothing can be, which the decision path has to tell apart from a call that never came
+ * back. A bare Error there was recorded as an unreadable answer and told an admin to reconcile with
+ * a provider nobody had called.
  */
 export const paymobProvider: PaymentProvider = {
   name: "paymob",
   async refund() {
-    throw new Error(
+    throw new ProviderNotConfiguredError(
       "Paymob refunds are not configured: the account and its terms are not in place yet. Refund this order by hand.",
     );
   },

@@ -89,6 +89,10 @@ export const notifyAdminRefundNeedsManual = async (args: {
  */
 export const REFUND_OUTCOME_TITLES = {
   failed: "The provider refused the refund",
+  // A provider that was never asked is not a provider that said no. The refund state is `failed` for
+  // both, because nothing moved either way, but the title an admin reads has to say which one it
+  // was: one is fixed by setting the provider up, the other by asking them.
+  not_sent: "The refund was never sent",
   unverified: "The provider could not be read",
 } as const;
 
@@ -106,7 +110,9 @@ export const refundOutcomeBody = (
   const which = caseType ? `the ${caseType.replace(/_/g, " ")} case for order ${orderId}` : `the case for order ${orderId}`;
   return arm === "failed"
     ? `The provider refused the refund on ${which}: ${message} Deciding the case again asks for the same refund and gets the same answer, so a person has to send it.`
-    : `The refund on ${which} could not be confirmed: ${message} The case can be decided again, and nothing counts as refunded until the provider confirms it.`;
+    : arm === "not_sent"
+      ? `Nothing was asked of the payment provider for ${which}, because it is not set up: ${message} No money moved, and deciding the case again would ask nobody again, so a person has to send this refund.`
+      : `The refund on ${which} could not be confirmed: ${message} The case can be decided again, and nothing counts as refunded until the provider confirms it.`;
 };
 
 /**
