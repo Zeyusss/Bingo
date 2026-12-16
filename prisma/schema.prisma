@@ -819,6 +819,19 @@ model orders {
   // queue holds. Nullable: a row that needs no hand has nothing owed, and an
   // order from before this existed falls back to total less refundedMinor.
   refundOwedMinor         Int?
+  // Where that figure came from, because the column alone cannot say: a row a
+  // person priced at the full order total and a row a backfill INFERRED to be the
+  // full total are byte-identical in `refundOwedMinor`.
+  //
+  // "case" means a case recorded the amount; "inferred" means the order total stood
+  // in for one. NULL MEANS TWO THINGS and neither is "a person did not choose this":
+  // a row priced before this column existed, and a row a person priced by hand -
+  // the live writers (cases.ts, orders.ts) set refundOwedMinor and not this column.
+  // So this answers "has the backfill run over this row", and NOT "did a person
+  // choose this figure". A repair selecting the inferred rows must select
+  // { refundOwedSource: "inferred" } and never { not: "case" }, which would sweep up
+  // every hand-priced row and relabel a person's decision as inferred.
+  refundOwedSource        String?
   // When the abandonment sweep last looked at this order and left it alone,
   // because its payment intent was still live. Without it the sweep page
   // never rotates: a skipped order is skipped without a write, so its sort

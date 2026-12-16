@@ -146,6 +146,59 @@ const finishSettledOrder = async ({ prisma, order, settled, dryRun, log = consol
   return closed.count;
 };
 
+/**
+ * The cap a queued row gets, and where it came from.
+ *
+ * Two things this has to get right, and both are about what the figure MEANS rather than about
+ * arithmetic:
+ *
+ * - A case that recorded an amount - including a recorded zero - is the answer. The read used to be
+ *   `decisionAmountMinor: { gt: 0 }` with `ownerAmount > 0` beside it, so a case priced at nothing
+ *   was indistinguishable from a case that never priced, and the row fell through to the order
+ *   total. "Nobody priced this" and "somebody priced this at nothing" are different facts, and only
+ *   the second is a person's decision.
+ * - Both queued statuses read the case. `manual` used to skip the read entirely.
+ *
+ * `sourceKind` is the marker the write records: "case" when a case recorded the figure, "inferred"
+ * when the order total stood in for one.
+ */
+const capFor = async ({ prisma, order, owner }) => {
+  const fromCase = async () => {
+    const ownerAmount = owner?.decisionAmountMinor;
+    if (ownerAmount !== null && ownerAmount !== undefined) {
+      return { amountMinor: Math.round(Number(ownerAmount)), caseId: owner.id };
+    }
+    const decided = await prisma.order_cases.findFirst({
+      // Not `gt: 0`: a recorded zero is a decision, and filtering it out is what made it
+      // invisible.
+      where: { orderId: order.id, decisionAmountMinor: { not: null } },
+      orderBy: { updatedAt: "desc" },
+      select: { id: true, decisionAmountMinor: true },
+    });
+    if (decided && decided.decisionAmountMinor !== null && decided.decisionAmountMinor !== undefined) {
+      return { amountMinor: Math.round(Number(decided.decisionAmountMinor)), caseId: decided.id };
+    }
+    return null;
+  };
+
+  if (QUEUED.includes(order.refundStatus)) {
+    const priced = await fromCase();
+    if (priced) {
+      return {
+        owedMinor: priced.amountMinor,
+        source: `case ${priced.caseId}'s decision amount`,
+        sourceKind: "case",
+      };
+    }
+  }
+
+  return {
+    owedMinor: minor(order.total),
+    source: "the order total, which may not account for a partial refund",
+    sourceKind: "inferred",
+  };
+};
+
 const main = async () => {
   // Before the pricing read: a row nobody can see is a row nobody can price.
   await repairIsDeleted();
@@ -205,34 +258,12 @@ const main = async () => {
       }
     }
 
-    let owedMinor = null;
-    let source = null;
-
-    if (order.refundStatus === "manual_pending") {
-      // The case that owns the refund, then any case on the order that actually
-      // carries a decision amount. Taking the newest case by updatedAt priced
-      // from a case with no decision at all.
-      const ownerAmount = Math.round(Number(owner?.decisionAmountMinor ?? 0));
-      if (ownerAmount > 0) {
-        owedMinor = ownerAmount;
-        source = `case ${owner.id}'s decision amount`;
-      } else {
-        const decided = await prisma.order_cases.findFirst({
-          where: { orderId: order.id, decisionAmountMinor: { gt: 0 } },
-          orderBy: { updatedAt: "desc" },
-          select: { id: true, decisionAmountMinor: true },
-        });
-        if (decided) {
-          owedMinor = Math.round(Number(decided.decisionAmountMinor));
-          source = `case ${decided.id}'s decision amount`;
-        }
-      }
-    }
-
-    if (owedMinor === null) {
-      owedMinor = minor(order.total);
-      source = "the order total, which may not account for a partial refund";
-    }
+    // Both queued statuses consult the case. The case used to be read only inside the
+    // manual_pending branch, so a `manual` row landed on the order total whatever its case said -
+    // the same order priced two ways depending on which of the two statuses it happened to hold.
+    const priced = await capFor({ prisma, order, owner });
+    const owedMinor = priced.owedMinor;
+    const source = priced.source;
 
     if (!Number.isFinite(owedMinor) || owedMinor <= 0) {
       // Nothing to write on a row with no amount: it stays for a person to price,
@@ -258,7 +289,10 @@ const main = async () => {
           { refundOwedMinor: 0 },
         ],
       },
-      data: { refundOwedMinor: owedMinor },
+      // The marker as well as the figure: without it a row this pass priced cannot be told
+      // from one a person priced at the full total, so "has this run" is unanswerable from the
+      // data and a later repair has nothing to select on.
+      data: { refundOwedMinor: owedMinor, refundOwedSource: priced.sourceKind },
     });
     written += result.count;
   }
@@ -277,4 +311,4 @@ if (require.main === module) {
     .finally(() => prisma.$disconnect());
 }
 
-module.exports = { markerMissing, payoutFor, settledMarkerData, finishSettledOrder };
+module.exports = { markerMissing, payoutFor, settledMarkerData, finishSettledOrder, capFor, main };
