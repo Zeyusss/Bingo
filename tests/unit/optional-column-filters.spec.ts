@@ -30,6 +30,7 @@ import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/s
 //
 // So the wheres are pure exported functions and this file asserts their clause
 // shape without a database. A mocked prisma can never prove what a filter means.
+import { prismaDouble } from "../helpers/prisma-double";
 import { notDeletedOptional, unset } from "../../packages/libs/mongo/unset";
 import { unclearedDriftWhere } from "../../packages/utils/payment-drift";
 import {
@@ -419,6 +420,9 @@ describe("the claim a cart reminder sweep takes", () => {
   });
 });
 
+/** The columns the recovery claim reads and writes, declared so the double refuses a typo. */
+const ORDER_CLAIM_FIELDS = ["id", "status", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts"];
+
 describe("the recovery-email sweep's page", () => {
   const cutoff = new Date('2026-03-05T09:00:00Z');
 
@@ -447,13 +451,67 @@ describe("the recovery-email sweep's page", () => {
   });
 
   it('claims the attempt on the count the run read, and only on an unsent order', () => {
+    // A count of 0 is both the absent field and an explicit 0, and the page reads
+    // both. Pinned to the two absent arms alone, the claim agreed with neither an
+    // explicit 0 nor with the page, so a row holding 0 was read on every run and
+    // never claimed: no send, and its count never moved.
     expect(recoveryEmailClaimWhere('o1', 0)).toEqual({
       id: 'o1',
-      AND: [unset('recoveryEmailSentAt'), unset('recoveryEmailAttempts')],
+      AND: [
+        unset('recoveryEmailSentAt'),
+        {
+          OR: [
+            { recoveryEmailAttempts: null },
+            { recoveryEmailAttempts: { isSet: false } },
+            { recoveryEmailAttempts: 0 },
+          ],
+        },
+      ],
     });
     expect(recoveryEmailClaimWhere('o1', 2)).toEqual({
       id: 'o1',
       AND: [unset('recoveryEmailSentAt'), { recoveryEmailAttempts: 2 }],
+    });
+  });
+
+  it('claims a row that never carried a count and a row holding an explicit 0, as two different rows', async () => {
+    // The clause shape above can agree with either version of the claim. This case
+    // is the one that decides it: the two rows are seeded as different rows, and a
+    // write that matched nothing answers { count: 0 } without the test saying so.
+    const unsent = {
+      status: 'abandoned',
+      updatedAt: new Date('2026-03-01T00:00:00Z'),
+      recoveryEmailSentAt: null,
+    };
+    const double = prismaDouble({ orders: ORDER_CLAIM_FIELDS }, {
+      orders: [
+        { ...unsent, id: 'absent' },
+        { ...unsent, id: 'explicit-zero', recoveryEmailAttempts: 0 },
+        { ...unsent, id: 'moved', recoveryEmailAttempts: 2 },
+      ],
+    });
+
+    const claim = async (id: string) =>
+      double.client.orders.updateMany({
+        where: recoveryEmailClaimWhere(id, 0),
+        data: { recoveryEmailAttempts: 1 },
+      });
+
+    expect(await claim('absent')).toEqual({ count: 1 });
+    expect(await claim('explicit-zero')).toEqual({ count: 1 });
+    // The count moves, which is the half that was silently dead: the row was read
+    // every run and its count never advanced.
+    expect(double.rows.orders.find((row) => row.id === 'explicit-zero')).toMatchObject({
+      recoveryEmailAttempts: 1,
+    });
+    expect(double.rows.orders.find((row) => row.id === 'absent')).toMatchObject({
+      recoveryEmailAttempts: 1,
+    });
+    // A row that already carries a count this run did not read is still refused,
+    // or the claim stops being a compare-and-set.
+    expect(await claim('moved')).toEqual({ count: 0 });
+    expect(double.rows.orders.find((row) => row.id === 'moved')).toMatchObject({
+      recoveryEmailAttempts: 2,
     });
   });
 

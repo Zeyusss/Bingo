@@ -101,8 +101,22 @@ export const recoveryEmailClaimWhere = (orderId: string, attempts: number) => ({
     // clause, not on the filter, so the shape is still asserted at runtime in
     // tests/unit/optional-column-filters.spec.ts.
     unset("recoveryEmailSentAt") as any,
+    // A count of 0 is the absent field AND an explicit 0: the page reads both (its
+    // third arm is the comparison), so the claim has to accept both or the two
+    // disagree about what the same count is. unset() alone matches only the absent
+    // arms, which left a row holding an explicit 0 read on every run and never
+    // claimed - no send, and its count never moved. Written out rather than spread
+    // for the same type reason the page's arms are.
     ...(attempts === 0
-      ? [unset("recoveryEmailAttempts")]
+      ? [
+          {
+            OR: [
+              { recoveryEmailAttempts: null },
+              { recoveryEmailAttempts: { isSet: false } },
+              { recoveryEmailAttempts: 0 },
+            ],
+          },
+        ]
       : [{ recoveryEmailAttempts: attempts }]),
   ],
 });
