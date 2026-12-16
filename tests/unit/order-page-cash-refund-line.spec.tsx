@@ -57,13 +57,19 @@ const cashOrder = {
   createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
 };
 
-const route = (order: any, caseRow: any | "missing") =>
+// `handPayoutRecorded` goes on the response root, beside `case`, because that is where the case route
+// sends it: it is derived from the ledger rather than a column on the case row. Writing it inside the
+// case object is how these fixtures used to agree with a page that read it there, while the real route
+// put it somewhere else and the buyer's payer sentence was suppressed in every state (row 2653).
+const route = (order: any, caseRow: any | "missing", handPayoutRecorded?: boolean) =>
   getMock.mockImplementation(async (url: string) => {
     if (String(url).includes("/cases/")) {
       if (caseRow === "missing") {
         throw Object.assign(new Error("no case"), { response: { status: 404 } });
       }
-      return { data: { case: caseRow } };
+      return {
+        data: { case: caseRow, ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }) },
+      };
     }
     if (String(url).includes("/help-request/")) {
       return { data: { helpRequest: null, openCase: null, canOpenCase: false } };
@@ -74,12 +80,13 @@ const route = (order: any, caseRow: any | "missing") =>
 afterEach(cleanup);
 
 it("prints the case row's cash sentence for a cash order the case decided", async () => {
-  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled", handPayoutRecorded: true });
+  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled" }, true);
 
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
-  // The copy module's sentence, in the voice of money already handed over.
+  // The copy module's sentence, in the voice of money already handed over. This is the positive control
+  // for the reader: a settle the ledger recorded prints the hand-paid sentence on the buyer's page.
   expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy();
   // Not the card voice: this buyer never sent a card payment, so nothing about a
   // statement can be true of them.
@@ -221,7 +228,7 @@ it("prints no refund line for a cash order with no case and no refund status", a
 // With a case row the case speaks, even when the order's own row also says manual:
 // one definition of the money, and the case row is the newer one.
 it("keeps the case row's sentence when the order row also says manual", async () => {
-  route({ ...cashOrder, refundStatus: "manual" }, { id: "case-1", status: "decided", refundStatus: "manual_settled", handPayoutRecorded: true });
+  route({ ...cashOrder, refundStatus: "manual" }, { id: "case-1", status: "decided", refundStatus: "manual_settled" }, true);
 
   render(<OrderPage />);
 
@@ -237,7 +244,8 @@ it("keeps the case row's sentence when the order row also says manual", async ()
 it("does not print the case row's paid sentence when no hand payout is recorded", async () => {
   route(
     { ...cashOrder, refundStatus: "manual" },
-    { id: "case-1", status: "decided", refundStatus: "manual_settled", handPayoutRecorded: false },
+    { id: "case-1", status: "decided", refundStatus: "manual_settled" },
+    false,
   );
 
   render(<OrderPage />);
@@ -283,7 +291,7 @@ it("prints the order row's promise while an undecided case is open", async () =>
 // page printed A's "Our team has paid this refund to you." above B's own refund line -
 // two sentences about two different orders' money, one of them false.
 it("never prints the previous order's refund sentence while the next order's case is in flight", async () => {
-  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled", handPayoutRecorded: true });
+  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled" }, true);
 
   const view = render(<OrderPage />);
   await waitFor(() => expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy());

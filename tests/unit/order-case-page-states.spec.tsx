@@ -52,11 +52,17 @@ const ASK = {
 
 // One payload per test: the ask read answers first, and the case read only when
 // that payload says a case exists.
-const serve = (ask: any, orderCase?: any, order?: any) => {
+// The fourth argument is the case route's own answer about who paid, and it rides the response root
+// beside `case` because that is where the route puts it. A fixture that wrote it inside the case
+// object agreed with a page that read it there and disagreed with the wire (row 2653).
+const serve = (ask: any, orderCase?: any, order?: any, handPayoutRecorded?: boolean) => {
   getMock.mockImplementation((url: string) => {
     if (String(url).includes("/get-order-details/")) return Promise.resolve({ data: { order: order ?? null } });
     if (String(url).includes("/help-request/")) return Promise.resolve({ data: ask });
-    if (String(url).includes("/cases/")) return Promise.resolve({ data: { case: orderCase } });
+    if (String(url).includes("/cases/"))
+      return Promise.resolve({
+        data: { case: orderCase, ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }) },
+      });
     return Promise.reject(new Error(`unexpected read ${url}`));
   });
 };
@@ -451,12 +457,12 @@ it("prints the settled hand sentence for a card order the ledger records as paid
       status: "decided",
       decisionOutcome: "full_refund",
       refundStatus: "manual_settled",
-      handPayoutRecorded: true,
       openedAt: "2026-12-03T10:00:00Z",
     },
     // The order carries no refund status at all: the case row is the only place the payout is
     // described, and `refundStatusOf` voices `manual_settled` only from the column.
-    { status: "Paid", paymentMethod: "Credit Card", refundStatus: null }
+    { status: "Paid", paymentMethod: "Credit Card", refundStatus: null },
+    true
   );
 
   render(<CasePage />);
@@ -484,11 +490,11 @@ it.each([
       decidedAt: "2026-12-03T10:00:00Z",
       refundStatus: "manual_settled",
       openedAt: "2026-12-03T10:00:00Z",
-      ...(extra as any),
     },
     // No refund status on the order either: the case row is the only place the payout would be
     // described, so nothing else on the page can put a sentence about the money in front of the buyer.
-    { status: "Paid", paymentMethod: "Credit Card", refundStatus: null }
+    { status: "Paid", paymentMethod: "Credit Card", refundStatus: null },
+    (extra as any).handPayoutRecorded
   );
 
   render(<CasePage />);
@@ -550,13 +556,13 @@ it("reads the case row's own refund status for a cash order, and walks all four"
         decisionOutcome: "full_refund",
         decidedAt: "2026-12-04T10:00:00Z",
         refundStatus: status,
-        // The cash map's `manual_settled` line is the paid sentence, so the ledger has to name the
-        // payer for it to print - the page asks the same question for a cash order as for a card one.
-        handPayoutRecorded: true,
         openedAt: "2026-12-03T10:00:00Z",
       },
       // A cash order carries no refund status of its own.
-      { status: "Cancelled", paymentMethod: "Cash on Delivery", refundStatus: null }
+      { status: "Cancelled", paymentMethod: "Cash on Delivery", refundStatus: null },
+      // The ledger records a person paying it, which is what the cash map's `manual_settled` line
+      // needs: the page asks the same question for a cash order as for a card one.
+      true
     );
 
     render(<CasePage />);
@@ -581,10 +587,10 @@ it("prints no paid sentence for a cash case that settled with no hand payout beh
       decisionOutcome: "full_refund",
       decidedAt: "2026-12-04T10:00:00Z",
       refundStatus: "manual_settled",
-      handPayoutRecorded: false,
       openedAt: "2026-12-03T10:00:00Z",
     },
-    { status: "Cancelled", paymentMethod: "Cash on Delivery", refundStatus: null }
+    { status: "Cancelled", paymentMethod: "Cash on Delivery", refundStatus: null },
+    false
   );
 
   render(<CasePage />);

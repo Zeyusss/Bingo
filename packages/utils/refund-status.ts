@@ -10,6 +10,23 @@
 // money back.
 
 import { formatEgp } from "@packages/utils/currency";
+
+/**
+ * The ledger's answer about who paid, read from the case route's response.
+ *
+ * The route sends it at the response root, beside `case` - `{ case, photos, events, ..., handPayoutRecorded }`
+ * - and not inside the case document, because it is derived from the ledger rather than a column on the
+ * row. Both buyer pages read it here rather than off `res.data.case`, which is where it is not: a page
+ * that reads the case object gets `undefined` in every state, and `undefined` means "the read did not
+ * answer", so the payer sentence was suppressed for every buyer including the ones the ledger recorded
+ * (row 2653).
+ *
+ * Three answers, and an absent key is the third: `true`, `false`, or a lookup that did not answer.
+ */
+export const caseHandPayoutAnswer = (payload: unknown): boolean | undefined => {
+  const answer = (payload as { handPayoutRecorded?: unknown } | null | undefined)?.handPayoutRecorded;
+  return typeof answer === "boolean" ? answer : undefined;
+};
 import { refundOwedReading } from "@packages/utils/order-status";
 import type { MoneyOutcome } from "@packages/utils/money-outcome";
 import { isCashOnDelivery } from "@packages/utils/payment-method";

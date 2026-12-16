@@ -9,7 +9,13 @@ import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { outstandingRefundMinor, refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
-import { refundCaveatOf, refundFailedLine, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
+import {
+  caseHandPayoutAnswer,
+  refundCaveatOf,
+  refundFailedLine,
+  refundViewOf,
+  refundWordInsteadOfPaid,
+} from "apps/user-ui/src/shared/refund-status";
 import {
   MONEY_STATES_THAT_SAY_THE_FAILURE,
   stateCarriesMoneyFact,
@@ -157,6 +163,9 @@ const page = () => {
   // was collected, so the order row is money the seller holds and still owes. Both
   // are read alongside that guard rather than the guard being loosened.
   const [orderCase, setOrderCase] = useState<any>(null);
+  // The ledger's answer about who paid this case's refund, from the case route's response root. Read
+  // here rather than off the case document, which does not carry it (row 2653).
+  const [handPayoutRecorded, setHandPayoutRecorded] = useState<boolean | undefined>(undefined);
   const [helpForm, setHelpForm] = useState<null | { type: string; message: string }>(null);
 
   useEffect(() => { setHelpForm(null); setSavedAsk(null); }, [orderId]);
@@ -262,6 +271,7 @@ const page = () => {
     // mount, and the state below would otherwise still hold the previous order's
     // case row - printing one order's refund sentence above another order's.
     setOrderCase(null);
+    setHandPayoutRecorded(undefined);
     // Only a cash order needs this: a card order's own refundStatus is the line,
     // and a case read on every order page would be a request whose answer nothing
     // prints.
@@ -270,7 +280,10 @@ const page = () => {
     axiosInstance
       .get(`/order/api/cases/${orderId}`)
       .then((res) => {
-        if (!cancelled) setOrderCase(res.data?.case ?? null);
+        if (!cancelled) {
+          setOrderCase(res.data?.case ?? null);
+          setHandPayoutRecorded(caseHandPayoutAnswer(res.data));
+        }
       })
       // A 404 is the ordinary answer - most cash orders never open a case - so a
       // failed read shows no money line rather than the previous order's.
@@ -297,7 +310,7 @@ const page = () => {
       // A case that reads `manual_settled` without a hand payout behind it has no paid sentence to
       // print: two of the three writers that set that state pay nobody (row 2617), so the case row
       // stays silent here and the order's own row answers if it can.
-      (orderCase?.refundStatus === "manual_settled" && !ledgerNamesAPayer(orderCase?.handPayoutRecorded)
+      (orderCase?.refundStatus === "manual_settled" && !ledgerNamesAPayer(handPayoutRecorded)
         ? null
         : caseCashRefundLineFor(orderCase?.refundStatus)) ?? orderCashRefundLineFor(order?.refundStatus)
     : null;

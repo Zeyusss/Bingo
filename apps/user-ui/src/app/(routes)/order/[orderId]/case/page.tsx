@@ -9,7 +9,12 @@
 // nothing the buyer can do in one.
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
-import { refundLine, refundStatusOf, type RefundStatus } from "apps/user-ui/src/shared/refund-status";
+import {
+  caseHandPayoutAnswer,
+  refundLine,
+  refundStatusOf,
+  type RefundStatus,
+} from "apps/user-ui/src/shared/refund-status";
 import { ledgerNamesAPayer } from "@packages/utils/refund-copy";
 import { refundLineFor } from "@packages/utils/refund-copy";
 // The case row's refund words are not the order's, and a cash order has no order
@@ -199,6 +204,10 @@ const page = () => {
 
   const [help, setHelp] = useState<HelpState | null>(null);
   const [orderCase, setOrderCase] = useState<any>(null);
+  // The ledger's answer about who paid this case's refund, from the case route's response root - not
+  // from the case document, which does not carry it. `undefined` is a read that did not answer, and it
+  // is not the same as "nobody paid".
+  const [handPayoutRecorded, setHandPayoutRecorded] = useState<boolean | undefined>(undefined);
   // The order's own refund state, so this screen and the order page cannot read
   // the same money two ways.
   const [order, setOrder] = useState<any>(null);
@@ -283,7 +292,10 @@ const page = () => {
         if (state.openCase?.id || state.helpRequest?.caseOpenedAt || supportSaysCase) {
           try {
             const caseRes = await axiosInstance.get(`/order/api/cases/${orderId}`);
-            if (!cancelled) setOrderCase(caseRes.data?.case ?? null);
+            if (!cancelled) {
+              setOrderCase(caseRes.data?.case ?? null);
+              setHandPayoutRecorded(caseHandPayoutAnswer(caseRes.data));
+            }
           } catch (error: any) {
             if (cancelled) return;
             const status = error?.response?.status;
@@ -295,6 +307,9 @@ const page = () => {
             // a state nobody read.
             if (status === 404 && !supportSaysCase && state.openCase) {
               setOrderCase(state.openCase);
+              // The request's own copy of the case has no ledger answer behind it, so this page names
+              // no payer until a case read answers.
+              setHandPayoutRecorded(undefined);
             } else {
               setCaseLoadError("We could not load your case. Try again.");
             }
@@ -334,7 +349,7 @@ const page = () => {
   // nothing here rather than naming a payer: the two closes that set `manual_settled` without paying
   // anyone (the lost-chargeback close and the provider-paid close) are exactly the ones a buyer must
   // not be told we paid (row 2617).
-  const payerNamed = ledgerNamesAPayer(orderCase?.handPayoutRecorded);
+  const payerNamed = ledgerNamesAPayer(handPayoutRecorded);
   const cashRefundLine =
     order && isCashOnDelivery(order.paymentMethod) && (caseRefundStatus !== "manual_settled" || payerNamed)
       ? caseCashRefundLineFor(caseRefundStatus)
