@@ -780,6 +780,13 @@ const page = () => {
   // the row's committed and settled figures, and the amountless-legacy arm that used to suppress
   // it answered a question about the money that had already moved rather than the money still to
   // come. The other sentences that need the settled figure read it where they use it.
+  // The sentence picks its phrase by whether anything has settled, and names both figures when
+  // there are two. Nothing settled means there is no "rest" of anything the buyer has seen: the
+  // whole commitment is still to come, so the sentence says so without the "of the X" clause.
+  // Something settled means the figure is a remainder of the committed refund rather than of the
+  // order, so the commitment is named beside it - the block above prints Remaining, which is total
+  // less settled, and an unanchored number would read as a second answer to the same question.
+  //
   // The figure the sentence prints is the money the row says is committed and not yet paid: what a
   // decision or a hand payout put on the order (`refundedMinor`) less what has actually settled.
   // Both figures are already in this payload. The remainder over the total is a different question
@@ -788,6 +795,7 @@ const page = () => {
   // where 300.00 was, and nothing at all on the one mixed row where the sentence was true. The
   // gate and the figure have to answer the same question or the sentence is wrong whichever way
   // the row is shaped.
+  const refundSettledSoFarMinor = Math.round(Number(order?.refundSettledMinor ?? 0));
   const refundInFlightMinor =
     order?.refundedMinor == null
       ? null
@@ -806,7 +814,9 @@ const page = () => {
       refundStatus: order?.refundStatus,
       caseRefundStatus: orderCase?.refundStatus,
     })
-      ? `We are finishing the rest of the refund: ${formatEgp(refundInFlightMinor / 100)} is still to be refunded to you.`
+      ? refundSettledSoFarMinor > 0
+        ? `We are finishing your refund: ${formatEgp(refundInFlightMinor / 100)} of the ${formatEgp(Math.round(Number(order.refundedMinor)) / 100)} is still to be paid to you.`
+        : `We are finishing your refund: ${formatEgp(refundInFlightMinor / 100)} is still to be paid to you.`
       : null;
   const partialRefundLine = refundView.kind === "partial"
     ? refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))

@@ -537,7 +537,7 @@ it("promises the rest only when a payment is committed and unpaid", async () => 
   // 200.00 committed and 100.00 settled, so 100.00 is the money in flight - not the 337.25 the
   // remainder over the total would give.
   expect(finishing).toBe(
-    "We are finishing the rest of the refund: 100 EGP is still to be refunded to you.",
+    "We are finishing your refund: 100 EGP of the 200 EGP is still to be paid to you.",
   );
 });
 
@@ -556,7 +556,7 @@ describe("the figure the promise prints is the money committed and unpaid", () =
       .trim();
     // 300.00 committed, 150.00 settled. The remainder over the total would have been 350.00.
     expect(finishing).toBe(
-      "We are finishing the rest of the refund: 150 EGP is still to be refunded to you.",
+      "We are finishing your refund: 150 EGP of the 300 EGP is still to be paid to you.",
     );
   });
 
@@ -572,7 +572,7 @@ describe("the figure the promise prints is the money committed and unpaid", () =
     // 300.00 committed and nothing settled, so all 300.00 is in flight. Reading the committed
     // figure as "money already back" gave 200.00 here, understating the payment by 100.00.
     expect(finishing).toBe(
-      "We are finishing the rest of the refund: 300 EGP is still to be refunded to you.",
+      "We are finishing your refund: 300 EGP is still to be paid to you.",
     );
   });
 
@@ -596,7 +596,29 @@ describe("the figure the promise prints is the money committed and unpaid", () =
       .replace(/\s+/g, " ")
       .trim();
     expect(finishing).toBe(
-      "We are finishing the rest of the refund: 300 EGP is still to be refunded to you.",
+      "We are finishing your refund: 300 EGP is still to be paid to you.",
+    );
+  });
+
+  it("names the committed refund only when something has settled", async () => {
+    // The phrase selection rather than the figure: with nothing settled there is no "rest" of
+    // anything the buyer has seen, so the sentence names one number; with something settled the
+    // figure is a remainder of the committed refund, so the commitment is named beside it and
+    // cannot be read as the rest of the order. Collapsing either branch into the other reds this,
+    // and so does dropping the second interpolation.
+    route(order({ refundStatus: "manual_pending", refundSettledMinor: 0, rowRefundedMinor: 30000 }));
+    render(<OrderPage />);
+    await screen.findByTestId("money-block");
+    expect((screen.getByTestId("refund-finishing").textContent ?? "").replace(/\s+/g, " ").trim()).toBe(
+      "We are finishing your refund: 300 EGP is still to be paid to you.",
+    );
+
+    cleanup();
+    route(order({ refundStatus: "manual_pending", refundSettledMinor: 15000, rowRefundedMinor: 30000 }));
+    render(<OrderPage />);
+    await screen.findByTestId("money-block");
+    expect((screen.getByTestId("refund-finishing").textContent ?? "").replace(/\s+/g, " ").trim()).toBe(
+      "We are finishing your refund: 150 EGP of the 300 EGP is still to be paid to you.",
     );
   });
 });
