@@ -49,7 +49,13 @@ const WALK = (dir, out = []) => {
 // of this accepted any word-shaped token, so "redirecting" and "hidden." entered the vocabulary and
 // every assertion on "red" or "hidden" looked hazardous. A vocabulary that includes English is a
 // vocabulary that reports noise.
-const CLASS_TOKEN = /^[!-]?[a-z][a-z0-9]*(?:[-:/][a-z0-9.[\]%/]+)*$/;
+//
+// One character class and one star, on purpose. The first form of this pattern was
+// `[a-z0-9]*(?:[-:/][a-z0-9.[\]%/]+)*`, whose inner class repeats characters the outer separator also
+// matches, so a token of "a-" followed by many "%/" could be split the same way exponentially many
+// times: CodeQL flagged it as a high-severity ReDoS and it was right - a guard that can be hung by
+// the string it inspects is worse than a narrower guard. This shape cannot backtrack into itself.
+const CLASS_TOKEN = /^[!-]?[a-z][a-z0-9:.[\]%/_-]*$/;
 // A literal counts as a class list when every token in it is class-shaped and at least one token
 // carries a Tailwind separator - a hyphen or a variant colon. Prose fails both halves.
 const CLASS_LIST = (body) => {
@@ -60,6 +66,8 @@ const CLASS_LIST = (body) => {
 };
 // Where a class is written: `className=`, `cn(` and a class-list prop. Position is what makes a
 // token a class, not token count - `className="hidden"` is a class and `"hidden"` in prose is not.
+// That is also why this rule can be broad without being noisy: prose is never in a className
+// position, so the matcher does not have to guess from the token's shape whether it is a class.
 // Requiring whitespace here was the hole the reviewer drove: a component adding className="zz-probe-2"
 // on its own never entered the vocabulary, so an old toContain("zz-probe") stayed green.
 const CLASS_POSITION = /(?:className\s*=\s*|\bcn\(\s*|\bclass\s*=\s*|\b(?:containerClassName|itemClassName|wrapperClassName)\s*=\s*)(["'`])([^"'`\n]{1,400})\1/g;
@@ -144,7 +152,7 @@ const DECIDED = [
     value: "desktopWidth",
     negated: false,
     verdict: "undecidable",
-    why: "A parameter of describe.each. The table is a literal array in the same file, so the values can be read - this reader does not resolve a describe.each row parameter, which is a smaller and truer statement than saying no static read can name it. Resolving it means binding the parameter to its position in each row.",
+    why: "A parameter of describe.each. The table is a literal array in the same file, so the values can be read - this reader does not resolve a describe.each row parameter, which is a smaller and truer statement than saying no static read can name it. Resolving it means binding the parameter to its position in each row. The two values in that table are w-[500px] and w-80, and neither is a prefix of the other, so the site would report safe even fully resolved: this exemption declines to prove an absence rather than hiding a hazard.",
   },
   {
     file: "tests/unit/seller-withdrawals-paid-short-chip.spec.tsx",
