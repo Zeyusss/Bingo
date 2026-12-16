@@ -1278,6 +1278,10 @@ export const settleManualRefund = async (input: {
         // figure this settle just set, so a row some other writer moved is not described by this event.
         // The writer also answers zero for a key its log already holds, which is the second way this
         // claim misses and the one a retried settle would meet if it ever reached here.
+        //
+        // The `"refunded"` here is coupled to the status the write above sets, on purpose: change one
+        // and this claim matches nothing, which refuses every payout at the append instead of at the
+        // write that moved the status. A change to that literal is a change to this line.
         where: {
           id: orderCase.orderId,
           refundStatus: "refunded",

@@ -459,9 +459,10 @@ it("appends one event for a settle that is attempted twice", async () => {
 it("makes the order's fold read the money as back, which is the sentence the buyer's page prints", async () => {
   // The reason the row exists: the buyer's order page folds the order's log for its money line, and a
   // settle that wrote only the case's timeline left that fold saying the refund was still pending - so
-  // the page printed that it could not confirm the refund, over money that had moved. The whole order,
-  // so the fold has to reach the state the page words as "refunded" rather than "partly refunded".
-  readAs({ ...orderRow, refundedMinor: 1000_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
+  // the page printed that it could not confirm the refund, over money that had moved. The row is the one
+  // that produces the word: a 300.00 decision reserved on a 1000.00 order, so the fold words it
+  // "partly_refunded" because 300.00 of 1000.00 is not the whole of it.
+  readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
 
   await settle();
 
@@ -538,4 +539,25 @@ it("claims the row it just settled when it appends the event", async () => {
     refundStatus: "refunded",
     refundedMinor: 300_00,
   });
+});
+
+it("refuses to commit the payout when the append's claim misses", async () => {
+  // The rollback that keeps money from committing without its event: the settle's own clear matches the
+  // row and the append's claim does not, which is the shape a row moved by something else leaves behind.
+  // The throw is what rolls the ledger row and the case event back with the columns.
+  readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
+  // Every other write on the row matches; only the append's own claim - the one that names the status
+  // and the committed figure this settle set - comes back empty.
+  db.__tx.orders.updateMany.mockImplementation(async (args: any) => {
+    const where = args?.where ?? {};
+    const isAppendClaim = where.refundStatus === "refunded" && "refundedMinor" in where;
+    return { count: isAppendClaim ? 0 : 1 };
+  });
+
+  await expect(settle()).rejects.toThrow(/could not take its refund event/);
+  // The ledger row is written before this throw, inside the transaction the throw aborts: the double
+  // cannot roll it back, so what this case pins is the refusal itself. In the database the abort is the
+  // transaction's own - the ledger row, the cleared columns and the case event go back with the error -
+  // and the throw is the only thing standing between a payout and a log that does not carry it.
+  expect(settlementDebits()).toHaveLength(1);
 });
