@@ -74,6 +74,15 @@ const TOOL_NAMES = [
 const CREDITED_BY =
   /\b(?:written|generated|authored|created|produced|made|committed|pushed|implemented|reviewed)\s+by\s+(?:an?\s+|the\s+)?(?:ai|a\.i\.|agent|assistant|bot|model|llm|tool)\b/i;
 
+// The two forms a lane actually writes, and neither has a "by" for the rule above to hold onto:
+// "AI-generated" is the noun hyphen-joined to the participle, and "AI wrote the summary" is the
+// noun in front of the verb. Both credit the tool as plainly as "written by an agent" does, and
+// both passed the rule above, which is why they are here rather than folded into it.
+const CREDITED_ATTRIBUTIVE =
+  /\b(?:ai|a\.i\.|agent|assistant|bot|model|llm|tool)-(?:generated|written|authored|created|produced)\b/i;
+const CREDITED_SUBJECT =
+  /\b(?:ai|a\.i\.|agent|assistant|bot|model|llm|tool)\s+(?:wrote|generated|authored|created|produced|made)\b/i;
+
 // Cursor is the one name that is also ordinary vocabulary here, so it needs context: beside the
 // editor it names, or in the phrase that credits it. The database word and the pointer class are
 // both lowercase and neither is adjacent to those.
@@ -98,6 +107,10 @@ const rules = [
     },
   },
   { name: "a claim that something else wrote it", find: (text) => CREDITED_BY.exec(text)?.[0] ?? null },
+  {
+    name: "a claim that something else wrote it, with no 'by'",
+    find: (text) => CREDITED_ATTRIBUTIVE.exec(text)?.[0] ?? CREDITED_SUBJECT.exec(text)?.[0] ?? null,
+  },
   { name: "the editor's name in its own context", find: (text) => CURSOR_AS_THE_TOOL.exec(text)?.[0] ?? null },
   { name: "a co-authored-by trailer", find: (text) => CO_AUTHORED.exec(text)?.[0] ?? null },
   { name: "the robot emoji", find: (text) => ROBOT.exec(text)?.[0] ?? null },

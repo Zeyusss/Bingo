@@ -106,6 +106,17 @@ describe("accurate technical prose passes", () => {
     expect(result.status).toBe(0);
   });
 
+  it("passes those nouns with an ordinary verb after them", () => {
+    const dir = repo();
+    const result = field(
+      dir,
+      "pr-body",
+      "The agent retries three times, the assistant renders the queue, and the bot pages on a timer.",
+    );
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
   it("passes a sentence about the editor's own caret", () => {
     const dir = repo();
     const result = field(dir, "review 1", "The editor cursor moves to the end of the line after the write.");
@@ -127,6 +138,35 @@ describe("a real attribution is refused, and the refusal names the field", () =>
     const result = field(dir, "review 2", "This was written by an AI assistant overnight.");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("NAME GATE FAIL [review 2]");
+  });
+
+  it("refuses the attributive form, which has no 'by' to hold onto", () => {
+    // This passed the gate before the shape was added, and it is the form a lane is most likely to
+    // write: the noun hyphen-joined to the participle, with no "by" anywhere in the sentence.
+    const dir = repo();
+    const result = field(dir, "commit message", "The AI-generated copy is stale after the rename.");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("NAME GATE FAIL");
+  });
+
+  it("refuses the subject-first form, which has no 'by' either", () => {
+    const dir = repo();
+    const result = field(dir, "pr-body", "AI wrote the summary and a person checked it.");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("NAME GATE FAIL");
+  });
+
+  it("refuses both forms whichever noun or verb they use", () => {
+    const dir = repo();
+    for (const text of [
+      "an agent-generated fixture",
+      "the model produced the table",
+      "the bot created the file",
+      "the assistant authored the note",
+    ]) {
+      const result = field(dir, "review 2", text);
+      expect({ text, status: result.status }).toEqual({ text, status: 1 });
+    }
   });
 
   it("refuses the editor's name in its own context", () => {
