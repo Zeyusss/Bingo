@@ -112,10 +112,17 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   // "On screen" has to be tested, not assumed. A dialog that stays mounted and hidden - display:none,
   // the hidden attribute, aria-hidden, visibility:hidden - must not stop this sheet answering Escape,
   // or the sheet goes deaf the day a modal stops being unmounted on close. This is a DOM-level test
-  // and not a paint test: it catches every way this app hides a layer, and it cannot see an overlay
-  // that is neither a dialog nor hidden - a popover or a menu above the sheet does not block Escape.
-  // The honest general test is "is there a visible layer above me", which a layer registry would
-  // answer and this query only approximates.
+  // and not a paint test, and its reach is exactly the four signals below, not every way a layer can
+  // be hidden. el.style reads inline style only, so a layer hidden by class - className="hidden",
+  // which is how most of this app hides things - leaves style.display empty and reads as shown here.
+  // No dialog in the tree is hidden that way today. A getComputedStyle version would not close the
+  // gap in this suite either: jsdom applies no Tailwind stylesheet, so the computed value would read
+  // as shown regardless of class and the assertion would pass without testing anything. If a dialog
+  // ever does start hiding by class, the failure is that Escape stops closing this sheet - something
+  // a person sees, not something that goes quiet. It also cannot see an overlay that is neither a
+  // dialog nor hidden: a popover or a menu above the sheet does not block Escape. The honest general
+  // test is "is there a visible layer above me", which a layer registry would answer and this query
+  // only approximates.
   const isShown = (el: Element): boolean => {
     if (!(el instanceof HTMLElement)) return false;
     if (el.hidden) return false;

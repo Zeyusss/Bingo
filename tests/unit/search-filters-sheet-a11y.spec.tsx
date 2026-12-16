@@ -102,7 +102,18 @@ it("does not answer Escape when a modal is open above it", () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("still answers Escape when a dialog above it is mounted but hidden", () => {
+// The four signals isShown reads, one case each: a case that only ever hid a dialog with display:none
+// held one arm and left the other three free to be deleted with the suite green. What this file still
+// cannot reach is a layer hidden by class, because el.style reads inline style and jsdom applies no
+// stylesheet - that limit is stated at isShown rather than tested around.
+const hideAbove: [string, (el: HTMLElement) => void][] = [
+  ["display:none", (el) => (el.style.display = "none")],
+  ["the hidden attribute", (el) => (el.hidden = true)],
+  ["aria-hidden", (el) => el.setAttribute("aria-hidden", "true")],
+  ["visibility:hidden", (el) => (el.style.visibility = "hidden")],
+];
+
+it.each(hideAbove)("still answers Escape when a dialog above it is mounted but hidden by %s", (_signal, hide) => {
   // A dialog that stays in the DOM and is hidden must not make the sheet deaf: this is the state a
   // kept-mounted modal would leave behind, and the role query alone cannot tell it from an open one.
   const onClose = jest.fn();
@@ -110,7 +121,7 @@ it("still answers Escape when a dialog above it is mounted but hidden", () => {
   const hiddenModal = document.createElement("div");
   hiddenModal.setAttribute("data-probe", "hidden-modal");
   hiddenModal.setAttribute("role", "dialog");
-  hiddenModal.style.display = "none";
+  hide(hiddenModal);
   document.body.appendChild(hiddenModal);
 
   fireEvent.keyDown(document, { key: "Escape" });
