@@ -151,6 +151,80 @@ export const cancelRefundPriceArms = (order: {
       ]
     : [];
 
+/**
+ * The cap and the base a cancellation queues, computed once.
+ *
+ * Two writes need the same two figures: the claim, which writes them, and the undo's
+ * release arms, which pin them so the undo can only take back the cap this request
+ * queued. A second copy of the arithmetic is how the two drift apart - and the pin
+ * would then refuse its own claim, or worse, match a figure somebody else wrote.
+ */
+export const refundCapThisCancelQueues = (order: {
+  total?: number | null;
+  refundedMinor?: number | null;
+  refundSettledMinor?: number | null;
+}): { owedMinor: number; baseMinor: number } => ({
+  // What a person would owe if the retries stop helping.
+  owedMinor: Math.max(0, orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))),
+  // The marker this cap is measured from, from the same row the cap's refundedMinor came
+  // from, so the two figures are from one instant. A cap without a base is priced as though
+  // the whole order's history settled against it (row 1300).
+  baseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+});
+
+/**
+ * The arms an undo carries so it takes back only the cap this cancellation queued.
+ *
+ * The not-issued undo puts an order back after the provider answered that no refund was
+ * issued. It used to write the status, the delivery step and a null refund status and stop
+ * there, which left `refundOwedMinor`, `refundSettledBaseMinor` and `refundNote` on a row
+ * that had gone back to Paid: `refundStillOwedMinor` then answers the whole order, and
+ * `refundOwedReading` prices it, so the seller's own card says a refund is waiting to be
+ * sent on an order nobody ever refunded. No queue shows the row, because every queue arm
+ * needs a decided refund status and the status is null.
+ *
+ * Pinned, not cleared blind: the undo's own where proves the row is Cancelled with a
+ * pending refund, which is not the same as proving the figure on it is the one this
+ * request wrote. A case decision or a settlement landing between the claim and the undo
+ * moves these figures, and an unpinned clear would erase that obligation. So each figure is
+ * pinned to what this claim computed, and the same predicate the claim uses decides which
+ * pin applies: the chargeback-loss arm queues no figures at all (it writes nulls, because
+ * the bank already returned the payment), and a pin there would be wrong in the other
+ * direction.
+ *
+ * A pin that misses is not an error. The undo leaves the row Cancelled with a pending
+ * refund, which is the state the settle sweep selects and sends - so a refused undo hands
+ * the row to the path that owns it. Do not add a retry to it.
+ */
+export const cancelClaimReleaseArms = (order: {
+  status: string;
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
+  total?: number | null;
+  refundedMinor?: number | null;
+  refundSettledMinor?: number | null;
+}): Record<string, any>[] => {
+  if (!pricesARefund(order)) return [];
+  const { owedMinor, baseMinor } = refundCapThisCancelQueues(order);
+  return [
+    sameNumberAsRead("refundOwedMinor", owedMinor),
+    sameNumberAsRead("refundSettledBaseMinor", baseMinor),
+  ];
+};
+
+/**
+ * What the undo writes to release the cap, beside the status it puts back. Empty on the
+ * arm that queued no figures, because there is nothing there for it to take back.
+ */
+export const cancelClaimReleaseData = (order: {
+  status: string;
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
+}): Record<string, any> =>
+  pricesARefund(order)
+    ? { refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null }
+    : {};
+
 export type CancelClaimResult = {
   salesRestored: Set<string>;
   /**
@@ -229,6 +303,9 @@ export const cancelOrderClaim = async (
   // still carry no loss, and a lost row must still carry the loss the decision saw. The
   // question itself is pricesARefund, the one definition the arms above share.
   const defaultGuard = cancelSafetyArms(order);
+  // The figures this cancellation queues when it prices a refund, computed once here so the
+  // claim's data and the undo's release arms cannot state different numbers.
+  const queuedCap = refundCapThisCancelQueues(order);
   const { unitsAlreadyReturned } = options;
   const result = await recordOrderEvent(
     tx,
@@ -308,19 +385,11 @@ export const cancelOrderClaim = async (
                 : options.asAdmin
                   ? `An operator cancelled this order: ${options.operatorReason ?? ""}. The refund needs a person. Whether the payment provider has already sent it is not recorded here.`
                   : "The buyer cancelled: the refund needs a person. Whether the payment provider has already sent it is not recorded here.",
-              // What a person would owe if the retries stop helping.
-              refundOwedMinor: Math.max(
-                0,
-                orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-              ),
-              // The marker this cap is measured from, taken from the same row the cap's
-              // own refundedMinor comes from, so the two figures are from one instant -
-              // and both pinned in the where above, so neither can move under the write.
-              // Both callers load the whole order row (cancelOrder's findUnique and the
-              // expiry decision's readOrder, neither with a select), so the column is
-              // always there. A cap without a base is priced as though the whole order's
-              // history settled against it (row 1300).
-              refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+              // The cap and the base, from the one definition the undo's release arms pin
+              // against (refundCapThisCancelQueues): both are priced from this caller's row
+              // and both are pinned in the where above, so neither can move under the write.
+              refundOwedMinor: queuedCap.owedMinor,
+              refundSettledBaseMinor: queuedCap.baseMinor,
             }
         : {}),
       ...(options.extraData ?? {}),

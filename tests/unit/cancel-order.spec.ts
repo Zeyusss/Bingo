@@ -1,6 +1,7 @@
 // Cancelling an order: paid and pending cash on delivery orders, stock given back, refund failures.
 import { refundedSettledSentence } from "../../packages/utils/refund-copy";
 import { deriveOrderState } from "@packages/utils/order-state";
+import { refundOwedReading, refundStillOwedMinor } from "@packages/utils/order-status";
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 
@@ -405,6 +406,74 @@ describe("cancelOrder", () => {
       where: { id: "p1", stock: { gte: 2 } },
       data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
+  });
+
+  it("takes back the cap, the base and the note it queued when the provider says no refund was issued", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    const { res } = await run(order);
+    expect(res.status).toHaveBeenCalledWith(502);
+
+    // claim, then the undo
+    const [claim, undo] = tx.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(claim.data).toMatchObject({
+      refundStatus: "pending",
+      refundOwedMinor: 10000,
+      refundSettledBaseMinor: 0,
+    });
+
+    // The row this request wrote, with the undo's own data applied to it - built from the two
+    // writes rather than by hand, so a field the undo forgets to clear is a field the readers
+    // below still see.
+    const afterUndo = { ...order, ...claim.data, ...undo.data };
+    expect(undo.data).toMatchObject({
+      status: "Paid",
+      refundStatus: null,
+      refundOwedMinor: null,
+      refundSettledBaseMinor: null,
+      refundNote: null,
+    });
+
+    // What a screen asks. Without the release the row reads Paid with a null status and
+    // refundStillOwedMinor answers the whole order - a refund waiting to be sent that nobody owes.
+    expect(refundStillOwedMinor(afterUndo)).toBe(0);
+    expect(refundOwedReading(afterUndo)).toEqual({ kind: "none" });
+
+    // The release is pinned to the two figures this request queued, so it cannot take back a cap
+    // a case decision or a settlement wrote between the claim and this undo.
+    expect(undo.where.AND).toEqual([{ refundOwedMinor: 10000 }, { refundSettledBaseMinor: 0 }]);
+  });
+
+  it("leaves the cap on the row when the provider refused the request, because that refund is still owed", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("provider-refused");
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    const { res } = await run(order);
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    // The claim only. A refused request is a refund a person still has to send, so there is no
+    // undo here and nothing to release: the cap and the note have to survive.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    const claimed = { ...order, ...tx.orders.updateMany.mock.calls[0][0].data };
+    expect(claimed.refundOwedMinor).toBe(10000);
+    expect(claimed.refundNote).toEqual(expect.any(String));
+    expect(refundStillOwedMinor(claimed)).toBe(10000);
+    expect(refundOwedReading(claimed)).toEqual({ kind: "priced", owedMinor: 10000 });
   });
 
   it("aborts the whole undo when the stock cannot be taken back, and says the order stays cancelled", async () => {

@@ -15,7 +15,13 @@ import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
-import { cancelOrderClaim, cancelRefundPriceArms, cancelSafetyArms } from "../../utils/order-cancel";
+import {
+  cancelClaimReleaseArms,
+  cancelClaimReleaseData,
+  cancelOrderClaim,
+  cancelRefundPriceArms,
+  cancelSafetyArms,
+} from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import {
@@ -7791,11 +7797,28 @@ export const cancelOrder = async (
                 data: { status: order.status, deliveryStatus: order.deliveryStatus ?? null },
               },
               {
-              where: { id: orderId, status: "Cancelled", refundStatus: "pending" },
+              // The row must still be the one this request cancelled and queued a refund on, and
+              // the two figures it queued must still be the ones this request computed: the
+              // release below takes back a cap, and a cap somebody else wrote is not this undo's
+              // to take. A pin that misses is not a failure - the row stays Cancelled with a
+              // pending refund, which is the state the settle sweep selects and sends, so a
+              // refused undo hands the row to the path that owns it. Do not add a retry here.
+              where: {
+                id: orderId,
+                status: "Cancelled",
+                refundStatus: "pending",
+                AND: cancelClaimReleaseArms(order),
+              },
               data: {
                 status: order.status,
                 deliveryStatus: order.deliveryStatus,
                 refundStatus: null,
+                // The cap, the base and the note this cancellation queued go back with the
+                // status. Leaving them was a false money fact with a reader and no queue: the
+                // order reads Paid, refundStatus is null, and refundStillOwedMinor answers the
+                // whole order - which refundOwedReading prices, so the seller's own card says a
+                // refund is waiting to be sent on an order nobody refunded.
+                ...cancelClaimReleaseData(order),
                 updatedAt: new Date(),
               },
             });
