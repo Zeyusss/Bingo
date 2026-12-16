@@ -488,6 +488,24 @@ import {
 } from "../../apps/admin-ui/src/utils/refund-queue";
 
 describe("refundReason", () => {
+  it("does not describe a retry that has not run yet", () => {
+    // The refund record is written before the provider call, so a row reaches "pending" with no
+    // attempt counted - a send that is in flight, or one that crashed before it was counted. The
+    // retry sentence described a history that did not exist yet.
+    // The record is written before the provider call, so this row cannot be told from one whose
+    // process died between the record and the call: the sentence claims only what both share.
+    expect(refundReason({ id: "o", refundStatus: "pending", refundAttempts: 0 })).toBe(
+      "A refund is recorded for this order and has not settled yet. The sweep checks with the provider before a person is asked."
+    );
+    // Where attempts were made, the retry sentence still holds and still counts them.
+    expect(refundReason({ id: "o", refundStatus: "pending", refundAttempts: 2 })).toBe(
+      "Automatic retries have not settled this refund after 2 attempts. It needs a person now."
+    );
+    expect(refundReason({ id: "o", refundStatus: "pending", refundAttempts: 1 })).toBe(
+      "Automatic retries have not settled this refund after 1 attempt. It needs a person now."
+    );
+  });
+
   it("sends a person to the case when the provider paid a hand refund", () => {
     // Row 633. The order reads "refunded" because the provider sent the money, and
     // the case is still decided + manual_pending. Reading only the order's state,

@@ -273,6 +273,15 @@ export function refundReason(order: RefundQueueRow): string {
       return "The payment provider could not send this refund, so it has to be sent by hand.";
     case "pending": {
       const attempts = Number(order.refundAttempts ?? 0);
+      // A fresh obligation reaches this state before the first send: the refund record is written
+      // ahead of the provider call so a crash cannot lose it. At zero attempts the retry sentence
+      // described something that had not happened yet - and this row cannot be told from one whose
+      // process died between the record and the call, so the sentence claims only what both share:
+      // a refund is recorded, it has not settled, and the next sweep asks the provider before a
+      // person is asked. It does not say a send started, because on one of those two rows none did.
+      if (attempts === 0) {
+        return "A refund is recorded for this order and has not settled yet. The sweep checks with the provider before a person is asked.";
+      }
       return `Automatic retries have not settled this refund after ${attempts} ${attempts === 1 ? "attempt" : "attempts"}. It needs a person now.`;
     }
     default:
