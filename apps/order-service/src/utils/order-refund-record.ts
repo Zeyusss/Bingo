@@ -759,6 +759,13 @@ export const raiseRefundedMinorToTotal = async (input: {
   });
   const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   if (recorded >= input.totalMinor) return { ok: true, refundedTotal: recorded };
+  // The money this raise moves: what the marker has not yet counted, bounded by the order's total.
+  // Not the column's shortfall, which is smaller by whatever a reservation committed without moving
+  // it. Computed here so the marker write and the event below cannot state different figures.
+  const movedMinor = Math.max(
+    0,
+    input.totalMinor - Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0))),
+  );
   const differenceMinor = input.totalMinor - recorded;
   const unset = fresh?.refundedMinor === null || fresh?.refundedMinor === undefined;
   // The ids this raise would count, refused in code rather than in the where: an id the row
@@ -820,7 +827,9 @@ export const raiseRefundedMinorToTotal = async (input: {
       ...settledMarkerFor({
         currentMarker: fresh?.refundSettledMinor ?? null,
         statusBefore: fresh?.refundStatus ?? null,
-        amountMovedMinor: Math.max(0, input.totalMinor - Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)))),
+        // The figure this raise moves, computed once above: the marker write and the event both
+        // state it, and two inline copies of it are two places for a later edit to leave behind.
+        amountMovedMinor: movedMinor,
         committedTotalAfterMinor: input.totalMinor,
         now: new Date(),
         refundIds: input.refundIds ?? undefined,
@@ -845,8 +854,7 @@ export const raiseRefundedMinorToTotal = async (input: {
     where: { id: input.orderId },
     select: { refundSettledMinor: true },
   });
-  const markerBeforeMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
-  const movedMinor = Math.max(0, input.totalMinor - markerBeforeMinor);
+
   const markerAfterMinor = Math.max(0, Math.round(Number(after?.refundSettledMinor ?? 0)));
   const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0).sort();
   const settledInOrderLog = movedMinor > 0 ? await recordOrderEventIn(

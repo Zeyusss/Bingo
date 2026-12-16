@@ -412,20 +412,35 @@ describe("clearing an unattributed refund", () => {
   });
 
   it("reads full from the marker, not from the committed figure", async () => {
-    // The two sources disagree on this row: the add brings the committed figure to the order's
-    // total, while the marker this write leaves is still below it. A `full` read off `refundedMinor`
-    // would say the order was refunded in full; the marker says part of the money has not been
-    // recorded as settled, and the marker is what a hand payout is priced from.
-    const row = {
+    // The row a reservation leaves behind: 100.00 committed, no marker, and a 200.00 attribution on
+    // a 300.00 order. The add brings the committed figure to the order's total, while the marker this
+    // write raises lands at 200.00 - so `full` from the committed figure would say the order was
+    // refunded in full and `full` from the marker says part of the money has not been recorded as
+    // settled. The marker is the answer, because the marker is what a hand payout is priced from.
+    //
+    // The double is stateful on purpose: a static `findUnique` would hand the re-read the pre-write
+    // row, and the assertion would then be about the mock rather than about the row this write
+    // leaves. Here the write's own increment lands in `state`, and the re-read answers what it left.
+    const state: Record<string, any> = {
       id: "order-1",
       total: 300,
       refundedMinor: 100_00,
-      refundSettledMinor: 100_00,
+      refundSettledMinor: 0,
       refundStatus: "manual_pending",
       refundUnattributedAt: new Date(),
     };
-    db.orders.findUnique.mockResolvedValue({ ...row });
-    tx.orders.findUnique.mockResolvedValue({ ...row });
+    db.orders.findUnique.mockResolvedValue({ ...state });
+    tx.orders.findUnique.mockImplementation(async () => ({ ...state }));
+    tx.orders.updateMany.mockImplementation(async ({ data }: any) => {
+      for (const [key, value] of Object.entries(data ?? {})) {
+        if (value && typeof value === "object" && "increment" in (value as any)) {
+          state[key] = Number(state[key] ?? 0) + Number((value as any).increment);
+        } else if (value !== undefined) {
+          state[key] = value;
+        }
+      }
+      return { count: 1 };
+    });
 
     await run({ amountMinor: 200_00 });
 
@@ -433,7 +448,10 @@ describe("clearing an unattributed refund", () => {
       .map((call: any[]) => call[0].data)
       .filter((data: any) => data?.kind === "refund_settled");
     expect(settled).toHaveLength(1);
-    // The committed figure this write leaves is the total; the marker it reads back is 100.00.
+    expect(settled[0].data.amountMinor).toBe(200_00);
+    // The row the write left: the committed figure at the total, the marker below it.
+    expect(state.refundedMinor).toBe(300_00);
+    expect(state.refundSettledMinor).toBe(200_00);
     expect(settled[0].data.full).toBe(false);
   });
 
