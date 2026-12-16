@@ -38,7 +38,7 @@ const CHECKOUT_GONE_FALLBACK =
 const TRANSIENT_CHECKOUT_FAILURE =
     "We could not reach the payment service just now. Nothing has been charged.";
 const TRANSIENT_CARD_FAILURE =
-    "We could not start the card payment just now, and nothing has been charged. Try again in a moment.";
+    "We could not start the card payment just now, and nothing has been charged. Try again.";
 
 function CheckoutContent() {
     const [clientSecret,setClientSecret] = useState("");
@@ -74,6 +74,10 @@ function CheckoutContent() {
     // its own screen with a retry that re-runs the same request - "Payment
     // Failed" would claim a payment was attempted and failed.
     const [verifyFailed,setVerifyFailed] = useState(false);
+    // Whether the failure on screen came with a route code. A coded refusal carries the sentence
+    // that says what to do, so the page's own "go back and try checking out again" tail is advice
+    // to retry under a sentence that has just refused it.
+    const [errorCoded,setErrorCoded] = useState(false);
     const [placingOrder,setPlacingOrder] = useState(false);
     // A failed cash-on-delivery placement (a price change, a stock change) is
     // shown on the page, not instead of it, so the buyer can try again or pay
@@ -174,6 +178,12 @@ function CheckoutContent() {
                     }
                     setCardUnavailableReason(refusal?.message ?? null);
                     setCheckoutClosed(refusal?.code === "checkout_closed");
+                    // `cardNotHeld` is what renders the "Try again" control inside the same
+                    // paragraph as the reason, and it is only ever true for the code whose whole
+                    // meaning is "ask again". A coded refusal gets no retry control, because the
+                    // sentence beside it may be telling the buyer that retrying cannot clear it -
+                    // advice and control disagreeing in one paragraph is how a buyer learns the
+                    // page does not mean what it says.
                     // A hold that could not be extended is worth retrying: the
                     // server refused before any money moved, and the same
                     // session can be asked again.
@@ -233,6 +243,7 @@ function CheckoutContent() {
                     setVerifyFailed(true);
                     return;
                 }
+                setErrorCoded(hasRouteCode(error));
                 setError(refusal?.message || "Something went wrong while preparing your payment.")
             } finally{
                 setLoading(false);
@@ -331,7 +342,12 @@ Back to Cart
 Payment Failed
 </h2>
 <p className="text-sm text-gray-600 mb-6">
-{error} <br  className="hidden sm:block"/> Please go back and try checking out again
+{error}
+{!errorCoded && (
+  <>
+    <br  className="hidden sm:block"/> Please go back and try checking out again
+  </>
+)}
 </p>
 <button
 onClick={()=>router.push("/cart")}

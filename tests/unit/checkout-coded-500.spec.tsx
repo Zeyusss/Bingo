@@ -105,7 +105,7 @@ it("keeps a 4xx refusal exactly as it was", async () => {
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
-it("shows the server's sentence for a coded 500 on the session read too", async () => {
+it("shows the server's sentence for a coded 500 on the session read too, with no retry and no retry tail", async () => {
   // The second site: the session and client secret read. Same distinction, same witness.
   // Every read fails here: the point is which sentence the session read's own catch chooses, and
   // the page makes more than one read on mount.
@@ -115,10 +115,30 @@ it("shows the server's sentence for a coded 500 on the session read too", async 
 
   render(<CheckoutPage />);
 
-  // The failure screen renders the sentence inside a paragraph that also carries the page's
-  // "go back and try again" tail, so this matches on the sentence inside the element's text
-  // rather than on the element's whole text.
-  await waitFor(() =>
-    expect(screen.getByText(new RegExp(SERVER_SENTENCE.slice(0, 40)))).toBeTruthy(),
-  );
+  // The failure screen renders the sentence inside a paragraph, so this matches on the sentence
+  // inside the element's text rather than on the element's whole text.
+  const paragraph = await waitFor(() => {
+    const found = screen.getByText(new RegExp(SERVER_SENTENCE.slice(0, 40)));
+    expect(found).toBeTruthy();
+    return found;
+  });
+  // Nothing appended: the paragraph holds the server's sentence and no more. The page's own copy
+  // carries a "go back and try checking out again" tail, and under a sentence that has just refused
+  // a retry that tail contradicts it - so the assertion is that the element's text ends where the
+  // sentence ends, not that any particular words are missing.
+  expect(paragraph.textContent?.trim()).toBe(SERVER_SENTENCE);
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+it("keeps the retry and the page's own copy when the session read fails uncoded", async () => {
+  // The transient arm, unchanged: an uncoded 5xx may be a blip, the retry is the right advice,
+  // and the page's copy is what the buyer reads.
+  getMock.mockRejectedValue({
+    response: { status: 500, data: { status: "error", message: "Internal Server Error" } },
+  });
+
+  render(<CheckoutPage />);
+
+  await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy());
+  expect(screen.queryByText(/Internal Server Error/)).toBeNull();
 });
