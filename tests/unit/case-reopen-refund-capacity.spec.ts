@@ -12,6 +12,24 @@
 // shape of a mock call.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 
+// The res a reopen answers through, recording what it said.
+//
+// `reopenCase` reports a refusal with `sendApiError` - `res.status(code).json(...)` - and not with
+// `next`. The double this replaced was `{ status: () => ({ json: () => {} }) }`, which swallows that
+// channel, so a refused reopen looked exactly like a successful one: the reservation stayed on the
+// order and the failure surfaced two assertions later as `ok: false` on the next decision, which
+// reads as a decision bug rather than a reopen one. Recording the answer is what makes the reopen
+// name itself, with its code, where it happened. All three reopens in this file read this, not only
+// the one CI happened to fail on.
+const reopenRes = () => {
+  const answers: Array<{ status: number; body: any }> = [];
+  const res: any = {
+    answers,
+    status: (code: number) => ({ json: (body: any) => { answers.push({ status: code, body }); } }),
+  };
+  return res;
+};
+
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: { get: jest.fn(), set: jest.fn(), del: jest.fn(), eval: jest.fn(), hset: jest.fn(), hgetall: jest.fn(), hdel: jest.fn() },
@@ -342,10 +360,16 @@ describe("a reopened case and the lines its abandoned round took", () => {
     // later as `ok: false` on the decision, which reads as a decision bug rather than a reopen one.
     // CI hit exactly that shape once; this line is what makes it name the reopen next time.
     const reopened = jest.fn();
-    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
-      status: () => ({ json: () => {} }),
-    } as any, reopened);
+    const answer = reopenRes();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, answer, reopened);
     expect(reopened).not.toHaveBeenCalled();
+    // And the reopen answered the success rather than a refusal. `reopenCase` refuses with
+    // `sendApiError` - `res.status(code).json(...)` - and never with `next`, so this line is what
+    // names a refusal at the point it happens instead of leaving it to surface two assertions later
+    // as a decision that could not be made.
+    expect(answer.answers).toHaveLength(1);
+    expect(answer.answers[0].status).toBe(200);
+    expect(answer.answers[0].body).toMatchObject({ reopened: true });
 
     const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(second).toMatchObject({ ok: true, refundStatus: "manual_pending" });
@@ -372,10 +396,16 @@ describe("a reopened case and the lines its abandoned round took", () => {
     // later as `ok: false` on the decision, which reads as a decision bug rather than a reopen one.
     // CI hit exactly that shape once; this line is what makes it name the reopen next time.
     const reopened = jest.fn();
-    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
-      status: () => ({ json: () => {} }),
-    } as any, reopened);
+    const answer = reopenRes();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, answer, reopened);
     expect(reopened).not.toHaveBeenCalled();
+    // And the reopen answered the success rather than a refusal. `reopenCase` refuses with
+    // `sendApiError` - `res.status(code).json(...)` - and never with `next`, so this line is what
+    // names a refusal at the point it happens instead of leaving it to surface two assertions later
+    // as a decision that could not be made.
+    expect(answer.answers).toHaveLength(1);
+    expect(answer.answers[0].status).toBe(200);
+    expect(answer.answers[0].body).toMatchObject({ reopened: true });
 
     const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(second).toMatchObject({ ok: true, refundStatus: "manual_pending" });
@@ -409,10 +439,16 @@ describe("a reopened case and the lines its abandoned round took", () => {
     // later as `ok: false` on the decision, which reads as a decision bug rather than a reopen one.
     // CI hit exactly that shape once; this line is what makes it name the reopen next time.
     const reopened = jest.fn();
-    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
-      status: () => ({ json: () => {} }),
-    } as any, reopened);
+    const answer = reopenRes();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, answer, reopened);
     expect(reopened).not.toHaveBeenCalled();
+    // And the reopen answered the success rather than a refusal. `reopenCase` refuses with
+    // `sendApiError` - `res.status(code).json(...)` - and never with `next`, so this line is what
+    // names a refusal at the point it happens instead of leaving it to surface two assertions later
+    // as a decision that could not be made.
+    expect(answer.answers).toHaveLength(1);
+    expect(answer.answers[0].status).toBe(200);
+    expect(answer.answers[0].body).toMatchObject({ reopened: true });
 
     const over = await decideCase({
       caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 300_00,
