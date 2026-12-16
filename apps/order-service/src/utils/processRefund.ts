@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import { stripeClientOptions } from "@packages/libs/stripe/client";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { isCashOnDelivery } from "./payment-method";
+import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 
 const logger = createLogger("order-service");
 
@@ -318,10 +319,20 @@ export const processRefund = async (
     // above, before this point.
   }
 
-  // The idempotency key makes a repeated call for the same order return the
-  // same refund instead of issuing a second one.
+  // The idempotency key makes a repeated call for the same PROMISE return the same refund instead
+  // of issuing a second one - and it must not make a different promise return the first one, which
+  // is what a key naming only the order did. An order can owe two refunds in turn: a case decides
+  // part of it, and the row is later re-queued for the rest, which the event side already records
+  // as its own promise (`pending-request:<owed>:<base>`, settle-pending-refund.ts:849). Under a
+  // per-order key the second send is the same request to the provider as the first, so the provider
+  // answers with the first refund, the caller reads success carrying the old refund's id, and the
+  // second amount never leaves while the row records it as moved.
+  //
+  // So the fallback names the figure this send moves. A retry of one promise keeps its key - the
+  // sweep's backoff sends the same `amountMinor` every pass - and a different figure is a different
+  // request. A caller that knows better passes its own key, as a case decision does.
   const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
-    idempotencyKey: options.idempotencyKey || `order-refund-${order.id}`,
+    idempotencyKey: options.idempotencyKey || refundPromiseKey(amount ?? 0, 0),
   });
 
   // The answer decides what is true, not the fact that the call returned. A

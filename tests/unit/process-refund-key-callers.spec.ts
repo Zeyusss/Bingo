@@ -363,7 +363,7 @@ describe("the shapes this scan refuses on purpose", () => {
 describe("the default the callers rely on", () => {
   it("is the order's own id, so a retry of one order asks for one refund", () => {
     const text = fs.readFileSync(DEFINITION, "utf8");
-    expect(text).toContain("idempotencyKey: options.idempotencyKey || `order-refund-${order.id}`");
+    expect(text).toContain("idempotencyKey: options.idempotencyKey || refundPromiseKey(amount, 0)");
   });
 
   it("is the only key the module derives, now that the repair send is deleted", () => {
@@ -372,6 +372,6 @@ describe("the default the callers rely on", () => {
     // repairs were ever the same request. The block is gone rather than gated: the sweep sends
     // under this key on its own backoff, which is the retry that was wanted all along.
     expect(text).not.toContain("order-refund-repair-");
-    expect(text).toContain("idempotencyKey: options.idempotencyKey || `order-refund-${order.id}`");
+    expect(text).toContain("idempotencyKey: options.idempotencyKey || refundPromiseKey(amount, 0)");
   });
 });

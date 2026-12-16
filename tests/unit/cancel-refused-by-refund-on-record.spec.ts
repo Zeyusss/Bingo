@@ -329,7 +329,13 @@ describe("a cancel on an order that has already had money back", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(mockProcessRefund).toHaveBeenCalledWith(
       expect.objectContaining({ total: 500 }),
-      expect.objectContaining({ amountMinor: 50000 }),
+      expect.objectContaining({
+        amountMinor: 50000,
+        // The promise, not the order: the key names what this send owes and what had settled when it
+        // was made, the same pair the order log's refund_committed discriminator uses. A key naming
+        // only the order made a second promise on one order a replay of the first at the provider.
+        idempotencyKey: "pending-request:50000:0",
+      }),
     );
   });
 

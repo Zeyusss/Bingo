@@ -11,6 +11,7 @@ import { formatDay } from "@packages/utils/date";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { cancelledInLogRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
+import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
@@ -7649,6 +7650,14 @@ export const cancelOrder = async (
                 // read as nothing at all - which is what this call did while the require above was
                 // untyped and the compiler could not see the shape.
                 amountMinor: refundOnRecord.outstandingMinor,
+                // The promise this send belongs to, from the same pair the order log's
+                // `refund_committed` discriminator uses. A key naming only the order made a second
+                // promise on the same order the same request as the first, so the provider answered
+                // with the first refund and the new amount never left.
+                idempotencyKey: refundPromiseKey(
+                  refundOnRecord.outstandingMinor,
+                  (order as any).refundSettledMinor ?? 0,
+                ),
               },
             );
     } catch (refundError) {

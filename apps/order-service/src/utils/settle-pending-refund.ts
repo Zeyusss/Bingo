@@ -11,6 +11,7 @@ import { recordOrderEventIn } from './order-events';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
 import type { RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
+import { refundPromiseKey } from '@packages/utils/refund-promise-key';
 import { readOrderLog } from "./order-log-rows";
 
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -408,7 +409,7 @@ export type SettleRefundDeps = {
     // The sweep asked refundAlreadyIssued itself before it got here, so the send must not
     // list the same intent again in one pass. And the figure it moves is what this row
     // still owes, not what the order cost.
-    options?: { amountMinor?: number; providerChecked?: boolean },
+    options?: { amountMinor?: number; providerChecked?: boolean; idempotencyKey?: string },
     // `manual` and `manualReason` are declared because the sweep branches on them: an
     // unread provider is its own state, and the type said the answer could not carry
     // the fact that made it manual. The specs never saw it - the injected double
@@ -813,6 +814,15 @@ export const settlePendingRefund = async (
         // below its total - cancelled after part of the money had already gone back - asks
         // the provider for the whole total and pays the buyer more than the order owes.
         amountMinor: owedMinor,
+        // The promise this send belongs to, from the same pair the `refund_committed` event below
+        // discriminates on (`pending-request:<owed>:<settled>`). Without it the send fell back to a
+        // key naming the order, so a second promise on one order - a partial settled and the rest
+        // re-queued - was the same request to the provider as the first: the provider answered with
+        // the first refund, this pass read success carrying its id, and the new amount never left.
+        idempotencyKey: refundPromiseKey(
+          Math.max(0, Math.round(Number(order.refundOwedMinor ?? owedMinor))),
+          order.refundSettledMinor,
+        ),
         // This function asked refundAlreadyIssued above and answered "not-issued" to get
         // here, so the send must not list the same intent a second time. In the options,
         // where the real send reads it: in the order it was read as nothing and every
