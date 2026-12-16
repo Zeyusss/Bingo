@@ -52,6 +52,20 @@ const recordSettledRefund = async (
    * list field is absent, and an omitted String[] is absent, not empty, which is most rows.
    */
   refundIds: string[] = [],
+  /**
+   * What this write moved, for the order's own log.
+   *
+   * The sweep settles a refund and, until row 1985, told only its own columns: the buyer's page
+   * folds the order's log for its money line, so an order the provider paid through this sweep read
+   * "we have not been able to confirm this refund yet" over money that was back. The event is
+   * appended in this write's transaction, after the columns it describes, so the two commit together
+   * or not at all.
+   *
+   * The amount is the caller's, not derived here: the marker column moves by this figure and the
+   * event says the same figure, and a writer that recomputed it from the row would be a second
+   * definition of what the sweep moved.
+   */
+  settlement?: { amountMovedMinor: number; at: Date },
 ): Promise<{ count: number }> => {
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
   return db.$transaction(async (tx: any) => {
@@ -83,6 +97,96 @@ const recordSettledRefund = async (
     });
     if (marked?.count !== 1) return marked ?? { count: 0 };
     await syncSellerLedgerInTransaction(orderId, tx, { refundEventId: "reconciled" });
+    // No money moved, so there is no money fact to log: a row whose marker already stands at the
+    // total settles to a zero payout, and an event saying so would key on the figures it did not
+    // move - two such rows build the same string, and the second append on the same row would meet
+    // the key it wrote and throw. Skipping keeps that row settleable on every sweep, and `full` is
+    // already right without it, because the marker is at the total.
+    if (settlement && settlement.amountMovedMinor > 0) {
+      // The figures the event states, read back from the row this transaction just wrote: the
+      // marker it landed on decides `full`, and the order's own total is what that is measured
+      // against. `orderTotalMinor` scales the major-unit column, the same helper the marker write
+      // above used, so the two cannot disagree about the total.
+      const after = await tx.orders.findUnique({
+        where: { id: orderId },
+        select: { refundSettledMinor: true, total: true },
+      });
+      const markerAfterMinor = Math.max(0, Math.round(Number(after?.refundSettledMinor ?? 0)));
+      const totalMinor = orderTotalMinor(after?.total);
+      const ids = (refundIds ?? []).filter((id) => typeof id === "string" && id.length > 0).sort();
+      const settledInOrderLog = await recordOrderEventIn(
+        tx,
+        {
+          orderId,
+          kind: "refund_settled",
+          actorType: "system",
+          actorId: null,
+          // The sweep's own identity, so it cannot collide with the case's events
+          // (`case-decision:<case>[:<gen>]`, `case-settled:<case>:<gen>`) and a retry appends
+          // nothing. The provider's refund ids are the identity of the money when it names them;
+          // a row whose provider answer carried none is keyed on the figures this write moved,
+          // which are the same on a retry because the row is `refunded` by then and the sweep does
+          // not select it again.
+          //
+          // That argument covers retries, not time: an order with no total records 0 here, so two
+          // separate settlements on two such rows would build the same string. The string is not
+          // unique on its own, and nothing relies on it being so - the row's status is what keeps a
+          // second settlement from happening at all, and this key is what keeps the same settlement
+          // from being written twice.
+          //
+          // Two means refuse the second write, and the status clause is the first of them: the
+          // compare-and-set in `recordSettledRefund` matches only a row still `pending` or
+          // `unverified`, so a row another writer moved between the load and this write matches
+          // nothing, the function returns before it reaches this append, and no event is written.
+          // The duplicate-key read is the second.
+          discriminator:
+            ids.length > 0
+              ? `sweep-settled:${ids.join("+")}`
+              : `sweep-settled:marker:${settlement.amountMovedMinor}:${markerAfterMinor}`,
+          at: settlement.at,
+          data: {
+            amountMinor: settlement.amountMovedMinor,
+            full: totalMinor > 0 && markerAfterMinor >= totalMinor,
+            // No case decided this money: the sweep settles what the provider already paid or has
+            // just been asked to pay, and the case id is the hand payout's field.
+            caseId: null,
+            // The provider's own refund when this write counted exactly one; a list of them is not
+            // a key, and the event says so rather than naming the first. This field is identity kept
+            // for a reconciliation that does not read it today: the fold reads only `amountMinor` and
+            // `full`, the replay and the jobs do not touch it, and none of the three UIs does either.
+            // Both writers of this event - this sweep and the hand settle - send it, and nothing
+            // consumes it yet.
+            //
+            // On the multi-refund path the payload carries none of the identity: two refunds and zero
+            // refunds both write null here, and there is no id field or list beside it. The ids do
+            // exist on the order row - `settledMarkerFor` pushes them onto `orders.refundSettledIds`
+            // in this same write - and they are joined into the discriminator as
+            // `sweep-settled:<id>+<id>`, which is an identity key and not a list: nothing parses it
+            // back (order-state.ts:487 says no reader depends on it). So a reconciliation that needs
+            // the ids reads the order row, not this log.
+            refundKey: ids.length === 1 ? ids[0] : null,
+          },
+        },
+        {
+          // The row this event describes, as this write left it: the status and the committed
+          // figure the settle set. A row another writer moved is not described by this event, and
+          // the writer's own duplicate-key read is the second refusal.
+          where: {
+            id: orderId,
+            refundStatus: "refunded",
+            refundedMinor: (data as any).refundedMinor,
+          },
+          data: {},
+        },
+      );
+      if (settledInOrderLog.count !== 1) {
+        // Committing the columns without the event is the defect this append closes, so the
+        // transaction rolls back rather than recording a settlement the order's log does not carry.
+        throw new Error(
+          `order ${orderId}: the settled refund could not take its refund event, so nothing was recorded`,
+        );
+      }
+    }
     return marked;
   });
 };
@@ -432,6 +536,11 @@ export const settlePendingRefund = async (
 
   if (answer === 'issued' && paidOut === 'succeeded') {
     // The money did move; only the status write was lost.
+    // The figure this write moves, in one place: the marker column and the event both state it.
+    const movedMinor = Math.max(
+      0,
+      orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
+    );
     const marked = await recordSettledRefund(db, order.id, {
       // The reservation and the note belong to a refund that was still waiting:
       // the money is back, so both go with it. The queue excludes refunded rows,
@@ -466,15 +575,12 @@ export const settlePendingRefund = async (
         // that moved in the gap matches nothing and writes nothing. Taking this from the
         // loaded row would let a stale read decide what the write means.
         statusBefore: 'pending',
-        amountMovedMinor: Math.max(
-          0,
-          orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
-        ),
+        amountMovedMinor: movedMinor,
         committedTotalAfterMinor: orderTotalMinor(order.total),
         now: new Date(now),
         refundIds: paidOutRefundIds,
       }).data,
-    }, paidOutRefundIds);
+    }, paidOutRefundIds, { amountMovedMinor: movedMinor, at: new Date(now) });
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
@@ -675,6 +781,10 @@ export const settlePendingRefund = async (
     }
 
     if (result.refunded) {
+      const movedMinor = Math.max(
+        0,
+        orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
+      );
       const recorded = await recordSettledRefund(db, order.id, {
         // The order records how much of it was refunded, the same field a case
         // decision caps itself at. A settled refund that leaves it out would let
@@ -709,15 +819,12 @@ export const settlePendingRefund = async (
           // that moved in the gap matches nothing and writes nothing. Taking this from the
           // loaded row would let a stale read decide what the write means.
           statusBefore: 'pending',
-          amountMovedMinor: Math.max(
-            0,
-            orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
-          ),
+          amountMovedMinor: movedMinor,
           committedTotalAfterMinor: orderTotalMinor(order.total),
           now: new Date(now),
           refundIds: result.refundId ? [result.refundId] : undefined,
         }).data,
-      }, result.refundId ? [result.refundId] : []);
+      }, result.refundId ? [result.refundId] : [], { amountMovedMinor: movedMinor, at: new Date(now) });
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another
       // writer moved the order off "pending" between the read and this write, so

@@ -116,9 +116,26 @@ const makeDeps = (overrides: any = {}) => {
     orders: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       // The write's own transaction re-reads the two id lists before it raises, so the double
-      // has to answer that read. A row with neither list is the ordinary shape.
-      findUnique: jest.fn().mockResolvedValue({ refundSettledIds: [], refundFailedIds: [] }),
+      // has to answer that read. A row with neither list is the ordinary shape. The version, the
+      // snapshot and the marker are what the order-event append reads in the same transaction: it
+      // states the figure the marker landed on against the order's own total.
+      findUnique: jest.fn().mockResolvedValue({
+        refundSettledIds: [],
+        refundFailedIds: [],
+        stateVersion: 1,
+        stateProjection: null,
+        lastEventAt: null,
+        refundSettledMinor: 0,
+        total: 100,
+      }),
     },
+    // The append writes the order's log and moves its version with one server-side statement.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+    $runCommandRaw: jest.fn().mockResolvedValue({ value: { stateVersion: 2 } }),
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   };

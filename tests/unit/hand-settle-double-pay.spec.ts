@@ -166,6 +166,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundAtProvider: async (...a: any[]) => ({ state: await mockRefundState(...a), refundIds: [] }),
 }));
 
+import { deriveOrderState } from "@packages/utils/order-state";
 import prisma from "@packages/libs/prisma";
 import { caseHandRefundPrice, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundRecord } from "../../apps/order-service/src/utils/order-refund-record";
@@ -337,13 +338,14 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
     };
     const deps = {
       prisma: {
-        order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+        order_events: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(async (args: any) => args?.data ?? {}) },
+        $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
         orders: {
           updateMany: jest.fn(async ({ data }: any) => {
             sweepApply(data);
             return { count: 1 };
           }),
-          findUnique: jest.fn(async () => ({ stateVersion: 1 })),
+          findUnique: jest.fn(async () => ({ stateVersion: 1, stateProjection: null, lastEventAt: null, refundSettledMinor: 0, total: 100 })),
         },
         notifications: { create: jest.fn(async () => ({})) },
         users: {
@@ -536,13 +538,14 @@ describe("the sweep's projection", () => {
     const written: Record<string, any> = {};
     const deps = {
       prisma: {
-        order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+        order_events: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(async (args: any) => args?.data ?? {}) },
+        $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
         orders: {
           updateMany: jest.fn(async ({ data }: any) => {
             Object.assign(written, data);
             return { count: 1 };
           }),
-          findUnique: jest.fn(async () => ({ stateVersion: 1 })),
+          findUnique: jest.fn(async () => ({ stateVersion: 1, stateProjection: null, lastEventAt: null, refundSettledMinor: 0, total: 100 })),
         },
         notifications: { create: jest.fn(async () => ({})) },
         users: {
@@ -638,19 +641,50 @@ describe("the marker the sweep writes when it settles a refund", () => {
     ...over,
   });
 
-  const sweepDeps = (written: any[]) => {
+  const sweepDeps = (written: any[], events: any[] = []) => {
+    // The row the writes leave behind, so the read the event append makes answers what this
+    // transaction wrote rather than a canned figure: the marker it lands on is what decides `full`.
+    const row: any = {
+      refundSettledMinor: 0,
+      total: 300,
+      stateVersion: 1,
+      stateProjection: null,
+      lastEventAt: null,
+    };
     const orders = {
       updateMany: jest.fn(async ({ data }: any) => {
         written.push(data);
+        for (const [key, value] of Object.entries(data ?? {})) {
+          if (value && typeof value === "object" && "increment" in (value as any)) {
+            row[key] = Number(row[key] ?? 0) + Number((value as any).increment);
+          } else {
+            row[key] = value;
+          }
+        }
         return { count: 1 };
+      }),
+      findUnique: jest.fn(async () => ({ ...row })),
+    };
+    // Stateful, because the writer refuses a second event for a key it already holds: a double that
+    // always answers "not there" cannot fail when the key stops being unique.
+    const order_events = {
+      findUnique: jest.fn(async (args: any) =>
+        events.find((row) => row?.idempotencyKey === args?.where?.idempotencyKey) ?? null,
+      ),
+      findMany: jest.fn(async () => events.map((_row, index) => ({ seq: index + 1 }))),
+      create: jest.fn(async (args: any) => {
+        events.push(args?.data ?? {});
+        return args?.data ?? {};
       }),
     };
     return {
       prisma: {
         orders,
+        order_events,
+        $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
         notifications: { create: jest.fn(async () => ({})) },
         users: { findUnique: jest.fn(async () => ({ id: "buyer-1" })) },
-        $transaction: (fn: any) => fn({ orders }),
+        $transaction: (fn: any) => fn({ orders, order_events, $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })) }),
       },
       refundAlreadyIssued: mockRefundAlreadyIssued,
       refundStateAtProvider: async (...a: any[]) => ({ state: await mockRefundState(...a), refundIds: [] }),
@@ -751,6 +785,165 @@ describe("the marker the sweep writes when it settles a refund", () => {
         decidedAt: new Date(Date.now() - 60 * 60 * 1000),
       })
     ).toEqual({ kind: "unprovable" });
+  });
+
+  describe("the sweep writes the settlement into the order's own log", () => {
+    it("appends what it moved, and the buyer's page stops reading refund_pending", async () => {
+      // The defect row 1985 names on this path: the sweep settled the refund and wrote only the order's
+      // columns, so the fold the buyer's page reads still said the refund was pending - "we have not
+      // been able to confirm this refund yet" over money the provider had already sent back.
+      const written: any[] = [];
+      const events: any[] = [];
+      const deps = sweepDeps(written, events);
+      mockRefundAlreadyIssued.mockResolvedValue("issued");
+      mockRefundState.mockResolvedValue("succeeded");
+
+      const outcome = await settlePendingRefund(cancelledRow() as any, deps as any);
+
+      expect(outcome).toEqual({ state: "refunded" });
+      const settled = events.filter((event) => event.kind === "refund_settled");
+      expect(settled).toHaveLength(1);
+      // What this write moved - the whole remaining 300.00 - and nothing about a case, because no
+      // decision settled this money. The provider named no refund id here, so the event says so.
+      expect(settled[0].data).toMatchObject({
+        amountMinor: 300_00,
+        full: true,
+        caseId: null,
+        refundKey: null,
+      });
+      // The sweep's own identity, so it cannot collide with a case's event and a retry appends nothing.
+      expect(settled[0].idempotencyKey).toContain("sweep-settled:");
+
+      const at = new Date(settled[0].at);
+      const state = deriveOrderState([
+        { seq: 1, kind: "order_placed", actorType: "buyer", at, data: null },
+        { seq: 2, kind: "payment_settled", actorType: "system", at, data: null },
+        { seq: 3, kind: "refund_committed", actorType: "system", at, data: { amountMinor: 300_00 } },
+        {
+          seq: 4,
+          kind: settled[0].kind,
+          actorType: settled[0].actorType,
+          at,
+          data: settled[0].data,
+        },
+      ]);
+
+      expect(state?.moneyState).toBe("refunded");
+      expect(state?.moneyState).not.toBe("refund_pending");
+    });
+
+    it("appends nothing when the sweep runs again on a row it already settled", async () => {
+      const written: any[] = [];
+      const events: any[] = [];
+      const deps = sweepDeps(written, events);
+      mockRefundAlreadyIssued.mockResolvedValue("issued");
+      mockRefundState.mockResolvedValue("succeeded");
+
+      await settlePendingRefund(cancelledRow() as any, deps as any);
+      expect(events.filter((event) => event.kind === "refund_settled")).toHaveLength(1);
+
+      // The row is "refunded" now, so the write's compare-and-set matches nothing and the append is
+      // never reached: the settlement cannot be recorded twice.
+      deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
+      await settlePendingRefund(cancelledRow({ refundStatus: "refunded" }) as any, deps as any);
+
+      expect(events.filter((event) => event.kind === "refund_settled")).toHaveLength(1);
+      // The append ran once, not once per run: a second row would be a second settlement in the
+      // log even if a filter above happened to count one kind.
+      expect(deps.prisma.order_events.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("states the marker form of the key, exactly, when the provider named no refund", async () => {
+      // The key's fallback shape, asserted as the whole string: a prefix assertion passes on any
+      // suffix, so a later edit that dropped the marker or the amount from it would stay green.
+      const written: any[] = [];
+      const events: any[] = [];
+      const deps = sweepDeps(written, events);
+      mockRefundAlreadyIssued.mockResolvedValue("issued");
+      mockRefundState.mockResolvedValue("succeeded");
+
+      await settlePendingRefund(cancelledRow() as any, deps as any);
+
+      const settled = events.filter((event) => event.kind === "refund_settled");
+      expect(settled).toHaveLength(1);
+      expect(settled[0].idempotencyKey).toBe(
+        `refund_settled:${ORDER_ID}:sweep-settled:marker:30000:30000`,
+      );
+    });
+
+    it("keys the event on the provider's refund id when the write counted exactly one", async () => {
+      const written: any[] = [];
+      const events: any[] = [];
+      const deps = sweepDeps(written, events);
+      mockRefundAlreadyIssued.mockResolvedValue("issued");
+      mockRefundState.mockResolvedValue("succeeded");
+      (deps as any).refundStateAtProvider = async () => ({ state: "succeeded", refundIds: ["re_1"] });
+
+      await settlePendingRefund(cancelledRow() as any, deps as any);
+
+      const settled = events.filter((event) => event.kind === "refund_settled");
+      expect(settled).toHaveLength(1);
+      expect(settled[0].idempotencyKey).toBe(`refund_settled:${ORDER_ID}:sweep-settled:re_1`);
+      // One refund is a key, and the event names it.
+      expect(settled[0].data.refundKey).toBe("re_1");
+    });
+
+    it("names no refund key when the write counted a list of them", async () => {
+      // A list is not a key: naming the first would claim this money came from that refund alone.
+      const written: any[] = [];
+      const events: any[] = [];
+      const deps = sweepDeps(written, events);
+      mockRefundAlreadyIssued.mockResolvedValue("issued");
+      mockRefundState.mockResolvedValue("succeeded");
+      (deps as any).refundStateAtProvider = async () => ({ state: "succeeded", refundIds: ["re_1", "re_2"] });
+
+      await settlePendingRefund(cancelledRow() as any, deps as any);
+
+      const settled = events.filter((event) => event.kind === "refund_settled");
+      expect(settled).toHaveLength(1);
+      expect(settled[0].idempotencyKey).toBe(`refund_settled:${ORDER_ID}:sweep-settled:re_1+re_2`);
+      expect(settled[0].data.refundKey).toBeNull();
+    });
+
+    it("logs nothing when the settle moved no money, and does not throw", async () => {
+      // A row back at "pending" whose marker already stands at the total settles to a zero payout.
+      // There is no money fact to record, and an event keyed on figures it did not move would meet
+      // its own key on the next sweep and throw - which would make that row throw on every run.
+      const written: any[] = [];
+      const events: any[] = [];
+      const deps = sweepDeps(written, events);
+      mockRefundAlreadyIssued.mockResolvedValue("issued");
+      mockRefundState.mockResolvedValue("succeeded");
+
+      const outcome = await settlePendingRefund(
+        cancelledRow({ refundSettledMinor: 300_00 }) as any,
+        deps as any,
+      );
+
+      expect(outcome).toEqual({ state: "refunded" });
+      expect(events.filter((event) => event.kind === "refund_settled")).toHaveLength(0);
+    });
+
+    it("claims the row it just settled when it appends the event", async () => {
+      // Both halves of the claim: the status this write set and the committed figure it wrote. With
+      // the id alone the claim cannot miss on a row this transaction just updated, and the throw
+      // that answers a miss would be dead.
+      const written: any[] = [];
+      const events: any[] = [];
+      const deps = sweepDeps(written, events);
+      mockRefundAlreadyIssued.mockResolvedValue("issued");
+      mockRefundState.mockResolvedValue("succeeded");
+
+      await settlePendingRefund(cancelledRow() as any, deps as any);
+
+      const calls = deps.prisma.orders.updateMany.mock.calls.map((call: any[]) => call[0]);
+      const appendClaim = calls[calls.length - 1].where;
+      expect(appendClaim).toEqual({
+        id: ORDER_ID,
+        refundStatus: "refunded",
+        refundedMinor: 300_00,
+      });
+    });
   });
 });
 
