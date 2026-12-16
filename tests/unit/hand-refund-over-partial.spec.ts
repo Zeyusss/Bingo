@@ -13,10 +13,14 @@
 import { orderHeadlineForScreen } from "../../packages/utils/order-headline";
 import { refundViewOf } from "../../apps/user-ui/src/shared/refund-status";
 
+// Both clauses name their quantity: the figure that came back against the order total, and the
+// remainder as the rest of that total. "The rest" with no basis is what let this sentence read as
+// a disagreement with the seller's payments table, whose Owed back column speaks about the cap the
+// queue recorded rather than about the order total.
 const PART_BACK_PRICED =
-  "150.00 EGP of 500.00 EGP has been refunded. The rest is still owed, and our team pays these back by hand.";
+  "150.00 EGP of the 500.00 EGP order total has been refunded. The rest of that total is still owed, and our team pays these back by hand.";
 const PART_BACK_UNPRICED =
-  "Part of the 80.00 EGP you paid has been refunded. The rest is still owed, and our team pays these back by hand.";
+  "Part of the 80.00 EGP order total has been refunded. The rest of that total is still owed, and our team pays these back by hand.";
 const WHOLE_ORDER_MANUAL =
   "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
 

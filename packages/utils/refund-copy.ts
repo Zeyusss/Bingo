@@ -771,6 +771,19 @@ export const settledReachesTotal = (
  * `refund_settled` event predates `amountMinor`, where the amount is unknown rather than zero -
  * the same split `partialRefundSentence` and `partialRefundWithoutAmount` make on the money
  * line, so the two screens cannot describe one record differently.
+ *
+ * Both clauses name the quantity they are about: the figure that came back is named against the
+ * order total, and the remainder is the rest OF THAT TOTAL rather than "the rest" of nothing in
+ * particular. That is what stops the sentence disagreeing with the seller's payments table, where
+ * the Owed back column speaks about the cap the queue recorded - a different quantity, and a row
+ * with no cap says so there in its own words. Before this, the list printed arithmetic from the
+ * total beside a column saying no cap was recorded, and a seller read two answers to one question.
+ *
+ * The voice is neutral - "the order total", not "the 80.00 EGP you paid" - because this one
+ * sentence is printed on the buyer's order page and list AND on the seller's orders list, and
+ * "you paid" is only true on one of them.
  */
 export const handRefundOverPartialLine = (settled: string | null, total: string): string =>
-  `${settled ? partialRefundSentence(settled, total) : partialRefundWithoutAmount(total)} The rest is still owed, and our team pays these back by hand.`;
+  settled
+    ? `${settled} of the ${total} order total has been refunded. The rest of that total is still owed, and our team pays these back by hand.`
+    : `Part of the ${total} order total has been refunded. The rest of that total is still owed, and our team pays these back by hand.`;
