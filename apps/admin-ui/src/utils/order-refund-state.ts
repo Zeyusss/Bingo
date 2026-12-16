@@ -11,6 +11,37 @@ import { REFUND_STATES, ledgerNamesAPayer, refundLabelFor, type RefundState } fr
 export const REFUND_SETTLED_PAYER_UNKNOWN = "Refund settled";
 
 /**
+ * The word for a case state in the panel's voice: the shared label for a state in the vocabulary, the
+ * enum's own words for a value outside it, and "no refund" for none.
+ *
+ * A value outside the union keeps the enum's words: the order's column can read
+ * `partially_refunded`, which no case row carries and no label names, and inventing a word for it
+ * would be the second vocabulary this module exists to remove.
+ */
+export const caseStateWords = (status?: string | null): string => {
+  if (!status) return "no refund";
+  return (REFUND_STATES as readonly string[]).includes(status)
+    ? refundLabelFor(status as RefundState)
+    : status.replace(/_/g, " ");
+};
+
+/**
+ * The panel's word for a case's refund, which is the card's rule without the row's suffix.
+ *
+ * The two readers are named here rather than each owning a copy, because a spec that renders the page
+ * can only see that the two screens disagree - it cannot say which reader moved. Both are exported so
+ * a test can ask each one what it says about one order and one state.
+ */
+export const casePanelRefundWord = (
+  status: string | null | undefined,
+  handPayoutRecorded?: boolean,
+): string => {
+  if (handPayoutRecorded === true) return caseStateWords("manual_settled");
+  if ((status ?? "").trim() !== "manual_settled") return caseStateWords(status);
+  return handPayoutRecorded === false ? caseStateWords("refunded") : REFUND_SETTLED_PAYER_UNKNOWN;
+};
+
+/**
  * The states `refundLabelFor` has a word for. This file used to keep its own copy of the
  * list "in the same order the copy module lists them", which is a second list that drifts
  * the first time a state is added on one side; it now reads the copy module's own runtime

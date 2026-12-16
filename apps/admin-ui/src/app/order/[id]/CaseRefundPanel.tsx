@@ -8,8 +8,7 @@ import { toMinorUnits } from "@packages/utils/currency";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 import { caseRefusalCopy, splitRefusalText } from "./case-refusal-copy";
 import { caseHandRefundPrice, type CaseHandRefundPrice } from "@packages/utils/order-status";
-import { REFUND_SETTLED_PAYER_UNKNOWN } from "../../../utils/order-refund-state";
-import { REFUND_STATES, refundLabelFor, type RefundState } from "@packages/utils/refund-copy";
+import { casePanelRefundWord, caseStateWords as stateWords } from "../../../utils/order-refund-state";
 import {
   actorWords,
   ago,
@@ -176,12 +175,6 @@ type ReopenState = { available: boolean; refusal: { code: string; message: strin
 const handPayoutAnswerIn = (data: any): boolean | undefined =>
   typeof data?.handPayoutRecorded === "boolean" ? data.handPayoutRecorded : undefined;
 
-const stateWords = (status?: string | null): string => {
-  if (!status) return "no refund";
-  return (REFUND_STATES as readonly string[]).includes(status)
-    ? refundLabelFor(status as RefundState)
-    : status.replace(/_/g, " ");
-};
 
 // Row 1326. The states that name no figure each end with the same second fact: what the
 // close does when it is there, or what is missing when it is not. It used to end with
@@ -650,14 +643,10 @@ export default function CaseRefundPanel({
   // the way the order's word would. The one place the flag does not reach is a row whose price names
   // no payer at all - "cannot be priced", "no refund agreed", "not payable by hand" - because there
   // the question is what is owed, not who sent it.
-  // The payer first, then the three answers: the ledger recorded one, it recorded none, or it did
-  // not answer. The card above this panel prints the same three words from the same rule, so an
-  // unanswered read cannot leave the two surfaces disagreeing about one payout on one screen.
-  const settledWord = (status?: string | null): string => {
-    if (handPayoutRecorded === true) return stateWords("manual_settled");
-    if (status !== "manual_settled") return stateWords(status);
-    return handPayoutRecorded === false ? stateWords("refunded") : REFUND_SETTLED_PAYER_UNKNOWN;
-  };
+  // The payer first, then the three answers: the ledger recorded one, it recorded none, or it did not
+  // answer. The rule lives in `order-refund-state.ts` beside the card's, so the two surfaces cannot
+  // hold two copies of it and a test can ask each reader what it says (row 2651).
+  const settledWord = (status?: string | null): string => casePanelRefundWord(status, handPayoutRecorded);
   // A row this screen cannot price still has one exit on this screen: when the order reads
   // "refunded" the settle route closes the case without a figure (case-decision.ts, the
   // refunded branch, which runs before it prices anything and answers
