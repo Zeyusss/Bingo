@@ -775,6 +775,25 @@ const deadEndReasonOf = (code: string | null): string => {
   }
 };
 
+/**
+ * Whether a refusal's own sentence already carries both things the line under it says: that a retry
+ * cannot clear this, and that support is the way out.
+ *
+ * The facts in the text, not a comparison against one constant. The line was gated on the body being
+ * the middleware's `RECORD_UNREADABLE_MESSAGE`, which suppressed it for exactly one of the two
+ * dead-end sentences the tree sends. The balance's own refusal - `WalletFiguresUnreadable` in
+ * `packages/utils/seller-ledger.ts`, "Part of your balance could not be read, so we cannot price a
+ * withdrawal. Trying again will not clear it: a record behind this balance has to be repaired, so
+ * please contact support." - already says all three things, so the line repeated them two lines under
+ * it. Gating on the facts covers both arms and any future refusal that writes its own full sentence,
+ * and it keeps the instruction alive for a refusal that writes a bare one.
+ */
+const SAYS_SUPPORT = /\bcontact support\b/i;
+const SAYS_A_RETRY_CANNOT_CLEAR = /\b(?:will not|won't|will never|cannot) (?:be )?clear(?:ed)?\b/i;
+
+const saysBothFacts = (body: string): boolean =>
+  SAYS_SUPPORT.test(body) && SAYS_A_RETRY_CANNOT_CLEAR.test(body);
+
 const readRefusalOf = (
   error: unknown,
   // When the failure happened, from the query that holds it. The deadline is a property of the
@@ -1206,6 +1225,12 @@ const WithdrawalsPage = () => {
         deadEnd: false,
         hasOwnMessage: false,
       };
+    // The sentence the panel prints: the server's own when it sent one, and the package's constant
+    // for a dead end that arrived without words. Named once because the line under it is gated on
+    // the same text - the two used to be derived separately, which is how one of them was gated on
+    // the wrong fact.
+    const bodySentence =
+      refusal.deadEnd && !refusal.hasOwnMessage ? RECORD_UNREADABLE_MESSAGE : refusal.message;
     return (
       <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
         <div>
@@ -1223,19 +1248,25 @@ const WithdrawalsPage = () => {
           </div>
           {/* The server's own sentence, and the package's constant when a dead-end refusal arrived
               without one: the two cannot drift, because there is only one string. */}
-          <p className="mt-2 text-sm leading-relaxed text-rose-800">
-            {refusal.deadEnd && !refusal.hasOwnMessage ? RECORD_UNREADABLE_MESSAGE : refusal.message}
-          </p>
+          <p className="mt-2 text-sm leading-relaxed text-rose-800">{bodySentence}</p>
           {refusal.deadEnd ? (
             // Not a wait, because waiting does not fix it: the figures behind the balance could not
             // be read, so the same read fails the same way until the data is repaired. Asking for a
             // retry would be the one action that cannot work, and leaving the seller with nothing
             // would be honest and useless - so the panel names the dead end and offers the only
             // route out of it.
-            <p className="mt-1 text-sm leading-relaxed text-rose-800">
-              Waiting will not clear this. Contact support and tell them{" "}
-              {deadEndReasonOf(refusal.code)}.
-            </p>
+            //
+            // Only where the body has not already said it. Both dead-end sentences in the tree carry
+            // the dead end and the way out - the middleware's constant, and the ledger's own refusal
+            // for a balance it cannot price - so this line used to repeat both facts in different
+            // words two lines under the body, on the screen a seller reads at their worst moment. A
+            // refusal whose sentence is bare still gets the line, because nothing else says it.
+            !saysBothFacts(bodySentence) && (
+              <p className="mt-1 text-sm leading-relaxed text-rose-800">
+                Waiting will not clear this. Contact support and tell them{" "}
+                {deadEndReasonOf(refusal.code)}.
+              </p>
+            )
           ) : waitSeconds !== null && waitSeconds > 0 ? (
             <p className="mt-1 text-sm leading-relaxed text-rose-800">
               Try again in {waitSeconds} second{waitSeconds === 1 ? "" : "s"}.

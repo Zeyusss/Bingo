@@ -47,10 +47,18 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
+// The ledger's own sentence, copied from `WalletFiguresUnreadable` in
+// packages/utils/seller-ledger.ts rather than composed here. This is the arm the panel got wrong: a
+// stub that stops after "could not be read, so we cannot price a withdrawal" is a sentence the panel
+// is never sent, and the real one carries the dead end and the way out in the same breath.
+const BALANCE_UNREADABLE_SENTENCE =
+  "Part of your balance could not be read, so we cannot price a withdrawal. Trying again will not " +
+  "clear it: a record behind this balance has to be repaired, so please contact support.";
+
 it("offers support rather than a retry when the balance could not be priced", async () => {
   refuse(409, {
     status: "error",
-    message: "Part of your balance could not be read, so we cannot price a withdrawal.",
+    message: BALANCE_UNREADABLE_SENTENCE,
     code: "WALLET_FIGURES_UNREADABLE",
   });
 
@@ -67,11 +75,46 @@ it("offers support rather than a retry when the balance could not be priced", as
   // that no anchor is rendered at all, rather than that some href string matches - a href check
   // passes just as well when the destination does not exist, which is the mistake this case made
   // in its first form.
-  // The reason travels with the code: this one is the balance's, and it says so.
-  expect(screen.getByText(/Waiting will not clear this\. Contact support and tell them your balance could not be priced\./)).toBeTruthy();
+  //
+  // Each fact once, which is what this arm is about: the ledger's sentence already names what could
+  // not be read, the dead end and support, so the line under it - which said the last two again in
+  // different words - is gone. Counted rather than matched, because the defect was a count.
+  const words = document.body.textContent ?? "";
+  expect((words.match(/contact support/gi) ?? []).length).toBe(1);
+  expect((words.match(/will not clear/gi) ?? []).length).toBe(1);
+  expect(screen.queryByText(/^Waiting will not clear this\./)).toBeNull();
   // The whole render, not a subtree: the early return draws only this panel, so any anchor here
   // is one the panel put on the screen.
   expect(container.querySelectorAll("a[href]").length).toBe(0);
+});
+
+it("keeps the instruction when a dead end's own sentence carries only what could not be read", async () => {
+  // The other side of the gate, and the reason it is the facts rather than the constant: a refusal
+  // that names its fault and stops there still has to be told what to do about it. This is the
+  // balance's code with a sentence that says none of the rest.
+  refuse(409, {
+    status: "error",
+    message: "Part of your balance could not be read, so we cannot price a withdrawal.",
+    code: "WALLET_FIGURES_UNREADABLE",
+  });
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getByText(/Part of your balance could not be read/)).toBeTruthy(),
+  );
+  // Pinned whole rather than by its opening words. This case exists to keep the sentence that says
+  // support is the way out, and a match on its opening stays green when " You can also try again
+  // later." is appended after "priced." - the advice the panel exists to remove.
+  expect(
+    screen.getByText(
+      /^Waiting will not clear this\. Contact support and tell them your balance could not be priced\.$/,
+    ),
+  ).toBeTruthy();
+  // Said once, not twice: the body above it carries neither fact.
+  const words = document.body.textContent ?? "";
+  expect((words.match(/contact support/gi) ?? []).length).toBe(1);
+  expect((words.match(/will not clear/gi) ?? []).length).toBe(1);
 });
 
 it("keeps the retry for a failure that a retry can clear", async () => {
@@ -121,12 +164,14 @@ it("treats a corrupt row the same way, because retrying it cannot work either", 
   expect(screen.queryByText(/^Try again$/)).toBeNull();
   // The reason must not name the balance here: a corrupt row can come from any of the three reads
   // on this page, and the balance may have been read perfectly well.
-  expect(
-    screen.getByText(
-      /Waiting will not clear this\. Contact support and tell them something on our side could not be read\./,
-    ),
-  ).toBeTruthy();
   expect(screen.queryByText(/your balance could not be priced/)).toBeNull();
+  // Each fact once. The body is the middleware's own sentence, which already says the retry will
+  // not clear it and that support is the way out, so the dead-end line that repeated both is gone.
+  // Asserting the count rather than the words: the next rewording of either sentence should not
+  // red this for the wrong reason.
+  const words = document.body.textContent ?? "";
+  expect((words.match(/contact support/gi) ?? []).length).toBe(1);
+  expect((words.match(/will not clear/gi) ?? []).length).toBe(1);
 });
 it("prints the package's sentence when a dead end arrives with no sentence of its own", async () => {
   // The two dead-end codes both send a message today, so this is the arm that would go quiet if one
@@ -142,11 +187,10 @@ it("prints the package's sentence when a dead end arrives with no sentence of it
     expect(screen.getByText(/Something on our side could not be read/)).toBeTruthy(),
   );
   expect(screen.queryByText(/We could not load your withdrawals just now\./)).toBeNull();
-  expect(
-    screen.getByText(
-      /Waiting will not clear this\. Contact support and tell them something on our side could not be read\./,
-    ),
-  ).toBeTruthy();
+  // And the substituted sentence is the whole instruction: no second line repeating it.
+  const words = document.body.textContent ?? "";
+  expect((words.match(/contact support/gi) ?? []).length).toBe(1);
+  expect((words.match(/will not clear/gi) ?? []).length).toBe(1);
 });
 
 it("keeps a dead end's own sentence rather than replacing it with the package's", async () => {
