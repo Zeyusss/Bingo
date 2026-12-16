@@ -503,7 +503,9 @@ describe("clearing an unattributed refund", () => {
       total: 300,
       refundedMinor: 100_00,
       refundSettledMinor: 200_00,
-      refundSettledIds: ["drift:pi_1:20000"],
+      // The episode, on its own list: a drift key is not a refund id and the failure arm must
+      // never try to match one, so it lives where only the refusal reads it.
+      refundAttributedDriftKeys: ["drift:pi_1:20000"],
       refundStatus: "manual_pending",
       refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
       paymentIntentId: "pi_1",
@@ -544,7 +546,71 @@ describe("clearing an unattributed refund", () => {
     const markerWrite = tx.orders.updateMany.mock.calls
       .map((c: any[]) => c[0])
       .find((args: any) => args?.data?.refundSettledMinor);
-    expect(markerWrite.data.refundSettledIds).toEqual({ push: ["drift:pi_1:20000"] });
+    // The money is recorded as a movement with no provider id - this path has none - so the failure
+    // arm can release it by the amount the failure itself carries.
+    expect(markerWrite.data.refundSettledMovements).toEqual({
+      push: [{ refundId: null, amountMinor: 100_00, landedMinor: 100_00, paymentIntentId: "pi_1" }],
+    });
+    // And the drift key is nowhere among the provider refund ids: a derived string there is a name
+    // the failure arm cannot match and a reader would take for a refund this marker counted.
+    expect(markerWrite.data.refundSettledIds).toBeUndefined();
+    expect(markerWrite.data.refundAttributedDriftKeys).toEqual({ push: ["drift:pi_1:20000"] });
+  });
+
+  it("refuses a retry of the same drift even after the drift row was restated", async () => {
+    // The shape the guard exists for, and the one `clearedAt` cannot cover: a restated drift event
+    // re-marks the order and clears the drift row's own clearance in the same transaction, so the
+    // episode looks new - the order carries the mark again and the row carries no clearedAt. Only
+    // the key this order already recorded tells this from a second refund.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 200_00,
+      refundAttributedDriftKeys: ["drift:pi_1:20000"],
+      refundStatus: "manual_pending",
+      // Re-marked by the restated event.
+      refundUnattributedAt: new Date("2026-12-10T11:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+    // Restated: the clearance is gone and the cumulative is the same, because a retry restates it.
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 20000, recordedMinor: 0 });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(tx.order_events.create).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany.mock.calls.map((c: any[]) => c[0]?.data?.refundSettledMinor).filter(Boolean)).toHaveLength(0);
+  });
+
+  it("accepts a second, different drift on the same payment", async () => {
+    // The other half of the same guard: a genuinely new refund moves the cumulative, so the key
+    // differs and the episode is a new one. Without this the guard would be a refusal of every
+    // second attribution rather than of the retry.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 100_00,
+      refundAttributedDriftKeys: ["drift:pi_1:10000"],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T11:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 20000, recordedMinor: 0 });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const markerWrite = tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((args: any) => args?.data?.refundSettledMinor);
+    expect(markerWrite.data.refundAttributedDriftKeys).toEqual({ push: ["drift:pi_1:20000"] });
   });
 
   it("claims the figure the marker write left, not the figure a later read shows", async () => {
@@ -587,8 +653,8 @@ describe("clearing an unattributed refund", () => {
   });
 
   it("refuses from the read inside the transaction, not the route's outer one", async () => {
-    // Two concurrent clears both pass the route's read. The refusal has to come from the list read
-    // inside the transaction, so the outer row here carries no ids and the transaction row does -
+    // Two concurrent clears both pass the route's read. The refusal has to come from the episode list
+    // read inside the transaction, so the outer row here carries none and the transaction row does -
     // a check that reads the outer row would let the second clear through and push the same money
     // twice.
     const outer = {
@@ -602,7 +668,7 @@ describe("clearing an unattributed refund", () => {
       paymentIntentId: "pi_1",
     };
     db.orders.findUnique.mockResolvedValue({ ...outer });
-    tx.orders.findUnique.mockResolvedValue({ ...outer, refundSettledIds: ["drift:pi_1:20000"] });
+    tx.orders.findUnique.mockResolvedValue({ ...outer, refundAttributedDriftKeys: ["drift:pi_1:20000"] });
     tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 20000, recordedMinor: 0 });
 
     const res = await run({ amountMinor: 100_00 });

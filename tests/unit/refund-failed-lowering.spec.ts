@@ -82,8 +82,8 @@ describe("two movements standing on one order, and which one a failure releases"
       refundSettledMinor: 15_000,
       refundSettledIds: [],
       refundSettledMovements: [
-        { refundId: null, amountMinor: 10_000, landedMinor: 10_000 },
-        { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
+        { refundId: null, amountMinor: 10_000, landedMinor: 10_000, paymentIntentId: "pi_1" },
+        { refundId: null, amountMinor: 5_000, landedMinor: 15_000, paymentIntentId: "pi_1" },
       ],
     });
 
@@ -95,6 +95,7 @@ describe("two movements standing on one order, and which one a failure releases"
       orderId: state.row.id,
       refundId: "re_first",
       amountMinor: 10_000,
+      paymentIntentId: "pi_1",
     });
 
     expect(first).toEqual({ ok: true, settledMinor: 5_000 });
@@ -102,19 +103,26 @@ describe("two movements standing on one order, and which one a failure releases"
     // The later movement is untouched: its name, its amount and its figure are all still there, so
     // its own failure can still find it.
     expect(state.row.refundSettledMovements).toEqual([
-      { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
+      { refundId: null, amountMinor: 5_000, landedMinor: 15_000, paymentIntentId: "pi_1" },
     ]);
   });
 
   it("then releases the later movement when that one fails too", async () => {
     const { state, tx } = install(twoStanding());
 
-    await lowerSettledMarkerForFailedRefund({ tx, orderId: state.row.id, refundId: "re_first", amountMinor: 10_000 });
+    await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_first",
+      amountMinor: 10_000,
+      paymentIntentId: "pi_1",
+    });
     const second = await lowerSettledMarkerForFailedRefund({
       tx,
       orderId: state.row.id,
       refundId: "re_second",
       amountMinor: 5_000,
+      paymentIntentId: "pi_1",
     });
 
     expect(second).toEqual({ ok: true, settledMinor: 0 });
@@ -199,6 +207,105 @@ describe("two movements standing on one order, and which one a failure releases"
   });
 });
 
+describe("an id-less movement is matched on its payment, never on the amount alone", () => {
+  // The shape the reviewer drove on the first version of this cut: the admin clear records money as
+  // a movement with no refund id, and a release that matched on the amount alone freed it when a
+  // DIFFERENT refund of the same figure failed. Both harms came back one layer down - money that
+  // settled stopped being counted, and the refund that really failed was tombstoned, so it could
+  // never be counted either.
+  const oneMovement = () =>
+    row({
+      refundedMinor: 30_000,
+      refundSettledMinor: 30_000,
+      refundSettledIds: [],
+      refundSettledMovements: [
+        { refundId: null, amountMinor: 30_000, landedMinor: 30_000, paymentIntentId: "pi_1" },
+      ],
+    });
+
+  it("does not release the movement when a refund of the same amount fails on another payment", async () => {
+    const { state, tx } = install(oneMovement());
+
+    const out = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_other_payment",
+      amountMinor: 30_000,
+      paymentIntentId: "pi_2",
+    });
+
+    expect(out).toEqual({ ok: false, reason: "nothing_to_release" });
+    // The money stays counted, which is the quiet direction, and the entry is untouched.
+    expect(state.row.refundSettledMinor).toBe(30_000);
+    expect(state.row.refundSettledMovements).toHaveLength(1);
+    // The refund that failed is still tombstoned, so it cannot raise later either.
+    expect(state.row.refundFailedIds).toEqual(["re_other_payment"]);
+  });
+
+  it("releases it when the failing refund belongs to the payment the movement recorded", async () => {
+    const { state, tx } = install(oneMovement());
+
+    const out = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_this_payment",
+      amountMinor: 30_000,
+      paymentIntentId: "pi_1",
+    });
+
+    expect(out).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledMovements).toEqual([]);
+  });
+
+  it("refuses when neither the entry nor the failure names a payment", async () => {
+    // The pair that would otherwise match on null === null: a row written before the entry carried a
+    // payment, and a failure whose refund object named none. Nothing ties them together, so the
+    // amount is the only thing left - and the amount alone is what this rule exists to refuse.
+    const { state, tx } = install(
+      row({
+        refundedMinor: 30_000,
+        refundSettledMinor: 30_000,
+        refundSettledIds: [],
+        refundSettledMovements: [{ refundId: null, amountMinor: 30_000, landedMinor: 30_000 }],
+      }),
+    );
+
+    const out = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 30_000,
+    });
+
+    expect(out).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundSettledMinor).toBe(30_000);
+  });
+
+  it("refuses an id-less movement that records no payment at all", async () => {
+    // A row written by the first version of this cut, or by anything that could not name a payment:
+    // nothing can check it against the failure, so it is refused rather than guessed at.
+    const { state, tx } = install(
+      row({
+        refundedMinor: 30_000,
+        refundSettledMinor: 30_000,
+        refundSettledIds: [],
+        refundSettledMovements: [{ refundId: null, amountMinor: 30_000, landedMinor: 30_000 }],
+      }),
+    );
+
+    const out = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 30_000,
+      paymentIntentId: "pi_1",
+    });
+
+    expect(out).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundSettledMinor).toBe(30_000);
+  });
+});
+
 describe("a rewrite computed from a stale list", () => {
   // The lowering sets the remaining array rather than removing in place, so two lowers in flight are
   // two rewrites of one list. The second one to write must not land: a stale copy would restore the
@@ -213,14 +320,20 @@ describe("a rewrite computed from a stale list", () => {
         refundSettledMinor: 15_000,
         refundSettledIds: [],
         refundSettledMovements: [
-          { refundId: null, amountMinor: 10_000, landedMinor: 10_000 },
-          { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
+          { refundId: null, amountMinor: 10_000, landedMinor: 10_000, paymentIntentId: "pi_1" },
+          { refundId: null, amountMinor: 5_000, landedMinor: 15_000, paymentIntentId: "pi_1" },
         ],
       }),
     );
     // The second lower reads the list as it stands before the first one writes.
     const staleRead = JSON.parse(JSON.stringify(state.row));
-    await lowerSettledMarkerForFailedRefund({ tx, orderId: state.row.id, refundId: "re_b", amountMinor: 5_000 });
+    await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_b",
+      amountMinor: 5_000,
+      paymentIntentId: "pi_1",
+    });
 
     const staleTx = { orders: { ...tx.orders, findUnique: async () => staleRead } };
     const stale = await lowerSettledMarkerForFailedRefund({
@@ -228,13 +341,14 @@ describe("a rewrite computed from a stale list", () => {
       orderId: state.row.id,
       refundId: "re_a",
       amountMinor: 10_000,
+      paymentIntentId: "pi_1",
     });
 
     expect(stale).toEqual({ ok: false, reason: "conflict" });
     // The row still carries exactly the entry the first lower left: the released one is not back,
     // and the live one was not dropped by a rewrite computed from a list that had moved.
     expect(state.row.refundSettledMovements).toEqual([
-      { refundId: null, amountMinor: 10_000, landedMinor: 10_000 },
+      { refundId: null, amountMinor: 10_000, landedMinor: 10_000, paymentIntentId: "pi_1" },
     ]);
     expect(state.row.refundSettledMinor).toBe(10_000);
 
@@ -245,6 +359,7 @@ describe("a rewrite computed from a stale list", () => {
       orderId: state.row.id,
       refundId: "re_a",
       amountMinor: 10_000,
+      paymentIntentId: "pi_1",
     });
     expect(retry).toEqual({ ok: true, settledMinor: 0 });
     expect(state.row.refundSettledMovements).toEqual([]);
@@ -312,6 +427,57 @@ describe("a refund the provider failed after it was counted as settled", () => {
     expect(replay).toEqual({ ok: false, reason: "nothing_to_release" });
     expect(state.row.refundSettledMinor).toBe(20_000);
     expect(state.row.refundFailedIds).toEqual(["re_1"]);
+  });
+
+  it("writes the tombstone on a row that has never had a failed refund", async () => {
+    // The ordinary row: an order that has never had a refund fail carries no `refundFailedIds`
+    // field at all, because Prisma leaves an omitted String[] absent. The tombstone used to be
+    // written with a `NOT: [{ refundFailedIds: { has: id } }]` in the where, and Prisma renders
+    // that filter with a `$ne $$REMOVE` guard that excludes documents where the field is absent -
+    // so on this row the write matched nothing and the tombstone silently never landed. Measured
+    // on @prisma/client 6.10.1 against a replica set on 2026-12-16: field absent, no tombstone;
+    // field materialised as [], tombstone written.
+    //
+    // The decision is made from the row the transaction read now, the way the raise path already
+    // decides its own refusals, and the where names the id and nothing else. The double cannot
+    // reproduce the driver's absent-field rendering, so this case pins the write's shape as well
+    // as its effect: the where carrying a list filter again is the regression.
+    const absent = row({ refundedMinor: 20_000, refundSettledIds: ["re_0"], refundSettledMinor: 20_000 });
+    delete (absent as any).refundFailedIds;
+    const { double, state, tx } = install(absent);
+
+    const lowered = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+    });
+
+    expect(lowered).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+    const writes = orderWrites(double);
+    expect(writes).toHaveLength(1);
+    expect(Object.keys(writes[0].args.where)).toEqual(["id"]);
+    expect(JSON.stringify(writes[0].args.where)).not.toContain("refundFailedIds");
+  });
+
+  it("does not write the tombstone a second time", async () => {
+    // The code-side guard that replaced the where clause: the id is already on the list this
+    // transaction read, so a redelivered failure adds nothing.
+    const { double, state, tx } = install(
+      row({ refundedMinor: 20_000, refundSettledIds: ["re_0"], refundSettledMinor: 20_000, refundFailedIds: ["re_1"] }),
+    );
+
+    const lowered = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+    });
+
+    expect(lowered).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+    expect(orderWrites(double)).toHaveLength(0);
   });
 
   it("writes the tombstone even when it lowers nothing, so a later raise cannot count it", async () => {

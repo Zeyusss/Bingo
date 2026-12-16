@@ -61,6 +61,7 @@ import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
+import { settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { recordOrderEventIn } from "../../utils/order-events";
 import { SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
@@ -2353,7 +2354,11 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           where: { id: order.id },
           // The settled ids ride this read because the marker counts money by identity: a payment
           // this order's marker already counts must not be counted again, however the figure looks.
-          select: { refundUnattributedAt: true, refundSettledMinor: true, refundSettledIds: true },
+          select: {
+            refundUnattributedAt: true,
+            refundSettledMinor: true,
+            refundAttributedDriftKeys: true,
+          },
         });
         // Read inside the transaction for the same reason the order is: two concurrent clears both
         // pass the route's read, and the second must find the payment already cleared rather than
@@ -2393,8 +2398,8 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         // attributed to the same order twice. Refusing rather than adding is what keeps the marker a
         // record of money that moved instead of a running total of what people believed.
         if (driftIdentity) {
-          const counted: string[] = Array.isArray((fresh as any)?.refundSettledIds)
-            ? (fresh as any).refundSettledIds
+          const counted: string[] = Array.isArray((fresh as any)?.refundAttributedDriftKeys)
+            ? (fresh as any).refundAttributedDriftKeys
             : [];
           if (counted.includes(driftIdentity)) {
             return {
@@ -2546,13 +2551,39 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             amountMovedMinor: amountMinor,
             committedTotalAfterMinor: refundedTotal,
             now,
-            // The identity rides the marker with the figure it describes, so a second attribution of
-            // the same drift event is refused above instead of adding the amount again.
-            refundIds: driftIdentity ? [driftIdentity] : undefined,
+            // No refund id, because this path has none: the drift row carries the payment and the
+            // two figures, not the refund that moved the money. The money is recorded as a movement
+            // with a null id instead - the shape the failure arm releases from by the amount the
+            // failure itself carries - and the drift key goes to its own list, where it is the
+            // refusal of a second attribution rather than a name for money.
           });
           const marked = await tx.orders.updateMany({
             where: { id: order.id, refundedMinor: refundedTotal },
-            data: settledMarkerWrite.data,
+            data: {
+              ...settledMarkerWrite.data,
+              ...(settledMarkerWrite.moved
+                ? {
+                    refundSettledMovements: {
+                      push: [
+                        settledRefundMovement({
+                          refundId: null,
+                          amountMinor,
+                          landedMinor: settledMarkerWrite.settledMinor,
+                          // The payment, so a failure can be checked against it: this path holds
+                          // no refund id, and the amount alone cannot separate two refunds of one
+                          // figure.
+                          paymentIntentId: order.paymentIntentId ?? null,
+                        }),
+                      ],
+                    },
+                  }
+                : {}),
+              // The episode rides the same write as the figure, so a row that counted this money
+              // and a row that recorded which episode it counted cannot disagree.
+              ...(driftIdentity && settledMarkerWrite.moved
+                ? { refundAttributedDriftKeys: { push: [driftIdentity] } }
+                : {}),
+            },
           });
           if (marked?.count !== 1) {
             throw Object.assign(

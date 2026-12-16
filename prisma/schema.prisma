@@ -701,7 +701,10 @@ model orders {
   // reading of a row whose marker predates the ids, not a gap to be guessed at.
   refundSettledIds        String[]
   // One entry per movement the marker counted, and the account the failure arm releases from:
-  // { refundId: String | null, amountMinor: Int, landedMinor: Int }.
+  // { refundId: String | null, amountMinor: Int, landedMinor: Int, paymentIntentId: String | null }.
+  // The payment is what an entry with no refund id is matched on: the failure's own refund object
+  // names the payment it belongs to, so the release checks payment AND amount rather than the
+  // amount alone, which cannot separate two refunds of one figure.
   //
   // A string cannot say which movement failed. The provider's id can, when the writer held one -
   // and `refundSettledIds` keeps that. When it held none, the movement has no name the provider
@@ -713,6 +716,25 @@ model orders {
   // more than one entry.
   refundSettledMovements  Json[]
   refundFailedIds         String[]
+  // Which drift episodes this order has already attributed - the GUARD, not the money. The money
+  // those attributions counted is in `refundSettledMovements`, as an entry with a null refund id and
+  // the payment it was counted against, because this path holds no refund id; this list holds no
+  // amount and nothing reads it to price anything.
+  // One entry per admin attribution of an unattributed refund: `drift:<paymentIntentId>:<providerMinor>`.
+  //
+  // It cannot live on the drift row. A restated drift event re-marks the orders on the payment and
+  // clears the row's own `clearedAt` in the same transaction (orders.ts, the upsert's update branch),
+  // so after a retry the episode looks new again and `clearedAt` refuses nothing. The key this order
+  // already recorded is the only thing that tells a retry from a second refund.
+  //
+  // Its collision, stated rather than hidden: the key names the payment and the cumulative figure
+  // the provider had refunded, so a second, genuine refund of the same amount on the same payment
+  // produces the same key as a retry of the first, and it is refused. That is the same collision
+  // #1954 was refused for one layer down, and it is a choice here rather than an oversight: the
+  // refusal fails toward not counting one refund twice, which is the direction a money guard should
+  // fail in. A second refund of the same amount on the same payment is then a person's to release,
+  // not the code's to guess.
+  refundAttributedDriftKeys  String[]
   // The platform's cut of this order's card payment, in minor units, as it was
   // recorded when the payment intent was minted (application_fee_amount while the
   // charge carried one; the platform's own commission on the order after the

@@ -291,6 +291,12 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
   orderId: string;
   refundId: string;
   amountMinor: number;
+  /**
+   * The payment the failing refund belongs to, from the failure event's own refund object. The
+   * release needs it for an id-less movement: that entry records the payment it was counted
+   * against, and the match is payment plus amount rather than amount alone.
+   */
+  paymentIntentId?: string | null;
   now?: Date;
 }): Promise<
   | { ok: true; settledMinor: number }
@@ -316,6 +322,7 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
     movements,
     refundId: input.refundId,
     amountMinor: input.amountMinor,
+    paymentIntentId: input.paymentIntentId,
   });
   // A row written before the movements column existed still releases by the provider's id alone:
   // its marker counted that refund and the id is the only name it has. That is the migration rule -
@@ -330,11 +337,19 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
     // never raise afterwards. Nothing touches the figure, so the money stays counted, which is the
     // quiet direction and the right one when the movement cannot be identified.
     //
-    // Its own guarded write, so a redelivery of the failure adds nothing.
+    // Its own write, so a redelivery of the failure adds nothing - and the decision is made from
+    // the row this transaction read rather than from a where clause, for the reason the raise path
+    // above gives in its own words: Prisma's generated "this list does not contain X" filter ANDs
+    // the `$in` with a `$ne $$REMOVE` guard, so it excludes every document where the field is
+    // absent - which is every row that has never had a failed refund, i.e. the ordinary row. Written
+    // that way the tombstone silently never landed, and the raise's own refusal at the top of this
+    // function reads this list, so a failed refund could raise the marker afterwards. Measured on
+    // @prisma/client 6.10.1 against a replica set on 2026-12-16: field absent, no tombstone; field
+    // materialised as [], tombstone written.
     const failedIds: string[] = Array.isArray(fresh.refundFailedIds) ? fresh.refundFailedIds : [];
     if (!failedIds.includes(input.refundId)) {
       await input.tx.orders.updateMany({
-        where: { id: input.orderId, NOT: [{ refundFailedIds: { has: input.refundId } }] },
+        where: { id: input.orderId },
         data: { refundFailedIds: { push: input.refundId }, updatedAt: input.now ?? new Date() },
       });
     }

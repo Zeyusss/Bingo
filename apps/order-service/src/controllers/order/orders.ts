@@ -3700,8 +3700,22 @@ export const createOrder = async (
         // Two attempts, and only for a lost claim: a conflict is another writer landing on the
         // same row at the same moment, and the second read sees what the winner committed.
         for (let attempt = 1; attempt <= 2; attempt += 1) {
+          // The payment, from the failure's own refund object: the release checks an id-less
+          // movement against it, because the amount alone cannot separate two refunds of one figure.
+          const refundPaymentIntentId =
+            typeof refund?.payment_intent === "string"
+              ? refund.payment_intent
+              : typeof (refund?.payment_intent as any)?.id === "string"
+                ? (refund.payment_intent as any).id
+                : null;
           outcome = await prisma.$transaction((tx: any) =>
-            lowerSettledMarkerForFailedRefund({ tx, orderId: refundOrderId, refundId, amountMinor }),
+            lowerSettledMarkerForFailedRefund({
+              tx,
+              orderId: refundOrderId,
+              refundId,
+              amountMinor,
+              paymentIntentId: refundPaymentIntentId,
+            }),
           );
           if (outcome.ok || outcome.reason !== "conflict") break;
         }

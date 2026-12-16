@@ -20,6 +20,13 @@ export type SettledRefundMovement = {
   amountMinor: number;
   /** The figure the marker stood at once this movement landed. */
   landedMinor: number;
+  /**
+   * The payment this movement was counted against, when the writer knew it and the entry has no
+   * refund id. It is what a release checks an id-less entry against: the amount alone cannot
+   * separate two refunds of the same figure, and the failure's own refund object names the payment
+   * it belongs to, so the match becomes payment plus amount rather than amount alone.
+   */
+  paymentIntentId: string | null;
 };
 
 /** The entry a writer records for the money it just moved. */
@@ -27,10 +34,15 @@ export const settledRefundMovement = (input: {
   refundId?: string | null;
   amountMinor: number;
   landedMinor: number;
+  paymentIntentId?: string | null;
 }): SettledRefundMovement => ({
   refundId: typeof input.refundId === "string" && input.refundId.length > 0 ? input.refundId : null,
   amountMinor: Math.max(0, Math.round(Number(input.amountMinor))),
   landedMinor: Math.max(0, Math.round(Number(input.landedMinor))),
+  paymentIntentId:
+    typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0
+      ? input.paymentIntentId
+      : null,
 });
 
 /**
@@ -52,20 +64,39 @@ export const movementReleasedByFailure = (input: {
   movements?: (Partial<SettledRefundMovement> | null | undefined)[] | null;
   refundId: string;
   amountMinor: number;
-}): { entry: SettledRefundMovement; index: number; matchedBy: "id" | "amount" } | null => {
+  /** The payment the failing refund belongs to, from the failure's own refund object. */
+  paymentIntentId?: string | null;
+}): { entry: SettledRefundMovement; index: number; matchedBy: "id" | "payment" } | null => {
   const entries: SettledRefundMovement[] = (input.movements ?? []).map((entry) => ({
     refundId:
       entry && typeof entry.refundId === "string" && entry.refundId.length > 0 ? entry.refundId : null,
     amountMinor: Math.max(0, Math.round(Number(entry?.amountMinor ?? 0))),
     landedMinor: Math.max(0, Math.round(Number(entry?.landedMinor ?? 0))),
+    paymentIntentId:
+      entry && typeof entry.paymentIntentId === "string" && entry.paymentIntentId.length > 0
+        ? entry.paymentIntentId
+        : null,
   }));
   const namedIndex = entries.findIndex((entry) => entry.refundId === input.refundId);
   if (namedIndex >= 0) return { entry: entries[namedIndex], index: namedIndex, matchedBy: "id" };
 
+  // An id-less entry is matched on the payment AND the amount, never the amount alone: two refunds
+  // of the same figure are ordinary, and a release that took the one entry carrying that figure
+  // would free money that settled and tombstone the refund that failed - the fault this shape
+  // exists to stop. An entry with no payment recorded cannot be checked, so it is refused: the
+  // money stays counted, which is the quiet direction, and the tombstone still stops that refund
+  // raising again.
   const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
-  const byAmount = entries
+  const payment = typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0
+    ? input.paymentIntentId
+    : null;
+  if (!payment) return null;
+  const byPaymentAndAmount = entries
     .map((entry, index) => ({ entry, index }))
-    .filter(({ entry }) => entry.refundId === null && entry.amountMinor === amount);
-  if (byAmount.length === 1) return { ...byAmount[0], matchedBy: "amount" };
+    .filter(
+      ({ entry }) =>
+        entry.refundId === null && entry.amountMinor === amount && entry.paymentIntentId === payment,
+    );
+  if (byPaymentAndAmount.length === 1) return { ...byPaymentAndAmount[0], matchedBy: "payment" };
   return null;
 };
