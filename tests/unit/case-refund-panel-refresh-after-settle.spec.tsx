@@ -130,6 +130,9 @@ it("takes the settled figures from the re-read, not the ones the panel priced be
       body(handCase({ refundStatus: "manual_settled" }), {
         refundSettledMinor: 125000,
         refundSettledBaseMinor: 0,
+        // The settle route's own cod_settlement debit, which is what the re-read now carries. A
+        // re-read that left this behind would name the order's word for money a person paid.
+        handPayoutRecorded: true,
         reopen: { available: true, refusal: null },
       })
     );
@@ -146,10 +149,12 @@ it("takes the settled figures from the re-read, not the ones the panel priced be
   // The fresh read's case row is what the state cell and the reopen block are built from,
   // so a re-read that refreshed nothing would leave both on the pre-write answer.
   // The reopen control only exists because the re-read said the case can be reopened, so it
-  // is the surface that proves the fresh answer was taken - the state cell says "Refund issued"
-  // from the recorded flag either way.
+  // is the surface that proves the fresh answer was taken. The state cell now pins the other half:
+  // the ledger's word, which the re-read has to carry - it says "Refund paid by hand" because the
+  // settle route wrote its debit, not "Refund issued" from the order's word.
   await waitFor(() => expect(screen.getByText("Reopen this case")).toBeTruthy());
-  expect(screen.getByText("Refund issued")).toBeTruthy();
+  expect(screen.getByText("Refund paid by hand")).toBeTruthy();
+  expect(screen.queryByText("Refund issued")).toBeNull();
   // And the cell names the refund the case settled, not a payout figure: once the money has
   // moved the question the cell answers changes from "how much do I hand over" to "what was
   // refunded", and the answer to the second is the decision.

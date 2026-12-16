@@ -915,6 +915,8 @@ describe("a settled hand payout, read from the settle route's own ledger row", (
     ).toBeTruthy();
     // The sentence may not hand that word to the order: the order reads "refunded" here.
     expect(screen.queryByText(/the order's refund reads/)).toBeNull();
+    // And no retraction of what the sentence just said: this row is one a person paid by hand.
+    expect(screen.queryByText(/Nothing is paid by hand from this screen/)).toBeNull();
     expect(amountCell()).toBe("1,250.00 EGP");
   });
 
@@ -948,8 +950,30 @@ describe("a settled hand payout, read from the settle route's own ledger row", (
 
     expect(refundStateCell()).toBe("Refund issued");
     expect(screen.getByText(/the order's refund reads "Refund issued"/)).toBeTruthy();
+    // The reassurance still belongs on this arm: nothing was paid by hand here.
+    expect(screen.getByText(/Nothing is paid by hand from this screen/)).toBeTruthy();
     expect(amountCell()).toBe("1,250.00 EGP");
     expect(screen.queryByText(/Refund paid by hand/)).toBeNull();
     expect(screen.queryByText("No hand payout")).toBeNull();
   });
+});
+
+// Row 2617, the waiting arm. A case can read `manual_pending` again with the settle route's debit
+// still on it: the reinstated-refund path moves a settled case back to waiting when the dispute
+// behind it is won, and the ledger row from the payout stays. The waiting arms answered before the
+// flag was ever consulted, so the card named the provider as the payer of money a person paid.
+it("does not hand a recorded payout to the provider when the case is waiting again", async () => {
+  getMock.mockResolvedValue(
+    panelBody(handCase(), {
+      refundSettledMinor: 125000,
+      refundSettledBaseMinor: 0,
+      handPayoutRecorded: true,
+      orderRefundStatus: null,
+    }),
+  );
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await screen.findByText("Refund state");
+
+  expect(refundStateCell()).toBe("Refund paid by hand");
+  expect(screen.queryByText("returned by the payment provider")).toBeNull();
 });

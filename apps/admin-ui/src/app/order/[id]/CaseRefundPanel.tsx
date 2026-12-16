@@ -629,9 +629,16 @@ export default function CaseRefundPanel({
   // back to the case's `manual_settled` and the card said "Refund paid by hand" in the cell and
   // quoted it in the sentence above - over a log line two rows below saying it was not paid by
   // hand. The money is back either way, which is what that word is for.
-  // The ledger decides who paid, not the status and not the order's word. A person paid by hand, so
-  // that is what the card says about the money whatever the order reads - and a settled case with no
-  // ledger row says the money is back without claiming who sent it.
+  // The ledger decides who paid. A person paid by hand, so that is what the card says about the money
+  // whatever the order reads, and a settled case with no ledger row says the money is back without
+  // claiming who sent it.
+  //
+  // Three paths read the same flag, and the rule holds on all three: the decided rows (the cell and
+  // the sentence above it), the waiting rows, which consult it before they name a payer, and both
+  // re-reads, so a payout recorded from this screen is named the way the ledger names it rather than
+  // the way the order's word would. The one place the flag does not reach is a row whose price names
+  // no payer at all - "cannot be priced", "no refund agreed", "not payable by hand" - because there
+  // the question is what is owed, not who sent it.
   const settledWord = (status?: string | null): string =>
     handPayoutRecorded
       ? stateWords("manual_settled")
@@ -749,6 +756,10 @@ export default function CaseRefundPanel({
         setBaseMinor(readMinor(fresh?.data?.refundSettledBaseMinor));
         setSettledAt(fresh?.data?.refundSettledAt ?? null);
         setOrderRefundStatus(fresh?.data?.orderRefundStatus ?? null);
+        // The ledger's answer travels with the re-read too. It was only ever taken from the first
+        // read, so after this screen recorded a payout the cell still had the flag false and printed
+        // the order's word rather than the ledger's on the very path that just wrote the row.
+        setHandPayoutRecorded(fresh?.data?.handPayoutRecorded === true);
         setOrderRefundOwedMinor(readMinor(fresh?.data?.orderRefundOwedMinor));
       } catch {
         // The payout is recorded either way; this only refreshes what the screen reads next.
@@ -912,6 +923,7 @@ export default function CaseRefundPanel({
         setRow(caseRow);
         setOrderStamp(data.orderStamp ?? null);
         setOrderRefundStatus(data.orderRefundStatus ?? null);
+        setHandPayoutRecorded(data.handPayoutRecorded === true);
         setSettledMinor(readMinor(data.refundSettledMinor));
         setBaseMinor(readMinor(data.refundSettledBaseMinor));
         setSettledAt(data.refundSettledAt ?? null);
@@ -1064,6 +1076,11 @@ export default function CaseRefundPanel({
     // not had. What it does have is its own state, and that is what a person needs
     // here: whose turn it is.
     if (undecided) return caseStateWord(row.status);
+    // The ledger outranks the waiting arms. A case can read `manual_pending` again with the settle
+    // route's debit still on it - the reinstated-refund path moves a settled case back to waiting
+    // when the dispute behind it is won - and the arms below would then name the provider as the
+    // payer of money a person paid, or head it "Refund by hand" with no figure behind it.
+    if (handPayoutRecorded) return settledWord("manual_settled");
     // The order's word, with the case's as the fallback - the same expression the decided
     // paragraph below prints, so the cell and that sentence answer one question with one word.
     // They used to read different fields: on a settled hand payout the order read "refunded" and
@@ -1162,7 +1179,11 @@ export default function CaseRefundPanel({
                   // on an ordinary hand settle the order reads "refunded" and the card says "Refund
                   // paid by hand", and quoting that as what the order reads would be the same false
                   // attribution the chargeback close had, one level down (row 2617).
-                  `This case is decided, and this case records a hand payout: its refund reads "${settledWord(orderRefundStatus ?? row.refundStatus)}". Nothing is paid by hand from this screen.`
+                  // No "Nothing is paid by hand from this screen" here. That tail arrived with
+                  // #1395 and is true wherever the sentence only quotes a word, but on a case that
+                  // records a hand payout it retracts the clause in front of it: the person reading
+                  // it just paid this by hand. It stays on the order-carrying arm, where it is true.
+                  `This case is decided, and this case records a hand payout: its refund reads "${settledWord(orderRefundStatus ?? row.refundStatus)}".`
                 : `This case is decided, and the order's refund reads "${settledWord(orderRefundStatus ?? row.refundStatus)}". Nothing is paid by hand from this screen.`
               : "This case is decided and the order records no refund. Nothing is paid by hand from this screen."}
           </p>
