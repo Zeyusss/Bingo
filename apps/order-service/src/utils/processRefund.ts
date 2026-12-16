@@ -254,7 +254,6 @@ export const processRefund = async (
           // The amount this send would move, not the order's share.
           amountMinor: amount,
         },
-        { repair: false },
       );
     } catch {
       // A check that throws is a check that did not answer, and no refund is sent
@@ -392,12 +391,12 @@ export const processRefund = async (
  * So the answer is one of these, and exactly one of them is about the ask rather
  * than about the money:
  *
- * issued          = a live refund for this order exists (or the repair below sent
+ * issued          = a live refund for this order exists (or a send this caller made itself
  *                   one). It may still be settling; this is "do not send another",
  *                   not "the buyer has the money" - that is refundStateAtProvider.
  * not-issued      = the provider definitely holds no refund for this order. The
  *                   only answer that permits another attempt.
- * provider-unreadable = the provider could not be asked, or the repair attempt's
+ * provider-unreadable = the provider could not be asked, or the failed attempt's
  *                   answer was lost. Nothing is known, so nothing may be decided:
  *                   no attempt counted, nobody told, and no refund issued.
  * partial         = the provider holds this order's own refunds but they do not
@@ -440,14 +439,9 @@ export const refundAlreadyIssued = async (
     // "something else is on this intent" instead of "this is already sent".
     amountMinor?: number;
   },
-  // Whether this question may also SEND. It defaults to no, and the default is the fix rather
-  // than a convenience: this function is a check, and two of its three callers reach it from an
-  // error path - the cancellation door's catch and the refund sweep. With the repair on by
-  // default, a check that was only supposed to say what the provider holds could issue a second
-  // refund, under a key of its own, on a row whose first send may already have landed. A caller
-  // that wants the repair now says so in the call, so sending money from a read is a decision
-  // someone wrote down.
-  options: { repair?: boolean } = {},
+  // No options: this question only answers. It used to have a `repair` flag that let it send a
+  // refund of its own, on by default, and that is deleted rather than defaulted off - a check whose
+  // caller can accidentally make it send is the defect, not the default.
 ): Promise<RefundIssuedAnswer> => {
   const method = order.paymentMethod?.toLowerCase() ?? "";
   if (isCashOnDelivery(order.paymentMethod)) {
@@ -537,38 +531,16 @@ export const refundAlreadyIssued = async (
     return "unattributable";
   }
 
-  // Every attempt on this intent failed or was cancelled: nothing moved. Only a caller that asked
-  // for the repair may send one more attempt for this order's own share; everyone else is told
-  // "not-issued", which is the honest answer to the question they asked and leaves the row to a
-  // person. The obligation row is already there, so a person looking is cheaper than a second
-  // refund.
-  if (options.repair !== true) return "not-issued";
-
-  try {
-    await stripe.refunds.create(
-      await refundBody({ id: order.id, paymentIntentId: order.paymentIntentId }, expected),
-      {
-        // Keyed to the refund this is, not to the attempt that reached it. The attempt count in
-        // this key made every repair a new request to the provider, so a legitimate repair could
-        // not be deduplicated at all; a key naming the order is what makes a second attempt the
-        // same request as the first.
-        idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}`,
-      },
-    );
-    return "issued";
-  } catch (error) {
-    // The repair may have reached the provider before its answer was lost, so the
-    // honest answer is that nobody knows. A failed read is not "not-issued":
-    // sending another refund on it is the double payment this check exists for.
-    // A permanent failure is different in one way that matters: the attempt will
-    // be refused again, so the row needs a person rather than another sweep.
-    const failure = providerFailureOf(error);
-    logger.error(
-      `Refund repair for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
-        `the provider answered with a failure (${failure}): ${String((error as any)?.message ?? error)}`,
-    );
-    return failure === "permanent" ? "provider-refused" : "provider-unreadable";
-  }
+  // Every attempt on this intent failed or was cancelled: nothing moved, and this question does not
+  // send. It used to: the block here issued one more attempt for the order's own share, on by
+  // default, and its idempotency key carried the attempt count so even a legitimate repair could not
+  // be deduplicated at the provider. Both callers that reached it from an error path - the
+  // cancellation door's catch and the refund sweep - already have their own send: the sweep retries
+  // with a backoff, an attempt counter and a key that names the order (settle-pending-refund.ts:803
+  // passes amountMinor and providerChecked and no key, so processRefund's own order-refund-<id> is
+  // what it sends under), and the cancellation door hands the row to a person. So the repair was a
+  // second send path that existed to duplicate the first, and it is gone rather than gated.
+  return "not-issued";
 };
 
 /**
@@ -594,8 +566,8 @@ export const refundAlreadyIssued = async (
  *             this.
  *
  * Kept separate from refundAlreadyIssued rather than shared with it: that
- * function also repairs a set of failed attempts, and its callers are the cancel
- * and case paths, which need that write. This one only reads.
+ * function answers only; a set of failed attempts is "not-issued" there, and the
+ * caller that wants to send again sends through its own path. This one only reads.
  */
 export type RefundProviderState = "succeeded" | "inflight" | "none" | "unknown";
 

@@ -183,9 +183,10 @@ describe("refundAlreadyIssued keeps answering 'may I issue another'", () => {
     "does not count a %s refund, and the repair path sends one",
     async (status) => {
       stripeRefunds.list.mockResolvedValue({ data: [refundAt(status)] });
-      await expect(refundAlreadyIssued(order, { repair: false })).resolves.toBe("not-issued");
-      await expect(refundAlreadyIssued(order)).resolves.toBe("issued");
-      expect(stripeRefunds.create).toHaveBeenCalledTimes(1);
+      // The question never sends, with or without an argument: the repair block it used to reach
+      // is deleted, and the sweep's own send path is where a retry happens.
+      await expect(refundAlreadyIssued(order)).resolves.toBe("not-issued");
+      expect(stripeRefunds.create).not.toHaveBeenCalled();
     },
   );
 });

@@ -366,12 +366,12 @@ describe("the default the callers rely on", () => {
     expect(text).toContain("idempotencyKey: options.idempotencyKey || `order-refund-${order.id}`");
   });
 
-  it("is not varied by the repair path, which names the refund it is repairing", () => {
+  it("is the only key the module derives, now that the repair send is deleted", () => {
     const text = fs.readFileSync(DEFINITION, "utf8");
-    // The repair key counts refunds already at the provider, which is the movement it is repairing
-    // rather than the attempt it is on: a retry of the same repair asks for the same refund.
-    expect(text).toContain(
-      "idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}-${refunds.data.length}`",
-    );
+    // The repair block had a second key of its own, and it carried the attempt count, so no two
+    // repairs were ever the same request. The block is gone rather than gated: the sweep sends
+    // under this key on its own backoff, which is the retry that was wanted all along.
+    expect(text).not.toContain("order-refund-repair-");
+    expect(text).toContain("idempotencyKey: options.idempotencyKey || `order-refund-${order.id}`");
   });
 });

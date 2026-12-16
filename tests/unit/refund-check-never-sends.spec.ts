@@ -66,15 +66,15 @@ describe("a refund check that finds only failed attempts", () => {
     expect(refunds.create).toHaveBeenCalledTimes(1);
   });
 
-  it("sends once when a caller asks for the repair, under a key that names the refund", async () => {
-    // Two failed attempts: the old key carried the count, so this is the case that pins the key
-    // as well as the flip.
+  it("never sends, whatever the caller passes, because the repair block is deleted", async () => {
+    // Two failed attempts, which is the state the old repair arm existed for. The second argument
+    // is gone from the signature, so there is nothing a caller can pass to make this question send;
+    // the assertion is that the module derives no repair key at all.
     refunds.list.mockResolvedValue({ data: [failedAttempt, { ...failedAttempt, id: "re_failed_2" }] });
 
-    const answer = await refundAlreadyIssued(order, { repair: true });
+    const answer = await refundAlreadyIssued(order);
 
-    expect(answer).toBe("issued");
-    expect(refunds.create).toHaveBeenCalledTimes(1);
-    expect(refunds.create.mock.calls[0][1].idempotencyKey).toBe(`order-refund-repair-${order.id}`);
+    expect(answer).toBe("not-issued");
+    expect(refunds.create).not.toHaveBeenCalled();
   });
 });

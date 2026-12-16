@@ -143,11 +143,11 @@ describe("refundAlreadyIssued", () => {
       data: [{ id: "re_other", status: "succeeded", amount: 5000, metadata: { orderId: "order-other" } }],
     });
 
-    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe("issued");
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({ payment_intent: "pi_9", amount: 1000 }),
-      expect.anything(),
-    );
+    // "not-issued" is the answer that says this order has no refund of its own: the other order's
+    // money is not counted for it, and the question no longer sends a replacement attempt of its own
+    // (the repair block is deleted; the sweep's own send is where a retry happens).
+    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe("not-issued");
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("attributes a refund with no metadata by its exact amount", async () => {
@@ -197,29 +197,13 @@ describe("refundAlreadyIssued", () => {
     // click that was recording a hand payout issued a real refund through Stripe
     // and wrote no ledger row - the money moved and nothing recorded it.
     list.mockResolvedValue({ data: [{ id: "re_1", status: "cancelled", amount: 12345 }] });
-    expect(await refundAlreadyIssued({ ...order, total: 500 }, { repair: false })).toBe("not-issued");
+    expect(await refundAlreadyIssued({ ...order, total: 500 })).toBe("not-issued");
     expect(create).not.toHaveBeenCalled();
 
-    // The job's own question still repairs: that is how a refund whose every
-    // attempt failed gets sent.
-    expect(await refundAlreadyIssued({ ...order, total: 500 })).toBe("issued");
-    expect(create).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries with a fresh key, scoped to the order's share, when every attempt failed", async () => {
-    list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
-    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe("issued");
-    // The whole intent is never refunded here: other orders may share it.
-    expect(create).toHaveBeenCalledWith(
-      {
-        payment_intent: "pi_9",
-        amount: 2500,
-        reverse_transfer: true,
-        refund_application_fee: true,
-        metadata: { orderId: "order-9" },
-      },
-      { idempotencyKey: "order-refund-repair-order-9-1" },
-    );
+    // The default is now the same answer as the explicit opt-out: the question never sends, so a
+    // caller that wants a retry cannot get one by forgetting to ask for the opposite.
+    expect(await refundAlreadyIssued({ ...order, total: 500 })).toBe("not-issued");
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("refuses to guess when the order's share is unknown", async () => {
@@ -237,13 +221,6 @@ describe("refundAlreadyIssued", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("says the provider could not be read when the repair attempt's answer is lost", async () => {
-    // The repair may have reached the provider before its answer was lost, so
-    // nobody knows whether money moved. That is not "not-issued".
-    list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
-    create.mockRejectedValueOnce(new Error("still down"));
-    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe("provider-unreadable");
-  });
 });
 
 // A provider that refuses the request and a provider that cannot be reached are
@@ -273,19 +250,6 @@ describe("a provider failure the next sweep cannot fix", () => {
 
     expect(await refundAlreadyIssued(order)).toBe("provider-unreadable");
     expect(mockLogLines.some((line) => line.includes("order-1") && line.includes("retryable"))).toBe(true);
-  });
-
-  it("answers provider-refused when the repair attempt itself is rejected", async () => {
-    list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
-    create.mockRejectedValueOnce(
-      Object.assign(new Error("Amount must be at least 50 cents"), {
-        type: "StripeInvalidRequestError",
-        statusCode: 400,
-      }),
-    );
-
-    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe("provider-refused");
-    expect(mockLogLines.some((line) => line.includes("order-1") && line.includes("permanent"))).toBe(true);
   });
 
   it("still answers unknown when the state read is refused, and says which failure it was", async () => {
