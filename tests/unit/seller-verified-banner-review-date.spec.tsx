@@ -60,14 +60,14 @@ const http = axiosInstance as any;
 const SUBMITTED = "2026-12-08T10:00:00.000Z";
 const REVIEWED = "2026-12-10T09:30:00.000Z";
 
-const serveSeller = (seller: Record<string, any>) => {
+const serveSeller = (seller: Record<string, any>, unreadCount = 0) => {
   http.get.mockImplementation((url: string) => {
     if (url.includes("/api/logged-in-seller")) {
       return Promise.resolve({ data: { success: true, seller } });
     }
     if (url.includes("get-seller-notifications")) {
       return Promise.resolve({
-        data: { notifications: [], meta: { unreadCount: 0 } },
+        data: { notifications: [], meta: { unreadCount } },
       });
     }
     return Promise.resolve({ data: {} });
@@ -130,5 +130,26 @@ describe("the verified banner's Reviewed date", () => {
     // And it does not offer a Reviewed line it cannot fill.
     expect(screen.queryByText("Reviewed:")).toBeNull();
     expect(container.textContent).not.toContain("—");
+  });
+});
+
+describe("the dashboard bell's unread badge", () => {
+  // The third surface the badge cut changes, and the one it left unheld: the same pill, drawn by
+  // this page's own bell rather than by the sidebar. It reads the count from the same endpoint, so
+  // the case answers three and asks the pill for its sizing rule. Removing min-w-5 from
+  // dashboard/page.tsx:305 reds it.
+  it("sizes to its content on the bell too, with a floor instead of a fixed width", async () => {
+    serveSeller(verifiedSeller(), 3);
+    const { container } = renderDashboard();
+
+    await screen.findByText("Submitted:");
+    const badge = container.querySelector(".bg-red-500") as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect((badge.textContent || "").trim()).toBe("3");
+    const tokens = badge.className.split(/\s+/);
+    expect(tokens).toContain("min-w-5");
+    expect(tokens).toContain("px-0.5");
+    expect(tokens).toContain("h-5");
+    expect(tokens).not.toContain("w-5");
   });
 });

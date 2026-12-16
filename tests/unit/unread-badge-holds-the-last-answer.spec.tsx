@@ -219,3 +219,50 @@ describe("the buyer's profile nav badge", () => {
     expect(badgeText()).not.toBe("0");
   });
 });
+
+describe("the unread badge's pill", () => {
+  // Measured in Chrome against the compiled stylesheet, not against the source: at three digits
+  // "99+" needs 25.3px inside a fixed 20x20 box, and the seller pills read scrollWidth 23 against
+  // clientWidth 20 with the text spilling 3px out of the circle; the buyer bell's badge at 10px
+  // read 19 against 16. jsdom does not lay out, so what is pinned here is the rule that
+  // measurement turned into - a floor and horizontal padding instead of a fixed width, so the pill
+  // grows for the string it holds. A single digit and two digits still come out at 20px, which is
+  // the part a fix must not move: a badge that grows for "99+" and shifts for "7" is a worse bug.
+  const pillTokens = (el: Element | null) => {
+    expect(el).not.toBeNull();
+    return (el as HTMLElement).className.split(/\s+/);
+  };
+
+  it("sizes to its content, with a floor instead of a fixed width", async () => {
+    render(
+      <QueryClientProvider client={client()}>
+        <SellerSidebar />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(badgeText()).toBe("3"));
+    // Both halves of this badge are asserted in one place, because a replay that keeps the sizing
+    // and loses the name - or the reverse - would otherwise pass on the other case's say-so.
+    expect(screen.getByRole("status", { name: "3 unread notifications" })).toBeTruthy();
+    const tokens = pillTokens(document.querySelector(".bg-red-500"));
+    expect(tokens).toContain("min-w-5");
+    expect(tokens).toContain("px-0.5");
+    expect(tokens).toContain("h-5");
+    // The fixed width is what the three-digit string could not fit.
+    expect(tokens).not.toContain("w-5");
+    cleanup();
+  });
+
+  it("holds the same rule on the buyer's bell, which draws the badge at 10px", async () => {
+    render(
+      <QueryClientProvider client={client()}>
+        <NotificationDropdown />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(badgeText()).toBe("3"));
+    const tokens = pillTokens(document.querySelector(".bg-red-500"));
+    expect(tokens).toContain("min-w-5");
+    expect(tokens).toContain("px-0.5");
+    expect(tokens).not.toContain("w-5");
+    cleanup();
+  });
+});

@@ -18,7 +18,7 @@ const FilterButton: React.FC<FilterButtonProps> = ({ onClick, activeFiltersCount
       <span>Filters</span>
       
       {activeFiltersCount > 0 && (
-        <div className="absolute -top-2 -right-2 bg-blue-600 text-white text-xs font-semibold rounded-full h-5 w-5 flex items-center justify-center">
+        <div className="absolute -top-2 -right-2 bg-blue-600 text-white text-xs font-semibold rounded-full h-5 min-w-5 px-0.5 flex items-center justify-center">
           {activeFiltersCount > 99 ? '99+' : activeFiltersCount}
         </div>
       )}

@@ -183,7 +183,7 @@ const NotificationDropdown = () => {
           <div
             data-testid="unread-badge"
             aria-hidden="true"
-            className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] w-5 h-5 rounded-full flex items-center justify-center border-2 border-white font-semibold animate-pulse"
+            className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] h-5 min-w-5 px-0.5 rounded-full flex items-center justify-center border-2 border-white font-semibold animate-pulse"
           >
             {unreadCount !== null && unreadCount > 99 ? "99+" : unreadCount}
           </div>

@@ -189,7 +189,7 @@ const SidebarBarWrapper = () => {
                   role="status"
                   data-testid="sidebar-unread-badge"
                   aria-label={`${unreadCount > 99 ? "More than 99" : unreadCount} unread notification${unreadCount === 1 ? "" : "s"}`}
-                  className="absolute top-2 right-2 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium"
+                  className="absolute top-2 right-2 bg-red-500 text-white text-xs rounded-full h-5 min-w-5 px-0.5 flex items-center justify-center font-medium"
                 >
                   {unreadCount > 99 ? '99+' : unreadCount}
                 </span>

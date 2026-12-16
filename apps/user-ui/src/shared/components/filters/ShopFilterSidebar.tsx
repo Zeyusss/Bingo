@@ -98,7 +98,7 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold text-gray-900">Shop Filters</h2>
               {activeFiltersCount > 0 && (
-                <span className="bg-blue-600 text-white text-xs font-semibold rounded-full h-5 w-5 flex items-center justify-center">
+                <span className="bg-blue-600 text-white text-xs font-semibold rounded-full h-5 min-w-5 px-0.5 flex items-center justify-center">
                   {activeFiltersCount}
                 </span>
               )}
