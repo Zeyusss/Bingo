@@ -138,4 +138,27 @@ describe("the key a send falls back to", () => {
     expect(keys[1]).toContain("pi_repair_2");
     expect(keys[0]).not.toBe(keys[1]);
   });
+
+  // The two cases together prove the whole-intent branch is keyed on what the caller supplied, not
+  // on what the resolved figure happened to be. This one is the discriminating case: the order's
+  // total reads as money, so `amount` is 50000 and a test on the resolved figure would key the
+  // total, while a test on the supplied amount keys the whole intent.
+  it("names the order's share when the caller names no amount but the total reads", async () => {
+    await processRefund(order);
+
+    // The body carries the order's total, so the key names it: a send of 50000 keyed "whole-intent"
+    // would describe a request nobody made. The pair is asserted together for that reason.
+    expect(refunds.create.mock.calls[0][0]).toMatchObject({ amount: 50000 });
+    expect(keysSent()[0]).toBe("pending-request:o-repair-1:pi_repair_1:50000:0");
+  });
+
+  // The other half: on a total that does not read, the resolved figure is null and a predicate on
+  // the resolved value would still have to be the right one to reach the same answer.
+  it("says whole-intent when the total does not read either", async () => {
+    await processRefund({ ...order, total: 0 });
+
+    const keys = keysSent();
+    expect(keys[0]).toBe("pending-request:o-repair-1:pi_repair_1:whole-intent:0");
+    expect(refunds.create.mock.calls[0][0]).not.toHaveProperty("amount");
+  });
 });

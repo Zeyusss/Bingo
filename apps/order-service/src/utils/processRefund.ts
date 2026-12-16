@@ -340,7 +340,18 @@ export const processRefund = async (
       // money. The settled segment is 0 because these callers read no settled figure: the payment
       // and "whole-intent" already make the key unique per promise, and the 0 is a constant, not a
       // claim about the row.
-      refundPromiseKey(order.id, order.paymentIntentId, amount === undefined ? "whole-intent" : amount, 0),
+      // Keyed on the figure the BODY carries, which is the only thing the provider is asked to move.
+      // Two arms reach here with no supplied amount: a caller that passes a total sends that figure
+      // (the body carries it), and a caller whose total does not read sends no amount at all, which
+      // the provider reads as the whole payment. So the test is on the resolved figure, not on what
+      // the caller supplied - a test on the supplied amount would say "whole-intent" for a send that
+      // carries 50000, which is the same lie in the other direction.
+      refundPromiseKey(
+        order.id,
+        order.paymentIntentId,
+        amount === undefined ? "whole-intent" : amount,
+        0,
+      ),
   });
 
   // The answer decides what is true, not the fact that the call returned. A
