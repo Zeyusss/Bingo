@@ -7352,6 +7352,12 @@ const notifyCancellation = async (
 // reconciliation job only scans "pending", so an order that lands in "manual"
 // sits there with nobody told. Whichever provider took the money, the admin
 // hears about it.
+// What an order is worth, in words, for a notice about it. A total that did not read is not
+// printed as "NaN EGP": the person these notices are addressed to has to know there is no figure
+// on the record rather than read a number that is not one.
+const totalWords = (order: { total?: number | null }): string =>
+  Number.isFinite(Number(order.total)) ? `${order.total} EGP` : "total could not be read";
+
 const alertAdminsRefundNeedsManual = async (
   order: { id: string; total: number; paymentMethod?: string | null; orderNumber: string | null },
   reason?: string,
@@ -7362,7 +7368,7 @@ const alertAdminsRefundNeedsManual = async (
     await prisma.notifications.create({
       data: {
         title: "Cancelled order refund needs manual settling",
-        message: `Order ${orderReferenceOf(order)} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told the refund is still owed and that our team will review it.`,
+        message: `Order ${orderReferenceOf(order)} (${totalWords(order)}, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told the refund is still owed and that our team will review it.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,
@@ -7402,7 +7408,7 @@ const alertAdminsRefundNotRecorded = async (
     await prisma.notifications.create({
       data: {
         title: "Order refund could not be recorded",
-        message: `Order ${orderReferenceOf(order)} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) has ${words}, but the order could not be updated to say so. Until it is, the order reads as though nothing was refunded and a case on it can decide a refund of its own. Record it from Orders.`,
+        message: `Order ${orderReferenceOf(order)} (${totalWords(order)}, ${order.paymentMethod ?? "payment method not recorded"}) has ${words}, but the order could not be updated to say so. Until it is, the order reads as though nothing was refunded and a case on it can decide a refund of its own. Record it from Orders.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,
@@ -7512,6 +7518,44 @@ export const cancelOrder = async (
     // and not the claim's cap, which subtracts what was committed rather than what was settled.
     const refundOnRecord = await refundOnRecordRefusal(prisma, order);
     if (refundOnRecord.message) return sendApiError(res, 409, refundOnRecord.message);
+
+    // A total that does not read as money cannot be refunded, and "nothing is outstanding" cannot
+    // tell a genuinely free order from one whose total prices nothing: orderTotalMinor reads an
+    // absent total as 0, and a total that overflows in piastres becomes Infinity, so neither is a
+    // positive figure and both fail the same test. Where
+    // a provider payment exists the difference is money the shop is holding, and cancelling with no
+    // refund would keep it silently - worse than a cancellation that fails, which at least leaves
+    // the order as it was. So the door refuses before the claim and the restock, rather than
+    // closing the order with no refund. A row with no provider payment has nothing to send back and
+    // takes the arm below.
+    //
+    // The intent is what tells the two apart, and it is not an arbitrary discriminator: an intent
+    // means a payment may have moved, so a total that prices no refund is a question only a person can
+    // answer; no intent means nothing was charged through a provider, so there is nothing to send
+    // back automatically. The same figure therefore has two outcomes on purpose - refused with an
+    // intent, cancelled with a person owing the refund without one - and the fact that separates
+    // them is whether a provider could be holding the money.
+    //
+    // One question: does this total price a refund? Zero, a negative and an unparseable figure all
+    // answer no, and the arm below treats them the same way - none of them is a figure a person can
+    // send, and a row reading no money is not evidence that none was taken.
+    const totalMinor = orderTotalMinor(order.total);
+    // A total that reads as money is a positive figure. Zero and a negative are not money this
+    // refund can be priced from, and neither is one that prices nothing: the three are one answer.
+    //
+    // What can reach this arm is a total of zero or a negative one. A total that parses and
+    // overflows when converted to piastres (1e308, whose hundredfold is Infinity) is above zero,
+    // so it does not come here: it goes to the send, which refuses the figure it derives. A total
+    // the ORM cannot read at all never reaches this service - Prisma refuses to load the row - so
+    // no arm here is defending against an unparseable column.
+    const totalReadsAsMoney = totalMinor > 0;
+    if (!totalReadsAsMoney && order.paymentIntentId) {
+      return sendApiError(
+        res,
+        409,
+        "The total on this order could not be read, so nothing was refunded and the order was left as it was. A refund of an unknown amount is not sent, and cancelling without one would keep money the buyer paid. Set the order's total, then cancel again.",
+      );
+    }
 
     // The column is not the authority on whether the order is over, and on this door it is not
     // the only place the ending is written. A row can read `Paid` over a log whose third event
@@ -7633,7 +7677,24 @@ export const cancelOrder = async (
         ? { refunded: false, pending: false, message: "Nothing was paid on this order." }
         : lossRecorded
           ? { refunded: false, pending: false, message: CHARGEBACK_LOSS_NO_REFUND_NOTE }
-          : await processRefund(
+          : !totalReadsAsMoney
+            ? {
+                refunded: false,
+                pending: false,
+                manual: true,
+                manualReason: "no-provider" as const,
+                // Every row that reaches this arm is Paid, so money was taken. A missing intent does
+                // not prove otherwise: a card can be charged without one on the record - that is the
+                // row the no-paymentIntentId arm of the send exists for, and the one this route's own
+                // outcome copy names - so "no intent" is not evidence that nothing was charged. Nor
+                // does a total of zero or less price what is owed: an order that cost nothing and an
+                // order whose total was lost or corrupted to a negative both read as no money, and
+                // only the first is true. So the arm says what it knows - the buyer paid, nothing can
+                // be sent back automatically, and a person prices it from the payment record.
+                message:
+                  "The buyer paid, and no provider payment is on record, so nothing can be sent back automatically. The total on this order does not price a refund either, so a person has to settle it by hand and price it from the payment record.",
+              }
+            : await processRefund(
               {
                 id: order.id,
                 paymentMethod: order.paymentMethod,
@@ -8019,7 +8080,9 @@ export const cancelOrder = async (
     // first and the payment method decides only what is owed when there is no loss.
     const refundStatus = lossRecorded
       ? null
-      : isCashOnDelivery
+      : !totalReadsAsMoney
+        ? "manual"
+        : isCashOnDelivery
         ? nothingWasPaid
           ? null
           : "manual"
@@ -8072,46 +8135,75 @@ export const cancelOrder = async (
           // Priced from the figures the columns are priced from, never from the route's
           // own read: the two are one instant, so the log and the column cannot commit
           // different amounts (row 1300).
-          amountMinor: Math.max(0, orderTotalMinor(order.total) - refundedMinor),
+          //
+          // Omitted on the arm whose total prices no refund: `total - refundedMinor` on a total
+          // of zero or below is not a commitment, and on the unpriceable shape it is NaN - the same
+          // invented figure the
+          // row below refuses to carry. The fold reads this event for the money state it names,
+          // not for an amount, so the commitment survives without one.
+          ...(totalReadsAsMoney ? { amountMinor: Math.max(0, totalMinor - refundedMinor) } : {}),
           // The column's own word for which arm committed it, so the log and the column
           // cannot come to describe two different refunds.
           status: refundStatus,
         },
       })
       : undefined;
+    // What the record write says about the money, in the two shapes this route can be in.
+    //
+    // A cash on delivery order records nothing: nothing was ever taken, so a refundedMinor on it
+    // would read as money committed that never existed.
+    //
+    // The second shape is the arm whose total prices no refund, and it is not a louder version of
+    // the first: there is no figure to write. `total - refundedMinor` on a total of zero or below
+    // prices nothing, and on an unpriceable one it is NaN, which is not a cap - `refundStillOwedMinor` answers NaN for it, the queue prints the
+    // row with no amount, and a settle has nothing to send. So the status is the whole of the
+    // write, plus the cleared cap and the sentence that says where the figure comes from instead.
+    // `refundedMinor` is left alone rather than written null: a row can already carry money that
+    // really went back, and that column is the cap the next decision reads.
+    const refundRecord = ({ refundedMinor, refundSettledMinor }: { refundedMinor: number; refundSettledMinor: number }) => {
+      if (!refundStatus) return { refundStatus };
+      if (!totalReadsAsMoney) {
+        return {
+          refundStatus,
+          refundOwedMinor: null,
+          refundSettledBaseMinor: null,
+          refundNote: isCashOnDelivery
+            ? "The buyer paid in cash, so a person has to hand the cash back and record it. The total on this order does not price a refund, so the amount has to be priced from the payment record."
+            : opts.asAdmin
+              ? `An operator cancelled this order: ${operatorReason}. The refund needs a person. The total on this order does not price a refund, so the amount has to be priced from the payment record.`
+              : "The buyer cancelled: the refund needs a person. The total on this order does not price a refund, so the amount has to be priced from the payment record.",
+        };
+      }
+      return {
+        refundStatus,
+        refundedMinor: totalMinor,
+        ...(isCashOnDelivery
+          ? { refundNote: "The buyer paid in cash, so a person has to hand the cash back and record it." }
+          : {}),
+        // What a person still has to send, written with the status. This
+        // is the path that puts a card refund in the queue every day, and
+        // without it every new row lands with no amount recorded. A pending
+        // refund carries it too: a pending refund that stops retrying is
+        // listed by the queue, and the money is not back either.
+        refundOwedMinor:
+          refundStatus === "manual" || refundStatus === "pending"
+            ? Math.max(0, totalMinor - refundedMinor)
+            : null,
+        // Written with the cap and cleared with it, from the same row the cap came
+        // from: a base read separately is a second instant (row 1300).
+        refundSettledBaseMinor:
+          refundStatus === "manual" || refundStatus === "pending" ? refundSettledMinor : null,
+        // A settled refund clears the sentence the cancellation claim wrote
+        // about a refund that was still waiting. Left on the row it outlives
+        // the refund and reads as current on every surface that shows it.
+        ...(refundStatus === "refunded" ? { refundNote: null } : {}),
+      };
+    };
     try {
       const recorded = await recordRefundOnOrder(
         orderId,
         { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
-        // A cash on delivery order records nothing: nothing was ever taken, so a
-        // refundedMinor on it would read as money committed that never existed.
-        ({ refundedMinor, refundSettledMinor }) =>
-          refundStatus
-            ? {
-                refundStatus,
-                refundedMinor: orderTotalMinor(order.total),
-                ...(isCashOnDelivery
-                  ? { refundNote: "The buyer paid in cash, so a person has to hand the cash back and record it." }
-                  : {}),
-                // What a person still has to send, written with the status. This
-                // is the path that puts a card refund in the queue every day, and
-                // without it every new row lands with no amount recorded. A pending
-                // refund carries it too: a pending refund that stops retrying is
-                // listed by the queue, and the money is not back either.
-                refundOwedMinor:
-                  refundStatus === "manual" || refundStatus === "pending"
-                    ? Math.max(0, orderTotalMinor(order.total) - refundedMinor)
-                    : null,
-                // Written with the cap and cleared with it, from the same row the cap came
-                // from: a base read separately is a second instant (row 1300).
-                refundSettledBaseMinor:
-                  refundStatus === "manual" || refundStatus === "pending" ? refundSettledMinor : null,
-                // A settled refund clears the sentence the cancellation claim wrote
-                // about a refund that was still waiting. Left on the row it outlives
-                // the refund and reads as current on every surface that shows it.
-                ...(refundStatus === "refunded" ? { refundNote: null } : {}),
-              }
-            : { refundStatus },
+        refundRecord,
         // The root client: `recordOrderEventIn` opens the transaction the columns and the
         // event are written in, so there is no handle to pass here.
         undefined,
@@ -8145,7 +8237,9 @@ export const cancelOrder = async (
       await alertAdminsRefundNeedsManual(
         order,
         isCashOnDelivery
-          ? "The buyer paid in cash, so a person has to hand the cash back and record it."
+          ? totalReadsAsMoney
+            ? "The buyer paid in cash, so a person has to hand the cash back and record it."
+            : "The buyer paid in cash, so a person has to hand the cash back and record it. The total on this order does not price a refund, so the amount has to be priced from the payment record."
           : refundResult?.message,
       );
     }

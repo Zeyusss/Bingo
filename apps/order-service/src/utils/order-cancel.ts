@@ -308,19 +308,27 @@ export const cancelOrderClaim = async (
                 : options.asAdmin
                   ? `An operator cancelled this order: ${options.operatorReason ?? ""}. The refund needs a person. Whether the payment provider has already sent it is not recorded here.`
                   : "The buyer cancelled: the refund needs a person. Whether the payment provider has already sent it is not recorded here.",
-              // What a person would owe if the retries stop helping.
-              refundOwedMinor: Math.max(
-                0,
-                orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-              ),
-              // The marker this cap is measured from, taken from the same row the cap's
-              // own refundedMinor comes from, so the two figures are from one instant -
-              // and both pinned in the where above, so neither can move under the write.
-              // Both callers load the whole order row (cancelOrder's findUnique and the
-              // expiry decision's readOrder, neither with a select), so the column is
-              // always there. A cap without a base is priced as though the whole order's
-              // history settled against it (row 1300).
-              refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+              // What a person would owe if the retries stop helping - written only when the
+              // order's total reads. `Math.max(0, NaN)` is NaN, and a NaN cap is not a figure a
+              // queue can show or a settle can send: a row whose total prices no refund keeps no
+              // cap, and the record write that follows says why a person has to price it from the
+              // payment record instead.
+              ...(Number.isFinite(orderTotalMinor(order.total))
+                ? {
+                    refundOwedMinor: Math.max(
+                      0,
+                      orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
+                    ),
+                    // The marker this cap is measured from, taken from the same row the cap's
+                    // own refundedMinor comes from, so the two figures are from one instant -
+                    // and both pinned in the where above, so neither can move under the write.
+                    // Both callers load the whole order row (cancelOrder's findUnique and the
+                    // expiry decision's readOrder, neither with a select), so the column is
+                    // always there. A cap without a base is priced as though the whole order's
+                    // history settled against it (row 1300).
+                    refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+                  }
+                : {}),
             }
         : {}),
       ...(options.extraData ?? {}),

@@ -123,6 +123,15 @@ export type RefundManualReason =
   | "provider-unattributable"
   | "no-provider";
 
+/**
+ * Why a supplied refund amount was refused before anything was asked.
+ *
+ * Not a provider answer: nothing was sent, so nothing about the order is decided by it. A caller
+ * that records an outcome has to tell this from a provider that answered, or a refusal written as
+ * an outcome puts a row in front of a person for money nobody owes.
+ */
+export type AmountRefusal = "not-positive" | "not-whole" | "unreadable";
+
 export const REFUND_MANUAL_REASONS: readonly RefundManualReason[] = [
   "provider-unreadable",
   "provider-refused",
@@ -176,6 +185,12 @@ export const processRefund = async (
   manual?: boolean;
   /** Set whenever `manual` is true: which fact made it manual. */
   manualReason?: RefundManualReason;
+  /**
+   * Set when this call refused the figure it was handed, before asking anyone. Nothing was sent,
+   * so the row is exactly as it was: a caller that writes what an attempt means must leave it
+   * alone rather than record a refusal as an outcome.
+   */
+  refusedAmount?: AmountRefusal;
   message: string;
 }> => {
   // One test for "is this a cash order", shared with the controllers: a label
@@ -214,10 +229,60 @@ export const processRefund = async (
   // legacy orders share one PaymentIntent, and cancelling one must not refund
   // the others. A zero/unknown total means the call is for the whole intent
   // (the out-of-stock path closes the entire session on purpose).
+  //
+  // The figure is decided by whether the caller supplied one at all, not by what the supplied
+  // figure happens to be, and that distinction is the fix rather than a detail of it:
+  //
+  // - no amount supplied: the caller wants the whole intent. `toMinorUnits` refuses a total of 0
+  //   and a total that overflows when converted to piastres, so the body omits `amount` and the
+  //   provider sends the entire payment. That is a deliberate send, not a zero refund.
+  // - an amount supplied: it must be a whole number of piastres above zero, and it is sent
+  //   exactly as supplied or not sent at all.
+  //
+  // Resolving first and testing afterwards is what the first cut did, and it turned a figure
+  // nobody could price into the largest possible refund: `amountMinor: NaN` fell through to the
+  // order's total, passed the test on the resolved figure, and asked the provider for the whole
+  // order while reporting success. A supplied NaN is not "no amount" - it is a caller that tried
+  // to name a figure and produced one that cannot be priced - so the test belongs on the value
+  // the caller supplied, before any fallback can replace it. The invariant at the send is that
+  // nothing non-positive and nothing unpriceable is ever sent, stated on that value.
+  //
+  // The shape that actually reaches this with no figure is a total that parses and cannot be
+  // priced in piastres: a total of 1e308 is a number, and times 100 it is Infinity, so the figure
+  // derived from it is infinite rather than absent. A total the ORM cannot read at all does not
+  // exist - Prisma refuses to load the row - which is why the reachable shape is the overflow and
+  // not the unparseable one, and why the refusal is worded for a figure rather than for a parse.
+  const suppliedAmountMinor = options.amountMinor;
   const amount =
-    typeof options.amountMinor === "number" && Number.isFinite(options.amountMinor)
-      ? Math.round(options.amountMinor)
-      : toMinorUnits(order.total);
+    suppliedAmountMinor === undefined
+      ? toMinorUnits(order.total)
+      : Number.isInteger(suppliedAmountMinor) && suppliedAmountMinor > 0
+        ? suppliedAmountMinor
+        : undefined;
+
+  if (suppliedAmountMinor !== undefined && amount === undefined) {
+    // Not a provider answer and not a decision about the order: nothing was asked and nothing was
+    // sent, so every caller leaves the row exactly as it found it. The kind of refusal travels in
+    // the result rather than in the sentence, because a caller that records outcomes has to tell
+    // "the provider said something" from "this figure could not be priced" - and recording the
+    // second as the first is how a refusal becomes a person's job on a row that owed nothing.
+    const refusedAmount: AmountRefusal = !Number.isFinite(suppliedAmountMinor)
+      ? "unreadable"
+      : suppliedAmountMinor <= 0
+        ? "not-positive"
+        : "not-whole";
+    return {
+      refunded: false,
+      pending: false,
+      refusedAmount,
+      message:
+        refusedAmount === "unreadable"
+          ? "Nothing was sent: the amount this refund was asked to move cannot be priced, so there is no figure to send. Nothing has moved, and nothing is recorded against this order."
+          : refusedAmount === "not-positive"
+            ? "Nothing was sent: the amount this refund would move is not more than zero, and a provider refund of nothing is refused rather than sent. Nothing has moved, so nothing is recorded against this order."
+            : "Nothing was sent: the amount this refund was asked to move is not a whole number of piastres, and rounding it would send a figure the caller did not name. Nothing has moved, so nothing is recorded against this order.",
+    };
+  }
 
   // Before the first send, ask the question every other reader of this refund
   // already asks: is a refund for this order already at the provider? The two
@@ -342,8 +407,9 @@ export const processRefund = async (
       // claim about the row.
       // Keyed on the figure the BODY carries, which is the only thing the provider is asked to move.
       // Two arms reach here with no supplied amount: a caller that passes a total sends that figure
-      // (the body carries it), and a caller whose total does not read sends no amount at all, which
-      // the provider reads as the whole payment. So the test is on the resolved figure, not on what
+      // (the body carries it), and a caller whose total prices nothing - zero, or one that overflows
+      // to Infinity in piastres - sends no amount at all, which the provider reads as the whole
+      // payment. So the test is on the resolved figure, not on what
       // the caller supplied - a test on the supplied amount would say "whole-intent" for a send that
       // carries 50000, which is the same lie in the other direction.
       refundPromiseKey(

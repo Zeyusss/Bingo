@@ -10,7 +10,7 @@ import { refundStillOwedMinor } from '@packages/utils/order-status';
 import { recordOrderEventIn } from './order-events';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
-import type { RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
+import type { AmountRefusal, RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
 import { refundPromiseKey } from '@packages/utils/refund-promise-key';
 import { readOrderLog } from "./order-log-rows";
 
@@ -421,6 +421,12 @@ export type SettleRefundDeps = {
     refundId?: string;
     manual?: boolean;
     manualReason?: RefundManualReason;
+    /**
+     * Set when the send refused the figure it was handed before asking anyone. Declared here for
+     * the same reason as `manualReason`: the sweep branches on it, and a type that cannot carry the
+     * fact is a branch the compiler cannot check.
+     */
+    refusedAmount?: AmountRefusal;
     message: string;
   }>;
   // warning is optional: a caller that passes a two-method logger keeps working,
@@ -692,24 +698,37 @@ export const settlePendingRefund = async (
   // is the double pay this whole state exists to stop. Unverified has its own
   // escalation above, and it keeps the row retryable.
   if (order.updatedAt.getTime() < now - REFUND_MANUAL_AFTER_MS) {
+    // Two figures, two questions, and only the ones that read are written. `owedMinor` is not a
+    // number when the row has no cap and its total prices nothing, and the arithmetic below wrote
+    // that straight into the cap: `refundStillOwedMinor` answers NaN on it, the queue prints the row with
+    // no amount, and a settle has nothing to send - the same invented figure the cancellation door
+    // now refuses to write. `refundedMinor` is NaN for the same reason on the same row.
+    const totalMinor = orderTotalMinor(order.total);
+    const capPriced = Number.isFinite(owedMinor);
     const marked = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
       // A person owes this money, so the order records the amount committed: a
       // case must not decide the same total again on top of it.
       data: {
         refundStatus: 'manual',
-        refundedMinor: orderTotalMinor(order.total),
-        // Why the queue row exists, written with the status that puts it there.
-        refundOwedMinor: owedMinor,
+        // Only when it reads: a figure the row cannot support is not a record of anything.
+        ...(Number.isFinite(totalMinor) ? { refundedMinor: totalMinor } : {}),
+        // Why the queue row exists, written with the status that puts it there - or no cap at all,
+        // with the base cleared beside it, when there is no figure to write.
+        refundOwedMinor: capPriced ? owedMinor : null,
         // The marker this cap is measured from, written with it.
-        refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+        refundSettledBaseMinor: capPriced
+          ? Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
+          : null,
         // The provider's own last words when there are any: a queue row with a
         // blank reason is worse than no queue.
-        refundNote: cash
-          ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.'
-          : order.refundNote
-            ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
-            : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
+        refundNote: !capPriced
+          ? 'The refund could not be confirmed for more than a day, and this order has no figure that can be priced from its total, so the amount has to be priced from the payment record before it is settled.'
+          : cash
+            ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.'
+            : order.refundNote
+              ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
+              : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
       },
     });
     if (marked.count !== 1) return { state: 'skipped' };
@@ -800,6 +819,46 @@ export const settlePendingRefund = async (
     if (!(await claimAttempt())) return { state: 'skipped' };
   }
 
+  // A row whose refund has been unread longer than its amount is worth waiting for gets a person
+  // told once. One function rather than two arms, because the two paths that can leave a row
+  // unverified - the provider answering "unreadable", and a send that refuses the figure - must not
+  // disagree about whether anyone is told. Called from both, so a refusal on an unverified row is
+  // not the silent every-thirty-minutes loop it would otherwise be: that row skips the attempt
+  // claim, so its backoff never advances and nothing else in this function writes for it.
+  //
+  // The clock is the event's own timestamp, and it can be nothing on the row. `orders.updatedAt` is
+  // @updatedAt, so a write moves it on every pass and a clock read off the row never aged: the band
+  // was never reached and no person was ever told. The event is written once, on the transition, and
+  // nothing rewrites it - which is the only version of this clock that ages. Both id types (see
+  // order-log-rows.ts): the clock is read off an event, and an event the typed read cannot see is an
+  // escalation that never fires.
+  //
+  // Nothing happens for a row that is not unverified: there is no transition event to date it, and
+  // the write below is pinned to the unverified note, so this is safe to call on any path.
+  const escalateUnreadableRefund = async () => {
+    if (!alreadyUnverified) return;
+    const markedAt =
+      (await readOrderLog(db, order.id, { match: { kind: 'refund_unverified' }, direction: 'desc', take: 1 }))[0] ?? null;
+    // A row already unverified with no event behind it cannot be produced by this code - the status
+    // and its event commit together - so there is no clock to read and nothing is escalated on a
+    // timestamp invented here.
+    const unverifiedSince = markedAt?.at ? new Date(markedAt.at).getTime() : null;
+    if (unverifiedSince === null) return;
+    if (now - unverifiedSince < refundVerifyPatienceMs(orderTotalMinor(order.total))) return;
+    const escalated = await db.orders.updateMany({
+      where: { id: order.id, refundStatus: 'unverified', refundNote: UNVERIFIED_REFUND_NOTE },
+      data: { refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE },
+    });
+    if (escalated.count !== 1) return;
+    await notifyAdminRefundNeedsManual(
+      `Order ${order.id} has a refund of ${Number.isFinite(owedMinor) ? formatEgp(owedMinor / 100) : 'an amount this row cannot price'} that the payment provider could not be read for, ${String(Math.max(0, Math.round((now - unverifiedSince) / (30 * 60 * 1000))))} sweeps since the last answer. The provider has not said whether the money went back, so nothing may be settled by hand yet; the sweep keeps asking.`,
+      // Not the manual-settling title: this escalation exists to stop a hand settlement on money
+      // that may already have gone back, and an operator who reads only the list must not be told
+      // to do the one thing this forbids.
+      'Refund could not be verified - do not settle by hand',
+    );
+  };
+
   try {
     const result = await deps.processRefund(
       {
@@ -830,6 +889,30 @@ export const settlePendingRefund = async (
         providerChecked: true,
       },
     );
+    // The figure this row would move could not be priced. That is not a provider answer and not a
+    // decision about the order: nothing was sent, so no status is written and the row keeps the one
+    // it had. Falling through to the arm below recorded it as "the provider has nothing to refund"
+    // and handed the row to a person - work created by a refusal rather than by money.
+    //
+    // The row is not left to loop in silence. The figure is a property of the row, so a row that can
+    // be priced at all is priced now and a row that cannot will not be priced on the next pass
+    // either. What bounds it depends on which row it is, and both paths end with a person:
+    //
+    // - a pending row spent an attempt to get here, so the backoff table runs out after four passes
+    //   and the day-old hand-over above then flips the row to "manual" with a notice - and writes no
+    //   cap, because there is no figure to write;
+    // - an unverified row skips the attempt claim, so nothing would ever advance it. That is why the
+    //   escalation runs here too: the same clock that hands an unread refund to a person, on the
+    //   same terms, whether the unread answer came from the provider or from a figure nobody could
+    //   price.
+    if (result.refusedAmount) {
+      deps.logger.error(
+        `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund, but the figure it would move cannot be priced (${result.refusedAmount}); nothing was sent and no status was written. The row keeps its state, and either the day-old hand-over or the unread-refund escalation above hands it to a person.`,
+      );
+      await escalateUnreadableRefund();
+      return { state: 'pending' };
+    }
+
     // The provider took the refund but has not settled it. That is not a
     // failure and not a person's job: the status stays "pending" so the next
     // sweep looks again, and refundAlreadyIssued sees the live refund at the
@@ -952,39 +1035,12 @@ export const settlePendingRefund = async (
     // payment that may already be refunded pays the buyer twice. It gets its own
     // state, and the sweep selects that state so the question is asked again.
     if (result.manualReason === 'provider-unreadable') {
-      // A row that has been unread for longer than its amount is worth waiting for
-      // gets a person told once. The state does not move: "manual" is the hand
-      // settlement marker, and settling by hand on a payment the provider may
-      // already have refunded is the double pay this state exists to prevent.
-      // The clock is the event's own timestamp, and it can be nothing on the row.
-      // `orders.updatedAt` is @updatedAt, so the write below moved it on every pass
-      // and a clock read off the row never aged: the band was never reached and no
-      // person was ever told. The event is written once, on the transition, and
-      // nothing rewrites it - which is the only version of this clock that ages.
-      // Both id types (see order-log-rows.ts): the clock is read off an event, and an event
-      // the typed read cannot see is an escalation that never fires.
-      const markedAt = alreadyUnverified
-        ? ((await readOrderLog(db, order.id, { match: { kind: 'refund_unverified' }, direction: 'desc', take: 1 }))[0] ?? null)
-        : null;
-      // A row already unverified with no event behind it cannot be produced by this
-      // code - the status and its event commit together - so there is no clock to
-      // read and nothing is escalated on a timestamp invented here.
-      const unverifiedSince = markedAt?.at ? new Date(markedAt.at).getTime() : null;
-      if (unverifiedSince !== null && now - unverifiedSince >= refundVerifyPatienceMs(orderTotalMinor(order.total))) {
-        const escalated = await db.orders.updateMany({
-          where: { id: order.id, refundStatus: 'unverified', refundNote: UNVERIFIED_REFUND_NOTE },
-          data: { refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE },
-        });
-        if (escalated.count === 1) {
-          await notifyAdminRefundNeedsManual(
-            `Order ${order.id} has a refund of ${formatEgp(owedMinor / 100)} that the payment provider could not be read for, ${String(Math.max(0, Math.round((now - unverifiedSince) / (30 * 60 * 1000))))} sweeps since the last answer. The provider has not said whether the money went back, so nothing may be settled by hand yet; the sweep keeps asking.`,
-            // Not the manual-settling title: this escalation exists to stop a hand
-            // settlement on money that may already have gone back, and an operator who
-            // reads only the list must not be told to do the one thing this forbids.
-            'Refund could not be verified - do not settle by hand',
-          );
-        }
-      }
+      // A row that has been unread for longer than its amount is worth waiting for gets a person
+      // told once. The state does not move: "manual" is the hand settlement marker, and settling by
+      // hand on a payment the provider may already have refunded is the double pay this state exists
+      // to prevent. The escalation itself is shared with the refusal path, so the two cannot
+      // disagree about whether anyone is told.
+      await escalateUnreadableRefund();
       if (!alreadyUnverified) {
         // The transition, and only the transition. The claim is "pending", so a pass
         // that finds the row already unverified appends nothing and cannot rewrite

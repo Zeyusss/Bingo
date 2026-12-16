@@ -70,6 +70,7 @@ import {
   refundAtProvider,
 } from "../../apps/order-service/src/utils/processRefund";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { UNVERIFIED_REFUND_NOTE } from "../../apps/order-service/src/utils/settle-pending-refund";
 import { refundedSettledTitle } from "../../packages/utils/refund-copy";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_refund_state";
@@ -412,5 +413,125 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     expect(result.state).toBe("pending");
     expect(statusWrites(deps)).toEqual([]);
     expect(deps.processRefund).not.toHaveBeenCalled();
+  });
+
+  // A refusal is not a decision. The send refuses a figure it cannot price, and that answer used
+  // to fall through to the arm below - "the provider has nothing to refund for this order" - which
+  // wrote refundStatus "manual", a note and an admin notice on the first pass. That is a person's
+  // job created by a refusal rather than by money. The row is not left to loop either: this pass
+  // claimed an attempt, the backoff table runs out after four, and the day-old hand-over above then
+  // gives the row to a person with no cap - which the next test pins.
+  it("leaves the row untouched when the figure it would move cannot be priced", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [] });
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({
+        refunded: false,
+        pending: false,
+        refusedAmount: "unreadable",
+        message: "Nothing was sent: the amount this refund was asked to move cannot be priced.",
+      }),
+    });
+
+    const result = await settlePendingRefund({ ...order, refundStatus: "pending" } as any, deps);
+
+    expect(deps.processRefund).toHaveBeenCalledTimes(1);
+    // Nothing written, nobody told: the row keeps the status it had, and the next pass asks again.
+    expect(result.state).toBe("pending");
+    expect(statusWrites(deps)).toEqual([]);
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+  });
+
+  // The refusal path and the provider-unreadable path share one escalation. An unverified row skips
+  // the attempt claim, so nothing would ever advance its backoff: without this it is re-selected
+  // every thirty minutes, refused, and nobody is told. The clock is the transition event's own time.
+  it("tells a person about an unverified row the send cannot price", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [] });
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({
+        refunded: false,
+        pending: false,
+        refusedAmount: "unreadable",
+        message: "Nothing was sent: the amount this refund was asked to move cannot be priced.",
+      }),
+    });
+    deps.prisma.order_events.findMany.mockResolvedValue([
+      { seq: 1, kind: "refund_unverified", actorType: "system", at: new Date(Date.now() - 30 * HOUR), data: { amountMinor: 500_00 } },
+    ]);
+
+    const result = await settlePendingRefund(
+      { ...order, refundStatus: "unverified", refundOwedMinor: null } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("pending");
+    // Nothing about the refund's state is decided by a refusal...
+    expect(statusWrites(deps)).toEqual([]);
+    // ...but a person is told, which is what stops this being a silent loop.
+    expect(titles(deps)).toContain("Refund could not be verified - do not settle by hand");
+  });
+
+  // Written against the guard rather than through the path. The escalation is once-only because its
+  // where pins the unverified note, so a row already carrying the escalated note matches nothing.
+  // The double below models that pin on the row instead of answering every write with count 1 -
+  // which is what the shared double does, and why dropping the pin from the code left this file
+  // green. With the pin modelled, a second pass on the same row finds the note already escalated,
+  // matches nothing, and tells nobody a second time.
+  it("tells a person once, because the note the write pins is what stops the second notice", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [] });
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({
+        refunded: false,
+        pending: false,
+        refusedAmount: "unreadable",
+        message: "Nothing was sent: the amount this refund was asked to move cannot be priced.",
+      }),
+    });
+    deps.prisma.order_events.findMany.mockResolvedValue([
+      { seq: 1, kind: "refund_unverified", actorType: "system", at: new Date(Date.now() - 30 * HOUR), data: { amountMinor: 500_00 } },
+    ]);
+    // The row, as the writes leave it.
+    const row: { refundNote: string } = { refundNote: UNVERIFIED_REFUND_NOTE };
+    deps.prisma.orders.updateMany.mockImplementation(async (arg: any) => {
+      if (arg?.where?.refundNote === UNVERIFIED_REFUND_NOTE) {
+        if (row.refundNote !== UNVERIFIED_REFUND_NOTE) return { count: 0 };
+        row.refundNote = arg.data.refundNote;
+        return { count: 1 };
+      }
+      return { count: 1 };
+    });
+
+    const unverified = { ...order, refundStatus: "unverified", refundOwedMinor: null } as any;
+    await settlePendingRefund(unverified, deps);
+    await settlePendingRefund(unverified, deps);
+
+    const notices = titles(deps).filter((t: string) => t === "Refund could not be verified - do not settle by hand");
+    expect(notices).toHaveLength(1);
+  });
+
+  // The day-old hand-over prices what it can and nothing more. A row with no cap and a total nobody
+  // can read priced its cap at NaN, and NaN is not a figure a queue can show or a settle can send.
+  it("writes no cap for a person when there is no figure that can be priced", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [refundAt("requires_action")] });
+    const deps = makeDeps();
+
+    const result = await settlePendingRefund(
+      {
+        ...order,
+        refundStatus: "pending",
+        total: NaN,
+        refundOwedMinor: null,
+        updatedAt: new Date(Date.now() - 25 * HOUR),
+      } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    const write = statusWrites(deps)[0];
+    expect(write.data.refundStatus).toBe("manual");
+    expect(write.data.refundOwedMinor).toBeNull();
+    expect(write.data.refundSettledBaseMinor).toBeNull();
+    // Not the NaN the priced arithmetic used to write into the committed figure.
+    expect(write.data.refundedMinor).toBeUndefined();
+    expect(write.data.refundNote).toContain("priced from the payment record");
   });
 });
