@@ -455,6 +455,43 @@ describe("clearing an unattributed refund", () => {
     expect(settled[0].data.full).toBe(false);
   });
 
+  it("reads full from the row the write left, on a marker that crosses the order's total", async () => {
+    // The crossing row, and the only shape that tells the two reads apart: 200.00 already in the
+    // marker, 100.00 committed, a 200.00 attribution on a 300.00 order. The marker write takes it to
+    // 400.00, above the total, because money that moved can exceed what the order was worth - the
+    // edge the body states. `full` is true from that row and false from the row as the route read it
+    // before the write, so the case pins which read the word comes from.
+    const state: Record<string, any> = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 200_00,
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date(),
+    };
+    db.orders.findUnique.mockResolvedValue({ ...state });
+    tx.orders.findUnique.mockImplementation(async () => ({ ...state }));
+    tx.orders.updateMany.mockImplementation(async ({ data }: any) => {
+      for (const [key, value] of Object.entries(data ?? {})) {
+        if (value && typeof value === "object" && "increment" in (value as any)) {
+          state[key] = Number(state[key] ?? 0) + Number((value as any).increment);
+        } else if (value !== undefined) {
+          state[key] = value;
+        }
+      }
+      return { count: 1 };
+    });
+
+    await run({ amountMinor: 200_00 });
+
+    expect(state.refundSettledMinor).toBe(400_00);
+    const settled = tx.order_events.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data?.kind === "refund_settled");
+    expect(settled).toHaveLength(1);
+    expect(settled[0].data.full).toBe(true);
+  });
+
   it("clears the mark, adds the amount to the order and names the admin who did it", async () => {
     const res = await run({ amountMinor: 30_00 });
 
