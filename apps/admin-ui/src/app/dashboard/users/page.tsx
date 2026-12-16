@@ -697,7 +697,15 @@ const UsersPage = () => {
               filteredEntities.map((entity: any) => {
                 return (
                   <TableRow key={entity.id}>
-                    <TableCell>
+                    {/* The name is the row's header, so a reader who tabs into this row's controls
+                        hears which row they are on. A td with no scope leaves Edit, View details and
+                        Delete with no subject on any row. The classes are the cell's own box, because
+                        TableHead brings a header's: h-12 is cancelled by h-auto, p-4 keeps the cell's
+                        padding, and font-normal and text-left beat the bold, centred th default. */}
+                    <TableHead
+                      scope="row"
+                      className="h-auto p-4 align-middle text-left font-normal text-gray-900"
+                    >
                       <div>
                         <div className="font-medium text-gray-900 break-words">
                           {entity.name}
@@ -706,7 +714,7 @@ const UsersPage = () => {
                           {wrappableEmail(entity.email)}
                         </div>
                       </div>
-                    </TableCell>
+                    </TableHead>
                     <TableCell>
                       <span
                         className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getRoleBadgeColor(

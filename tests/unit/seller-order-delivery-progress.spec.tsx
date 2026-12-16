@@ -3,7 +3,7 @@
 // a cancelled delivery, because the stepper took an index from a list that does
 // not contain "Cancelled". This renders the page and asserts what a seller
 // actually sees on each answer.
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, within } from "@testing-library/react";
 
 const push = jest.fn();
 jest.mock("next/navigation", () => ({
@@ -47,6 +47,32 @@ describe("the seller's delivery stepper", () => {
     expect(screen.getByTestId("delivery-cancelled")).toBeTruthy();
     expect(screen.getByText("This delivery was cancelled")).toBeTruthy();
     expect(screen.queryByTestId("delivery-stepper")).toBeNull();
+  });
+
+  it("reads as a list of five steps, with the current one saying where it is in the sequence", async () => {
+    // A step marked current on a generic div is a state with no set behind it: a reader hears
+    // "current step" and not "step 2 of 5". The strip is a list, so the position comes with it.
+    await renderOrder("Packed");
+    const list = screen.getByRole("list", { name: "Delivery progress" });
+    const steps = within(list).getAllByRole("listitem");
+    expect(steps.map((step) => step.textContent)).toEqual([
+      // The step that is done shows a tick instead of its number, so the first one reads without one.
+      "Ordered",
+      "2Packed",
+      "3Shipped",
+      "4Out for Delivery",
+      "5Delivered",
+    ]);
+    // One current step, and it is the second of the five - which is what a reader can now say.
+    const current = steps.filter((step) => step.getAttribute("aria-current") === "step");
+    expect(current).toHaveLength(1);
+    expect(steps.indexOf(current[0])).toBe(1);
+    // The four connectors between the five steps are decoration, and this is the line that says so:
+    // without aria-hidden they are unlabelled generic divs inside the list, and a reader meets nine
+    // children of a list that has five steps in it. div, not any aria-hidden element, because the
+    // done step's tick is an icon the icon library already hides - counting every aria-hidden
+    // descendant gives five.
+    expect(list.querySelectorAll('div[aria-hidden="true"]')).toHaveLength(4);
   });
 
   it("still walks the five steps for an order in progress", async () => {

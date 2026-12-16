@@ -65,7 +65,16 @@ export const DeliveryProgress = ({
 
   const current = progress.index;
   return (
-    <div data-testid="delivery-stepper" className="flex flex-col sm:flex-row items-center gap-4 sm:gap-0 w-full">
+    // A list rather than a row of divs: the steps are a sequence, and `aria-current="step"` on a
+    // listitem is announced with its position - "step 4 of 5" - where on a generic div it is only a
+    // state with no set behind it. The connector between two steps is decoration, so it is hidden
+    // from the reader rather than given a role it does not have.
+    <div
+      role="list"
+      aria-label="Delivery progress"
+      data-testid="delivery-stepper"
+      className="flex flex-col sm:flex-row items-center gap-4 sm:gap-0 w-full"
+    >
       {DELIVERY_STEPS.map((step, idx) => {
         const isDelivered = current === DELIVERY_STEPS.length - 1 && idx === current;
         const isActive = idx === current && !isDelivered;
@@ -73,6 +82,7 @@ export const DeliveryProgress = ({
         return (
           <React.Fragment key={step}>
             <div
+              role="listitem"
               className="flex flex-col items-center flex-1"
               aria-current={idx === current ? "step" : undefined}
             >
@@ -104,6 +114,7 @@ export const DeliveryProgress = ({
             </div>
             {idx !== DELIVERY_STEPS.length - 1 && (
               <div
+                aria-hidden="true"
                 className={`hidden sm:block flex-1 h-2 mx-2 rounded-full transition-all duration-200
                 ${
                   idx < current

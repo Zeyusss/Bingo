@@ -11,7 +11,7 @@
 // seller if the field ever did arrive. One exported rule now answers it.
 import React from "react";
 import fs from "fs";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, within } from "@testing-library/react";
 import path from "path";
 
 jest.mock(
@@ -123,6 +123,20 @@ describe("the demote prompt", () => {
   });
 
   afterEach(() => cleanup());
+
+  it("gives the row a header, so a control in it has a subject", () => {
+    // Tabbing to Edit, View details or Delete used to announce the button with no row attached: the
+    // name cell was a plain td. It is the row's header now, and the controls sit inside that row.
+    withRows([], [sellerRow]);
+    render(React.createElement(UsersPage));
+
+    const header = screen.getByRole("rowheader");
+    expect(header.textContent).toContain(sellerRow.name);
+    const row = header.closest("tr");
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(within(row as HTMLElement).getByRole("button", { name: "View details" })).toBeTruthy();
+  });
 
   it("names every control in the row, so a reader can tell the three apart", () => {
     // The row is three icon buttons and a word. Two of them had no name at all: the spec used to
