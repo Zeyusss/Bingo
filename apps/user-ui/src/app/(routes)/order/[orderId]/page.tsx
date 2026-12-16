@@ -760,9 +760,15 @@ const page = () => {
   // On the service-served path the headline's sentence arrives empty (`sentence: ""`), so there is
   // no text to compare, `orderHeadlineKey` is undefined, and this line refilled the empty sentence
   // from the status view without asking any code - which put "You pay when it arrives." directly
-  // above "Nothing left to pay". The status view carries the code of the sentence it set, so the
-  // same comparison the other two sites make is available here: when its code is the block's, the
-  // block already prints that fact with the figure in it, and this line stands down.
+  // above "Nothing left to pay". The status view carries the code of the sentence it set, so a
+  // comparison the older two sites cannot make is available here: when that code is the block's,
+  // the block already prints the same fact with the figure in it, and this line stands down.
+  //
+  // Said precisely, because the difference is what the older sites' behaviour rests on: they
+  // compare a code AND the words, and the words half is switched off whenever the payload carries
+  // a headline, which is every service-served order (`orderHeadlineKey` is undefined there by
+  // construction, above). This line compares the code alone. That is not "the same comparison" -
+  // it is the half that still works on the payloads the page is served.
   const statusSentenceIsTheBlocks =
     statusView?.key !== undefined && paymentLineKey !== null && statusView.key === paymentLineKey;
   const specificStatusLine = order.orderHeadline && !orderHeadline.sentence && statusView?.sentence &&

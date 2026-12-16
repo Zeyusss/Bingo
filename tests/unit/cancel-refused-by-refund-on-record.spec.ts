@@ -438,8 +438,11 @@ describe("a cancel on an order that has already had money back", () => {
     expect(mockProcessRefund).not.toHaveBeenCalled();
     const write = refundRecordWrites()[0];
     expect(write.refundStatus).toBe("manual");
-    // No cap, and the base cleared with it. A cap priced from a total nobody can read is NaN, and
-    // NaN is not a figure the queue can show or a settle can send.
+    // No cap, and the base cleared with it. A cap priced from a total that does not price is not a
+    // figure the queue can show or a settle can send - the reachable shape is an overflow (a total
+    // above 1.7976931348623157e306, whose hundredfold is Infinity), and a stored NaN total never
+    // loads at all, so it cannot reach this code. This fixture drives a NaN through a mock, which is
+    // the shape a client cannot hand over; the overflow is the one a stored row can carry.
     expect(write.refundOwedMinor).toBeNull();
     expect(write.refundSettledBaseMinor).toBeNull();
     // Not the NaN the priced arithmetic would have written into refundedMinor either.

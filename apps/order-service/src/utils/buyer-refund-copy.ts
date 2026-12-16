@@ -268,12 +268,14 @@ export const buyerRefundCopy: Record<
     // money is not going through.
     message:
       options.method === "cash"
-        ? // The notice this sentence promises now exists: a person records the payout on the case
-          // route (settleManualRefund) or on the order route, and both send the buyer the words
-          // `handPayoutRecordedCopy` below builds. It said nothing about being told while nothing
-          // sent anything (#1905). The other half of the old promise - a person taking over if the
-          // money has not moved inside a day - stays out: no job measures that window, and a
-          // sentence is not where a clock comes from.
+        ? // The notice this sentence promises now exists, and it is built in two places: the case route
+          // (settleManualRefund) sends the words `handPayoutRecordedCopy` below builds, and the
+          // order-level settle route builds its own call at orders.ts:7185 with its own lead and
+          // scope. Both tell the buyer, which is what this sentence promises; neither shares the
+          // other's wording. It said nothing about being told while nothing sent anything (#1905).
+          // The other half of the old promise - a person taking over if the money has not moved
+          // inside a day - stays out: no job measures that window, and a sentence is not where a
+          // clock comes from.
           `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you, and we will tell you when it has been paid.`
         : // No statement and no provider timeline: this state is the one where the automatic refund did
           // not go through and a person pays it, so "once it is sent" describes a route nothing takes.
