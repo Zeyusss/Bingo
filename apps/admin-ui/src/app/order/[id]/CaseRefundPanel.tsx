@@ -17,6 +17,7 @@ import {
   isUndecidedCase,
   eventWhen,
   eventWords,
+  refundAttributedFigure,
   sellerAnsweredCell,
   sellerClockCell,
 } from "../../../utils/case-words";
@@ -152,6 +153,7 @@ type CaseEvent = {
   actorType?: string | null;
   kind?: string | null;
   amountMinor?: number | null;
+  metadata?: unknown;
   reasonCode?: string | null;
   note?: string | null;
 };
@@ -1353,8 +1355,8 @@ export default function CaseRefundPanel({
                       {eventWhen(event.at)}
                       {actorWords(event.actorType) ? ` · ${actorWords(event.actorType)}` : ""}
                     </span>
-                    <div className="font-medium text-gray-200">{eventWords(event.kind)}</div>
-                    {typeof event.amountMinor === "number" && event.amountMinor > 0 && (
+                    <div className="font-medium text-gray-200">{eventWords(event.kind, event)}</div>
+                    {typeof event.amountMinor === "number" && event.amountMinor > 0 && refundAttributedFigure(event) === null && (
                       <div className="text-amber-300">{formatEgp(event.amountMinor / 100)}</div>
                     )}
                     {note && <p className="mt-0.5 text-gray-400">{note}</p>}

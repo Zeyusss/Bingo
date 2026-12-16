@@ -7,6 +7,7 @@
 // screen carries its own copy.
 
 import type { OrderEventActor } from "@packages/utils/order-state";
+import { formatEgp } from "@packages/utils/currency";
 
 /**
  * The two states a case that is not decided yet can be in. A case that is decided or
@@ -141,7 +142,10 @@ export const sellerClockCell = (row: {
  * entry nobody has written copy for yet is still a thing that happened, and hiding it
  * would leave a case with a gap in its history and no sign of one.
  */
-export const eventWords = (kind?: string | null): string => {
+export const eventWords = (
+  kind?: string | null,
+  event?: RefundAttributedEvent | null,
+): string => {
   switch (kind) {
     case "opened":
       return "Case opened";
@@ -164,7 +168,12 @@ export const eventWords = (kind?: string | null): string => {
       // may say the refund failed. The order service writes this kind for exactly that case.
       return "The provider could not be read, so whether the refund went through is unknown";
     case "refund_attributed":
-      return "A refund was matched to this order";
+      // One action name carries both directions, so the kind alone cannot say which
+      // happened: a set writes the figure where the row recorded none, and a clear
+      // writes the figure to nothing. The metadata says which, and an event written
+      // before the metadata existed says neither, so it keeps the neutral sentence
+      // rather than being guessed into a direction.
+      return refundAttributedWords(event);
     case "refund_over_total":
       return "A refund would have gone over the order total";
     case "refund_settled":
@@ -184,6 +193,85 @@ export const eventWords = (kind?: string | null): string => {
     default:
       return kind ? kind.replace(/_/g, " ") : "An entry with no kind";
   }
+};
+
+/**
+ * What a `refund_attributed` entry says, which the kind cannot answer on its own.
+ *
+ * The set route and the clear route write the same kind, because a reader asking who
+ * changed this order's owed figure wants one series rather than two it has to know
+ * about. The direction is in the payload: a set writes `from: null` to a figure, a
+ * clear writes the figure to `to: null`, and nothing writes a figure to zero. An
+ * event with no metadata at all was written before the payload existed, and it must
+ * not render as either direction - a pre-metadata set would otherwise read as a
+ * withdrawal of money that was in fact recorded.
+ */
+export type RefundAttributedEvent = {
+  amountMinor?: number | null;
+  metadata?: unknown;
+};
+
+const owedFigureIn = (
+  event?: RefundAttributedEvent | null,
+): { from: number | null; to: number | null } | null => {
+  const raw = (event?.metadata as { refundOwedMinor?: unknown } | null | undefined)?.refundOwedMinor;
+  if (!raw || typeof raw !== "object") return null;
+  const { from, to } = raw as { from?: unknown; to?: unknown };
+  const usable = (value: unknown): value is number | null =>
+    value === null || (typeof value === "number" && Number.isFinite(value));
+  const fromValue = from === undefined ? null : from;
+  const toValue = to === undefined ? null : to;
+  if (!usable(fromValue) || !usable(toValue)) return null;
+  return { from: fromValue, to: toValue };
+};
+
+/**
+ * The figure a set recorded, in minor units, or null when this event is not a set.
+ * The panel prints its own amount line for every other kind, and this is what keeps
+ * a set from printing the same figure twice.
+ */
+/**
+ * The refund a set event attributes to the order, or null when it attributes none.
+ *
+ * `amountMinor` is that figure. The metadata's `to` is what the order still owes, a
+ * different quantity that only coincides with the refund on a row that owed exactly what
+ * was attributed, and that coincidence is what once let an earlier version of this call an
+ * owed figure a refund.
+ *
+ * Zero counts as no refund attributed, not as a refund of nothing. The clear route accepts
+ * `amountMinor: 0` on purpose - its own message says "Use 0 if none of it did" - and writes
+ * the set shape with it, so a sentence keyed to any number would say "A refund of 0.00 EGP
+ * was recorded on this order" directly above that route's note saying none of the refund was
+ * attributed. Zero is a number, so a typeof check alone walks straight into that.
+ */
+const refundAttributedMinor = (event?: RefundAttributedEvent | null): number | null => {
+  const amount = event?.amountMinor;
+  return typeof amount === "number" && amount > 0 ? amount : null;
+};
+
+export const refundAttributedFigure = (event?: RefundAttributedEvent | null): number | null => {
+  const figure = owedFigureIn(event);
+  if (!figure || figure.from !== null || typeof figure.to !== "number") return null;
+  return refundAttributedMinor(event);
+};
+
+export const refundAttributedWords = (event?: RefundAttributedEvent | null): string => {
+  const figure = owedFigureIn(event);
+  if (figure && figure.from === null && typeof figure.to === "number") {
+    // The figure named here is the refund the event attributes, never the metadata's `to`,
+    // which is what the order still owes: a sentence that calls the owed figure a refund
+    // contradicts the event's own note one line below it. A set that attributes nothing -
+    // amountMinor absent, or 0 on the clear route's "none of it did" row - names no figure
+    // and keeps the neutral sentence.
+    const refund = refundAttributedMinor(event);
+    return refund !== null
+      ? `A refund of ${formatEgp(refund / 100)} was recorded on this order`
+      : "A refund was matched to this order";
+  }
+  if (figure && typeof figure.from === "number" && figure.to === null) {
+    return `The ${formatEgp(figure.from / 100)} this order recorded as still owed was withdrawn, and the order no longer records an amount owed`;
+  }
+  return "A refund was matched to this order";
 };
 
 /**
