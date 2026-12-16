@@ -83,6 +83,11 @@ jest.mock("@packages/libs/redis", () => {
   };
 });
 
+// The cleanup this file does - the order lines the two-decision describe writes - removes rows, so
+// the suite has to say which database it is pointed at before it clears anything. The guard in
+// scripts/check-test-database-guard.js refuses a suite that removes rows without this call.
+const { assertTestDatabase } = require("../support/test-database");
+
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: jest.fn(async () => ({ refunded: true, pending: false, message: "ok" })),
   refundAlreadyIssued: jest.fn(async () => true),
@@ -282,6 +287,7 @@ const setOrder = async (orderId: string, data: Record<string, unknown>) => {
 };
 
 beforeAll(async () => {
+  assertTestDatabase(url, "tests/integration/seller-wallet-ledger.spec.ts");
   if (!/replicaSet|mongodb\+srv/.test(url)) {
     throw new Error(
       "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +
