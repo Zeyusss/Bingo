@@ -226,7 +226,15 @@ describe("a cancel on an order that has already had money back", () => {
     // 200.00 of it has settled, so 100.00 is outstanding. The total (300.00) would ask for money
     // the buyer already has back, and the claim's cap (0) would ask for nothing while 100.00 is
     // still owed.
-    expect(mockProcessRefund).toHaveBeenCalledWith(expect.objectContaining({ amountMinor: 10000 }));
+    //
+    // In the send's second argument, which is where it reads its options. This assertion used to
+    // put `amountMinor` in the first argument - the order object - and that is the shape the call
+    // itself had, so the case agreed with a call the send could not read and the request went out
+    // for the order's total. The argument position is the fact being pinned, not only the figure.
+    expect(mockProcessRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ total: 300 }),
+      expect.objectContaining({ amountMinor: 10000 }),
+    );
     // The cap the claim prices is 0: the whole order was already committed, so there is no hand
     // payout left to get wrong, and the sweep has nothing to send. This is the figure the
     // narrowing is about, read off the claim's own write rather than the record write that
@@ -319,7 +327,10 @@ describe("a cancel on an order that has already had money back", () => {
     const res = await runCancel(paidCardOrder);
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(mockProcessRefund).toHaveBeenCalledWith(expect.objectContaining({ amountMinor: 50000 }));
+    expect(mockProcessRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ total: 500 }),
+      expect.objectContaining({ amountMinor: 50000 }),
+    );
   });
 
   it("still cancels an order with no refund on it at all", async () => {

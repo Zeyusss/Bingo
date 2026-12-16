@@ -109,6 +109,32 @@ const run = async (order: any) => {
   return { res, next };
 };
 
+describe("the figure the cancel asks the provider for", () => {
+  it("sends what the row still owes, in the send's options and not on the order", async () => {
+    // The row that over-refunded: the order is fully committed (refundedMinor is the whole total,
+    // which is what keeps the cancel from being refused) and part of that money has already gone
+    // back, so the request may only ask for the 50.00 still owed. The call handed `amountMinor` to
+    // the order object through an untyped require, so the send read its options as empty and priced
+    // the request from `total` - 300.00 - which the provider was asked for and the buyer received.
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_cancel_partial",
+      total: 300,
+      refundedMinor: 30_000,
+      refundSettledMinor: 25_000,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // Two arguments, which is the shape the real send reads: the order, then its options.
+    expect(processRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ id: oid, total: 300 }),
+      expect.objectContaining({ amountMinor: 5000 }),
+    );
+  });
+});
+
 describe("cancelOrder", () => {
   it("cancels a pending cash on delivery order and gives the stock back", async () => {
     const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });

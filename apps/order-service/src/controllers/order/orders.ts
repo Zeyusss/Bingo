@@ -1291,7 +1291,7 @@ export const createOrder = async (
           // its money back off the marker; see the note where it is passed.
           let refundId: string | undefined;
           try {
-            const { processRefund } = require("../../utils/processRefund");
+            const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
             const result = await processRefund({
               // A real order id, so a refund that reached Stripe before an error is
               // found by the reconcile job (refundAlreadyIssued matches on the
@@ -1485,7 +1485,7 @@ export const createOrder = async (
         // as the replaced-session arm above.
         let refundId: string | undefined;
         try {
-          const { processRefund } = require("../../utils/processRefund");
+          const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
           const result = await processRefund({
             id: `seller-unavailable-${sessionId}`,
             paymentMethod: orders[0]?.paymentMethod ?? null,
@@ -5493,7 +5493,7 @@ export const resolveDeliveryDispute = async (
     // and everything told to the buyer and the seller has to read from that.
     let refundRecorded = true;
     if (resolution === "cancel-refund" && !isCashOnDeliveryOrder(order.paymentMethod)) {
-      const { processRefund, refundStateAtProvider } = require("../../utils/processRefund");
+      const { processRefund, refundStateAtProvider } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
       const refundOrder = {
         id: order.id,
         paymentMethod: order.paymentMethod,
@@ -6786,7 +6786,7 @@ export const settleManualOrderRefund = async (
       // told not to, because left on it issued a fresh refund for an intent whose
       // attempts had all failed - real money, no ledger row, on exactly the rows
       // this question exists for.
-      const { refundAtProvider } = require("../../utils/processRefund");
+      const { refundAtProvider } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
       let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
       // The provider's own ids for the refunds that answer was decided from. They ride the
       // raise below, so a refund the provider later fails can take its money back off the
@@ -7580,7 +7580,7 @@ export const cancelOrder = async (
     // Refund through the payment abstraction (the provider call is idempotent per order).
     // If it fails, the cancellation is undone so the order stays as it was.
     // loaded here so the Stripe client is only created when a refund is needed
-    const { processRefund } = require("../../utils/processRefund");
+    const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
     // Only money that was taken can be sent back. An unpaid order - cash on
     // delivery that never arrived, or an operator closing an abandoned card
     // order - is cancelled and restocked with nothing to refund, and the
@@ -7598,16 +7598,23 @@ export const cancelOrder = async (
         ? { refunded: false, pending: false, message: "Nothing was paid on this order." }
         : lossRecorded
           ? { refunded: false, pending: false, message: CHARGEBACK_LOSS_NO_REFUND_NOTE }
-          : await processRefund({
-              id: order.id,
-              paymentMethod: order.paymentMethod,
-              paymentIntentId: order.paymentIntentId,
-              total: order.total,
-              // The amount this send moves: what is still owed. Without it the request is the
-              // order's whole total, which on a partly settled row asks the provider for money
-              // the buyer already has back.
-              amountMinor: refundOnRecord.outstandingMinor,
-            });
+          : await processRefund(
+              {
+                id: order.id,
+                paymentMethod: order.paymentMethod,
+                paymentIntentId: order.paymentIntentId,
+                total: order.total,
+              },
+              {
+                // The amount this send moves: what is still owed. Without it the request is the
+                // order's whole total, which on a partly settled row asks the provider for money
+                // the buyer already has back. It is the second argument, not a field of the first:
+                // the send reads its options from there, so an `amountMinor` on the order object is
+                // read as nothing at all - which is what this call did while the require above was
+                // untyped and the compiler could not see the shape.
+                amountMinor: refundOnRecord.outstandingMinor,
+              },
+            );
     } catch (refundError) {
       logger.error(`Refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
       // The refund call may have reached the provider even though its answer
@@ -7619,7 +7626,7 @@ export const cancelOrder = async (
       // because that is what a check that throws means.
       let refundAnswer: RefundIssuedAnswer = "provider-unreadable";
       try {
-        const { refundAlreadyIssued } = require("../../utils/processRefund");
+        const { refundAlreadyIssued } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
         refundAnswer = await refundAlreadyIssued({
           id: order.id,
           paymentMethod: order.paymentMethod,
@@ -7640,7 +7647,7 @@ export const cancelOrder = async (
         // checking and hands to a person after a day.
         let paidOut: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
         try {
-          const { refundStateAtProvider } = require("../../utils/processRefund");
+          const { refundStateAtProvider } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
           paidOut = await refundStateAtProvider({
             id: order.id,
             paymentMethod: order.paymentMethod,
