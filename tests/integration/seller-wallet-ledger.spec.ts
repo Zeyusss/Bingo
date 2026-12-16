@@ -2556,4 +2556,76 @@ describe("two decisions on one order", () => {
     expect(after.availableMinor).not.toBe(22500);
     expect(after.availableMinor).not.toBe(18000);
   }, 30000);
+
+  it("reserves the seller's share of a decision the platform has not paid out, and the withdrawal reads it", async () => {
+    // The other half of the same pool: a decision that leaves the refund committed and unsettled.
+    // A cash-on-delivery order is paid by hand, so the decision records the money without moving
+    // it - refundStatus stays manual_pending, no reversal is written, and the seller's share of
+    // that decision is money they cannot ask for. That figure is what the withdrawal route reads.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 300,
+      platformFeeMinor: 3000,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      deliveredAt: "2026-11-18T10:00:00Z",
+    });
+    await setOrder(orderId, { cashRemittedAt: new Date("2026-11-19T10:00:00Z") });
+
+    const hex = () => require("crypto").randomBytes(12).toString("hex");
+    const productId = hex();
+    const lineOne = hex();
+    await prisma.order_items.create({ data: { id: lineOne, orderId, productId, quantity: 1, price: 150 } as any });
+    await syncSellerLedgerForOrder(orderId);
+    // Cash on delivery pays the seller the whole 300.00: the buyer hands it over, so the platform's
+    // fee is not taken out of a credit it never held.
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_earning").map((row) => row.amountMinor)).toEqual([30000]);
+
+    const caseId = hex();
+    await prisma.order_cases.create({
+      data: {
+        id: caseId,
+        orderId,
+        helpRequestId: hex(),
+        userId: hex(),
+        shopId: fresh.shopId,
+        type: "not_received",
+        status: "open",
+        openedAt: new Date("2026-12-01T09:00:00Z"),
+      } as any,
+    });
+
+    const cases = require("../../apps/order-service/src/controllers/order/cases");
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    const next = jest.fn();
+    await cases.decide(
+      { params: { id: caseId }, body: { outcome: "partial_refund", amountMinor: 5000, lineIds: [lineOne] }, user: { id: ADMIN_ID } } as any,
+      res,
+      next,
+    );
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const order = await prisma.orders.findUnique({ where: { id: orderId } });
+    // Recorded, not paid: the money is committed and the status says so, and nothing has gone back.
+    expect(order?.refundedMinor).toBe(5000);
+    expect(order?.refundStatus).toBe("manual_pending");
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+
+    const { reservedRefundHoldMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    const reservedMinor = await reservedRefundHoldMinorForShop(fresh.shopId);
+    // The seller's share of the committed 50.00, held from the moment the decision exists. On a
+    // cash order that share is the whole 50.00: the credit was the full 300.00, so no fee comes
+    // out of it.
+    expect(reservedMinor).toBe(5000);
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-08T12:00:00Z"),
+      heldMinor: await heldMinorForShop(fresh.shopId),
+      pendingRequestMinor: 0,
+      refundReservedMinor: reservedMinor,
+    });
+    expect(balance.availableMinor).toBe(25000);
+    expect(balance.refundReservedMinor).toBe(5000);
+  }, 30000);
 });
