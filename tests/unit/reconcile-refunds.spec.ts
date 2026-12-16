@@ -187,6 +187,9 @@ const makeDeps = (overrides: any = {}) => {
 const titles = (deps: any) =>
   deps.prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.title);
 
+const messages = (deps: any) =>
+  deps.prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.message);
+
 const statusWrites = (deps: any) =>
   deps.prisma.orders.updateMany.mock.calls
     .map((call: any[]) => call[0])
@@ -1314,6 +1317,42 @@ describe("an unverified refund", () => {
         data: { refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE },
       },
     ]);
+  });
+
+  it("names what the row still owes, not the order total, when part of it already went back", async () => {
+    // The escalation sentence is the one place two figures are both in scope: what the
+    // row still owes (the cap less what settled) and what the order was for. Every other
+    // fixture in this file has them equal, so swapping one for the other changes nothing
+    // and the rest of the file stays green. This row is the shape that tells them apart -
+    // 20,000.00 ordered, 5,000.00 already back, so 15,000.00 is the figure a person has
+    // to check - and it is a row this job already handles: the send path keys the same
+    // arithmetic at 15000 minor ("keys the send to the promise, settled figure and all").
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    const order = makeOrder({
+      total: 20_000,
+      refundOwedMinor: 20_000_00,
+      refundSettledMinor: 5_000_00,
+      refundStatus: "unverified",
+      refundNote: UNVERIFIED_REFUND_NOTE,
+      // Inside the day the cancelled-order manual branch cuts at, so this row is the
+      // unverified one and not the "cancelled more than a day ago" branch above it.
+      updatedAt: new Date(Date.now() - 3 * HOUR),
+    });
+    // Three hours: past the two-hour band a 20,000 EGP order gets, so the escalation fires.
+    deps.prisma.order_events.findMany.mockResolvedValue([
+      { kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 3 * HOUR) },
+    ]);
+
+    const result = await settlePendingRefund(order, deps);
+
+    expect(result.state).toBe("pending");
+    expect(titles(deps)).toEqual(["Refund could not be verified - do not settle by hand"]);
+    const sentence = messages(deps)[0];
+    // What is still owed: 20,000.00 less the 5,000.00 that settled.
+    expect(sentence).toContain("has a refund of 15,000.00 EGP");
+    // And not the order total, which is the figure the mutation substitutes and the one
+    // a person would otherwise go looking for at the provider.
+    expect(sentence).not.toContain("20,000.00 EGP");
   });
 
   it("is asked again on every pass, without spending the row's attempts on an outage", async () => {
