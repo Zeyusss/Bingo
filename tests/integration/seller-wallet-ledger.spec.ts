@@ -2581,6 +2581,114 @@ describe("two decisions on one order", () => {
     expect(after.availableMinor).not.toBe(18000);
   }, 30000);
 
+  it("releases without moving the wallet, then takes the pool once and finds nothing left the second time", async () => {
+    // The two assertions the row named and the first cut did not carry, on the arm where they are
+    // reachable: a cash order, whose decision is settled by hand rather than by the provider.
+    //
+    // One release, one settle, one second settle - and the release is the call the decision route
+    // itself makes, releaseOrderMoneyAfterCommit, not a stand-in for it.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 300,
+      platformFeeMinor: 3000,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      deliveredAt: "2026-11-18T10:00:00Z",
+    });
+    await setOrder(orderId, { cashRemittedAt: new Date("2026-11-19T10:00:00Z") });
+
+    const hex = () => require("crypto").randomBytes(12).toString("hex");
+    const productId = hex();
+    const lineOne = hex();
+    await prisma.order_items.create({ data: { id: lineOne, orderId, productId, quantity: 1, price: 150 } as any });
+    ordersWithLines.push(orderId);
+    await syncSellerLedgerForOrder(orderId);
+
+    const caseId = hex();
+    await prisma.order_cases.create({
+      data: {
+        id: caseId,
+        orderId,
+        helpRequestId: hex(),
+        userId: hex(),
+        shopId: fresh.shopId,
+        type: "not_received",
+        status: "open",
+        openedAt: new Date("2026-12-01T09:00:00Z"),
+      } as any,
+    });
+
+    const cases = require("../../apps/order-service/src/controllers/order/cases");
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    const next = jest.fn();
+    await cases.decide(
+      { params: { id: caseId }, body: { outcome: "partial_refund", amountMinor: 5000, lineIds: [lineOne] }, user: { id: ADMIN_ID } } as any,
+      res,
+      next,
+    );
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    // The wallet read the withdrawal route makes: the held figure, the pending requests, and the
+    // reservation asked for rather than stated.
+    const { reservedRefundHoldMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    const walletNow = async () => {
+      const reservedMinor = await reservedRefundHoldMinorForShop(fresh.shopId);
+      const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+        now: new Date("2026-12-08T12:00:00Z"),
+        heldMinor: await heldMinorForShop(fresh.shopId),
+        pendingRequestMinor: 0,
+        refundReservedMinor: reservedMinor,
+      });
+      return { reservedMinor, availableMinor: balance.availableMinor };
+    };
+
+    // The decision route releases the order's money itself, after its transaction commits
+    // (case-decision.ts:2646 calls releaseOrderMoneyAfterCommit). So the release has already run
+    // by the time this case can look, and what it did to the wallet is readable: the whole 50.00
+    // gap between the 300.00 earned and the 250.00 available is the reservation, and no reversal
+    // row exists yet, so the release itself moved nothing.
+    const releasedOrder = await prisma.orders.findUnique({ where: { id: orderId } });
+    expect(releasedOrder?.releasedMinor).not.toBeNull();
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+    const afterRelease = await walletNow();
+    expect(afterRelease).toEqual({ reservedMinor: 5000, availableMinor: 25000 });
+    expect(30000 - afterRelease.availableMinor).toBe(afterRelease.reservedMinor);
+
+    // The same call a second time writes nothing, and the figure a withdrawal is capped by is
+    // exactly where it was: a release is once per order.
+    const { releaseOrderMoneyAfterCommit } = require("../../apps/order-service/src/utils/case-release");
+    const againRelease = await releaseOrderMoneyAfterCommit({ orderId, caseId, now: new Date("2026-12-08T12:00:00Z") });
+    expect(againRelease.released).toBe(false);
+    expect((againRelease as any).reason).toBe("already_released");
+    expect(await walletNow()).toEqual(afterRelease);
+
+    // The hand settle takes the seller's share of the pool: one reversal, the whole decision,
+    // because a cash order's credit carries no platform fee.
+    const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
+    const settled = await settleManualRefund({ caseId, adminId: "admin_1", reference: "VC-1" });
+    expect(settled.ok).toBe(true);
+    const afterFirst = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(afterFirst).toHaveLength(1);
+    expect(afterFirst[0].amountMinor).toBe(5000);
+    // Held, then taken: the money was reserved and the reversal joins it, so the figure the seller
+    // sees does not move when the refund settles.
+    expect(await walletNow()).toEqual({ reservedMinor: 0, availableMinor: 25000 });
+
+    // The second settle finds the pool already taken. Asserted as the absence of a row, not as a
+    // row of zero: "wrote no reversal" and "wrote a reversal of nothing" are different states.
+    const again = await settleManualRefund({ caseId, adminId: "admin_1", reference: "VC-1" });
+    // Refused at the case's own status, which is where a second hand settle stops: the first one
+    // closed the case, so there is nothing waiting to be settled.
+    expect(again.ok).toBe(false);
+    expect((again as any).reason).toBe("not_manual_pending");
+    const afterSecond = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(afterSecond).toHaveLength(1);
+    expect(afterSecond.map((row) => row.amountMinor)).toEqual([5000]);
+    expect((await walletNow()).availableMinor).toBe(25000);
+  }, 30000);
+
   it("reserves the seller's share of a decision the platform has not paid out, and the withdrawal reads it", async () => {
     // The other half of the same pool: a decision that leaves the refund committed and unsettled.
     // A cash-on-delivery order is paid by hand, so the decision records the money without moving
