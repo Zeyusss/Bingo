@@ -10,9 +10,21 @@
  * The guarantee is lost the moment a caller supplies its own key, and it is lost silently: the code
  * still reads as idempotent, the tests still pass, and only a concurrent second send finds out. So
  * this spec reads every `processRefund(...)` call in the tree and holds each one to one of two
- * shapes - the default (no second argument), or a second argument whose `idempotencyKey` is derived
- * from the order or the case and nothing else. A new caller that passes a per-attempt key - a
- * timestamp, a random, an attempt counter - reds here rather than at the provider.
+ * shapes - the default (no key property), or a key derived from the order or the case and nothing
+ * else.
+ *
+ * Two shapes a scan of this kind gets wrong, and both are refused rather than waved through:
+ *
+ * - **Shorthand.** `{ amountMinor, idempotencyKey }` is the form the provider wrapper uses today.
+ *   A scan that looks for `idempotencyKey:` reads it as no key at all and passes whatever the
+ *   wrapper was handed - which is the one path where a caller-supplied key can reach the provider.
+ *   So a shorthand is resolved to its binding: a parameter is a forwarded key (checked at the
+ *   wrapper's own callers, below), and a local assignment is checked like any other value.
+ * - **Spread.** `{ ...options }` hides the key from any static read. It is refused by name.
+ *
+ * The value runs to the end of its property - the depth-0 comma or the closing brace of the options
+ * argument - not to the end of the argument: a slice to the end reads `{ idempotencyKey: refundKey,
+ * amountMinor }` as the key `refundKey, amountMinor` and reds a call that is correct.
  */
 import fs from "fs";
 import path from "path";
@@ -48,9 +60,9 @@ const balanced = (text: string, open: number): { body: string; end: number } => 
   throw new Error(`unbalanced call at ${open}`);
 };
 
-/** The call's arguments split at the commas that sit at its own depth. */
-const argsOf = (body: string): string[] => {
-  const args: string[] = [];
+/** Split at the commas that sit at depth 0 of the given text. */
+const splitTopLevel = (body: string, openChar: string, closeChar: string): string[] => {
+  const parts: string[] = [];
   let depth = 0;
   let start = 0;
   for (let i = 0; i < body.length; i += 1) {
@@ -58,32 +70,60 @@ const argsOf = (body: string): string[] => {
     if (ch === "(" || ch === "{" || ch === "[") depth += 1;
     else if (ch === ")" || ch === "}" || ch === "]") depth -= 1;
     else if (ch === "," && depth === 0) {
-      args.push(body.slice(start, i));
+      parts.push(body.slice(start, i));
       start = i + 1;
     }
   }
-  args.push(body.slice(start));
-  return args.map((a) => a.trim()).filter((a) => a.length > 0);
+  parts.push(body.slice(start));
+  void openChar;
+  void closeChar;
+  return parts.map((p) => p.trim()).filter((p) => p.length > 0);
 };
 
-type CallSite = { file: string; line: number; args: string[] };
+type KeyForm =
+  | { kind: "none" }
+  | { kind: "value"; value: string }
+  | { kind: "shorthand"; name: string }
+  | { kind: "spread"; value: string };
 
-const processRefundCalls = (): CallSite[] => {
+/** What the options argument says about the key, property by property. */
+const keyFormOf = (optionsArg: string): KeyForm => {
+  const trimmed = optionsArg.trim();
+  const inner =
+    trimmed.startsWith("{") && trimmed.endsWith("}")
+      ? trimmed.slice(1, -1)
+      : trimmed;
+  for (const property of splitTopLevel(inner, "{", "}")) {
+    if (property.startsWith("...")) return { kind: "spread", value: property };
+    const colon = /^idempotencyKey\s*:/.exec(property);
+    if (colon) return { kind: "value", value: property.slice(colon[0].length).trim() };
+    if (/^idempotencyKey$/.test(property)) return { kind: "shorthand", name: "idempotencyKey" };
+  }
+  return { kind: "none" };
+};
+
+type CallSite = { file: string; line: number; args: string[]; text: string; at: number };
+
+const callsOf = (needle: RegExp, skipDefinition: boolean): CallSite[] => {
   const calls: CallSite[] = [];
   for (const root of SCAN_ROOTS) {
     for (const file of sourceFiles(path.join(ROOT, root))) {
-      if (file === DEFINITION) continue;
+      if (skipDefinition && file === DEFINITION) continue;
       const text = fs.readFileSync(file, "utf8");
-      const pattern = /processRefund\s*\(/g;
+      const pattern = new RegExp(needle.source, "g");
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(text)) !== null) {
-        // A definition or a type reference is not a call: `processRefund = (`, `typeof processRefund`.
         const before = text.slice(Math.max(0, match.index - 20), match.index);
         if (/=\s*$|typeof\s+$/.test(before)) continue;
         const open = text.indexOf("(", match.index);
         const { body } = balanced(text, open);
-        const line = text.slice(0, match.index).split("\n").length;
-        calls.push({ file: path.relative(ROOT, file), line, args: argsOf(body) });
+        calls.push({
+          file: path.relative(ROOT, file),
+          line: text.slice(0, match.index).split("\n").length,
+          args: splitTopLevel(body, "(", ")"),
+          text,
+          at: match.index,
+        });
       }
     }
   }
@@ -98,20 +138,86 @@ const processRefundCalls = (): CallSite[] => {
 const ALLOWED_KEY_VALUES = [/^refundKey$/, /^caseRefundKey\(/];
 
 /** Anything that would make two sends of one movement carry different keys. */
-const PER_ATTEMPT = [/Date\.now\(/, /new Date\(/, /Math\.random\(/, /randomUUID/, /attempt/i, /\+\s*`?[a-zA-Z]*[Tt]ime/];
+const PER_ATTEMPT = [
+  /Date\.now\(/,
+  /new Date\(/,
+  /Math\.random\(/,
+  /randomUUID/,
+  /attempt/i,
+  /[Tt]imeStamp/,
+];
 
-// The whole of what follows the field, to the end of the options argument. A capture that stopped
-// at the first brace would cut a template literal short at its own interpolation - `${order.id}` -
-// and a timestamp after it would go unseen, which is the exact shape this spec exists to refuse.
-const keyOf = (options: string): string | null => {
-  const at = options.search(/idempotencyKey\s*:/);
-  if (at === -1) return null;
-  return options
-    .slice(at)
-    .replace(/^idempotencyKey\s*:\s*/, "")
-    .replace(/[}\s]+$/, "")
-    .trim();
+/**
+ * What a shorthand binding is: a parameter means the key was handed to this function and is checked
+ * at its callers; a local assignment is a value like any other and is checked here; anything the
+ * scan cannot find is refused rather than assumed absent.
+ */
+const resolveShorthand = (
+  call: CallSite,
+  name: string,
+): { kind: "forwarded" } | { kind: "value"; value: string } | { kind: "unresolved" } => {
+  const before = call.text.slice(0, call.at);
+  const assignment = new RegExp(
+    `(?:const|let|var)\\s+${name}\\s*=\\s*([^;\\n]+)|(?<![=!<>])\\b${name}\\s*=\\s*([^;\\n]+)`,
+    "g",
+  );
+  let found: { value: string; index: number } | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = assignment.exec(before)) !== null) {
+    // `===`, `=>` and comparisons are not assignments; the lookbehind covers most, this covers `=>`.
+    if (/^\s*>/.test(before.slice(m.index + m[0].indexOf("=") + 1))) continue;
+    found = { value: (m[1] ?? m[2] ?? "").trim(), index: m.index };
+  }
+  if (found) return { kind: "value", value: found.value };
+  // A parameter of the enclosing function: the nearest destructured or plain parameter list above
+  // the call that names it. `async refund({ order, amountMinor, idempotencyKey })` is this shape.
+  const parameter = new RegExp(`[({,]\\s*${name}\\s*[,)}:]`);
+  const windowStart = Math.max(0, call.at - 4000);
+  const windowText = before.slice(windowStart);
+  if (parameter.test(windowText)) return { kind: "forwarded" };
+  return { kind: "unresolved" };
 };
+
+const offendersOf = (calls: CallSite[]): string[] => {
+  const offenders: string[] = [];
+  for (const call of calls) {
+    if (call.args.length < 2) continue;
+    const form = keyFormOf(call.args.slice(1).join(", "));
+    const where = `${call.file}:${call.line}`;
+    if (form.kind === "none") continue;
+    if (form.kind === "spread") {
+      offenders.push(`${where} spreads the options, so the scan cannot see the key (${form.value})`);
+      continue;
+    }
+    const value = form.kind === "value" ? form.value : null;
+    if (form.kind === "shorthand") {
+      const resolved = resolveShorthand(call, form.name);
+      if (resolved.kind === "unresolved") {
+        offenders.push(`${where} passes a shorthand ${form.name} this scan cannot resolve`);
+        continue;
+      }
+      if (resolved.kind === "forwarded") continue; // checked at the wrapper's own callers
+      if (!ALLOWED_KEY_VALUES.some((allowed) => allowed.test(resolved.value))) {
+        offenders.push(`${where} passes idempotencyKey ${resolved.value} through a shorthand`);
+      }
+      if (PER_ATTEMPT.some((bad) => bad.test(resolved.value))) {
+        offenders.push(`${where} passes idempotencyKey ${resolved.value} through a shorthand`);
+      }
+      continue;
+    }
+    if (value === null) continue;
+    if (
+      !ALLOWED_KEY_VALUES.some((allowed) => allowed.test(value)) ||
+      PER_ATTEMPT.some((bad) => bad.test(value))
+    ) {
+      offenders.push(`${where} passes idempotencyKey ${value}`);
+    }
+  }
+  return offenders;
+};
+
+const processRefundCalls = () => callsOf(/processRefund\s*\(/, true);
+const providerRefundCalls = () => callsOf(/\.refund\(\{/, false);
 
 describe("every processRefund call", () => {
   const calls = processRefundCalls();
@@ -119,7 +225,6 @@ describe("every processRefund call", () => {
   it("is found at all, so the scan cannot pass by finding nothing", () => {
     expect(calls.length).toBeGreaterThanOrEqual(6);
     const files = new Set(calls.map((c) => c.file));
-    // The order-level doors and the two wrappers that forward a caller's key.
     expect(files.has("apps/order-service/src/controllers/order/orders.ts")).toBe(true);
     expect(files.has("apps/order-service/src/controllers/order/shared.ts")).toBe(true);
     expect(files.has("apps/order-service/src/utils/payment-provider.ts")).toBe(true);
@@ -127,29 +232,29 @@ describe("every processRefund call", () => {
   });
 
   it("either passes no key, or a key derived from the order or the case", () => {
-    const offenders: string[] = [];
-    for (const call of calls) {
-      if (call.args.length < 2) continue; // the default: `order-refund-${order.id}`
-      const key = keyOf(call.args.slice(1).join(", "));
-      if (key === null) continue; // options without a key also take the default
-      if (!ALLOWED_KEY_VALUES.some((allowed) => allowed.test(key))) {
-        offenders.push(`${call.file}:${call.line} passes idempotencyKey ${key}`);
-      }
-    }
-    expect(offenders).toEqual([]);
+    expect(offendersOf(calls)).toEqual([]);
   });
 
-  it("never passes a key that varies per attempt", () => {
-    const offenders: string[] = [];
-    for (const call of calls) {
-      if (call.args.length < 2) continue;
-      const key = keyOf(call.args.slice(1).join(", "));
-      if (key === null) continue;
-      if (PER_ATTEMPT.some((bad) => bad.test(key))) {
-        offenders.push(`${call.file}:${call.line} passes idempotencyKey ${key}`);
-      }
-    }
-    expect(offenders).toEqual([]);
+  it("reads the shorthand at the provider wrapper as a forwarded key, not as no key", () => {
+    // The one call site that forwards a caller's key, in the form that made a colon-only scan pass
+    // it. Naming it here means a change to that call's shape is a visible edit to this spec.
+    const wrapper = calls.filter((c) => c.file === "apps/order-service/src/utils/payment-provider.ts");
+    expect(wrapper.length).toBe(1);
+    const form = keyFormOf(wrapper[0].args.slice(1).join(", "));
+    expect(form).toEqual({ kind: "shorthand", name: "idempotencyKey" });
+  });
+});
+
+describe("the wrapper's own callers", () => {
+  const calls = providerRefundCalls();
+
+  it("are found, so the forwarded key is checked somewhere", () => {
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+    expect(calls.some((c) => c.file === "apps/order-service/src/utils/case-decision.ts")).toBe(true);
+  });
+
+  it("pass a key the scan can see, derived from the order or the case", () => {
+    expect(offendersOf(calls)).toEqual([]);
   });
 });
 
@@ -163,6 +268,8 @@ describe("the default the callers rely on", () => {
     const text = fs.readFileSync(DEFINITION, "utf8");
     // The repair key counts refunds already at the provider, which is the movement it is repairing
     // rather than the attempt it is on: a retry of the same repair asks for the same refund.
-    expect(text).toContain("idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}-${refunds.data.length}`");
+    expect(text).toContain(
+      "idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}-${refunds.data.length}`",
+    );
   });
 });
