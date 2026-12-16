@@ -303,7 +303,10 @@ export const handPayoutRecordedCopy = (options: {
   amountMinor: number;
 }): { title: string; message: string } =>
   buyerRefundCopy.refunded({
-    lead: `A refund of ${formatEgp(options.amountMinor / 100)} EGP was agreed for this order`,
+    // formatEgp already ends with the currency: the literal " EGP" that used to sit here printed
+    // "100.00 EGP EGP" in the bell. The page builds from the same formatter without it, which is
+    // how the two came to disagree about one payout while sharing every other piece.
+    lead: `A refund of ${formatEgp(options.amountMinor / 100)} was agreed for this order`,
     followUp: "none",
     scope: "agreed",
     method: "cash",
