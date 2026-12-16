@@ -487,3 +487,37 @@ it("makes the order's fold read the money as back, which is the sentence the buy
   expect(state?.moneyState).toBe("partly_refunded");
   expect(state?.moneyState).not.toBe("refund_pending");
 });
+
+it("reaches the word the buyer's page prints for a whole order refunded by hand", async () => {
+  // The other half of the money line: a buyer who paid 1000.00 and had a 1000.00 decision settled by
+  // hand must read "refunded", not "partly refunded". `full` on this event is what says so, and it is
+  // read off the settled marker against the order's total (order-refund-record.ts:66 scales the total
+  // to minor), so the fixture has to be a decision for the whole order.
+  db.order_cases.findUnique.mockResolvedValue({ ...decidedCase, decisionAmountMinor: 1000_00 });
+  // The decision reserved the whole order, which is what `refundedMinor` carries until the payout
+  // lands, and nothing has settled against it yet.
+  readAs({ ...orderRow, refundedMinor: 1000_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
+
+  const result = await settle();
+
+  expect(result).toEqual({ ok: true });
+  expect(settlementDebits()[0].amountMinor).toBe(1000_00);
+  const appended = orderEvents()[0];
+  expect(appended.data.full).toBe(true);
+
+  const at = new Date(appended.at);
+  const state = deriveOrderState([
+    { seq: 1, kind: "order_placed", actorType: "buyer", actorId: "buyer-1", at, data: null },
+    { seq: 2, kind: "payment_settled", actorType: "system", actorId: null, at, data: null },
+    {
+      seq: 3,
+      kind: appended.kind,
+      actorType: appended.actorType,
+      actorId: appended.actorId ?? null,
+      at,
+      data: appended.data,
+    },
+  ]);
+
+  expect(state?.moneyState).toBe("refunded");
+});
