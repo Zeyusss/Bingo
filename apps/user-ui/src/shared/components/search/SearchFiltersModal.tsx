@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Filter, ChevronDown, ChevronUp } from 'lucide-react';
 import axiosInstance from '../../../utils/axiosInstance';
 import { formatEgp } from "@packages/utils/currency";
 import { LAYER } from "@packages/utils/layers";
+import { useEscapeToClose } from "apps/user-ui/src/hooks/useEscapeToClose";
 
 interface FilterOption {
   name: string;
@@ -96,6 +97,43 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
     }
   };
 
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // Escape closes this sheet - the same hook the four other off-canvas panels use - but only when the
+  // sheet is the topmost layer. It had no Escape handler at all, which is why pressing it on the sheet
+  // alone did nothing. Adding one without this guard would reintroduce the row's original symptom in
+  // the other direction: the product modal has its own document listener, so in the stacked state one
+  // Escape would close both layers at once.
+  //
+  // The arbitration is by the dialog role rather than by a layer registry: every modal in this app
+  // renders role="dialog", so another one that is not this sheet means something is open above it.
+  // It is a rule about what is on screen, not a rung comparison, so it holds even if a rung is wrong.
+  const closeIfTopmost = () => {
+    if (typeof document !== "undefined") {
+      const mine = panelRef.current;
+      const above = Array.from(document.querySelectorAll('[role="dialog"]')).filter(
+        (el) => el !== mine && !(mine && mine.contains(el)),
+      );
+      if (above.length > 0) return;
+    }
+    onClose();
+  };
+  useEscapeToClose(isOpen, closeIfTopmost);
+
+  // Focus goes into the sheet on open and comes back to whatever opened it on close. Without the
+  // first half a keyboard user stays on the page behind the sheet and tabs through it; without the
+  // second they land back at the top of the document and lose the control they pressed.
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const active = typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null);
+    returnFocusRef.current = active && active !== document.body ? active : null;
+    panelRef.current?.focus();
+    return () => {
+      returnFocusRef.current?.focus?.();
+    };
+  }, [isOpen]);
+
   const toggleSection = (section: keyof typeof expandedSections) => {
     setExpandedSections(prev => ({
       ...prev,
@@ -133,21 +171,32 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    // One element holds the scrim and the panel, so it takes one rung for both: a modal above the
-    // drawer rung, and the scrim goes with the panel it belongs to rather than being left behind at
-    // the backdrop rung with the panel floating above it.
-    <div className="fixed inset-0 overflow-hidden" style={{ zIndex: LAYER.modal }}>
+    // One element holds the scrim and the panel, so it takes one rung for both, and the scrim goes
+    // with the panel it belongs to rather than being left behind at the backdrop rung.
+    //
+    // The rung is the drawer's, not the modal's. A filter sheet is drawer-shaped and it can open a
+    // product modal; the ladder's own comment says a modal sits above a drawer for exactly that
+    // reason. Sitting at LAYER.modal put the sheet level with the modal it opens, and the modal -
+    // hardcoded at z-20 - painted underneath it, dimmed, with its close control covered.
+    <div className="fixed inset-0 overflow-hidden" style={{ zIndex: LAYER.drawer }}>
       <div 
         className="absolute inset-0 bg-black bg-opacity-50"
         onClick={onClose}
       />
       
-      <div className="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-xl">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="search-filters-title"
+        tabIndex={-1}
+        className="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-xl focus:outline-none"
+      >
         <div className="flex flex-col h-full">
           <div className="flex items-center justify-between p-4 border-b border-gray-200">
             <div className="flex items-center space-x-2">
               <Filter size={20} className="text-gray-600" />
-              <h2 className="text-lg font-semibold text-gray-900">Filters</h2>
+              <h2 id="search-filters-title" className="text-lg font-semibold text-gray-900">Filters</h2>
               {activeCount > 0 && (
                 <span className="bg-blue-100 text-blue-800 text-xs font-medium px-2 py-1 rounded-full">
                   {activeCount}
