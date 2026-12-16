@@ -231,9 +231,9 @@ const ALLOW = [
     stmt:
       "input.tx.orders.updateMany({ where: { id: input.orderId, NOT: [{ refundFailedIds: { has: input.refundId } }] }, data: { refundFailedIds: { push: input.refundId }, updatedAt: input.now ?? new Date() }, })",
     reason:
-      "The tombstone-only write: a refund the provider failed before anything counted it has no money to take off, so this write pushes the id that stops it being counted later and reads no count. A miss means the tombstone was already there, which is the same fact, and the caller answers the same refusal either way. The figure it does not touch is why there is nothing to prove about the where: the push is guarded on the id not being present, and a duplicate would be the only harm.",
-    fnHash: "3fd8f63669b52c87",
-    claimHash: "3f8e326b5424033b",
+      "The tombstone-only write: a refund the provider failed before anything counted it has no money to take off, so this write pushes the id that stops it being counted later and reads no count. A miss means the tombstone was already there, which is the same fact, and the caller answers the same refusal either way. The figure it does not touch is why there is nothing to prove about the where: the push is guarded on the id not being present, and a duplicate would be the only harm. The hash moved on 2026-12-16 and this entry was re-read on that move: the function now releases a derived identity as well as the provider's bare id, so the refusal above this write is reached only when neither form is in the list - that is a read and a key computation above it, not this statement, which is byte-identical: still the id not being present in refundFailedIds, still the push of the bare id, still no figure touched. The bare id is the right tombstone whatever grain the money was counted at, because the tombstone answers whether this refund may raise again rather than which name the marker counted it under.",
+    fnHash: "a3346ca0286bf2ef",
+    claimHash: "0a444689902a9bd4",
   },
   {
     rule: "A",

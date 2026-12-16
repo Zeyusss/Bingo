@@ -32,6 +32,9 @@ const SCHEMA = {
     "id", "total", "status", "refundStatus", "refundedMinor", "refundSettledMinor",
     "refundSettledAt", "refundSettledIds", "refundFailedIds", "refundSettledBaseMinor",
     "refundOwedMinor", "refundNote", "updatedAt", "stateVersion", "lastEventAt", "stateProjection",
+    // The failure arm recomputes the derived identity from this column, so the double has to carry
+    // it: a select the schema does not know is a Prisma error, not an empty answer.
+    "paymentIntentId",
   ],
   order_events: ["id", "orderId", "seq", "at", "kind", "actorType", "actorId", "idempotencyKey", "data"],
 };
@@ -70,6 +73,86 @@ const install = (initial: Record<string, any>) => {
 
 const orderWrites = (double: any) =>
   double.calls.filter((call: any) => call.model === "orders" && call.op === "updateMany");
+
+describe("a refund the provider failed after it was counted under a derived identity", () => {
+  // The list names what the marker counted. When the provider named no refund at raise time the
+  // entry is derived - the order or the payment, and the figure the marker stood at - and this arm
+  // used to answer nothing_to_release for it, because it only knew the provider's bare id. The
+  // money stayed counted, the order read as having returned more than it had, and the seller's
+  // revenue was understated by that amount. The derived figure is the marker's own, which is what
+  // makes it recomputable here from the row.
+
+  it("releases a movement the sweep named by the order and the figure", async () => {
+    const { state, tx } = install(
+      row({ refundSettledMinor: 10_000, refundSettledIds: ["order:order-lower-1:10000"] }),
+    );
+
+    const lowered = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+    });
+
+    expect(lowered).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledMinor).toBe(0);
+    expect(state.row.refundSettledIds).toEqual([]);
+    // The tombstone is the provider's bare id whatever grain the money was counted at, because it
+    // answers whether this refund may raise again.
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+  });
+
+  it("releases a movement the raise named by the payment and the figure", async () => {
+    const { state, tx } = install(
+      row({
+        paymentIntentId: "pi_1",
+        refundSettledMinor: 30_000,
+        refundSettledIds: ["charge:pi_1:30000"],
+      }),
+    );
+
+    const lowered = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 30_000,
+    });
+
+    expect(lowered).toEqual({ ok: true, settledMinor: 0 });
+    expect(state.row.refundSettledIds).toEqual([]);
+    expect(state.row.refundSettledMinor).toBe(0);
+  });
+
+  it("lets the same figure be recorded again after a release, instead of reading it as a duplicate", async () => {
+    // The second consequence of the same immovability: while a lowering could not clean a derived
+    // entry, the entry survived and a later raise to that figure was skipped as a duplicate - the
+    // money unrecorded while the caller was told the order was refunded. Now the release removes
+    // the key, so the next movement to land that figure records it.
+    const { state, tx } = install(
+      row({
+        refundedMinor: 10_000,
+        refundSettledMinor: 10_000,
+        refundSettledIds: ["order:order-lower-1:10000"],
+      }),
+    );
+
+    await lowerSettledMarkerForFailedRefund({ tx, orderId: state.row.id, refundId: "re_1", amountMinor: 10_000 });
+    expect(state.row.refundSettledIds).toEqual([]);
+
+    const raised = await raiseRefundedMinorToTotal({
+      tx,
+      orderId: state.row.id,
+      totalMinor: 30_000,
+      paymentIntentId: null,
+      amountRefundedMinor: null,
+    });
+
+    expect(raised.ok).toBe(true);
+    expect(state.row.refundSettledMinor).toBe(30_000);
+    // The key names the figure the marker lands on, and it is recorded again rather than refused.
+    expect(state.row.refundSettledIds).toEqual(["order:order-lower-1:30000"]);
+  });
+});
 
 describe("a refund the provider failed after it was counted as settled", () => {
   it("takes its money off once, and a replayed failure takes nothing", async () => {

@@ -212,7 +212,14 @@ describe("settlePendingRefund", () => {
     await settlePendingRefund(makeOrder(), deps);
     expect(statusWrites(deps)).toEqual([
       {
-        where: { id: "order-1", refundStatus: { in: ["pending", "unverified"] } },
+        where: {
+          id: "order-1",
+          refundStatus: { in: ["pending", "unverified"] },
+          // The figure the identity names is read in this transaction, so the write pins it: a
+          // concurrent increment then misses instead of recording an entry that names a figure the
+          // row has left behind.
+          OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
+        },
         data: {
           refundStatus: "refunded",
           refundedMinor: 100_00,
@@ -444,7 +451,14 @@ describe("settlePendingRefund", () => {
     // about a wait that is over.
     expect(statusWrites(deps)).toEqual([
       {
-        where: { id: "order-1", refundStatus: { in: ["pending", "unverified"] } },
+        where: {
+          id: "order-1",
+          refundStatus: { in: ["pending", "unverified"] },
+          // The figure the identity names is read in this transaction, so the write pins it: a
+          // concurrent increment then misses instead of recording an entry that names a figure the
+          // row has left behind.
+          OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
+        },
         data: {
           refundStatus: "refunded",
           refundedMinor: 100_00,

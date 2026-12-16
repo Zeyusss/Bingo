@@ -368,6 +368,12 @@ describe("settlePendingRefund only closes the order on money that is back", () =
           // the row already counts or already reported failed in code, from the row it loaded.
           // A where clause cannot say it - Prisma's "does not contain" filter excludes a
           // document whose list field is absent, and an omitted String[] is absent, not empty.
+          //
+          // The marker is pinned, though: the identity this write records names the figure the
+          // marker holds after it, read in this same transaction, so a concurrent increment would
+          // leave the entry naming a figure the row has moved past. Pinned, that write misses. The
+          // row here carries 0, so the pin is that number rather than the absent-field arms.
+          refundSettledMinor: 0,
         },
         data: {
           refundStatus: "refunded",

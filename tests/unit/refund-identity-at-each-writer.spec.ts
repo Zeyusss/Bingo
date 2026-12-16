@@ -167,6 +167,37 @@ describe("the identity the webhook's raise records when the charge names no refu
     expect(markerWrites()[0].data.refundSettledMinor).toBe(10_000);
   });
 
+  it("names the marker's figure, not the charge's, because only the marker can be recomputed", async () => {
+    // A charge whose cumulative is larger than this order's own total: a case decision recorded what
+    // the provider paid, or two orders sit on one payment. The identity names the figure the marker
+    // lands on, because that is the figure the failure arm can recompute from the order row when it
+    // has to release this entry - the charge's cumulative has moved on by then and the row never
+    // held it, so an entry keyed on it could never be released.
+    db.orders.findMany.mockResolvedValue([refundedOrder()]);
+    webhooks.constructEvent.mockReturnValue({
+      id: "evt_charge_refunded_2",
+      type: "charge.refunded",
+      data: {
+        object: {
+          id: "ch_1",
+          payment_intent: "pi_1",
+          amount_refunded: 15_000,
+          refunds: { data: [], has_more: false },
+        },
+      },
+    });
+    (stripe as any).charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
+
+    const res = makeRes();
+    await createOrder(
+      { headers: { "stripe-signature": "sig" }, rawBody: Buffer.from("{}") } as any,
+      res,
+      jest.fn(),
+    );
+
+    expect(pushedIds()).toEqual(["charge:pi_1:10000"]);
+  });
+
   it("counts nothing a second time when the marker already holds that identity", async () => {
     // The same delivery again, against a row that already counts this money. The column and the
     // marker are still at nothing, so the early "nothing to do" return cannot be what refuses it:

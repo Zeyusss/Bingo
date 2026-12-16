@@ -3,7 +3,7 @@
 // provider-client imports that module carries: the job re-exports it.
 import { unset } from "@packages/libs/mongo/unset";
 import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
-import { orderTotalMinor, settledMarkerFor } from './order-refund-record';
+import { orderTotalMinor, sameNumberAsRead, settledMarkerFor } from './order-refund-record';
 import { settledRefundIdentity } from "@packages/utils/settled-refund-identity";
 import { formatEgp } from '@packages/utils/currency';
 import { refundStillOwedMinor } from '@packages/utils/order-status';
@@ -130,7 +130,15 @@ const recordSettledRefund = async (
       // ever passed it: the clause was described in a comment and present in no where. It is
       // gone rather than wired, because a second claim mechanism nothing exercises is worse
       // than the one refusal that does.
-      where: { id: orderId, refundStatus: { in: ["pending", "unverified"] } },
+      where: {
+        id: orderId,
+        refundStatus: { in: ["pending", "unverified"] },
+        // The figure the identity names is read from this transaction, so the write pins it: a
+        // concurrent increment would otherwise leave the row above the figure the identity states,
+        // a mislabelled entry rather than a lost one. Pinned, that write misses and the run reports
+        // a skip, and the next run names the figure it finds.
+        ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
+      },
       data,
     });
     if (marked?.count !== 1) return marked ?? { count: 0 };

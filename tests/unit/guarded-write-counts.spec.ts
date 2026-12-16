@@ -462,6 +462,30 @@ describe("row 596, second half: the reconciled-refund log follows the same count
     expect(deps.db.rows.notifications).toHaveLength(0);
   });
 
+  it("pins the marker it read, so the entry cannot name a figure the row has left", async () => {
+    // The identity this write records names the figure the marker holds after it, read inside the
+    // transaction. The window the pin closes is between that read and the write - one statement
+    // wide, which no double can interleave - so what is asserted is the guard itself: the write
+    // carries the marker it read, and an increment landing in that window makes it miss instead of
+    // recording an entry that names a figure the row has moved past.
+    const deps = reconciledDeps();
+
+    await settlePendingRefund(refundOrder(), deps);
+
+    const writes = deps.db.calls.filter(
+      (call: any) => call.model === "orders" && call.op === "updateMany" && call.args?.data?.refundStatus === "refunded",
+    );
+    expect(writes).toHaveLength(1);
+    // This row has no marker at all, so the pin is the absent-field form rather than a number.
+    expect(writes[0].args.where.OR).toEqual([
+      { refundSettledMinor: null },
+      { refundSettledMinor: { isSet: false } },
+    ]);
+    // The entry names the figure the write leaves, which is the figure the guard pinned plus the
+    // increment it carries.
+    expect(writes[0].args.data.refundSettledIds).toEqual({ push: ["order:order-1:10000"] });
+  });
+
   it("logs it when the write landed", async () => {
     const deps = reconciledDeps();
 

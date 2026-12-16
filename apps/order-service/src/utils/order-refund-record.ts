@@ -299,14 +299,25 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
 > => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundSettledMinor: true, refundSettledIds: true, refundFailedIds: true },
+    select: { refundSettledMinor: true, refundSettledIds: true, refundFailedIds: true, paymentIntentId: true },
   });
   // No row is not a row with no ids: there is nothing to lower and nothing to tombstone, and a
   // refund whose metadata names a session key rather than an order lands here. Said as the same
   // refusal the caller already handles, so a Stripe retry of it stays a no-op.
   if (!fresh) return { ok: false, reason: "nothing_to_release" };
   const settledIds: string[] = Array.isArray(fresh.refundSettledIds) ? fresh.refundSettledIds : [];
-  if (!settledIds.includes(input.refundId)) {
+  const marker = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+  // Which entry this failure releases. The bare id is the provider's own name for the refund. The
+  // derived identities name the figure the marker stood at when the raise landed, and they are
+  // recomputed here from the row - which is the whole reason they carry the marker's figure and not
+  // the provider's: the charge's cumulative has moved on by the time a refund fails, and the row
+  // never held it, so an entry keyed on it could never be released.
+  const derivedKeys = [
+    settledRefundIdentity({ paymentIntentId: (fresh as any)?.paymentIntentId, orderId: input.orderId, settledMinor: marker }),
+    settledRefundIdentity({ orderId: input.orderId, settledMinor: marker }),
+  ].filter((key): key is string => typeof key === "string" && key.length > 0);
+  const released = [input.refundId, ...derivedKeys].find((key) => settledIds.includes(key)) ?? null;
+  if (!released) {
     // The tombstone is written even though there is no money to take off, because the two
     // lists answer different questions: the settled list is about the money this row counts,
     // and the failed list is about the refund. A refund the provider failed before it raised
@@ -324,17 +335,21 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
     }
     return { ok: false, reason: "nothing_to_release" };
   }
-  const marker = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
   const lowered = Math.max(0, marker - Math.max(0, Math.round(input.amountMinor)));
   const written = await input.tx.orders.updateMany({
     where: {
       id: input.orderId,
       refundSettledMinor: marker,
-      refundSettledIds: { has: input.refundId },
+      // The entry this failure releases, whatever grain it was recorded at. A lowering that only
+      // knew the bare id left every derived entry standing, so the money stayed counted - and a
+      // later raise to that same figure then read as a duplicate of a movement that had been undone.
+      refundSettledIds: { has: released },
     },
     data: {
       refundSettledMinor: lowered,
-      refundSettledIds: { pull: input.refundId },
+      refundSettledIds: { pull: released },
+      // The tombstone is always the provider's bare id: it answers "may this refund raise again",
+      // which is a question about the refund, not about the name the marker counted it under.
       refundFailedIds: { push: input.refundId },
       updatedAt: input.now ?? new Date(),
     },
@@ -813,13 +828,21 @@ export const raiseRefundedMinorToTotal = async (input: {
   // Only when the caller named no refund: a provider id is recorded as itself, one entry per id,
   // because the failure arm pulls the id it names back off the marker - a combined key would leave
   // that refund's money counted as settled for ever, which is the fault this family exists to stop.
+  // The marker's own figure, from the one place that decides it, so the identity and the write it
+  // describes cannot name different numbers.
+  const marker = settledMarkerFor({
+    currentMarker: fresh?.refundSettledMinor ?? null,
+    statusBefore: fresh?.refundStatus ?? null,
+    amountMovedMinor: movedMinor,
+    committedTotalAfterMinor: input.totalMinor,
+    now: new Date(),
+  });
   const identity =
     wantedIds.length === 0
       ? settledRefundIdentity({
           paymentIntentId: input.paymentIntentId,
-          amountRefundedMinor: input.amountRefundedMinor,
           orderId: input.orderId,
-          settledMinor: input.totalMinor,
+          settledMinor: marker.settledMinor,
         })
       : null;
   if (identity) {
@@ -870,18 +893,14 @@ export const raiseRefundedMinorToTotal = async (input: {
       // the marker at 150, and the write that settles the rest adds the other 150. Assigning the
       // total here would read 450 settled on a 300 order, which is the arithmetic that goes wrong
       // in a part-then-full sequence.
-      ...settledMarkerFor({
-        currentMarker: fresh?.refundSettledMinor ?? null,
-        statusBefore: fresh?.refundStatus ?? null,
-        // The figure this raise moves, computed once above: the marker write and the event both
-        // state it, and two inline copies of it are two places for a later edit to leave behind.
-        amountMovedMinor: movedMinor,
-        // The identity rides the same write as the figure it describes, so the list and the marker
-        // cannot drift apart - and a raise with no provider ids still records what it counted.
-        refundIds: identity ? [identity] : wantedIds.length > 0 ? wantedIds : undefined,
-        committedTotalAfterMinor: input.totalMinor,
-        now: new Date(),
-      }).data,
+      ...marker.data,
+      // The identity rides the same write as the figure it describes, so the list and the marker
+      // cannot drift apart - and a raise with no provider ids still records what it counted. Only
+      // when the figure moved: an entry recorded for money this write did not add is the list and
+      // the marker stating different things.
+      ...(marker.moved && (identity || wantedIds.length > 0)
+        ? { refundSettledIds: { push: identity ? [identity] : wantedIds } }
+        : {}),
       updatedAt: new Date(),
     },
   });
