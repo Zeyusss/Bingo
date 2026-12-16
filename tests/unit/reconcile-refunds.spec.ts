@@ -497,6 +497,10 @@ describe("settlePendingRefund", () => {
         // two agree - the cap is the whole total - which is why the send could be wrong for
         // years without a case noticing; the case below is the row where they disagree.
         amountMinor: 100_00,
+        // The promise this send belongs to, from the same pair the refund_committed event
+        // discriminates on. A key naming only the order made a second promise on one order a
+        // replay of the first at the provider.
+        idempotencyKey: "pending-request:10000:0",
         // This sweep asked refundAlreadyIssued itself and answered "not-issued" to
         // get here, so the send must not ask the provider the same question again
         // in the same pass (row 1472).
