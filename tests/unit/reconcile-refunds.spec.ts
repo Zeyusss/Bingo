@@ -233,8 +233,13 @@ describe("settlePendingRefund", () => {
           refundSettledAt: expect.any(Date),
           refundNote: null,
           // The identity the marker records beside the figure: the order and what it settled, since
-          // the provider named no refund on this answer.
-          refundSettledMovements: { push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000 }] },
+          // the provider named no refund on this answer. The payment is null because this write is
+          // handed the order id and the refund ids rather than the row, so it has no payment to
+          // record beside an id-less entry - and a release of such an entry refuses rather than
+          // guessing, which is the quiet direction.
+          refundSettledMovements: {
+            push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000, paymentIntentId: null }],
+          },
         },
       },
     ]);
@@ -322,7 +327,9 @@ describe("settlePendingRefund", () => {
     await settlePendingRefund(makeOrder(), deps);
 
     const [write] = statusWrites(deps);
-    expect(write.data.refundSettledMovements).toEqual({ push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000 }] });
+    expect(write.data.refundSettledMovements).toEqual({
+      push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000, paymentIntentId: null }],
+    });
     expect(JSON.stringify(write.where)).not.toContain("NOT");
   });
 
@@ -402,9 +409,12 @@ describe("settlePendingRefund", () => {
     expect(row.refundSettledMinor).toBe(200_00);
     // Two movements, each with its own amount and the figure it landed on: the second half is a
     // movement of the same size, not a repeat of the first.
+    // The first entry is the row's own, written before the field existed; the second is the one
+    // this write pushes, and it names the payment it was counted against - null here, because this
+    // helper is handed the order id and the ids rather than the row.
     expect(row.refundSettledMovements).toEqual([
       { refundId: null, amountMinor: 100_00, landedMinor: 100_00 },
-      { refundId: null, amountMinor: 100_00, landedMinor: 200_00 },
+      { refundId: null, amountMinor: 100_00, landedMinor: 200_00, paymentIntentId: null },
     ]);
   });
 
@@ -519,7 +529,9 @@ describe("settlePendingRefund", () => {
           refundSettledAt: expect.any(Date),
           refundNote: null,
           // No refund id on this answer either, so the marker names the order and the figure it counted.
-          refundSettledMovements: { push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000 }] },
+          refundSettledMovements: {
+            push: [{ refundId: null, amountMinor: 10000, landedMinor: 10000, paymentIntentId: null }],
+          },
         },
       },
     ]);

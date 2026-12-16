@@ -342,7 +342,13 @@ describe("the movement the queue's hand settle records", () => {
     const res = await settle();
 
     expect(res.json.mock.calls[0][0]).toEqual({ settled: true, providerRefund: true, amountMinor: 30000 });
-    expect(pushedMovements(state.writes)).toEqual([{ refundId: null, amountMinor: 30000, landedMinor: 30000 }]);
+    // The entry names the payment the money moved on, and this is the case that proves it: the
+    // provider named no refund, so the id list is empty and the payment plus the figure is the
+    // only identity a failure can be checked against. Before the raise forwarded the payment it
+    // already held, this entry carried null and a failure could not identify it at all.
+    expect(pushedMovements(state.writes)).toEqual([
+      { refundId: null, amountMinor: 30000, landedMinor: 30000, paymentIntentId: "pi_1" },
+    ]);
     expect(state.row.refundSettledMinor).toBe(30000);
   });
 

@@ -161,7 +161,11 @@ describe("the identity the webhook's raise records when the charge names no refu
     expect(markerWrites()).toHaveLength(1);
     // The charge's own statement of what it returned on this payment, which is the figure
     // `refundedMinor` is written from - so the identity and the figure come from one read.
-    expect(pushedMovements()).toEqual([{ refundId: null, amountMinor: 10_000, landedMinor: 10_000 }]);
+    // The payment rides beside the amount: this raise names no refund, so the entry is id-less and
+    // the payment plus the figure is the only identity a failure can be checked against.
+    expect(pushedMovements()).toEqual([
+      { refundId: null, amountMinor: 10_000, landedMinor: 10_000, paymentIntentId: "pi_1" },
+    ]);
     // The marker itself, for the record: the raise moved the whole total, and a row with no
     // marker at all takes it as the first value rather than an increment.
     expect(markerWrites()[0].data.refundSettledMinor).toBe(10_000);

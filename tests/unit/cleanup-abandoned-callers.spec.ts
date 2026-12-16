@@ -105,21 +105,62 @@ describe("the pointer the cleanup relies on is preserved on a stamped order", ()
   // before the match: a second clear written shortly after a guarded one would
   // otherwise find the first statement's guard and pass as guarded itself.
   const WRITE_CALLS = ["updateMany(", ".update(", "$runCommandRaw("];
+
+  // The literal is a clear only when it is a clause whose value is null. Two things end with the
+  // same characters and are not one:
+  //
+  //  - a ternary's else arm, `paymentIntentId: <cond> ? x : null`, which is a value being built,
+  //    not a pointer being dropped. Four of those live in settled-refund-movement.ts, where the
+  //    field is a movement's payment, and reading them as clears reported four unguarded pointer
+  //    writes that do not exist. A question mark between the property name and the null - not the
+  //    optional-chain `?.` and not the nullish `??` - is what says the null is a ternary's arm.
+  //  - a movement entry inside a `refundSettledMovements` push, where the same field name means
+  //    the payment the money moved on. That is a different column on a different record, and the
+  //    reconciliation pointer this scan is about is the order's own.
+  const ternaryArm = (source: string, at: number) => {
+    // From the start of this property's own expression, so a `?` that opens the ternary is in
+    // the window even though the match lands on the last mention of the field name (the one the
+    // ternary returns). `?.` and `??` are not questions and are stripped first.
+    const start = Math.max(
+      source.lastIndexOf("{", at),
+      source.lastIndexOf(",", at),
+      source.lastIndexOf(";", at),
+      source.lastIndexOf("}", at),
+    );
+    const window = source.slice(Math.max(0, start), at).replace(/\?\?|\?\./g, "");
+    return window.includes("?");
+  };
+
+  const insideMovementEntry = (source: string, at: number) => {
+    const listAt = source.lastIndexOf("refundSettledMovements", at);
+    if (listAt === -1) return false;
+    const between = source.slice(listAt, at);
+    return between.includes("push:") && !between.includes("]");
+  };
+
+  /** Every clause in one source text that drops the pointer, scoped to the write it sits in. */
+  const clearsIn = (source: string) =>
+    [...source.matchAll(/paymentIntentId\s*:\s*null/g)].flatMap((match) => {
+      const at = match.index ?? 0;
+      if (ternaryArm(source, at)) return [];
+      if (insideMovementEntry(source, at)) return [];
+      const before = source.slice(0, at);
+      const statementStart = Math.max(...WRITE_CALLS.map((call) => before.lastIndexOf(call)));
+      return [
+        {
+          at,
+          // No write call before it: nothing to scope to, so it is not treated as
+          // guarded. A clear in a write style this list does not name still fails the
+          // case rather than slipping through it.
+          statement: statementStart === -1 ? "" : source.slice(statementStart, at),
+        },
+      ];
+    });
+
   const pointerClears = () =>
     sourceFiles().flatMap((file) => {
       const source = readFileSync(join(root, file), "utf8");
-      return [...source.matchAll(/paymentIntentId\s*:\s*null/g)].map((match) => {
-        const at = match.index ?? 0;
-        const before = source.slice(0, at);
-        const statementStart = Math.max(...WRITE_CALLS.map((call) => before.lastIndexOf(call)));
-        return {
-          file,
-          at,
-          // No write call before it: nothing to scope to, so it is not treated as
-          // guarded.
-          statement: statementStart === -1 ? "" : source.slice(statementStart, at),
-        };
-      });
+      return clearsIn(source).map((clear) => ({ file, ...clear }));
     });
 
   // The guard's name is read from its own declaration rather than written into
@@ -142,6 +183,24 @@ describe("the pointer the cleanup relies on is preserved on a stamped order", ()
 
   it("drops the pointer at least once, so this is not vacuously true", () => {
     expect(pointerClears().length).toBeGreaterThan(0);
+  });
+
+  it("reads a clause as a clear, and a ternary's arm or a movement entry as neither", () => {
+    // The three shapes, on text rather than on the tree, so a later edit to the matcher has to
+    // keep all three right. Without the first the scan is blind; with the second or third it
+    // reports writes that drop no pointer, which is how it came to red on a file that only
+    // builds movement values.
+    expect(clearsIn(`await tx.orders.updateMany({ where: { id }, data: { paymentIntentId: null } });`)).toHaveLength(1);
+    expect(
+      clearsIn(
+        `const m = {\n  paymentIntentId:\n    typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0\n      ? input.paymentIntentId\n      : null,\n};`,
+      ),
+    ).toHaveLength(0);
+    expect(
+      clearsIn(`data: { refundSettledMovements: { push: [{ paymentIntentId: null }] } },`),
+    ).toHaveLength(0);
+    // A multi-line clause is still a clause: the null follows the property, not a condition.
+    expect(clearsIn(`data: {\n  paymentIntentId:\n    null,\n},`)).toHaveLength(1);
   });
 
   it("carries the stamp guard on every write that clears the pointer, in any file", () => {

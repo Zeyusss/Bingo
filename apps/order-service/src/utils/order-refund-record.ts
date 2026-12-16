@@ -916,6 +916,12 @@ export const raiseRefundedMinorToTotal = async (input: {
     refundId: wantedIds.length === 1 ? wantedIds[0] : null,
     amountMinor: movedMinor,
     landedMinor: marker.settledMinor,
+    // The payment this money moved on, when the caller brought one. It is the only identity an
+    // id-less entry has: this raise names no single refund when the allocation branch placed a
+    // list, and the release matches such an entry on payment and amount rather than on the amount
+    // alone. The caller already hands this figure in for the drift identity, so an entry that
+    // dropped it would leave the two halves of the same write disagreeing about what they know.
+    paymentIntentId: input.paymentIntentId ?? null,
   });
   const written = await input.tx.orders.updateMany({
     where: {

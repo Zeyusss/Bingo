@@ -378,7 +378,16 @@ describe("settlePendingRefund only closes the order on money that is back", () =
           refundStatus: "refunded",
           refundedMinor: 500_00,
           // The movement this write counted, in the one shape a later failure can match on.
-          refundSettledMovements: { push: [{ refundId: "re_succeeded", amountMinor: 500_00, landedMinor: 500_00 }] },
+          // It carries the payment it was counted against too, and here that is null: this write
+          // counts exactly one named refund, so the entry's identity is the provider's refund id
+          // and no payment is recorded beside it. An id-less entry is the one that needs the
+          // payment, and this helper is handed the order id and the ids rather than the row, so
+          // it has none to record - a release of such an entry refuses rather than guessing.
+          refundSettledMovements: {
+            push: [
+              { refundId: "re_succeeded", amountMinor: 500_00, landedMinor: 500_00, paymentIntentId: null },
+            ],
+          },
           refundOwedMinor: null,
           refundSettledIds: { push: ["re_succeeded"] },
           // The marker and a 0 base: the money is back, and the cap this clears is gone
