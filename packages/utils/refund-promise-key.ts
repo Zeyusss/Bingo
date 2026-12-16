@@ -15,16 +15,29 @@
  * the order could not tell those apart: the provider returned the first refund for the second
  * promise, the caller read success carrying the old refund's id, and the new amount never left.
  *
- * One notion of "which promise", not two: the event side and the provider side read the same inputs.
- * Kept in a package rather than beside the send so a caller can build the key without loading the
- * Stripe client, and so a spec that doubles the send module still gets the real key.
+ * One notion of "which promise", not two: the event side and the provider side read the same inputs. *
+ * The payment intent IS in the key, because an intent swap means a different payment is being
+ * refunded, and two sends of two payments are two promises - a different key there is the key doing
+ * its job, not a hazard. The hazard it could create is a retry of ONE promise carrying two keys,
+ * which needs the row's promise to be replaced while the first send is unresolved: that is the
+ * replaced-session claim's defect (todo-01M9ZVEC1F4ZXKJMDGF2V1789P, orders.ts:1358-1375), and it is
+ * why that row must be fixed rather than why the intent stays out. The clause that makes it concrete:
+ * in that arm the row's intent and the send's intent are two different values for the same fact - the
+ * send uses the event's paymentIntent.id and the row carries it only after the claim - so the intent
+ * is not one fact until that claim refuses a row that already carries a refund.
+ *
+ * Leaving it out was the alternative and it is worse: the four callers that pass no key fall back to
+ * the order's total, so every send on one order builds one key - the per-order key this module exists
+ * to replace, one field longer - and the replaced-session arm and a later cancellation would collide
+ * on it with different payment_intents, which the provider refuses.
  */
 export const refundPromiseKey = (
   orderId: string,
+  paymentIntentId: string | null | undefined,
   owedMinor: number,
   settledMinor: number | null | undefined,
 ): string =>
-  `pending-request:${orderId}:${Math.max(0, Math.round(Number(owedMinor ?? 0)))}:${Math.max(
+  `pending-request:${orderId}:${paymentIntentId ?? ""}:${Math.max(0, Math.round(Number(owedMinor ?? 0)))}:${Math.max(
     0,
     Math.round(Number(settledMinor ?? 0)),
   )}`;

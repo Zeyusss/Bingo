@@ -328,11 +328,12 @@ export const processRefund = async (
   // answers with the first refund, the caller reads success carrying the old refund's id, and the
   // second amount never leaves while the row records it as moved.
   //
-  // So the fallback names the figure this send moves. A retry of one promise keeps its key - the
-  // sweep's backoff sends the same `amountMinor` every pass - and a different figure is a different
-  // request. A caller that knows better passes its own key, as a case decision does.
+  // So the fallback names the promise: the order, the payment, the figure this send moves and what
+  // had settled when it was made. It is NOT the order's total on every caller - the four that pass
+  // no options (`total: 0`, the whole-intent arms, the cancel and dispute sends) name no amount, so
+  // their fallback is the promise of the whole payment, which is what they send.
   const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
-    idempotencyKey: options.idempotencyKey || refundPromiseKey(order.id, amount ?? 0, 0),
+    idempotencyKey: options.idempotencyKey || refundPromiseKey(order.id, order.paymentIntentId, amount ?? 0, 0),
   });
 
   // The answer decides what is true, not the fact that the call returned. A

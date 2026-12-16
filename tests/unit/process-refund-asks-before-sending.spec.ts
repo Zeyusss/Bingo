@@ -90,7 +90,7 @@ it("still sends the ordinary refund when the provider holds nothing for this ord
   const result = await processRefund(order);
 
   expect(create).toHaveBeenCalledTimes(1);
-  expect(create.mock.calls[0][1]).toEqual({ idempotencyKey: "pending-request:order-1:10000:0" });
+  expect(create.mock.calls[0][1]).toEqual({ idempotencyKey: "pending-request:order-1:pi_1:10000:0" });
   expect(result.refunded).toBe(true);
 });
 

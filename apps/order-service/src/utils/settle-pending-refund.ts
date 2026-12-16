@@ -821,6 +821,7 @@ export const settlePendingRefund = async (
         // the first refund, this pass read success carrying its id, and the new amount never left.
         idempotencyKey: refundPromiseKey(
           order.id,
+          order.paymentIntentId,
           Math.max(0, Math.round(Number(order.refundOwedMinor ?? owedMinor))),
           order.refundSettledMinor,
         ),

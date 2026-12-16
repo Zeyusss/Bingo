@@ -334,9 +334,17 @@ describe("a cancel on an order that has already had money back", () => {
         // The promise, not the order: the key names what this send owes and what had settled when it
         // was made, the same pair the order log's refund_committed discriminator uses. A key naming
         // only the order made a second promise on one order a replay of the first at the provider.
-        idempotencyKey: `pending-request:${ORDER_ID}:50000:0`,
+        idempotencyKey: `pending-request:${ORDER_ID}:pi_1205:50000:0`,
       }),
     );
+    // The two figures the send and the sweep price from have to be the same number at queue time:
+    // the door sends `outstandingRefundMinor` and the sweep keys on the cap the claim wrote, so if
+    // the door ever inherited or lowered a cap instead of writing this figure, the retry would key
+    // on one amount and send another. Asserted here rather than assumed from the code.
+    const claimWrite = mdb.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .find((data: any) => data && data.status === "Cancelled");
+    expect(claimWrite.refundOwedMinor).toBe(50000);
   });
 
   it("still cancels an order with no refund on it at all", async () => {

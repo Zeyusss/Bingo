@@ -78,3 +78,64 @@ describe("a refund check that finds only failed attempts", () => {
     expect(refunds.create).not.toHaveBeenCalled();
   });
 });
+
+describe("the key a send falls back to", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    intents.retrieve.mockResolvedValue({ transfer_data: null, application_fee_amount: 0 });
+    refunds.list.mockResolvedValue({ data: [] });
+    refunds.create.mockResolvedValue({ id: "re_new", status: "succeeded" });
+  });
+
+  const keysSent = () => refunds.create.mock.calls.map((call: any[]) => call[1].idempotencyKey);
+
+  // Two different promises on one order: a case decided part of it, and the row is re-queued for the
+  // rest. Under a key naming only the order the provider answers the second send with the first
+  // refund and the second amount never leaves.
+  it("names the figure, so two different refunds on one order are two requests", async () => {
+    await processRefund(order, { amountMinor: 10000 });
+    await processRefund(order, { amountMinor: 25000 });
+
+    expect(keysSent()).toEqual([
+      "pending-request:o-repair-1:pi_repair_1:10000:0",
+      "pending-request:o-repair-1:pi_repair_1:25000:0",
+    ]);
+  });
+
+  // The other half of the promise: a retry of one promise must be the same request, which is what
+  // makes the sweep's backoff safe.
+  it("keeps one key across a retry of the same promise", async () => {
+    await processRefund(order, { amountMinor: 10000 });
+    await processRefund(order, { amountMinor: 10000 });
+
+    const keys = keysSent();
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  // A key without the order in it is unique per pair of figures only, so two orders refunding the
+  // same amount collide inside the provider's idempotency window.
+  it("keeps two orders with the same figures apart", async () => {
+    await processRefund(order, { amountMinor: 10000 });
+    await processRefund({ ...order, id: "o-repair-2", paymentIntentId: "pi_repair_2" }, { amountMinor: 10000 });
+
+    const keys = keysSent();
+    expect(keys[0]).toContain("o-repair-1");
+    expect(keys[1]).toContain("o-repair-2");
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  // The blind spot every other case had: one send per order. The replaced-session arm refunds the old
+  // payment under the order id, and a later cancellation refunds the new payment under the same order
+  // id with the same total and the same settled figure. Without the intent in the key those two are
+  // one request - the per-order key this cut exists to remove, one field longer - and the provider
+  // refuses the second as a reused key with a different payment_intent.
+  it("keeps two payments on one order apart", async () => {
+    await processRefund(order, { amountMinor: 50000 });
+    await processRefund({ ...order, paymentIntentId: "pi_repair_2" }, { amountMinor: 50000 });
+
+    const keys = keysSent();
+    expect(keys[0]).toContain("pi_repair_1");
+    expect(keys[1]).toContain("pi_repair_2");
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+});

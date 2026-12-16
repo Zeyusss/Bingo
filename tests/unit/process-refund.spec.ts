@@ -41,7 +41,7 @@ it("refunds the order's share, reverses the seller's transfer and returns the pl
       refund_application_fee: true,
       metadata: { orderId: "order-1" },
     },
-    { idempotencyKey: "pending-request:order-1:1000:0" },
+    { idempotencyKey: "pending-request:order-1:pi_1:1000:0" },
   );
 });
 
@@ -50,7 +50,7 @@ it("leaves out reverse_transfer when the intent moved no money to a seller", asy
   await processRefund({ id: "order-2", paymentMethod: "Credit Card", paymentIntentId: "pi_2", total: 10 });
   expect(create).toHaveBeenCalledWith(
     { payment_intent: "pi_2", amount: 1000, metadata: { orderId: "order-2" } },
-    { idempotencyKey: "pending-request:order-2:1000:0" },
+    { idempotencyKey: "pending-request:order-2:pi_2:1000:0" },
   );
 });
 
