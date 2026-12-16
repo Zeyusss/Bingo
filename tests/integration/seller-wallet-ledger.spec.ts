@@ -74,6 +74,11 @@ jest.mock("@packages/libs/redis", () => {
         return 1;
       },
       del: async (key: string) => (store.delete(key) ? 1 : 0),
+      // The reversal retry reads a counter's remaining life with ttl. Without it the mock takes the
+      // older cases in this file out at setup - "Property `ttl` does not exist in the provided
+      // object" at the jest.spyOn(redis, "ttl") line - because a file-level mock replaces the
+      // module for every case, not only for the ones that drove the decision route.
+      ttl: async (key: string) => (store.has(key) ? 59 : -2),
     },
   };
 });
