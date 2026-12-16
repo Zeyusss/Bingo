@@ -77,7 +77,15 @@ const runSweep = async () => {
     error: (...args: any[]) => lines.push(`error ${args.join(" ")}`),
   };
   const result = await stampDisputesTheWebhookMissed(
-    { orders: prisma.orders as any, disputes: (stripeClient() as any).disputes, logger },
+    {
+      orders: prisma.orders as any,
+      disputes: (stripeClient() as any).disputes,
+      // The sweep recomputes each stamped row's loss figure from the ledger (row 2054), so its
+      // dependencies carry the ledger too. The real client's model, not a stand-in: the rollup reads it
+      // with the same `findMany` the job passes.
+      ledger: prisma.ledger_entries as any,
+      logger,
+    },
     { page: 100 }
   );
   return { result, lines };

@@ -14,6 +14,8 @@
 jest.mock("@packages/libs/prisma", () => {
   const db: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+    // The recompute reads the seller ledger for the disputes the order names (row 2054).
+    ledger_entries: { findMany: jest.fn(async () => []) },
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
@@ -105,6 +107,9 @@ const makeTx = () => {
     // The order's version move is a raw command on the transaction handle, like the rest of
     // this close's writes.
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    // The close names the dispute it records and recomputes the figure from the ledger (row 2054); this
+    // handle carries the read, so a miss here is the close's own refusal and not a missing model.
+    ledger_entries: { findMany: jest.fn(async () => []) },
     orders: {
       findUnique: jest.fn(async () => txRow),
       count: jest.fn(async (args: any) => {

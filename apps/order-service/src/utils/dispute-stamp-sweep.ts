@@ -39,7 +39,13 @@
 // never-asked rows in that sweep's page instead of ahead of them, and is never skipped.
 // The column's own meaning, "a sweep looked at this row and left it alone", is the same
 // fact in both readers.
-import { chargebackLossAbsentWhere, chargebackLossStampWhere } from "@packages/utils/reconciliation-chargeback";
+import {
+  chargebackLossAbsentWhere,
+  chargebackLossIdsOf,
+  chargebackLossIdsToName,
+  chargebackLossStampWhere,
+} from "@packages/utils/reconciliation-chargeback";
+import { recomputeChargebackLoss } from "./chargeback-loss-rollup";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { unset } from "@packages/libs/mongo/unset";
 
@@ -75,6 +81,17 @@ export type DisputeStampSweepDeps = {
   orders: {
     findMany: (args: Record<string, unknown>) => Promise<DisputeStampSweepOrder[]>;
     updateMany: (args: Record<string, unknown>) => Promise<{ count: number }>;
+  };
+  /**
+   * The seller ledger, read-only, so a stamp that lands on a row which already carries a loss can
+   * recompute the loss figure from the disputes the row names (row 2054). The sweep used to clear
+   * those columns with the marker; the figure is now the sum of the ledger debits for the named
+   * disputes, and this is the read that makes it derivable here rather than at the next close.
+   */
+  ledger: {
+    findMany: (args: Record<string, unknown>) => Promise<
+      Array<{ idempotencyKey: string; amountMinor: number; direction: string }>
+    >;
   };
   disputes: {
     list: (params: Record<string, unknown>) => Promise<{ data: Array<{ id: string; status?: string | null }> }>;
@@ -286,24 +303,69 @@ export const stampDisputesTheWebhookMissed = async (
     // The handler's own where and its own data. Keyed by the payment, because the
     // provider reports a dispute against the charge and one payment can cover several
     // orders: stamping one of them would leave its siblings payable by hand.
+    // The loss each of these orders carries before the stamp, read before the write below
+    // overwrites `chargebackDisputeId`: a loss recorded before the id list existed has a figure, no
+    // ids, and that column is its only identity (row 2054).
+    const priorRows = (await deps.orders.findMany({
+      where: { id: { in: orderIds } },
+      select: {
+        id: true,
+        chargebackLossIds: true,
+        chargebackLostMinor: true,
+        chargebackLostAt: true,
+        chargebackDisputeId: true,
+      },
+    })) as unknown as Array<{
+      id: string;
+      chargebackLossIds?: string[] | null;
+      chargebackLostMinor?: number | null;
+      chargebackLostAt?: Date | string | null;
+      chargebackDisputeId?: string | null;
+    }>;
+    const priorById = new Map(priorRows.map((row) => [String(row.id), row]));
+
     const result = await deps.orders.updateMany({
       where: chargebackLossStampWhere(intentId, String(dispute.id)),
       data: {
         needsReconciliationAt: now,
         reconciliationReason: DISPUTE_RECONCILIATION_REASON,
         reconciliationKind: "dispute",
-        // A stamp from a dispute the handler never saw lands on a row that may already
-        // carry a loss from an earlier dispute on the same payment. The figure is what
-        // the hand-payout guard reads, so it is cleared with the marker, exactly as the
-        // handler does: the row then says no loss is recorded on this payment and this
-        // dispute is the one being stamped.
-        chargebackLostAt: null,
-        chargebackLostMinor: null,
+        // The loss columns are not cleared here (row 2054). A stamp from a dispute the handler never
+        // saw can land on a row that already carries a loss from an earlier dispute on the same
+        // payment, and the figure is the roll-up of every dispute the row names - clearing it with
+        // the marker, which is what this sweep used to do "exactly as the handler does", erased the
+        // earlier loss and made the seller's revenue overstate by it. The id is named below and the
+        // figure recomputed from the ledger, in that order.
         chargebackDisputeId: String(dispute.id),
         updatedAt: now,
       },
     });
     const count = result?.count ?? 0;
+    // One order at a time: the ids to name include that order's own legacy dispute id, which an
+    // updateMany over the payment cannot vary per row.
+    for (const orderId of orderIds) {
+      const prior = priorById.get(String(orderId)) ?? {};
+      const toName = chargebackLossIdsToName(prior, String(dispute.id));
+      if (toName.length > 0) {
+        await deps.orders.updateMany({
+          where: { id: orderId },
+          data: { chargebackLossIds: { push: toName } },
+        });
+      }
+      await recomputeChargebackLoss(
+        // The sweep takes its dependencies as a narrow duck-typed surface rather than the Prisma
+        // client, which is what makes it testable without a database. The rollup reads the same two
+        // models through it.
+        { orders: deps.orders, ledger_entries: deps.ledger } as unknown as Parameters<
+          typeof recomputeChargebackLoss
+        >[0],
+        {
+          orderId: String(orderId),
+          ids: [...chargebackLossIdsOf(prior), ...toName],
+          now,
+        },
+      );
+    }
     stamped += count;
     if (count > 0) {
       deps.logger.warning(

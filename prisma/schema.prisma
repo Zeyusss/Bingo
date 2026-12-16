@@ -771,6 +771,17 @@ model orders {
   chargebackLostMinor         Int?
   chargebackLostAt            DateTime?
   chargebackDisputeId         String?
+  // Which disputes' losses the two columns above are the sum of. The columns are the roll-up every
+  // reader and the hand-payout guard read; this list is the identity of what makes it up, so a
+  // second dispute on one payment adds to the figure instead of replacing the first loss with
+  // itself (row 2054). A dispute id is added by the arm that records its loss - the provider's own
+  // lost arm, the person's close - and removed by the arm that wins it, which then recomputes the
+  // columns from the ledger, where each dispute's loss is already debited under its own key.
+  //
+  // A row written before this list has a figure and no ids. That reads as one loss nobody can name,
+  // which is the same reading refundSettledIds gives an empty list: the figure stands, nothing has
+  // to be backfilled, and no seller's revenue moves when this column is added.
+  chargebackLossIds           String[]
 
   // How many times the reconciliation job has tried to settle a pending refund,
   // and when it last tried. Together they space the retries out instead of

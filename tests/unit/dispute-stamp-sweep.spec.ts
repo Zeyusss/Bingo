@@ -77,10 +77,28 @@ const askedMark = (ids: string[]) => ({
 const makeDeps = (
   neverAsked: any[],
   found: Record<string, Array<{ id: string; status?: string }>> = {},
-  askedBefore: any[] = []
+  askedBefore: any[] = [],
+  priorLoss: Record<string, Record<string, unknown>> = {},
+  ledgerDebits: Record<string, number> = {}
 ) => {
-  const findMany = jest.fn(async (args: any) =>
-    args?.where?.sweepAttemptedAt ? askedBefore : neverAsked
+  // Three reads now: the two page reads, and the per-order read of the loss a row already carries before
+  // the stamp overwrites `chargebackDisputeId`. The third answers with the row it was asked about, in the
+  // state the caller describes through `priorLoss`.
+  const findMany = jest.fn(async (args: any) => {
+    if (args?.where?.id?.in) {
+      return (args.where.id.in as string[]).map((id) => ({ id, ...(priorLoss[id] ?? {}) }));
+    }
+    return args?.where?.sweepAttemptedAt ? askedBefore : neverAsked;
+  });
+  // The ledger the recompute reads: one debit per lost dispute, keyed the way the wallet keys them.
+  const ledgerFindMany = jest.fn(async (args: any) =>
+    Object.entries(ledgerDebits)
+      .map(([disputeId, amountMinor]) => ({
+        idempotencyKey: `order:${String(args.where?.idempotencyKey?.in?.[0] ?? "").split(":")[1]}:chargeback:${disputeId}`,
+        amountMinor,
+        direction: "debit",
+      }))
+      .filter((entry) => (args?.where?.idempotencyKey?.in ?? []).includes(entry.idempotencyKey))
   );
   const updateMany = jest.fn().mockResolvedValue({ count: 1 });
   const list = jest.fn(async (params: any) => {
@@ -89,7 +107,13 @@ const makeDeps = (
   });
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
   return {
-    deps: { orders: { findMany, updateMany }, disputes: { list }, logger, now: () => now },
+    deps: {
+      orders: { findMany, updateMany },
+      ledger: { findMany: ledgerFindMany },
+      disputes: { list },
+      logger,
+      now: () => now,
+    },
     findMany,
     updateMany,
     list,
@@ -153,8 +177,8 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
         needsReconciliationAt: now,
         reconciliationReason: DISPUTE_RECONCILIATION_REASON,
         reconciliationKind: "dispute",
-        chargebackLostAt: null,
-        chargebackLostMinor: null,
+        // The loss columns are not cleared by this write any more (row 2054): the id is named in a
+        // separate per-order write and the figure recomputed from the ledger.
         chargebackDisputeId: "dp_1",
         updatedAt: now,
       },
@@ -235,9 +259,14 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     const result = await stampDisputesTheWebhookMissed(deps);
 
     expect(result).toEqual({ looked: 3, stamped: 3, asked: 1, won: 0, failed: 0 });
-    // The row was asked once and the write stamped all three of its orders, so nothing is
-    // left to mark.
-    expect(updateMany).toHaveBeenCalledTimes(1);
+    // The row was asked once and the stamp write covered all three orders in one statement. The
+    // loss id is named per order rather than by that statement (row 2054: the id a legacy loss
+    // carries is each row's own `chargebackDisputeId`), so the calls are the stamp plus one push
+    // per order - not one call, and not one push for the payment.
+    const stampCalls = updateMany.mock.calls.filter((call: any[]) => call[0].where?.paymentIntentId);
+    const pushCalls = updateMany.mock.calls.filter((call: any[]) => call[0].data?.chargebackLossIds);
+    expect(stampCalls).toHaveLength(1);
+    expect(pushCalls.map((call: any[]) => call[0].where.id).sort()).toEqual(["o1", "o2", "o3"]);
   });
 
   it("keeps going when the provider cannot be read for one payment, and marks that row asked", async () => {
@@ -256,10 +285,11 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     const result = await stampDisputesTheWebhookMissed(deps);
 
     expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("pi_1"));
-    // The stamp, then the mark for the payment that could not be read: the row keeps its
-    // place in the queue but not the head of the page.
-    expect(updateMany).toHaveBeenCalledTimes(2);
+    // The stamp, the loss id named on the order it belongs to, then the mark for the payment that
+    // could not be read: the row keeps its place in the queue but not the head of the page.
+    expect(updateMany).toHaveBeenCalledTimes(3);
     expect(updateMany.mock.calls[0][0].data.chargebackDisputeId).toBe("dp_2");
+    expect(updateMany.mock.calls[1][0].data.chargebackLossIds).toEqual({ push: ["dp_2"] });
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
     // The one ask the provider refused is counted as refused, not as an ask that found
     // nothing: the caller needs the difference to tell a page it could not read from a page

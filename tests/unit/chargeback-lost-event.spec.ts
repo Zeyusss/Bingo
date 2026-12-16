@@ -17,6 +17,10 @@ jest.mock("@packages/libs/prisma", () => {
   // cases assert on which client carried it, so the fake keeps them apart.
   const base: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // The close names the dispute it records and the figure is recomputed from the seller ledger
+    // (row 2054), so the recompute's ledger read has to answer. Empty: a case that wants a figure
+    // supplies its own debits.
+    ledger_entries: { findMany: jest.fn(async () => []) },
     chargeback_disputes: {
       findFirst: jest.fn(),
       upsert: jest.fn().mockResolvedValue({}),
@@ -37,6 +41,9 @@ jest.mock("@packages/libs/prisma", () => {
   };
   const tx: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // The recompute reads the seller ledger inside the same transaction (row 2054): the close names the
+    // dispute and the figure is derived from the debits, so this handle needs the read too.
+    ledger_entries: { findMany: jest.fn(async () => []) },
     chargeback_disputes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     order_cases: { count: jest.fn().mockResolvedValue(0) },
@@ -196,8 +203,9 @@ describe("the loss on the order's log", () => {
     expect(next).not.toHaveBeenCalled();
     expect(statusOf(res)).toBe(200);
     expect(appended()).toHaveLength(0);
-    // The close's own columns still moved: the event is the log's record, not the guard.
-    expect(tx.orders.updateMany.mock.calls[0][0].data.chargebackLostMinor).toBe(48700);
+    // The close's own write still moved: it names the dispute it recorded, and the figure follows from the
+    // ledger below (row 2054) - the event is the log's record, not the guard.
+    expect(tx.orders.updateMany.mock.calls[0][0].data.chargebackLossIds).toEqual({ push: [expect.any(String)] });
   });
 
   it("a second close writes nothing at all", async () => {

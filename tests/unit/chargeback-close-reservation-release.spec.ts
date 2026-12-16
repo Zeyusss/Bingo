@@ -36,6 +36,13 @@ jest.mock("@packages/libs/prisma", () => ({
     },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     shops: { findUnique: jest.fn() },
+    // The close asks the dispute record before it asks the provider (row 2054's case carries a
+    // dispute id, which is what makes it ask at all). The record says lost, so no provider read
+    // decides the close.
+    chargeback_disputes: {
+      findFirst: jest.fn(async () => ({ state: "lost" })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     notifications: { create: jest.fn().mockResolvedValue({}) },
     // The abandoned arm's holding-cases read; these fixtures have no case rows.
     order_cases: { aggregateRaw: jest.fn(), count: jest.fn().mockResolvedValue(0) },
@@ -153,6 +160,9 @@ const apply = (data: Row, row: Row) => {
   }
 };
 
+/** The ledger debits a case wants the recompute to find. Empty by default. */
+let ledgerRows: Array<{ idempotencyKey: string; amountMinor: number; direction: string }> = [];
+
 /**
  * A transaction client backed by one mutable row, so the writes the close makes are the
  * state the assertions read. `closedMiss` makes the close's own write match nothing, the
@@ -187,6 +197,14 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
     // The abandoned arm's holding-cases read, answered by the pipeline double: no case rows
     // on these fixtures, which is what makes the pooled figure attributable.
     order_cases: { aggregateRaw: caseRowsAggregateRaw([]), count: jest.fn().mockResolvedValue(0) },
+    // The loss figure is recomputed from the seller ledger for the disputes the order names (row
+    // 2054), so the double answers the ledger read with the debits the case declared.
+    ledger_entries: {
+      findMany: jest.fn(async (args: any) => {
+        const wanted: string[] = args?.where?.idempotencyKey?.in ?? [];
+        return ledgerRows.filter((entry: any) => wanted.includes(entry.idempotencyKey));
+      }),
+    },
     // The loss goes onto the order's own log in this same transaction. These cases assert
     // on the order's columns, so the fake answers a fresh append; the event's own shape is
     // pinned in chargeback-lost-event.spec.ts.
@@ -198,7 +216,21 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
   };
-  return tx;
+  // Any model this case reaches that the double does not name answers a no-op write rather than
+  // throwing: the case is about the loss columns, and a missing stub should not be what it measures.
+  const stub = {
+    findFirst: jest.fn(async () => null),
+    findMany: jest.fn(async () => []),
+    findUnique: jest.fn(async () => null),
+    updateMany: jest.fn(async () => ({ count: 1 })),
+    update: jest.fn(async () => ({})),
+    create: jest.fn(async () => ({})),
+    createMany: jest.fn(async () => ({ count: 0 })),
+    count: jest.fn(async () => 0),
+  };
+  return new Proxy(tx, {
+    get: (target: any, prop: string) => (prop in target ? target[prop] : stub),
+  });
 };
 
 const closeOnce = async (
@@ -504,5 +536,40 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
     const { status } = await closeOnce(reservationOrder(), { closedMiss: true });
     expect(status).toBe(409);
     expect(prisma.notifications.create).not.toHaveBeenCalled();
+  });
+});
+
+// Row 2054, at the third write site. The close used to write the loss figure straight onto the row,
+// which on a payment carrying an earlier loss replaced that loss with this one. It now names the
+// dispute it is about and lets the figure be derived from the ledger, where every lost dispute is
+// already debited under its own key.
+describe("the close names the loss it records rather than overwriting the figure", () => {
+  it("pushes the dispute id and recomputes the figure from the ledger", async () => {
+    ledgerRows = [
+      { idempotencyKey: `order:${ORDER_ID}:chargeback:dp_1`, amountMinor: 15000, direction: "debit" },
+      { idempotencyKey: `order:${ORDER_ID}:chargeback:dp_2`, amountMinor: 25000, direction: "debit" },
+    ];
+    try {
+      const { tx, row } = await closeOnce({
+        ...reservationOrder(),
+        chargebackDisputeId: "dp_2",
+        chargebackLossIds: ["dp_1"],
+        chargebackLostMinor: 15000,
+        chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
+      });
+
+      const closeWrite = tx.orders.updateMany.mock.calls
+        .map((call: any[]) => call[0])
+        .find((args: any) => "reconciliationClearedAt" in (args?.data ?? {}));
+      // The id is named; the figure is not written by this statement any more.
+      expect(closeWrite.data.chargebackLossIds).toEqual({ push: ["dp_2"] });
+      expect(closeWrite.data.chargebackLostMinor).toBeUndefined();
+      // And the figure that lands is the sum of both disputes, not this one alone.
+      // The figure that lands is the sum of both disputes, not this one alone. (The double applies plain
+      // values to the row and not Mongo's push/set operators, so the list itself is asserted on the write.)
+      expect(row.chargebackLostMinor).toBe(40000);
+    } finally {
+      ledgerRows = [];
+    }
   });
 });

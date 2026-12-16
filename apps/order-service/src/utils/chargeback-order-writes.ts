@@ -17,7 +17,14 @@
 // no refund state worth keeping; the wallet sync last, because it is planned from the
 // columns the two writes above just set.
 import { recordOrderEventIn } from "./order-events";
-import { chargebackLossStampWhere, chargebackWinClearData, chargebackWinClearWhere } from "@packages/utils/reconciliation-chargeback";
+import {
+  chargebackLossIdsOf,
+  chargebackLossIdsToName,
+  chargebackLossStampWhere,
+  chargebackWinClearData,
+  chargebackWinClearWhere,
+} from "@packages/utils/reconciliation-chargeback";
+import { recomputeChargebackLoss } from "./chargeback-loss-rollup";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
@@ -149,6 +156,39 @@ export const applyClosedDisputeWrites = async (
   // so an order whose refund was already queued stops being paid while the
   // bank is pulling the money back. That was the hole: the write below skips a
   // queued refund, so nothing marked such an order and the settle job paid it.
+  // What each of these orders carries before the decision is applied, read before the stamp below
+  // overwrites `chargebackDisputeId`: a loss recorded before this column existed has a figure, no ids,
+  // and its only identity in that column (row 2054).
+  const priorLoss = new Map<
+    string,
+    {
+      chargebackLossIds?: string[] | null;
+      chargebackLostMinor?: number | null;
+      chargebackLostAt?: Date | string | null;
+      chargebackDisputeId?: string | null;
+    }
+  >();
+  if (disputedOrders.length > 0) {
+    const rows = await tx.orders.findMany({
+      where: { id: { in: disputedOrders.map((order) => order.id) } },
+      select: {
+        id: true,
+        chargebackLossIds: true,
+        chargebackLostMinor: true,
+        chargebackLostAt: true,
+        chargebackDisputeId: true,
+      },
+    });
+    for (const row of rows) priorLoss.set(String(row.id), row);
+  }
+  // The ids each order ends up naming, filled as the decided loop writes them: a guarded removal that
+  // missed leaves the list it found, and the figure below is computed from that list rather than from
+  // the one the arm meant to write.
+  const rollupIds = new Map<string, string[]>();
+  // Whether the arm that filled `rollupIds` read the column: a read that found no row, or a row that does
+  // not answer the field, is not the same fact as a row that names nothing.
+  const rollupRowFound = new Map<string, boolean>();
+
   await tx.orders.updateMany({
     where: won
       ? // Scoped to the dispute this event is about (row 1434). By reason alone,
@@ -186,15 +226,13 @@ export const applyClosedDisputeWrites = async (
             needsReconciliationAt: now,
             reconciliationReason: DISPUTE_RECONCILIATION_REASON,
             reconciliationKind: "dispute",
-            // The stamp can land on a row that already carries a loss from an earlier
-            // dispute on the same payment: the second arm of the where matches exactly
-            // that row, a loss recorded and not this dispute's. Stamping alone would
-            // leave the earlier figure in place while the marker named this dispute, and
-            // the figure is what the hand-payout guard reads. Clear both columns with
-            // the marker, the way a win does, so the row says what is true: no loss is
-            // recorded on this payment, and this dispute is the one being stamped.
-            chargebackLostAt: null,
-            chargebackLostMinor: null,
+            // The stamp can land on a row that already carries a loss from an earlier dispute on
+            // the same payment, and that loss stays: the columns are the roll-up of every dispute the
+            // order names, so this write names this dispute in the per-order loop below and the
+            // figure is recomputed from the ledger after the wallet sync. Clearing them here, which
+            // is what this arm did before row 2054, made a second dispute erase the first loss and
+            // the seller's revenue overstated by it.
+            //
             // The loss record's identity, so the stamp can tell this dispute from
             // the next one on the same payment, and from its own re-delivery.
             chargebackDisputeId: dispute.id,
@@ -252,6 +290,9 @@ export const applyClosedDisputeWrites = async (
     // the webhook answers 200 either way, and the rows it did not reach keep their pending
     // marker for the next sweep.
     const blockedOrders: string[] = [];
+    // The ids each order ends up naming, filled as the loop writes them: a guarded removal that missed
+    // leaves the list it found, and the figure below has to be computed from that list rather than from
+    // the one this arm meant to write.
     for (const disputed of disputedOrders) {
       const claimed = await recordOrderEventIn(
         prisma,
@@ -304,6 +345,82 @@ export const applyClosedDisputeWrites = async (
         blockedOrders.push(disputed.id);
         blockedOrderIds.push(disputed.id);
       }
+      // The loss this dispute is, named on the order rather than written as a figure. Per order
+      // because the identity a legacy loss carries is that order's own `chargebackDisputeId` - one
+      // updateMany cannot push a different pair of ids to each row.
+      const prior = priorLoss.get(String(disputed.id));
+      if (won) {
+        // No `pull` on a Mongo list in this client - the generated input carries `set` and `push` only -
+        // so the removal writes the list it read, and the where is the list it read: a row that moved
+        // between the read and this write keeps its ids, and the figure below is computed from the list
+        // that is actually on the row rather than from the one this arm meant to write.
+        const held = chargebackLossIdsOf(prior ?? {});
+        let idsNow = held;
+        if (held.includes(dispute.id)) {
+          const pulled = await tx.orders.updateMany({
+            where: { id: disputed.id, chargebackLossIds: { equals: held } },
+            data: { chargebackLossIds: { set: held.filter((id) => id !== dispute.id) } },
+          });
+          if (Number(pulled?.count ?? 0) === 1) {
+            idsNow = held.filter((id) => id !== dispute.id);
+          } else {
+            // The row moved, so the list this arm read is not the list on it. Follow the row: read what it
+            // names now and recompute from that, which is what the comment above promises - the figure is
+            // the sum of the disputes the order actually carries. An empty list clears it, because a win
+            // that took the last loss off is a payment with nothing left to report.
+            const fresh = await tx.orders.findUnique({
+              where: { id: disputed.id },
+              select: { chargebackLossIds: true },
+            });
+            idsNow = chargebackLossIdsOf(fresh ?? {});
+            rollupRowFound.set(String(disputed.id), Array.isArray(fresh?.chargebackLossIds));
+          }
+        }
+        // A legacy loss: the ids column is absent (it is new in this change), so the row names nothing to
+        // pull and the rollup's empty-list guard cannot reach it either - `equals: []` does not match an
+        // absent field. Its identity is the scalar column, which is what the row was stamped with before
+        // this change existed, so the clear is scoped to that: a win on one dispute must not take off a loss
+        // another dispute recorded. Without this, a matching win leaves the figure and the dispute id
+        // standing on every row that carried a loss at deploy time - the stamp comes off and the hand-payout
+        // guard keeps blocking a payout the bank has already handed back.
+        if (idsNow.length === 0 && String(prior?.chargebackDisputeId ?? "") === dispute.id) {
+          await tx.orders.updateMany({
+            where: { id: disputed.id, chargebackDisputeId: dispute.id },
+            data: {
+              chargebackLossIds: { set: [] },
+              chargebackLostMinor: null,
+              chargebackLostAt: null,
+              chargebackDisputeId: null,
+            },
+          });
+          rollupRowFound.set(String(disputed.id), true);
+        }
+        rollupIds.set(String(disputed.id), idsNow);
+      } else {
+        const toName = chargebackLossIdsToName(prior ?? {}, dispute.id);
+        if (toName.length > 0) {
+          await tx.orders.updateMany({
+            where: { id: disputed.id },
+            data: { chargebackLossIds: { push: toName } },
+          });
+        }
+        // Follow the row, for the same reason the win arm does: on the untransacted path - `openingTx ??
+        // prisma`, and won and lost are called with no client - the read above, this push and the recompute
+        // below are separate commits, so a concurrent decision can land between them. Recomputing from the
+        // list this arm read would then report a figure over a list the row no longer has.
+        const fresh = await tx.orders.findUnique({
+          where: { id: disputed.id },
+          select: { chargebackLossIds: true },
+        });
+        // A re-delivery can push an id the row already carries, because `toName` dedupes against the list
+        // this arm read and that list may be stale. The duplicate is left where it is: the list is an
+        // identity set, every reader goes through `chargebackLossIdsOf`, which dedupes, and the rollup
+        // guards its write on the ids it summed. A write-back here would be a third unguarded list write in
+        // the one block whose point is that the list is guarded.
+        const named = chargebackLossIdsOf(fresh ?? {});
+        rollupRowFound.set(String(disputed.id), Array.isArray(fresh?.chargebackLossIds));
+        rollupIds.set(String(disputed.id), named);
+      }
     }
     blockedCount = blockedOrders.length;
   }
@@ -335,6 +452,25 @@ export const applyClosedDisputeWrites = async (
       await syncSellerLedgerQuietly(disputed.id, logger);
     }
     synced.push({ id: disputed.id, sellerId: disputed.shop?.sellerId ?? null });
+  }
+
+  // The figure last, because it is derived: the wallet sync above is what writes each dispute's debit
+  // to the ledger, and the roll-up is the sum of those debits for the ids the order now names. A win
+  // clears the columns when the order names nothing else; a lost stamp leaves a figure with no id
+  // alone, because a missing row is not evidence that nothing was lost.
+  for (const disputed of disputedOrders) {
+    const ids = rollupIds.get(String(disputed.id));
+    if (!ids) continue;
+    // `emptyIsAFact` on the decided arms: `ids` is what the row was read to name, so an empty list is the
+    // row's own answer and the figure follows it rather than being left standing. A read that found no row
+    // at all is not that fact - absence is not "names nothing" - so it does not set it.
+    await recomputeChargebackLoss(tx, {
+      orderId: disputed.id,
+      ids,
+      now,
+      clearWhenNoIds: won,
+      emptyIsAFact: rollupRowFound.get(String(disputed.id)) === true,
+    });
   }
 
   return { blocked: blockedCount, blockedOrderIds, synced };

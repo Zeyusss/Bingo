@@ -486,7 +486,7 @@ describe("charge.dispute.closed", () => {
     expect(JSON.stringify(write.where)).toContain("dp_1");
   });
 
-  it("clears a loss recorded for another dispute when it stamps this one", async () => {
+  it("keeps a loss recorded for another dispute when it stamps this one, and names its own beside it", async () => {
     // Row 1292. The stamp's second arm matches a row whose recorded loss is another
     // dispute's - its own comment says such a row "is stamped again" - and the write used
     // to stamp it while leaving that other dispute's loss in place. Both loss columns mean
@@ -502,12 +502,21 @@ describe("charge.dispute.closed", () => {
     });
 
     const write = stampWrite();
-    // Both columns, not the marker alone: chargebackLossRecorded answers true on the
-    // amount by itself, so a writer that cleared one and left the other cleared nothing
-    // any reader can see.
-    expect(write.data.chargebackLostAt).toBeNull();
-    expect(write.data.chargebackLostMinor).toBeNull();
+    // This case used to assert that both loss columns were cleared with the marker, and its
+    // comment explained why that was right: one column, one dispute id, and a figure that meant
+    // "the loss currently recorded for this payment". Row 2054 showed what that costs - the
+    // second dispute erased the first loss and the seller's revenue overstated by it - so the
+    // expectation is now the opposite one, deliberately. The stamp still names its own dispute,
+    // and the loss columns are left alone: the figure is the roll-up of every dispute the order
+    // names, and this write no longer writes it at all.
+    expect(write.data.chargebackLostAt).toBeUndefined();
+    expect(write.data.chargebackLostMinor).toBeUndefined();
     expect(write.data.chargebackDisputeId).toBe("dp_2");
+    // And the dispute is named on the order, beside whatever it already carried.
+    const push = (db.orders.updateMany as jest.Mock).mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data?.chargebackLossIds);
+    expect(push.data.chargebackLossIds).toEqual({ push: ["dp_2"] });
   });
 
   it("unblocks shipping when the dispute is won", async () => {
@@ -1573,7 +1582,9 @@ describe("two closed events on one dispute (row 1523)", () => {
 
     // One decision reached the orders - the stamp and the refund-state write of one event,
     // not both - and one reached the record.
-    expect(db.orders.updateMany).toHaveBeenCalledTimes(2);
+    // The stamp and the refund-state write of the decision that landed, plus the loss id named on
+    // the order it belongs to (row 2054). One decision still reaches the orders, not both.
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(3);
     expect(store).toHaveLength(1);
     expect(["lost", "won"]).toContain(store[0].state);
     // The wallet was synced for the decision that landed, and only that one.
