@@ -91,6 +91,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
 import { cancelOrder, closeUncollectedCodOrder } from "../../apps/order-service/src/controllers/order";
 import { uncollectedCodCloseAnswer } from "../../apps/order-service/src/utils/uncollected-cod-close";
 
@@ -264,6 +265,11 @@ describe("closing a delivered cash order whose cash never came", () => {
     expect(refunding.res.status).toHaveBeenCalledWith(409);
     const buyer = await close("user");
     expect(buyer.res.status).toHaveBeenCalledWith(403);
+    // The sentence, not just the status: a buyer is a known kind, so the unknown-kind arm below
+    // would be false here. Falling through to it again reds this line.
+    expect(buyer.res.json).toHaveBeenCalledWith({
+      message: MONEY_REFUSALS.buyerOnShopOnlyAction,
+    });
     // A reason is required: it is the only record of what happened to the cash.
     const noReason = await close("seller", {}, {});
     expect(noReason.next).toHaveBeenCalled();

@@ -36,10 +36,6 @@
       "count": 1,
       "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
     },
-    "apps/order-service/src/controllers/order/analytics.ts::getSellerAbandonmentAnalytics::shop": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
-    },
     "apps/order-service/src/controllers/order/cases.ts::(top level)::phrase": {
       "count": 1,
       "reason": "admin decision and reconciliation sentences; the reader is an operator"
@@ -60,45 +56,9 @@
       "count": 1,
       "reason": "admin decision and reconciliation sentences; the reader is an operator"
     },
-    "apps/order-service/src/controllers/order/checkout.ts::getOrderWhatsAppLink::forbidden": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
-    },
-    "apps/order-service/src/controllers/order/orders.ts::closeUncollectedCodOrder::forbidden": {
-      "count": 2,
-      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
-    },
-    "apps/order-service/src/controllers/order/orders.ts::getOrderDetails::forbidden": {
-      "count": 3,
-      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
-    },
-    "apps/order-service/src/controllers/order/orders.ts::getSellerOrders::shop": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
-    },
     "apps/order-service/src/controllers/order/orders.ts::rowBody::phrase": {
       "count": 1,
       "reason": "seller and admin row text built from the order's own facts; the reader is a seller or an operator"
-    },
-    "apps/order-service/src/controllers/order/orders.ts::updateDeliveryStatus::forbidden": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
-    },
-    "apps/order-service/src/controllers/order/orders.ts::updateDeliveryStatus::shop": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
-    },
-    "apps/order-service/src/controllers/order/payout-destinations.ts::archivePayoutDestination::shop": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
-    },
-    "apps/order-service/src/controllers/order/payout-destinations.ts::createPayoutDestination::shop": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
-    },
-    "apps/order-service/src/controllers/order/payout-destinations.ts::listPayoutDestinations::shop": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
     },
     "apps/order-service/src/controllers/order/reconciliation.ts::clearReconciliation::phrase": {
       "count": 11,
@@ -107,14 +67,6 @@
     "apps/order-service/src/controllers/order/reconciliation.ts::closeLostChargeback::phrase": {
       "count": 8,
       "reason": "admin decision and reconciliation sentences; the reader is an operator"
-    },
-    "apps/order-service/src/controllers/order/seller-payments.ts::getSellerPayments::shop": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
-    },
-    "apps/order-service/src/controllers/order/wallet.ts::getSellerWallet::shop": {
-      "count": 1,
-      "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
     },
     "apps/order-service/src/controllers/order/withdrawals.ts::adminDecideWithdrawal::phrase": {
       "count": 1,

@@ -54,6 +54,7 @@ import {
   getOrderDetails,
   getUserOrders,
 } from "../../apps/order-service/src/controllers/order/orders";
+import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
 
 process.env.ACCESS_TOKEN_SECRET = "test-secret";
 
@@ -156,12 +157,12 @@ describe("the marker is only safe because the handler scopes to the caller", () 
     const live = await askFor(false);
 
     expect(closed.res.status).toHaveBeenCalledWith(403);
-    expect(closed.res.json).toHaveBeenCalledWith({ message: "Forbidden" });
+    expect(closed.res.json).toHaveBeenCalledWith({ message: MONEY_REFUSALS.orderOtherAccountRead });
     expect(closed.next).not.toHaveBeenCalled();
     // The live buyer gets the identical refusal, which is what makes the
     // allowance a widening of nothing.
     expect(live.res.status).toHaveBeenCalledWith(403);
-    expect(live.res.json).toHaveBeenCalledWith({ message: "Forbidden" });
+    expect(live.res.json).toHaveBeenCalledWith({ message: MONEY_REFUSALS.orderOtherAccountRead });
     expect(live.next).not.toHaveBeenCalled();
   });
 });

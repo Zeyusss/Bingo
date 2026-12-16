@@ -1,18 +1,22 @@
 // The words a money screen refuses in, held to one rule.
 //
-// The sentences themselves are pinned where they are sent: each site's own case asserts the
-// whole string the handler answers with (withdrawals.ts, checkout.ts, payment.ts, orders.ts).
-// What this file holds is the rule those cases cannot see one at a time - that none of them
-// is written in our objects' names, that each says what did not change, and that none of them
-// points at a support route or a person who does not exist.
+// The words are pinned here, as literals, including the gateway's three, and the wiring is pinned
+// where they are sent. Both are
+// needed and neither is enough alone. A table built from the module compares the module to itself:
+// reword a sentence into something untrue and this file stays green, which is what the money
+// reviewer measured on the first version of this sweep. A literal table reds on any reword. The
+// site cases - withdrawals.ts, checkout.ts, payment.ts, orders.ts, cases.ts, analytics.ts,
+// wallet.ts, payout-destinations.ts, seller-payments.ts, reconciliation.ts - each assert the
+// constant their handler answers with, so a handler moved onto the wrong sentence still reds.
+//
+// What the rest of this file holds is the rule those cases cannot see one at a time: that none of
+// the sentences is written in our objects' names, that each says what did not change, and that none
+// of them points at a support route or a person who does not exist.
 //
 // The list comes from the module the handlers send from, so a sentence added there is covered
 // by these cases the moment it is written, and a site added to the table below without a
 // sentence in the module (or the other way round) fails.
-import {
-  MONEY_REFUSALS,
-  MONEY_REFUSAL_SENTENCES,
-} from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSAL_SENTENCES } from "../../apps/order-service/src/utils/money-refusal-copy";
 import { EDGE_REFUSALS } from "../../apps/api-gateway/src/utils/edge-refusal-copy";
 
 /**
@@ -22,20 +26,32 @@ import { EDGE_REFUSALS } from "../../apps/api-gateway/src/utils/edge-refusal-cop
  * widened away by adding a sentence nobody looked at.
  */
 const SITES: { site: string; sentence: string }[] = [
-  { site: "withdrawals.ts - a request stopped because the shop's history cannot be read in full", sentence: MONEY_REFUSALS.historyUnreadable },
-  { site: "checkout.ts and payment.ts - the checkout was started by a different account", sentence: MONEY_REFUSALS.checkoutOtherAccount },
-  { site: "withdrawals.ts - a repeated request from this shop that asks for something different", sentence: MONEY_REFUSALS.requestRepeatsAnother },
-  { site: "withdrawals.ts - another shop's request is holding the id this one sent", sentence: MONEY_REFUSALS.requestKeyHeldElsewhere },
-  { site: "checkout.ts and payment.ts - the request carried no checkout to act on", sentence: MONEY_REFUSALS.checkoutNotIdentified },
-  { site: "payment.ts - the same on the route that reports whether a payment went through", sentence: MONEY_REFUSALS.checkoutNotIdentifiedOnVerify },
-  { site: "withdrawals.ts - another request from this shop is in flight", sentence: MONEY_REFUSALS.withdrawalInProgress },
-  { site: "cases.ts - a buyer's report met another change to the order at the same moment", sentence: MONEY_REFUSALS.problemReportRacedAnotherChange },
-  { site: "orders.ts - the delivery-step update arrived without the order or the step", sentence: MONEY_REFUSALS.deliveryStepNotIdentified },
-  { site: "checkout.ts - the checkout has no order waiting to be placed", sentence: MONEY_REFUSALS.checkoutNoOrderToPlace },
-  { site: "withdrawals.ts - the account has no shop, on the route that asks for money", sentence: MONEY_REFUSALS.withdrawalNoShopOnRequest },
-  { site: "withdrawals.ts - the same on the route that lists them", sentence: MONEY_REFUSALS.withdrawalNoShopOnRead },
-  { site: "withdrawals.ts - the same on the route that cancels one", sentence: MONEY_REFUSALS.withdrawalNoShopOnCancel },
-  { site: "withdrawals.ts - the cancel route arrived without a request to cancel", sentence: MONEY_REFUSALS.withdrawalRequestNotNamed },
+  { site: "withdrawals.ts - a request stopped because the shop's history cannot be read in full", sentence: "We cannot work out how much you can ask for right now: part of this shop's payment history cannot be read yet, and we will not quote a figure we cannot stand behind. Nothing was requested and nothing was changed. This is ours to repair, and the amount will be available once it is." },
+  { site: "checkout.ts and payment.ts - the checkout was started by a different account", sentence: "This checkout was started from a different account, so it cannot be used here. Nothing was charged from this page. Sign in with the account you started it with." },
+  { site: "withdrawals.ts - a repeated request from this shop that asks for something different", sentence: "This did not go through: it repeats an earlier withdrawal you asked for, but with a different amount or destination. Nothing new was created and nothing was changed. Start the request again from this page." },
+  { site: "withdrawals.ts - another shop's request is holding the id this one sent", sentence: "This request was not created and nothing was changed. Start it again from this page." },
+  { site: "checkout.ts and payment.ts - the request carried no checkout to act on", sentence: "We could not tell which checkout this was, so nothing was charged and no order was placed. Reload the page and try again; if it still does not work, start a new checkout from your cart." },
+  { site: "payment.ts - the same on the route that reports whether a payment went through", sentence: "We could not tell which checkout this was, so there is nothing we can confirm from this page. Nothing was changed. Reload the page and try again." },
+  { site: "withdrawals.ts - another request from this shop is in flight", sentence: "Another withdrawal from this shop is in progress right now, so this one was not started and nothing was changed. Try again in a moment." },
+  { site: "cases.ts - a buyer's report met another change to the order at the same moment", sentence: "Something else changed this order while your report was on its way, so the report was not filed and nothing was changed. Send it again, and add the photos again if you attached any." },
+  { site: "orders.ts - the delivery-step update arrived without the order or the step", sentence: "We could not tell which order or which step this was for, so nothing was changed. Open the order again and set the step." },
+  { site: "checkout.ts - the checkout has no order waiting to be placed", sentence: "There is no order waiting to be placed for this checkout, so this click placed nothing and nothing was charged. If you have already placed it, it is on your orders page. Otherwise start again from your cart." },
+  { site: "withdrawals.ts - the account has no shop, on the route that asks for money", sentence: "We could not find a shop on this account, so nothing was requested. Finish setting up your shop, or sign in with the account that sells." },
+  { site: "withdrawals.ts, wallet.ts, analytics.ts, cases.ts, orders.ts, payout-destinations.ts, seller-payments.ts - the account has no shop, on a read", sentence: "We could not find a shop on this account, so there is nothing to show here. Finish setting up your shop, or sign in with the account that sells." },
+  { site: "withdrawals.ts and orders.ts - the same, where a request or a cancellation was being made", sentence: "We could not find a shop on this account, so this request was not cancelled and nothing was changed. Finish setting up your shop, or sign in with the account that sells." },
+  { site: "payout-destinations.ts - the same, where a destination was being saved", sentence: "We could not find a shop on this account, so nothing was saved. Finish setting up your shop, or sign in with the account that sells." },
+  { site: "payout-destinations.ts - the same, where a destination was being removed", sentence: "We could not find a shop on this account, so nothing was removed. Finish setting up your shop, or sign in with the account that sells." },
+  { site: "cases.ts - the same, where a seller was answering a help request", sentence: "We could not find a shop on this account, so your answer was not sent. Finish setting up your shop, or sign in with the account that sells." },
+  { site: "checkout.ts and orders.ts - the order being read is on a different account", sentence: "This order is on a different account, so there is nothing to show here. Sign in with the account you placed it with." },
+  { site: "checkout.ts - an operator reached the order's WhatsApp link, which belongs to the buyer and the shop", sentence: "This link belongs to the buyer and the shop on the order, so there is nothing to show here." },
+  { site: "orders.ts - the same, where the caller asked to cancel it", sentence: "This order is on a different account, so it was not cancelled and nothing was changed. Sign in with the account you placed it with." },
+  { site: "checkout.ts and orders.ts - the order is not the seller's own shop's, on a read", sentence: "This order is not from your shop, so there is nothing to show here. If you sell under more than one account, sign in with the one that sold it." },
+  { site: "orders.ts - the same, where a delivery step was being moved or an order cancelled", sentence: "This order is not from your shop, so nothing was changed. If you sell under more than one account, sign in with the one that sold it." },
+  { site: "orders.ts - the account's role is none of buyer, seller or operator, on a read", sentence: "We could not tell what kind of account this is, so there is nothing to show here." },
+  { site: "orders.ts - the same, where something was being changed", sentence: "We could not tell what kind of account this is, so nothing was changed." },
+  { site: "orders.ts - a buyer reached the uncollected-COD close, which is the shop's step", sentence: "This step belongs to the shop, so nothing was changed. If something is wrong with the delivery, open a case from your order." },
+  { site: "orders.ts and reconciliation.ts - an operator-only action reached without an operator account", sentence: "Only an operator account can do this, so nothing was changed. Sign in with one." },
+  { site: "withdrawals.ts - the cancel route arrived without a request to cancel", sentence: "We could not tell which request this was, so nothing was changed. Open the request from the list and try again." },
 ];
 
 /**
@@ -48,9 +64,9 @@ const SITES: { site: string; sentence: string }[] = [
  * route lands.
  */
 const EDGE_SITES: { site: string; sentence: string }[] = [
-  { site: "main.ts - the request body could not be parsed", sentence: EDGE_REFUSALS.bodyUnreadable },
-  { site: "main.ts - the request body was over the parser's limit", sentence: EDGE_REFUSALS.bodyTooLarge },
-  { site: "main.ts - an error the gateway did not expect", sentence: EDGE_REFUSALS.unhandled },
+  { site: "main.ts - the request body could not be parsed", sentence: "We could not read this request, so nothing was done with it. Reload the page and try again." },
+  { site: "main.ts - the request body was over the parser's limit", sentence: "This request was too large, so none of it was acted on. If you attached a file, send a smaller one and try again." },
+  { site: "main.ts - an error the gateway did not expect", sentence: "Something went wrong on our side before this request went anywhere, so nothing was done with it. Try again in a moment." },
 ];
 
 /**
@@ -85,15 +101,24 @@ const NOTHING_CHANGED = [
   // The edge's too-large arm says what did not happen to the body rather than to the order, which
   // is the only claim the parser can support: none of it reached a handler.
   "none of it was acted on",
+  // The sweep of the deferred sites added clauses that name the thing rather than the change: a
+  // destination saved or removed, and an answer that never left. Each is the same property in the
+  // person's terms, and the list is where that property is spelled out.
+  "nothing was saved",
+  "nothing was removed",
+  "was not sent",
 ];
 
 describe("the refusals a money screen sends", () => {
   it("is the set the sites send, not a list kept beside them", () => {
+    // Literals on the left, the module on the right. The equality is the pin: a sentence reworded
+    // in the module, or one added there without a line here, reds. The table used to reference the
+    // same constants, which compared the module to itself and stayed green through any rewording.
     expect(SITES.map((entry) => entry.sentence)).toEqual(MONEY_REFUSAL_SENTENCES);
-    // Fourteen sentences for nineteen call sites: the shared ones are shared because the condition
-    // is the same, and a copy that drifted apart would be two answers to one question.
-    expect(MONEY_REFUSAL_SENTENCES).toHaveLength(14);
-    expect(new Set(MONEY_REFUSAL_SENTENCES).size).toBe(14);
+    // Twenty-six sentences for forty-four call sites: the shared ones are shared because the
+    // condition is the same, and a copy that drifted apart would be two answers to one question.
+    expect(MONEY_REFUSAL_SENTENCES).toHaveLength(26);
+    expect(new Set(MONEY_REFUSAL_SENTENCES).size).toBe(26);
   });
 
   it("names none of our objects", () => {

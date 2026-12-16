@@ -7,6 +7,7 @@ import {
   netRevenueOf,
   netSaleOrderWhere,
 } from "@packages/utils/order-status";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 
 // ─── Seller abandonment analytics ────────────────────────────────────────────
 // The abandoned read below deliberately does not filter on isDeleted.
@@ -38,7 +39,7 @@ export const getSellerAbandonmentAnalytics = async (
       where: { sellerId: req.seller.id },
     });
     if (!shop) {
-      return sendApiError(res, 404, "Shop not found");
+      return sendApiError(res, 404, MONEY_REFUSALS.noShopOnRead);
     }
 
     const shopId = shop.id;

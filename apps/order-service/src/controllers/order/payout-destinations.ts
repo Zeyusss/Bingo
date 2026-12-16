@@ -21,6 +21,7 @@ import {
 import { logger } from "./shared";
 import { writePayoutDestination } from "../../utils/payout-default-guard";
 import { capsCommittedFor, remainingCapsOf } from "../../utils/withdrawal-caps";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 
 // A seller's payout destinations: where their money can be sent.
 //
@@ -51,7 +52,7 @@ const shopIdFor = async (sellerId: string): Promise<string | null> => {
 export const listPayoutDestinations = async (req: any, res: Response, next: any) => {
   try {
     const shopId = await shopIdFor(req.seller.id);
-    if (!shopId) return sendApiError(res, 404, "Shop not found");
+    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnRead);
 
     const rows = await prisma.seller_payout_methods.findMany({
       where: { shopId },
@@ -113,7 +114,7 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
 export const createPayoutDestination = async (req: any, res: Response, next: any) => {
   try {
     const shopId = await shopIdFor(req.seller.id);
-    if (!shopId) return sendApiError(res, 404, "Shop not found");
+    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnDestinationSave);
 
     const body = req.body ?? {};
     const refusal = destinationRefusal(body);
@@ -233,7 +234,7 @@ export const createPayoutDestination = async (req: any, res: Response, next: any
 export const archivePayoutDestination = async (req: any, res: Response, next: any) => {
   try {
     const shopId = await shopIdFor(req.seller.id);
-    if (!shopId) return sendApiError(res, 404, "Shop not found");
+    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnDestinationRemove);
 
     const methodId = String(req.params.id ?? "");
     if (!methodId) return sendApiError(res, 400, "Choose the destination to remove.");

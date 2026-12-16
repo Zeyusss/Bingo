@@ -43,7 +43,18 @@ export const getOrderWhatsAppLink = async (
     const isSellerOfOrder = req.role === "seller" && order.shop.sellerId === req.seller?.id;
     const isCustomer = req.role === "user" && order.userId === req.user?.id;
     if (!isSellerOfOrder && !isCustomer) {
-      return res.status(403).json({ message: "Forbidden" });
+      // The route is behind isAuthenticated alone, so an operator arrives here too. The arms are
+      // split by who is asking: the unknown-kind sentence is for the arm whose kind we cannot see,
+      // and it would misname the three kinds we can.
+      const message =
+        req.role === "seller"
+          ? MONEY_REFUSALS.orderNotFromThisShopRead
+          : req.role === "user"
+            ? MONEY_REFUSALS.orderOtherAccountRead
+            : req.role === "admin"
+              ? MONEY_REFUSALS.orderLinkNotForOperator
+              : MONEY_REFUSALS.accountKindUnknownRead;
+      return res.status(403).json({ message });
     }
 
     const products = await prisma.products.findMany({

@@ -18,6 +18,7 @@ import {
 import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { MALFORMED_ROW_SAMPLE } from "../../utils/seller-ledger-malformed";
 import { logger } from "./shared";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 
 // The seller's wallet: what the platform is holding for them, and why.
 //
@@ -47,7 +48,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
       where: { sellerId: req.seller.id },
       select: { id: true },
     });
-    if (!shop) return sendApiError(res, 404, "Shop not found");
+    if (!shop) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnRead);
 
     const shopId = shop.id;
     // The statement is the last page of the same rows the balance sums, so the

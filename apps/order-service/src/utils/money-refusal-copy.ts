@@ -105,20 +105,87 @@ export const MONEY_REFUSALS = {
    * The account has no shop behind it, on the route that asks for money. The shop lookup is that
    * handler's first statement, before any read or write, so "nothing was requested" is literally
    * true here - and it is the reassurance that matters on the arm where a seller is trying to get
-   * their money out. The one next step that exists is the account it was asked from.
+   * their money out.
+   *
+   * Two next steps, because there are two ways an account arrives here with no shop: a seller who
+   * never finished setting up, and a seller signed in under an account that does not sell. The
+   * earlier wording named only the second and sent the first into a loop - sign in again, to the
+   * same empty account - which is the failure the sentences below were rewritten to stop making.
    */
-  withdrawalNoShopOnRequest:
-    "We could not find the shop this account sells through, so nothing was requested. If you sell under a different account, sign in with that one.",
+  noShopOnRequest:
+    "We could not find a shop on this account, so nothing was requested. Finish setting up your shop, or sign in with the account that sells.",
   /**
-   * The same fact on the route that lists the seller's own requests. "Nothing was requested" would
-   * describe an action the caller never took - a GET requests nothing - so it is left out and the
-   * sentence says what the arm actually has to say: there is nothing to show.
+   * The same fact on the routes that only read. "Nothing was requested" would describe an action
+   * the caller never took - a GET requests nothing - so it is left out and the sentence says what
+   * the arm actually has to say: there is nothing to show.
    */
-  withdrawalNoShopOnRead:
-    "We could not find the shop this account sells through, so there is nothing to show here. If you sell under a different account, sign in with that one.",
+  noShopOnRead:
+    "We could not find a shop on this account, so there is nothing to show here. Finish setting up your shop, or sign in with the account that sells.",
   /** The same fact on the route that cancels one: nothing was cancelled. */
-  withdrawalNoShopOnCancel:
-    "We could not find the shop this account sells through, so this request was not cancelled and nothing was changed. If you sell under a different account, sign in with that one.",
+  noShopOnCancel:
+    "We could not find a shop on this account, so this request was not cancelled and nothing was changed. Finish setting up your shop, or sign in with the account that sells.",
+  /** The same fact where a payout destination is being saved. */
+  noShopOnDestinationSave:
+    "We could not find a shop on this account, so nothing was saved. Finish setting up your shop, or sign in with the account that sells.",
+  /** The same fact where a payout destination is being removed. */
+  noShopOnDestinationRemove:
+    "We could not find a shop on this account, so nothing was removed. Finish setting up your shop, or sign in with the account that sells.",
+  /** The same fact where a seller answers a buyer's help request: the answer was not sent. */
+  noShopOnHelpAnswer:
+    "We could not find a shop on this account, so your answer was not sent. Finish setting up your shop, or sign in with the account that sells.",
+  /**
+   * The order being read is on another account. A seller's own read of an order their shop did not
+   * sell is the same fact from the other side, and it has its own sentence below because the next
+   * step differs: a buyer has one account, and a seller can sell under more than one.
+   *
+   * "There is nothing to show here" rather than "nothing was changed": this arm only reads, and a
+   * reassurance about a change nobody tried to make describes an action the caller never took.
+   */
+  orderOtherAccountRead:
+    "This order is on a different account, so there is nothing to show here. Sign in with the account you placed it with.",
+  /**
+   * An operator reached the order's WhatsApp link, whose route is behind `isAuthenticated` alone.
+   * The kind is known and the reason is not the kind: the link is the buyer's way to message the
+   * shop, or the shop's way to message the buyer, and an operator is neither. The unknown-kind
+   * sentence below would misname a reader whose kind we can see.
+   */
+  orderLinkNotForOperator:
+    "This link belongs to the buyer and the shop on the order, so there is nothing to show here.",
+  /** The same fact where the caller asked to cancel it. */
+  orderOtherAccountCancel:
+    "This order is on a different account, so it was not cancelled and nothing was changed. Sign in with the account you placed it with.",
+  /** The order a seller asked for is not their shop's, on a read. */
+  orderNotFromThisShopRead:
+    "This order is not from your shop, so there is nothing to show here. If you sell under more than one account, sign in with the one that sold it.",
+  /** The same fact where the seller asked to move the order's delivery step. */
+  orderNotFromThisShopAction:
+    "This order is not from your shop, so nothing was changed. If you sell under more than one account, sign in with the one that sold it.",
+  /**
+   * The token's role is none of buyer, seller or operator. Nothing true can be promised about a
+   * next step - signing in again lands on the same account - so the sentence says what it knows and
+   * stops. An honest stuck sentence is better than a step that goes round in a circle.
+   */
+  accountKindUnknownRead:
+    "We could not tell what kind of account this is, so there is nothing to show here.",
+  /** The same fact where something was being changed. */
+  accountKindUnknownAction:
+    "We could not tell what kind of account this is, so nothing was changed.",
+  /**
+   * A buyer reached a step that belongs to the shop - the uncollected-COD close, whose chain is
+   * seller, then this arm, then the unknown-role one. The kind of account is known here, so the
+   * unknown-kind sentence would be false; what is true is that the step is the shop's, and the
+   * buyer's own way to raise the same thing is a case from their order.
+   */
+  buyerOnShopOnlyAction:
+    "This step belongs to the shop, so nothing was changed. If something is wrong with the delivery, open a case from your order.",
+  /**
+   * An operator-only action, reached by an account that is not an operator. The guard is enforced
+   * where the flag is read as well as on the route, so this arm is the reuse case and a demoted or
+   * buyer-primary session. "Sign in with one" is the step that exists: the console is a separate
+   * login.
+   */
+  operatorOnlyAction:
+    "Only an operator account can do this, so nothing was changed. Sign in with one.",
   /**
    * The cancel route arrived without a request to cancel. The seller named no request, so the
    * sentence sends them back to the list they can name one from.

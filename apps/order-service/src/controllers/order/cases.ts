@@ -363,7 +363,7 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
 export const listSellerHelpRequests = async (req: any, res: Response, next: NextFunction) => {
   try {
     const shop = await prisma.shops.findUnique({ where: { sellerId: req.seller?.id } });
-    if (!shop) return sendApiError(res, 404, "Shop not found.");
+    if (!shop) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnRead);
 
     const page = Math.max(1, Number(req.query?.page ?? 1) || 1);
     // Fifty is what this list showed before it paged, kept as the page size so a
@@ -507,7 +507,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     }
 
     const shop = await prisma.shops.findUnique({ where: { sellerId } });
-    if (!shop) return sendApiError(res, 404, "Shop not found.");
+    if (!shop) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnHelpAnswer);
 
     const helpRequest = await prisma.help_requests.findUnique({
       where: { id: String(req.params.id) },

@@ -3818,7 +3818,7 @@ export const getSellerOrders = async (
     });
 
     if (!shop) {
-      return next(new NotFoundError("Shop not found"));
+      return next(new NotFoundError(MONEY_REFUSALS.noShopOnRead));
     }
 
 
@@ -4581,14 +4581,14 @@ export const getOrderDetails = async (
         select: { id: true },
       });
       if (!shop || order.shopId !== shop.id) {
-        return res.status(403).json({ message: "Forbidden" });
+        return res.status(403).json({ message: MONEY_REFUSALS.orderNotFromThisShopRead });
       }
     } else if (req.role === "user") {
       if (order.userId !== req.user?.id) {
-        return res.status(403).json({ message: "Forbidden" });
+        return res.status(403).json({ message: MONEY_REFUSALS.orderOtherAccountRead });
       }
     } else if (req.role !== "admin") {
-      return res.status(403).json({ message: "Forbidden" });
+      return res.status(403).json({ message: MONEY_REFUSALS.accountKindUnknownRead });
     }
 
     // The buyer, for an admin only: support cannot reach the person who paid
@@ -4907,7 +4907,7 @@ export const updateDeliveryStatus = async (
       });
 
       if (!shop) {
-        return next(new NotFoundError("Shop not found"));
+        return next(new NotFoundError(MONEY_REFUSALS.noShopOnCancel));
       }
 
       existingOrder = await prisma.orders.findFirst({
@@ -4923,7 +4923,7 @@ export const updateDeliveryStatus = async (
           select: { id: true },
         });
         if (orderExists) {
-          return res.status(403).json({ message: "Forbidden" });
+          return res.status(403).json({ message: MONEY_REFUSALS.orderNotFromThisShopAction });
         }
         return next(new NotFoundError("Order not found!"));
       }
@@ -7470,7 +7470,7 @@ export const cancelOrder = async (
 
     // Only the order owner can cancel, unless an operator is doing it for them.
     if (!opts.asAdmin && order.userId !== req.user.id) {
-      return res.status(403).json({ success: false, message: "Forbidden." });
+      return res.status(403).json({ success: false, message: MONEY_REFUSALS.orderOtherAccountCancel });
     }
 
     // A second click on Cancel is not a failure: the first one worked. Saying
@@ -8334,9 +8334,13 @@ export const closeUncollectedCodOrder = async (
         where: { sellerId: req.seller.id },
         select: { id: true },
       });
-      if (!shop || order.shopId !== shop.id) return res.status(403).json({ message: "Forbidden" });
+      if (!shop || order.shopId !== shop.id) return res.status(403).json({ message: MONEY_REFUSALS.orderNotFromThisShopAction });
+    } else if (req.role === "user") {
+      // A buyer is a known kind, and this step is the shop's. The unknown-kind sentence below is
+      // for the arm that has no kind at all, and it would be false here.
+      return res.status(403).json({ message: MONEY_REFUSALS.buyerOnShopOnlyAction });
     } else if (req.role !== "admin") {
-      return res.status(403).json({ message: "Forbidden" });
+      return res.status(403).json({ message: MONEY_REFUSALS.accountKindUnknownAction });
     }
 
     // Every refusal this door makes, in one place: the seller's screen is handed the same
@@ -8446,7 +8450,7 @@ export const adminCancelOrder = async (
   // primary, so if isAdmin stopped filling `req.user` from `req.admin`, a buyer
   // primary would pass this guard and have the audit row named after them.
   if (req.user?.role !== "admin") {
-    return res.status(403).json({ success: false, message: "Forbidden." });
+    return res.status(403).json({ success: false, message: MONEY_REFUSALS.operatorOnlyAction });
   }
   return cancelOrder(req, res, next, { asAdmin: true });
 };

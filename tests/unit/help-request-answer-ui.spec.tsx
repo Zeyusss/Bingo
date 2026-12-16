@@ -7,6 +7,7 @@ import React from "react";
 import fs from "fs";
 import path from "path";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
 
 const push = jest.fn();
 jest.mock("next/navigation", () => ({
@@ -79,12 +80,16 @@ it("sends the answer and opens the chat the line was written in", async () => {
 });
 
 it("says the list could not be read instead of showing it as empty", async () => {
-  api.get.mockRejectedValue({ response: { data: { message: "Shop not found." } } });
+  api.get.mockRejectedValue({
+    response: { data: { message: MONEY_REFUSALS.noShopOnRead } },
+  });
 
   render(<HelpRequestsPage />);
 
   const error = await screen.findByTestId("help-requests-error");
-  expect(error.textContent).toContain("Shop not found.");
+  // The screen prints the server's sentence, and the sentence is the module's now: a shop-less
+  // account is told how to fix it rather than that a shop was not found.
+  expect(error.textContent).toContain(MONEY_REFUSALS.noShopOnRead);
   expect(screen.queryByTestId("help-requests-empty")).toBeNull();
 });
 

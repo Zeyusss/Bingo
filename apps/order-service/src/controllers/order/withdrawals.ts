@@ -254,7 +254,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
   try {
     const sellerId = String(req.seller.id);
     const shopId = await shopIdFor(sellerId);
-    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.withdrawalNoShopOnRequest);
+    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnRequest);
 
     const now = new Date();
     const body = req.body ?? {};
@@ -435,7 +435,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
 export const listShopWithdrawals = async (req: any, res: Response, next: any) => {
   try {
     const shopId = await shopIdFor(String(req.seller.id));
-    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.withdrawalNoShopOnRead);
+    if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnRead);
 
     const rows = await prisma.withdrawal_requests.findMany({
       where: { shopId },
@@ -751,7 +751,7 @@ export const sellerCancelWithdrawal = async (req: any, res: Response, next: any)
   try {
     const shopId = await shopIdFor(String(req.seller.id));
     const id = String(req.params.id ?? "").trim();
-    if (!shopId) return sendApiError(res, 403, MONEY_REFUSALS.withdrawalNoShopOnCancel);
+    if (!shopId) return sendApiError(res, 403, MONEY_REFUSALS.noShopOnCancel);
     if (!id) return sendApiError(res, 400, MONEY_REFUSALS.withdrawalRequestNotNamed);
     const row = await prisma.withdrawal_requests.findUnique({
       where: { id },

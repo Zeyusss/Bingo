@@ -49,6 +49,7 @@ import {
 import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
 import { positionedDiscriminator, recordOrderEvent } from "../../utils/order-events";
 import { countOrderCasesWhere } from "../../utils/order-case-rows";
+import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 
 /**
  * The refusal a clear gives when its compare-and-set matched nothing.
@@ -157,7 +158,7 @@ export const clearReconciliation = async (
     // against - not `req.role`, which is "admin" from whichever token was
     // primary.
     if (req.user?.role !== "admin") {
-      return res.status(403).json({ success: false, message: "Forbidden." });
+      return res.status(403).json({ success: false, message: MONEY_REFUSALS.operatorOnlyAction });
     }
 
     const orderId = pathParam(req, "orderId");
@@ -779,7 +780,7 @@ export const closeLostChargeback = async (
 ) => {
   try {
     if (req.user?.role !== "admin") {
-      return res.status(403).json({ success: false, message: "Forbidden." });
+      return res.status(403).json({ success: false, message: MONEY_REFUSALS.operatorOnlyAction });
     }
 
     const orderId = pathParam(req, "orderId");
