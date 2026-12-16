@@ -2676,8 +2676,14 @@ describe("two decisions on one order", () => {
     // sees does not move when the refund settles.
     expect(await walletNow()).toEqual({ reservedMinor: 0, availableMinor: 25000 });
 
-    // The second settle finds the pool already taken. Asserted as the absence of a row, not as a
-    // row of zero: "wrote no reversal" and "wrote a reversal of nothing" are different states.
+    // The second settle is refused by the case's own status gate - `not_manual_pending`, at
+    // case-decision.ts:573-578 - because the first settle closed the case. It is not refused by
+    // the pricing finding the pool empty: nothing prices on that path at all. So the assertion
+    // below is about the gate, and the arithmetic that would refuse independently is pinned on
+    // its own, by the direct call after it.
+    //
+    // Asserted as the absence of a row, not as a row of zero: "wrote no reversal" and "wrote a
+    // reversal of nothing" are different states.
     const again = await settleManualRefund({ caseId, adminId: "admin_1", reference: "VC-1" });
     // Refused at the case's own status, which is where a second hand settle stops: the first one
     // closed the case, so there is nothing waiting to be settled.
@@ -2687,6 +2693,24 @@ describe("two decisions on one order", () => {
     expect(afterSecond).toHaveLength(1);
     expect(afterSecond.map((row) => row.amountMinor)).toEqual([5000]);
     expect((await walletNow()).availableMinor).toBe(25000);
+
+    // The pricing refuses independently of that gate, which is the guarantee a later refactor
+    // could quietly take away. `reversalEntryFor` is asked the way the settle asks it: the order's
+    // view as refunded, the net its rows record (30000 credited less the 5000 reversal), and the
+    // next sequence. Nothing is owed, so it answers null rather than an entry of zero.
+    const { reversalEntryFor } = require("../../packages/utils/seller-ledger");
+    const settledOrder = await prisma.orders.findUnique({ where: { id: orderId } });
+    const rowsForOrder = await rowsFor(orderId);
+    const credited = rowsForOrder
+      .filter((row) => row.entryType === "sale_earning" && row.direction === "credit")
+      .reduce((total, row) => total + Number(row.amountMinor), 0);
+    const reversed = rowsForOrder
+      .filter((row) => row.entryType === "sale_reversal" && row.direction === "debit")
+      .reduce((total, row) => total + Number(row.amountMinor), 0);
+    expect(credited - reversed).toBe(25000);
+    expect(
+      reversalEntryFor({ ...(settledOrder as any), refundStatus: "refunded" }, credited - reversed, { reversalSeq: 2 }),
+    ).toBeNull();
   }, 30000);
 
   it("reserves the seller's share of a decision the platform has not paid out, and the withdrawal reads it", async () => {
