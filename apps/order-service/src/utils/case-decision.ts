@@ -59,6 +59,7 @@ import {
   orderOpenForACaseArms,
 } from "./case-order-filters";
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "./seller-ledger-write";
+import { notifyBuyerHandPayoutRecorded } from "./refund-notifications";
 import { orderRef } from "./help-request-answer";
 import { sellerClosedWithoutRefundMessage } from "./seller-chargeback-close-notice";
 import {
@@ -615,6 +616,9 @@ export const settleManualRefund = async (input: {
   // The two are different stories to a person and to a seller: the provider paid
   // the refund, or a person had already paid it by hand and this is a second try.
   let closedWithoutPayout: "chargeback" | "provider_refund" | "hand_payout_recorded" | undefined;
+  // The money this settlement actually paid by hand, held out of the transaction so the buyer's
+  // notice below can be sent once the payout has committed. Zero on every close that pays nobody.
+  let payoutRecordedMinor = 0;
   // Two admins settling the same refund at the same time both find the hold and
   // both insert the ledger row. Mongo does not report the loser as a duplicate
   // key: both transactions see the row absent, the first to commit wins, and the
@@ -1187,6 +1191,7 @@ export const settleManualRefund = async (input: {
         refundNote: null,
       },
     });
+    payoutRecordedMinor = payoutMinor;
     if (cleared.count !== 1) {
       // The case and its order were read above and a missing one answers 404, so a
       // zero match here means the row moved or was deleted out of band - manual DB
@@ -1344,6 +1349,21 @@ export const settleManualRefund = async (input: {
   await syncSellerLedgerQuietly(orderCase.orderId, logger, {
     refundEventId: caseSettledRefundEventId(input.caseId, generation),
   });
+  // The buyer hears that the money arrived, in the same call that recorded it and after that
+  // transaction committed. Until this line the only buyer notice on this route was the decision's,
+  // which fires before any money moves: a buyer was told a decision had been made and never told
+  // the payout happened. Deliberately not a job - a notice dispatched separately is a notice that
+  // can be lost while the write stands - and it runs only where a payout was recorded, so the
+  // closes that pay nobody (a chargeback, a provider refund, an order already paid) tell the buyer
+  // nothing new, because nothing new happened to their money.
+  if (payoutRecordedMinor > 0) {
+    await notifyBuyerHandPayoutRecorded({
+      db: prisma,
+      orderId: orderCase.orderId,
+      userId: order.userId,
+      amountMinor: payoutRecordedMinor,
+    });
+  }
   return { ok: true, ...(closedWithoutPayout ? { closedWithoutPayout } : {}) };
 };
 

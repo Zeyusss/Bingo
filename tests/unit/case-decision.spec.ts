@@ -565,9 +565,12 @@ describe("cash writes no ledger row until an admin settles it", () => {
       data: expect.objectContaining({
         title: "We still owe you this refund",
         // Cash on delivery: the refund is handed over, so the message must not
-        // tell this buyer to watch a card statement.
+        // tell this buyer to watch a card statement. The closing clause now says the buyer will be
+        // told when it is paid, because that notice exists: settleManualRefund sends it in the call
+        // that records the payout (case-hand-refund-settled-offset.spec.ts holds that half). The
+        // hand-over deadline the sentence used to carry is still absent - nothing measures it.
         message:
-          "A refund of 80.00 EGP was agreed for this order. You will still be refunded; our team has been told and will review it. We will arrange the refund with you.",
+          "A refund of 80.00 EGP was agreed for this order. You will still be refunded; our team has been told and will review it. We will arrange the refund with you, and we will tell you when it has been paid.",
       }),
     });
   });

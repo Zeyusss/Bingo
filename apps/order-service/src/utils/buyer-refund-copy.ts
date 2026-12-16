@@ -268,7 +268,13 @@ export const buyerRefundCopy: Record<
     // money is not going through.
     message:
       options.method === "cash"
-        ? `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you.`
+        ? // The notice this sentence promises now exists: a person records the payout on the case
+          // route (settleManualRefund) or on the order route, and both send the buyer the words
+          // `handPayoutRecordedCopy` below builds. It said nothing about being told while nothing
+          // sent anything (#1905). The other half of the old promise - a person taking over if the
+          // money has not moved inside a day - stays out: no job measures that window, and a
+          // sentence is not where a clock comes from.
+          `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you, and we will tell you when it has been paid.`
         : // No statement and no provider timeline: this state is the one where the automatic refund did
           // not go through and a person pays it, so "once it is sent" describes a route nothing takes.
           // The record cannot name the rail either - see cashRefundSentence above - so the sentence
@@ -283,6 +289,27 @@ export const buyerRefundCopy: Record<
     message: `${openingClause(options)}. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
   }),
 };
+
+/**
+ * The words a buyer is sent when a person records the hand payout on their case.
+ *
+ * Built from the same pieces the order page prints at that state - the paid-back cash sentence and
+ * the title that says the money was handed over - so the notice and the page cannot describe one
+ * payout differently. The opening clause is the decision's own, because this money was agreed on a
+ * case rather than on a cancellation, and it names the amount the payout recorded rather than the
+ * decision's figure: on a decision the provider partly settled, the two are different numbers.
+ */
+export const handPayoutRecordedCopy = (options: {
+  amountMinor: number;
+}): { title: string; message: string } =>
+  buyerRefundCopy.refunded({
+    lead: `A refund of ${formatEgp(options.amountMinor / 100)} EGP was agreed for this order`,
+    followUp: "none",
+    scope: "agreed",
+    method: "cash",
+    moneyBack: true,
+    amountMinor: options.amountMinor,
+  });
 
 /**
  * What a decision that cancels an order and tells BOTH sides about it says about

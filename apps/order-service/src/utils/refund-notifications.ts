@@ -21,6 +21,7 @@ import { manualRefundNoticeClaimWhere } from "./case-order-filters";
 // read one definition. Imported for this module's own use and re-exported because this is the module
 // a caller looks in for it: `export ... from` alone would leave both names undefined here.
 import { REINSTATED_REFUND_TITLE, reinstatedRefundSentence } from "@packages/utils/refund-copy";
+import { handPayoutRecordedCopy } from "./buyer-refund-copy";
 
 export { REINSTATED_REFUND_TITLE, reinstatedRefundSentence };
 
@@ -158,6 +159,57 @@ export const notifyAdminsRefundOutcomeUnconfirmed = async (args: {
     logger.info(`[${tag}] Case ${caseId} on order ${orderId}: told admin ${adminUser.id} that the refund outcome is "${arm}".`);
   } catch (notifyError) {
     logger.error(`[${tag}] Failed to tell an admin about the refund outcome on case ${caseId} (order ${orderId}): ${notifyError}`);
+  }
+};
+
+/**
+ * Tell the buyer the hand payout on their case was recorded.
+ *
+ * This is the notice the manual copy promised and nothing sent. settleManualRefund writes the
+ * settlement, the case status and the order's log, and the only buyer notice on that route was the
+ * decision's, which fires before any money moves - so a buyer was told a decision was made and
+ * never told the money arrived.
+ *
+ * Sent from the same call, after the transaction that records the payout commits: no queue and no
+ * job, because a notice dispatched separately is a notice that can be lost while the write stands.
+ * It needs no stamp of its own for the same reason the write does not: the settle's own gate refuses
+ * a case that is no longer `manual_pending`, so a second call never reaches this line, and a retry
+ * inside that function re-runs the transaction rather than the notice.
+ *
+ * Best effort, like every notice in this file: the money and the case are already recorded when this
+ * runs, so a notice that cannot be written is logged rather than raised at an admin who would then
+ * pay the buyer a second time.
+ */
+export const notifyBuyerHandPayoutRecorded = async (args: {
+  db: NotifyClient;
+  orderId: string;
+  userId: string | null | undefined;
+  amountMinor: number;
+}): Promise<boolean> => {
+  const { db, orderId, userId, amountMinor } = args;
+  const logger = createLogger("hand-payout-recorded");
+  if (!userId) {
+    // The quiet path is the one that leaves a buyer untold, so it is the one that must leave a
+    // trace: the row says the payout was recorded and nobody was sent the sentence.
+    logger.warning(`[hand-payout-recorded] Order ${orderId}: the hand payout was recorded but the order carries no buyer, so the notice was not sent.`);
+    return false;
+  }
+  const { title, message } = handPayoutRecordedCopy({ amountMinor });
+  try {
+    await db.notifications.create({
+      data: {
+        title,
+        message,
+        creatorId: String(userId),
+        receiverId: String(userId),
+        redirect_link: `/order/${orderId}`,
+      },
+    });
+    logger.info(`[hand-payout-recorded] Order ${orderId}: told buyer ${userId} that the hand payout was recorded.`);
+    return true;
+  } catch (notifyError) {
+    logger.error(`[hand-payout-recorded] Failed to tell buyer ${userId} that the hand payout on order ${orderId} was recorded: ${notifyError}`);
+    return false;
   }
 };
 

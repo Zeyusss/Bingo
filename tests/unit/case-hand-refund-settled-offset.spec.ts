@@ -443,6 +443,52 @@ describe("the payout in the order's own log", () => {
   });
 });
 
+describe("the buyer hears that the hand payout was recorded", () => {
+  it("tells the buyer the money arrived, in the words the order page prints for a hand payout", async () => {
+    readAs(orderRow);
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+    const sent = db.notifications.create.mock.calls[0][0].data;
+    expect(sent.receiverId).toBe("buyer-1");
+    expect(sent.creatorId).toBe("buyer-1");
+    expect(sent.redirect_link).toBe(`/order/${ORDER_ID}`);
+    // The title and the sentence the buyer's own order page prints at this state, from the one
+    // module that owns the words: the notice and the page cannot describe one payout differently.
+    expect(sent.title).toBe("Your refund was handed back");
+    expect(sent.message).toContain("paid this refund back to you");
+    // The amount the payout recorded, not the decision's figure: 300.00 was decided, the provider
+    // had already settled 200.00 of it, so 100.00 is what a person handed over.
+    expect(sent.message).toContain("100.00");
+    expect(sent.message).not.toContain("300.00");
+  });
+
+  it("says nothing to the buyer when the bank already took the money back", async () => {
+    // The lost-chargeback close settles the case without paying anything: the buyer has the money
+    // from the bank, so there is no payout to announce. The notice is behind the payout's own figure,
+    // and this is the shape that proves it - a notice here would tell a buyer a person paid them.
+    readAs({ ...orderRow, chargebackLostAt: new Date("2026-12-08T00:00:00.000Z"), chargebackLostMinor: 1000_00 });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("says nothing to the buyer when the close pays nobody", async () => {
+    // The money that settled since the decision covers the whole decision, so this route refuses and
+    // no payout is recorded. A notice here would tell a buyer money arrived when none did.
+    readAs({ ...orderRow, refundSettledMinor: 300_00 });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+});
+
 it("appends one event for a settle that is attempted twice", async () => {
   // The route refuses the second call at the rearmed compare-and-set, and the append keys on the
   // settle's own id, so even a second call that got through would not add a row: the writer reads the
@@ -454,6 +500,9 @@ it("appends one event for a settle that is attempted twice", async () => {
   await settle().catch(() => undefined);
 
   expect(orderEvents()).toHaveLength(1);
+  // And one notice, not two: a second "the money arrived" over one payout is the same lie in the
+  // buyer's inbox that a second event would be in the order's log.
+  expect(db.notifications.create).toHaveBeenCalledTimes(1);
 });
 
 it("makes the order's fold read the money as back, which is the sentence the buyer's page prints", async () => {
