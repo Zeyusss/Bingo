@@ -114,7 +114,12 @@ it("bounds the provider calls each path actually makes inside the window it must
   const stateCalls = awaitedStripeCalls(refundSrc.slice(stateStart, disputeStart));
   const disputeCalls = awaitedStripeCalls(refundSrc.slice(disputeStart));
   expect(processRefundCalls).toBe(2);
-  expect(repairCalls).toBe(3);
+  // Two, not three: the repair block inside refundAlreadyIssued - one awaited refunds.create under a
+  // key that carried the attempt count - is deleted (the check answers and never sends; the sweep's
+  // own send is the retry). The call that is gone is exactly the one this guard was counting, and it
+  // went because a send inside a question was the defect, not because the path got shorter by
+  // accident. The intent retrieve in refundBody is the remaining call beside it.
+  expect(repairCalls).toBe(2);
   expect(stateCalls).toBe(1);
   // One retrieve of one dispute, on the close's path. It is not part of any webhook
   // delivery: the close is an admin route, and it asks before its transaction opens, so no

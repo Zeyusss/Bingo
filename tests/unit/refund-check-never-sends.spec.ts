@@ -15,7 +15,10 @@ jest.mock("stripe", () => {
 });
 jest.mock("@packages/libs/stripe/client", () => ({ stripeClientOptions: () => ({}) }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  // Only the methods the real logger has: `warning`, not `warn`. A mock with a method the logger
+  // does not have lets a typo pass as a passing suite, which is what logger-mock-surface.spec.ts
+  // exists to catch.
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
 import Stripe from "stripe";
