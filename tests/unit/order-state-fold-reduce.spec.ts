@@ -343,6 +343,34 @@ describe("what each kind means, written down rather than compared to itself", ()
 // the fold says. The table above pins every arm's output against a written-down expectation;
 // this block pins the tracked fold against that same output, for every kind and for a corpus
 // of real logs, so a field added to the record can never move a state.
+// A commitment that lands after a settlement, which the corpus below does not carry: it has
+// committed-then-settled, and the reverse is the ordering a decision writes on an order whose
+// refund already partly came back.
+//
+// The arm answers the sequence rather than the money: `refundedMinor` is already 80 here and the
+// label still reads as a refund in flight. That is the decision and not an oversight - the
+// commitment is the newer fact, "not yet back" is what an operator needs off this screen, and the
+// settled figure prints beside it, so preferring the settled arm would trade a fact that is still
+// live for a status word that says less. Both statements are true of the 120 that has not come
+// back, and the figure on the state is untouched either way. Changing this case means overturning
+// that decision rather than tidying an expectation.
+describe("a commitment that lands after a settlement", () => {
+  const settledThenCommitted = [
+    event("payment_settled", 1),
+    event("refund_settled", 2, { amountMinor: 8000, full: false }),
+    event("refund_committed", 3, { amountMinor: 12000, window: "pending" }),
+  ];
+
+  it("keeps the settled figure and reads the label off the last fact", () => {
+    const state = reduceOf(settledThenCommitted);
+    expect(state.refundedMinor).toBe(8000);
+    expect(state.moneyState).toBe("refund_pending");
+    // And the settlement before it was its own label, so this case is about the second fact
+    // arriving rather than about the first one never having counted.
+    expect(reduceOf(settledThenCommitted.slice(0, 2)).moneyState).toBe("partly_refunded");
+  });
+});
+
 describe("what the log actually decided", () => {
   const CORPUS: readonly (readonly string[])[] = [
     ["order_placed"],
