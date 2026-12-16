@@ -58,17 +58,34 @@ const CLASS_LIST = (body) => {
   if (!tokens.every((token) => CLASS_TOKEN.test(token))) return false;
   return tokens.some((token) => token.includes("-") || token.includes(":"));
 };
+// Where a class is written: `className=`, `cn(` and a class-list prop. Position is what makes a
+// token a class, not token count - `className="hidden"` is a class and `"hidden"` in prose is not.
+// Requiring whitespace here was the hole the reviewer drove: a component adding className="zz-probe-2"
+// on its own never entered the vocabulary, so an old toContain("zz-probe") stayed green.
+const CLASS_POSITION = /(?:className\s*=\s*|\bcn\(\s*|\bclass\s*=\s*|\b(?:containerClassName|itemClassName|wrapperClassName)\s*=\s*)(["'`])([^"'`\n]{1,400})\1/g;
+
 const vocabulary = new Map(); // class -> first file it was seen in
+const remember = (token, file) => {
+  if (!vocabulary.has(token)) vocabulary.set(token, file);
+};
 for (const root of SOURCE_ROOTS) {
   for (const file of WALK(path.join(ROOT, root))) {
+    const rel = path.relative(ROOT, file);
     const text = fs.readFileSync(file, "utf8");
+    // 1. Anything in a class position, single token or not. Prose cannot reach this: it is not in
+    //    one of these positions.
+    for (const match of text.matchAll(CLASS_POSITION)) {
+      for (const token of match[2].split(/\s+/)) {
+        if (CLASS_TOKEN.test(token)) remember(token, rel);
+      }
+    }
+    // 2. A multi-token literal anywhere else - a shared class constant, a prop passed down - when
+    //    every token is class-shaped and one carries a Tailwind separator.
     for (const literal of text.matchAll(/"([^"\n]{2,400})"|'([^'\n]{2,400})'|`([^`\n]{2,400})`/g)) {
       const body = literal[1] ?? literal[2] ?? literal[3] ?? "";
-      if (!/\s/.test(body)) continue; // a single token is not a class list
+      if (!/\s/.test(body)) continue; // the single-token case is the class-position pass above
       if (!CLASS_LIST(body)) continue;
-      for (const token of body.split(/\s+/)) {
-        if (!vocabulary.has(token)) vocabulary.set(token, path.relative(ROOT, file));
-      }
+      for (const token of body.split(/\s+/)) remember(token, rel);
     }
   }
 }
@@ -127,7 +144,7 @@ const DECIDED = [
     value: "desktopWidth",
     negated: false,
     verdict: "undecidable",
-    why: "A parameter of describe.each, so the asserted class differs per row and no static read can name it. The panel it is asserted on is built by the same row.",
+    why: "A parameter of describe.each. The table is a literal array in the same file, so the values can be read - this reader does not resolve a describe.each row parameter, which is a smaller and truer statement than saying no static read can name it. Resolving it means binding the parameter to its position in each row.",
   },
   {
     file: "tests/unit/seller-withdrawals-paid-short-chip.spec.tsx",

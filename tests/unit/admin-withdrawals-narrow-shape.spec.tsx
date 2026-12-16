@@ -73,8 +73,6 @@ it("turns the table into one card per row below the breakpoint", async () => {
   expect(bodyRow.className).toContain("max-[1199px]:rounded-xl");
   // The class itself, not a string that starts with it: the row also carries
   // max-[1199px]:border-gray-200, so a substring assertion stayed green with no border on it.
-  // The class itself, not a string that starts with it: the row also carries
-  // max-[1199px]:border-gray-200, so a substring assertion stayed green with no border on it.
   expect(bodyRow.className.split(/\s+/)).toContain("max-[1199px]:border");
 });
 
