@@ -19,6 +19,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { formatEgp } from "@packages/utils/currency";
+import { chargebackAmountOf } from "@/utils/chargeback-amount";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
@@ -424,12 +425,17 @@ const ReconciliationQueuePage = () => {
   const recordChargebackLoss = async () => {
     if (!chargeback) return;
     const row = chargeback.row;
-    const amount = Number(String(chargeback.amount).replace(/,/g, "").trim());
-    if (!chargeback.amount.trim() || !Number.isFinite(amount) || amount <= 0) {
-      setChargebackError("The amount the bank took is required, in EGP, as a number above zero.");
+    // The shape is strict and it is stated, rather than cleaned up: this used to strip commas
+    // and round to the nearest piastre, so "1,2,3" recorded 123 and "487.999" recorded 488.00 -
+    // the operator's figure became a different one, in whichever direction the rounding fell,
+    // with nothing on screen saying so. On the one action here that nothing can undo, the
+    // operator's figure and the recorded figure have to be the same figure.
+    const parsed = chargebackAmountOf(chargeback.amount);
+    if (!parsed.ok) {
+      setChargebackError(parsed.reason);
       return;
     }
-    const amountMinor = Math.round(amount * 100);
+    const amountMinor = parsed.minor;
     if (amountMinor > orderTotalMinor(row.total)) {
       setChargebackError(
         `That is more than the order charged (${money(row.total)}), so it cannot be this order's loss. Nothing was sent.`
@@ -1019,10 +1025,15 @@ const ReconciliationQueuePage = () => {
             <input
               id="chargeback-amount"
               value={chargeback.amount}
-              onChange={(e) => setChargeback({ ...chargeback, amount: e.target.value })}
+              onChange={(e) => {
+                setChargeback({ ...chargeback, amount: e.target.value });
+                // A refusal belongs to the figure that raised it: leaving it above a corrected
+                // figure put a red sentence and a valid echo on screen at the same time.
+                setChargebackError("");
+              }}
               inputMode="decimal"
               autoFocus
-              aria-describedby="chargeback-amount-why"
+              aria-describedby="chargeback-amount-why chargeback-amount-recorded"
               className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <p id="chargeback-amount-why" className="mt-1 text-xs text-gray-500">
@@ -1036,7 +1047,10 @@ const ReconciliationQueuePage = () => {
             <textarea
               id="chargeback-reason"
               value={chargeback.reason}
-              onChange={(e) => setChargeback({ ...chargeback, reason: e.target.value })}
+              onChange={(e) => {
+                setChargeback({ ...chargeback, reason: e.target.value });
+                setChargebackError("");
+              }}
               rows={3}
               className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
@@ -1050,6 +1064,27 @@ const ReconciliationQueuePage = () => {
                 {chargebackError}
               </p>
             )}
+
+            {/* The last thing read before confirming is the figure that will be written, in
+                the form the record carries it. A figure that cannot be read is not echoed:
+                the refusal above says what shape is accepted, and this line would otherwise
+                promise a number nobody typed. */}
+            {(() => {
+              const echoed = chargebackAmountOf(chargeback.amount);
+              // Only a figure this screen will actually record is stated. Above the order's own
+              // total the submit refuses at the cap check, so an echo there would be a money
+              // sentence the same panel then contradicts - it fails safe and reads false.
+              if (!echoed.ok || echoed.minor > orderTotalMinor(chargeback.row.total)) return null;
+              return (
+                <p
+                  id="chargeback-amount-recorded"
+                  aria-live="polite"
+                  className="mt-4 text-sm font-medium text-gray-800"
+                >
+                  {`This records ${echoed.recorded} EGP against order ${chargeback.row.id.slice(-6)}.`}
+                </p>
+              );
+            })()}
 
             <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
               <button
