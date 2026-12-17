@@ -978,6 +978,9 @@ const page = () => {
     // Owed is not returned: the figure under the money sentence carries the same window, so the
     // block cannot say "Refunded" four lines under a sentence saying the money is still owed.
     refundHandPaid,
+    // The committed figure the hand arm subtracts from: what the refund was for, beside the
+    // settled column that says how much of it has actually reached the buyer.
+    refundedMinor: order?.refundedMinor ?? null,
   });
   // The status block's last job: not saying what the money block already says. The fold's own
   // refund line states the amount that came back, and on the hand-payout and part-refund shapes

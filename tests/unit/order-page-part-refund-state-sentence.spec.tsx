@@ -172,11 +172,16 @@ it("drops the fold's figures line when the block prints the same figure", async 
   // The hand-payout row from the frame: the status line says the part is paid back by hand and the
   // block prints "Refund owed 30.00 EGP". The fold's own line restating 30.00 in the status block
   // made the row say the money had come back two lines above a figure saying it is owed.
+  // 80.00 committed, 40.00 handed over: the block prints 40.00 owed, which is the same figure the
+  // fold's line states came back - the only shape on this arm where the two can coincide, and the
+  // shape the drop rule exists for. The row used to carry 30.00 settled, where the block printed the
+  // settled figure as owed; after row 2890 it prints the commitment less it, so the two no longer
+  // coincide by construction.
   route(row({
-    refundStatus: "manual_pending", refundedMinor: 8000, refundSettledMinor: 3000, refundMethod: "cash",
+    refundStatus: "manual_pending", refundedMinor: 8000, refundSettledMinor: 4000, refundMethod: "cash",
     orderHeadline: {
       label: "Refund by hand",
-      sentence: "30.00 EGP of the 80.00 EGP order total has been refunded. The rest of that total is still owed, and our team pays these back by hand.",
+      sentence: "40.00 EGP of the 80.00 EGP order total has been refunded. The rest of that total is still owed, and our team pays these back by hand.",
       buyerUpdate: true,
       stateSentence: PART_REFUND_HAND_STATE_SENTENCE,
     },
@@ -186,8 +191,8 @@ it("drops the fold's figures line when the block prints the same figure", async 
 
   const status = screen.getByTestId("status-block").textContent || "";
   expect(status).toContain(PART_REFUND_HAND_STATE_SENTENCE);
-  expect(status).not.toContain("30.00 EGP of 80.00 EGP has been refunded");
-  expect(paragraphs("money-block")).toContain("Refund owed 30.00 EGP");
+  expect(status).not.toContain("40.00 EGP of 80.00 EGP has been refunded");
+  expect(paragraphs("money-block")).toContain("Refund owed 40.00 EGP");
 });
 
 it("keeps a fold line that states a figure the block does not print", async () => {

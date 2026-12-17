@@ -323,6 +323,7 @@ export const paymentFiguresOf = ({
   chargebackLostMinor,
   refundView,
   refundHandPaid,
+  refundedMinor,
 }: {
   state: Pick<DerivedOrderState, "moneyState" | "refundedMinor"> | null | undefined;
   /**
@@ -366,6 +367,11 @@ export const paymentFiguresOf = ({
    * as `refundHandPaid`, rather than a second derivation of one fact here.
    */
   refundHandPaid?: boolean;
+  /**
+   * The row's committed refund figure: what a decision or a hand payout put on the order,
+   * `refundedMinor`. The fold's figure is the fallback for a row whose committed column is absent.
+   */
+  refundedMinor?: number | null;
 }): PaymentFigure[] => {
   const totalMinor = toMinorUnits(totalMajor);
   // What moved, and what the log recorded as owed back. The row's settled column counts money that
@@ -424,13 +430,25 @@ export const paymentFiguresOf = ({
   // A hand payout that is still owed prints its figure even when the fold records nothing: the row's
   // settled column is the amount the person has yet to pay, and the money block is the only place the
   // buyer can see it. Without this the block would drop the figure the sentence under it is about.
-  const owedHandMinor = refundHandPaid ? rowSettled : 0;
+  // What a hand payout still owes is the commitment less what has settled. `refundSettledMinor` is
+  // money that came back (`refundSettledMinor` is "what actually went back", order service
+  // orders.ts:4354-4357, and the same reading at packages/utils/order-status.ts:458), so printing it
+  // as "Refund owed" told a buyer 30.00 was owed when 30.00 had already reached them and 50.00 had
+  // not. The page's own finish line already answers this question as committed minus settled; this
+  // is the same expression, read off the same two figures.
+  const committedMinor = Math.max(
+    0,
+    Math.round(Number(refundedMinor ?? (state ? (state.refundedMinor ?? 0) : 0))),
+  );
+  const owedHandMinor = refundHandPaid ? Math.max(0, committedMinor - rowSettled) : 0;
   const relabel = Boolean(state && settledForLabel > 0) || cameBackInFull || owedHandMinor > 0;
   if (relabel) {
     figures[0] = { label: PAYMENT_FIGURE_LABEL.orderTotal, value: formatEgp(totalMajor) };
     // The fold's figure when it has one, the row's owed amount when the fold records nothing - the
     // two cannot disagree about a refund both of them saw.
-    const figured = settledBack > 0 ? settledBack : owedHandMinor;
+    // The hand arm prints what is still owed, not what has come back: the two figures differ
+    // whenever a hand payout has paid part of the commitment, and the label on this arm says owed.
+    const figured = refundHandPaid ? owedHandMinor : settledBack;
     if (figured > 0) {
       // Owed is not returned. On a hand-paid refund the figure is the amount a person still has to
       // pay, and the sentence above these lines says so; printing it as "Refunded" told the buyer

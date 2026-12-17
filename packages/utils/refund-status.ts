@@ -557,6 +557,19 @@ const settledView = (order: OrderRefund): RefundView => ({
   line: refundLineFor("refunded", refundMethodOf(order), { moneyBack: true }),
 });
 
+/**
+ * The same completion for a payout a person made. The money moved; it did not move through the
+ * buyer's payment method, so the sentence says who paid it rather than naming a card route the
+ * handover never took. Built from the state that owns those words (`manual_settled`) rather than by
+ * passing a method into the card arm, because the record does not hold which rail the person used -
+ * a transfer and a cash handover read the same here, and the sentence is written to be true of both.
+ */
+const handSettledView = (order: OrderRefund): RefundView => ({
+  kind: "settled",
+  label: refundLabelFor("manual_settled"),
+  line: refundLineFor("manual_settled", refundMethodOf(order), { moneyBack: true }),
+});
+
 export const refundViewOf = (
   order: OrderRefund,
   opts: {
@@ -617,12 +630,20 @@ export const refundViewOf = (
   // The figure that moved outranks a status saying it did not. This is the row that
   // held manual_pending with the settled figure at its total: the status sentence
   // said the money was still owed and the figure beside it said all of it was back.
-  // A hand payout is the exception, and it is the window rather than the figure: the settled figure
-  // on a `manual_pending` row is the amount a person has yet to pay, so the completed sentence would
-  // sit under a figure that says the same money is owed - the contradiction this whole family of rows
-  // removes, one line apart. The row keeps the owed sentence and the status branch below selects it.
-  if (inFull && status !== null && MONEY_NOT_BACK_STATES.includes(status) && opts.refundHandPaid !== true) {
-    return settledView(order);
+  //
+  // A hand payout takes the same rule and its own words. It used to be the exception - the settled
+  // column on a `manual_pending` row was read as the amount a person had yet to pay, so the owed
+  // sentence was kept - and that reading is the one this row reverses: the column is money that came
+  // back to the buyer, unanimously across the writers (order service orders.ts:4354-4357,
+  // packages/utils/order-status.ts:458), and a status still reading manual_pending is a field the
+  // platform has not flipped rather than evidence the money stayed put. A row whose column reaches the
+  // total has had its money returned, and the sentence has to say so.
+  //
+  // The hand sentence rather than `settledView`'s: nothing went back through the buyer's payment
+  // method on this row, a person paid it, and the settled view's card wording would describe a route
+  // this payout never took. Same completion, said in the words that are true of the handover.
+  if (inFull && status !== null && MONEY_NOT_BACK_STATES.includes(status)) {
+    return opts.refundHandPaid === true ? handSettledView(order) : settledView(order);
   }
   // The bank has answered, and that outranks whatever the refund status still says: a lost
   // chargeback keeps whatever status it had, and "disputed" covers an open dispute and a lost
