@@ -988,3 +988,38 @@ it("does not hand a recorded payout to the provider when the case is waiting aga
   expect(refundStateCell()).toBe("Refund paid by hand");
   expect(screen.queryByText("returned by the payment provider")).toBeNull();
 });
+
+// Row 2789. The panel prints its own amount line under a log entry, and stands it down when the
+// entry's sentence already names the figure - otherwise a set on the case timeline reads
+// "A refund of 900.00 EGP was recorded on this order" with 900.00 EGP printed again underneath it.
+// The suppression is a conjunct inside the render condition (CaseRefundPanel.tsx), and until this
+// case nothing rendered the shape that fires it: the words spec pins the sentence through the
+// helper, not the screen, so removing the conjunct left every panel spec green.
+it("prints a set's figure once, because the sentence already names it", async () => {
+  getMock.mockResolvedValue(
+    panelBody(handCase(), {
+      events: [
+        {
+          id: "ev-1",
+          kind: "refund_attributed",
+          at: "2026-12-09T06:05:00.000Z",
+          actorType: "admin",
+          // The set shape: the refund the event attributes, and the owed figure it moved from
+          // nothing to this amount. The decision above it is 1,250.00, so the only place this
+          // figure can come from is the timeline entry.
+          amountMinor: 90000,
+          metadata: { refundOwedMinor: { from: null, to: 90000 } },
+        },
+      ],
+    }),
+  );
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await screen.findByText("What has happened on this case");
+
+  const log = screen.getByText("What has happened on this case").parentElement!.querySelector("ol")!;
+  const text = log.textContent ?? "";
+  // The sentence is the one that names the figure, so this is the arm that suppresses the line.
+  expect(text).toContain("A refund of 900.00 EGP was recorded on this order");
+  // Exactly once: the sentence's own mention, and no second line under it.
+  expect(text.split("900.00 EGP").length - 1).toBe(1);
+});
