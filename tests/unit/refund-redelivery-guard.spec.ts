@@ -73,6 +73,46 @@ describe("a redelivery of a paid session that cannot complete", () => {
     expect(mockRefund).not.toHaveBeenCalled();
   });
 
+  it("names the session's one order when the open-order query finds none", async () => {
+    // The redelivery shape: the query for orders to close looks only at open ones, so it returns
+    // none on a session whose orders are all closed. The session still holds one order and the
+    // refund is that order's money, so the id names it rather than the session - which is what
+    // lets a reader attribute the refund at all.
+    db.orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: "o1", total: 300, refundStatus: "pending", refundedMinor: 30000 },
+      ]);
+    mockRetrieve.mockResolvedValue({ amount: 20000, amount_refunded: 5000 });
+
+    await handlePaidOrderCannotComplete(details);
+
+    expect(mockRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "o1" }),
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    );
+  });
+
+  it("keeps the session-shaped id when the session holds more than one order", async () => {
+    // A whole-payment refund on a session that spread the payment over two orders belongs to
+    // neither of them, and naming one would attribute the money to an order it may not have paid
+    // for. That session keeps the id this arm has always sent.
+    db.orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: "o1", total: 150, refundStatus: "pending", refundedMinor: 0 },
+        { id: "o2", total: 150, refundStatus: "pending", refundedMinor: 0 },
+      ]);
+    mockRetrieve.mockResolvedValue({ amount: 20000, amount_refunded: 5000 });
+
+    await handlePaidOrderCannotComplete(details);
+
+    expect(mockRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "out-of-stock-cs_1" }),
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    );
+  });
+
   it("still refunds when only part of the intent came back", async () => {
     mockRetrieve.mockResolvedValue({ amount: 20000, amount_refunded: 5000 });
     await handlePaidOrderCannotComplete(details);
@@ -138,7 +178,7 @@ describe("a redelivery of a paid session that cannot complete", () => {
     expect(mockRefund).toHaveBeenCalledTimes(1);
   });
 
-  it("does not refund an order the open-orders query excluded", async () => {
+  it("names the session's only order without closing it, though the open-orders query excluded it", async () => {
     db.orders.findMany
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
@@ -148,8 +188,12 @@ describe("a redelivery of a paid session that cannot complete", () => {
     await handlePaidOrderCannotComplete(details);
 
     expect(mockRefund).toHaveBeenCalledTimes(1);
+    // The session holds this one order and the refund is that payment's money, so the id names it
+    // even though the open-orders query excluded it - that query decides what this run CLOSES, and
+    // the assertions below still hold it to closing nothing. What the id buys is attribution: a
+    // refund that reached the provider is found by an order-id match on the next attempt.
     expect(mockRefund.mock.calls[0][0]).toMatchObject({
-      id: "out-of-stock-cs_1",
+      id: "o9",
       total: 0,
     });
     expect(db.orders.updateMany).not.toHaveBeenCalled();

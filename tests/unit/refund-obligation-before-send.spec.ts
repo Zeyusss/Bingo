@@ -162,8 +162,8 @@ describe("the obligation is written before the send in all three arms", () => {
   // the file. Moving a call after its send, or dropping it, reds here.
   const arms: [string, string][] = [
     ["apps/order-service/src/controllers/order/orders.ts", "A real order id, so a refund that reached Stripe"],
-    ["apps/order-service/src/controllers/order/orders.ts", "id: `seller-unavailable-${sessionId}`"],
-    ["apps/order-service/src/controllers/order/shared.ts", "id: `${refundKey}-${details.sessionId}`"],
+    ["apps/order-service/src/controllers/order/orders.ts", "id: orders[0].id,"],
+    ["apps/order-service/src/controllers/order/shared.ts", "cancelled[0]?.id ??"],
   ];
 
   it.each(arms)("writes the obligation before the send in %s (%s)", (file, sendAnchor) => {

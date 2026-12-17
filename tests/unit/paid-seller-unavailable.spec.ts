@@ -114,7 +114,9 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
 
     expect(completeOrders).not.toHaveBeenCalled();
     expect(processRefund).toHaveBeenCalledWith(
-      expect.objectContaining({ paymentIntentId: "pi_1", total: 0 }),
+      // A real order id, so a refund that reached Stripe is attributable to this order.
+      expect.objectContaining({ paymentIntentId: "pi_1", total: 0, id: "o1" }),
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
     );
     // Claimed per order, so only the run that closes an order releases its stock.
     expect(db.orders.updateMany).toHaveBeenCalledWith({

@@ -185,7 +185,7 @@ describe("handlePaidOrderCannotComplete", () => {
     });
   });
 
-  it("asks for the whole intent in one argument, which is what total 0 means", async () => {
+  it("asks for the whole intent, and names the promise key the session-shaped id used to build", async () => {
     // The shape this call depends on, pinned at runtime because the typing only makes it a compile
     // error to get it wrong. This arm refunds the entire session in one send, so it passes the order
     // with `total: 0` and NO options - processRefund reads a zero or unknown total as the whole
@@ -200,10 +200,13 @@ describe("handlePaidOrderCannotComplete", () => {
 
     expect(processRefund).toHaveBeenCalledTimes(1);
     const args = processRefund.mock.calls[0];
-    // One argument: the options are where an amount would go, and this arm has none to give.
-    expect(args).toHaveLength(1);
-    expect(args[0]).toMatchObject({ total: 0, paymentIntentId: "pi_1" });
+    // Two arguments, and the second carries the promise's key and nothing else: the options are
+    // where an amount would go, and this arm has none to give.
+    expect(args).toHaveLength(2);
+    expect(args[0]).toMatchObject({ total: 0, paymentIntentId: "pi_1", id: "o1" });
     expect(Object.keys(args[0])).not.toContain("amountMinor");
+    expect(Object.keys(args[1])).toEqual(["idempotencyKey"]);
+    expect(args[1].idempotencyKey).toBe("pending-request:out-of-stock-session-1:pi_1:whole-intent:0");
   });
 
   it("refunds nothing and closes nothing while a case holds the money", async () => {
@@ -484,6 +487,7 @@ describe("handlePaidOrderCannotComplete", () => {
     await handlePaidOrderCannotComplete(details);
     expect(processRefund).toHaveBeenCalledWith(
       expect.objectContaining({ paymentMethod: "Paymob" }),
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
     );
   });
 

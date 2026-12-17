@@ -1503,12 +1503,31 @@ export const createOrder = async (
         await recordRefundObligation(prisma, orders);
         try {
           const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
-          const result = await processRefund({
-            id: `seller-unavailable-${sessionId}`,
-            paymentMethod: orders[0]?.paymentMethod ?? null,
-            paymentIntentId: paymentIntent.id,
-            total: 0,
-          });
+          const result = await processRefund(
+            {
+              // A real order id, so a refund that reached Stripe before an error is found by the
+              // reconcile job (refundAlreadyIssued matches on the orderId metadata) instead of
+              // being issued again. The session id this used to carry named no order row, so no
+              // order-id match could attribute the refund - the same reason the replaced-session
+              // arm above passes its order.
+              id: orders[0].id,
+              paymentMethod: orders[0]?.paymentMethod ?? null,
+              paymentIntentId: paymentIntent.id,
+              total: 0,
+            },
+            {
+              // The key this arm has always sent, named by the door and the session rather than by
+              // the order: this refund is the whole payment, which a legacy session can spread over
+              // several orders. Naming it explicitly keeps the promise's key unchanged now that the
+              // id above is a real order - a retry of an in-flight refund must carry the same key.
+              idempotencyKey: refundPromiseKey(
+                `seller-unavailable-${sessionId}`,
+                paymentIntent.id,
+                "whole-intent",
+                0,
+              ),
+            },
+          );
           refunded = result?.refunded === true;
           refundPending = result?.pending === true;
           refundManual = result?.manual === true;

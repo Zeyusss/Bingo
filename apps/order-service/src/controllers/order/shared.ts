@@ -22,6 +22,7 @@ import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
 import { recordOrderEvent, withOrderEvent } from "../../utils/order-events";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -422,12 +423,32 @@ export const handlePaidOrderCannotComplete = async (details: {
   await recordRefundObligation(prisma, cancelled);
   try {
     const result = await processRefund({
-      id: `${refundKey}-${details.sessionId}`,
+      // A real order id, so a refund that reached Stripe before an error is found by the reconcile
+      // job (refundAlreadyIssued matches on the orderId metadata) instead of being issued again.
+      // The session-shaped id this used to carry named no order row, so no order-id match could
+      // attribute the refund.
+      //
+      // The first choice is an order this refund closes. The fallback is the redelivery shape: the
+      // query above looks only at orders still open, so a session whose orders are all closed
+      // returns none there - but `sessionOrders` above read every order on the session whatever its
+      // status, so an order row does exist, and when the session holds exactly one, naming it is
+      // unambiguous. A multi-order session has no single order a whole-payment refund belongs to, and
+      // naming one of them would attribute the money to an order it may not have paid for, so that
+      // session keeps the session-shaped id - the same one this arm has always sent.
+      id:
+        cancelled[0]?.id ??
+        (sessionOrders.length === 1 ? sessionOrders[0].id : `${refundKey}-${details.sessionId}`),
       // Read from the order: a payment taken by another provider must never be
       // sent to the Stripe refund API.
       paymentMethod: cancelled[0]?.paymentMethod ?? null,
       paymentIntentId: details.paymentReference,
       total: 0,
+    }, {
+      // The key this arm has always sent, named by the reason and the session rather than by the
+      // order: this refund is the whole payment, which a legacy session can spread over several
+      // orders. Naming it explicitly keeps the promise's key unchanged now that the id above is a
+      // real order - a retry of an in-flight refund must carry the same key.
+      idempotencyKey: refundPromiseKey(`${refundKey}-${details.sessionId}`, details.paymentReference, "whole-intent", 0),
     });
     refunded = result?.refunded === true;
     refundPending = result?.pending === true;

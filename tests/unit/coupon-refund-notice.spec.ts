@@ -81,7 +81,11 @@ it("refunds under the coupon's own key, tells the buyer why, and gives the use b
   // Its own idempotency key: a session that failed for both reasons cannot
   // settle on the wrong one.
   expect(processRefund).toHaveBeenCalledWith(
-    expect.objectContaining({ id: "coupon-unavailable-session-1", total: 0 }),
+    // A real order id, so a refund that reached Stripe is attributable to this order; the promise's
+    // key is still the coupon's own, so a session that failed for both reasons cannot settle on the
+    // wrong one.
+    expect.objectContaining({ id: "o1", total: 0 }),
+    expect.objectContaining({ idempotencyKey: "pending-request:coupon-unavailable-session-1:pi_1:whole-intent:0" }),
   );
 
   // The coupon copy, not the sold-out copy.
