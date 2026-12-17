@@ -1744,7 +1744,14 @@ const WithdrawalsPage = () => {
               <span className="px-3 text-sm text-gray-500">{currency}</span>
             </div>
             <span className={`mt-1 block text-xs ${tooMuch || belowMinimum ? "text-rose-600" : "text-gray-500"}`}>
-              {!open
+              {wallet.isPending
+                ? // In flight is not failed, and it is not closed either. The block says what it is
+                  // doing; the sentences below are kept for the states they name. On master this line
+                  // printed "You can enter an amount once withdrawals open." while the read that
+                  // would settle the gate had not answered - the gate stated as closed by a read that
+                  // had not come back.
+                  "Reading your balance…"
+                : !open
                 ? "You can enter an amount once withdrawals open."
                 : liveDestinations.length === 0
                   ? // No destination can receive money, so nothing is quoted: not a ceiling, and not

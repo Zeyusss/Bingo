@@ -253,3 +253,20 @@ it("says it is checking the destinations, and does not tell the seller to add on
   await waitFor(() => expect(screen.getByText(/Checking your payout destinations/)).toBeTruthy());
   expect(screen.queryByText(/Add a payout destination first/)).toBeNull();
 });
+
+// The amount line while the wallet read is in flight: it says what it is doing rather than naming
+// a state the read has not settled. A frame of master with the wallet delayed shows the line
+// printing the balance-unreadable sentence during that window, so the absence is the defect.
+it("says it is reading the balance, and does not name a failed read, while the wallet read is in flight", async () => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/wallet")) return new Promise(() => {});
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({ data: { destinations: [], hasArchivedDestinations: false } });
+    }
+    return Promise.resolve({ data: { withdrawals: [] } });
+  });
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Reading your balance/)).toBeTruthy());
+  expect(screen.queryByText(/We could not read your available balance just now/)).toBeNull();
+});
