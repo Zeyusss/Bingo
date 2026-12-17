@@ -90,7 +90,11 @@ it("prints no figure for any of the three when the read fails", async () => {
     expect(text).toContain("Your earnings: could not be read");
     expect(text).toContain("Revenue before fees: could not be read");
     expect(text).toContain("Platform fees: could not be read");
-    // No figure at all, from any of them.
+    // No figure at all, from any of them. What this assertion cannot see: on a card that prints a
+    // figure and its unit in separate spans, a "0.00 EGP" can be on screen while this regex finds
+    // nothing, so it is not what holds this line. The three assertions above are - they read the
+    // label and the state word together. This one is kept for the "and nowhere else on the card"
+    // reading and should not be trusted further.
     expect(text).not.toMatch(/0\.00 EGP/);
     // The count is a figure too, and the list is not empty - it is unread.
     expect(text).not.toContain("0 payments");
