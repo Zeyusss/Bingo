@@ -786,3 +786,38 @@ it("says the money is still owed over an owed figure when the row and the fold d
   expect(screen.queryByText(/has gone back to your payment method/)).toBeNull();
   expect(screen.queryByText(/The refund is complete/)).toBeNull();
 });
+
+it("does not print Refunded over a refund the sentence says has not come back", async () => {
+  // The label used to be chosen by `refundHandPaid`, which knows one window, so every other
+  // refundStatus printed "Refunded" four lines above a sentence saying the money had not been
+  // confirmed. It is chosen from the row's own status now, from the words the outstanding figure
+  // already uses. The headline is not in this: on these rows the fold cannot see the refund at all.
+  route(order({ refundStatus: "pending", refundSettledMinor: 50000 }));
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+  expect(paragraphs("money-block").join(" ")).not.toContain("Refunded");
+  expect(paragraphs("money-block").join(" ")).toContain("Not yet back 500 EGP");
+  cleanup();
+
+  route(order({ refundStatus: "unverified", refundSettledMinor: 50000 }));
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+  expect(paragraphs("money-block").join(" ")).toContain("Not confirmed back 500 EGP");
+  expect(paragraphs("money-block").join(" ")).not.toContain("Refunded");
+  cleanup();
+
+  // The window whose sentence admits it may still be with the provider or a person may settle it:
+  // the label claims neither, because a label may never be more certain than the sentence under it.
+  route(order({ refundStatus: "manual", refundSettledMinor: 50000 }));
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+  expect(paragraphs("money-block").join(" ")).toContain("Not confirmed back 500 EGP");
+  expect(paragraphs("money-block").join(" ")).not.toContain("Refunded");
+  cleanup();
+
+  // And a completed refund still says so, which is what keeps this from being a blanket rename.
+  route(order({ refundStatus: "refunded", refundSettledMinor: 50000 }));
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+  expect(paragraphs("money-block").join(" ")).toContain("Refunded 500 EGP");
+});

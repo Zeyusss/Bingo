@@ -436,8 +436,22 @@ export const paymentFiguresOf = ({
       // pay, and the sentence above these lines says so; printing it as "Refunded" told the buyer
       // the money was back while the paragraph said it was not. The settled arms keep "Refunded",
       // where the money really has gone back.
+      // The label is chosen from the same row status the sentence is chosen from, not from a
+      // boolean that only knows one window. "Refunded" is true only of a completed refund: on a
+      // `pending`, `unverified`, `manual` or `failed` row the sentence under it says the money has
+      // not been confirmed or is still owed, and the figure said the opposite four lines above it.
+      // The words are the ones this module already carries for the outstanding figure, so the two
+      // figures on one block cannot name one refund two ways.
       figures.push({
-        label: refundHandPaid ? PAYMENT_FIGURE_LABEL.refundOwed : PAYMENT_FIGURE_LABEL.refunded,
+        label: refundHandPaid
+          ? PAYMENT_FIGURE_LABEL.refundOwed
+          : // The window whose sentence admits it may still be with the provider or a person may
+            // settle it. "Not confirmed back" claims neither, which is the rule for a label: it may
+            // never be more certain than the sentence beneath it.
+            refundStatus === "manual"
+            ? PAYMENT_FIGURE_LABEL.notConfirmedBack
+            : (refundStatus ? OUTSTANDING_LABEL_BY_REFUND_STATUS[refundStatus] : undefined) ??
+              PAYMENT_FIGURE_LABEL.refunded,
         value: formatEgp(figured / 100),
       });
     }
