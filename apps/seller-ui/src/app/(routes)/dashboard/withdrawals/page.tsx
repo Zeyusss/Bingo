@@ -757,15 +757,21 @@ const DEAD_END_CODES = new Set(["WALLET_FIGURES_UNREADABLE", "RECORD_UNREADABLE"
 /**
  * The string this file carries when a read failed and the server sent no sentence of its own.
  *
- * It is not printed. A failed read with no words has three lines already - the headline, the
- * paragraph naming the figures the server could not send, and the retry - and every version of a
- * fourth sentence was a restatement of one of them: "We could not load your withdrawals just now"
- * repeated the headline, and "Nothing was loaded, so no figure is shown here" repeated the
- * paragraph. It stays as the value `message` carries so nothing downstream reads an empty string,
- * and the card renders it nowhere.
+ * It used to read "We could not load your withdrawals just now." two lines under a headline that
+ * already says "Your withdrawals could not be loaded", so the panel said the same thing twice and
+ * never said the thing the reader needs: what is on the screen. It names the state now - nothing
+ * was loaded, so no figure is shown.
+ *
+ * It carries no retry advice. The first version ended "Try again in a moment." and the card's own
+ * line under it says exactly that, one line apart: a sentence written against the old headline and
+ * never re-read as part of the whole card. The advice stays with the line the button sits under.
+ *
+ * One constant rather than two literals: the sentence is printed for a refusal that carried no
+ * words and for a read that never answered at all, and two copies of it are how the two states come
+ * to say different things about the same failure.
  */
 const WITHDRAWALS_UNREADABLE_FALLBACK =
-  "Nothing was loaded, so no figure is shown here. Try again in a moment.";
+  "Nothing was loaded, so no figure is shown here.";
 
 /**
  * What the seller should tell support, per dead-end code.

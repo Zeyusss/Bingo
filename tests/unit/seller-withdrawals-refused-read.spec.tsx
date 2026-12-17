@@ -89,6 +89,10 @@ it("does not print a zero even when the failure carries no message of its own", 
   expect(screen.queryByText(/We could not load your withdrawals just now\./)).toBeNull();
   expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
   expect(screen.queryByText(/Available balance/)).toBeNull();
+  // The retry advice appears once, on the line the button sits under. The body sentence used to
+  // carry it too, so the card said "Try again in a moment." twice, a line apart - a sentence
+  // written against the old headline and never re-read as part of the whole card.
+  expect(screen.getAllByText(/Try again in a moment\./)).toHaveLength(1);
 });
 
 // The wait is a deadline, not a snapshot. Measured on the head before this fix: with
