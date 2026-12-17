@@ -52,6 +52,16 @@ describe("the guarded-write check", () => {
     expect(findings[0].line).toBe(4);
   });
 
+  it("sees a write written after a both-quote character class", () => {
+    // The class is not a regex position the reader recognised, so the class was read as
+    // code and the write after it was blanked as string text - a green run over a write
+    // nobody could see. Nothing about the write changed here; only the reader did.
+    const { findings } = run("caught-class-body");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].fn).toBe("reopenCase");
+    expect(findings[0].rule).toBe("A");
+  });
+
   it("does not let a log line stand in for reading the count", () => {
     const { findings } = run("caught-count-in-log");
     expect(findings).toHaveLength(1);

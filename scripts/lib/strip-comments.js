@@ -27,6 +27,12 @@ function stripComments(src) {
       continue;
     }
     if (c === '"' || c === "'" || c === "`") {
+      // A quote inside a regex literal's character class is not a string opener, for
+      // the reason the reader below gives at the same place: the class holding both
+      // quotes is a shape the position rules cannot place, and reading it as a string
+      // leaves the quote open to the end of the file. That is how a write written after
+      // such a class became invisible to the counter that reads this text.
+      if (c !== "`" && insideCharacterClass(src, i)) continue;
       quote = c;
       continue;
     }
@@ -138,6 +144,32 @@ const KEYWORDS_BEFORE_VALUE = new Set([
 const REGEX_FOLLOWS = new Set(["=", "(", ",", ":", "[", "!", "&", "|", "?", "{", ";", "*", "%", "~", "^"]);
 
 const isNameChar = (c) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
+
+// Whether the quote at `at` sits inside a regex literal's character class.
+//
+// A class holding both quotes - `["']`, `['"]`, `/['"]|["']/` - is the shape the
+// position rules cannot place: after a `)`, a `]` or a `>` the reader does not treat
+// the `/` as opening a regex, so the class is read as code and its first quote opens a
+// string that closes at the second one. Everything between them is blanked, and a call
+// written after the class is a caller the scan can no longer see - the one failure this
+// reader must not produce. Recognising the class closes that hole without asking the
+// reader to guess a regex position it cannot know: a class belongs to a regex when a
+// slash sits before it on the same line, and a quote inside one never opens a string.
+// The rule can only ever prevent a blank, never cause one, which is the direction the
+// header's rule asks for.
+const insideCharacterClass = (src, at) => {
+  let open = -1;
+  for (let j = at - 1; j >= 0 && src[j] !== "\n"; j -= 1) {
+    if (src[j] === "]") return false;
+    if (src[j] === "[") {
+      open = j;
+      break;
+    }
+  }
+  if (open < 0) return false;
+  for (let j = open - 1; j >= 0 && src[j] !== "\n"; j -= 1) if (src[j] === "/") return true;
+  return false;
+};
 
 // The word that ends just before `at`, or "" when the character there is not a name.
 const wordBefore = (src, at) => {
@@ -278,6 +310,7 @@ function walkSource(src, ranges) {
       // open a string at the quote in the literal and close it at the one opening the
       // call's URL, blanking the call between them.
       const opens =
+        !insideCharacterClass(src, i) &&
         (previous === null || previous.char !== "/") &&
         (!isNameChar(before) || KEYWORDS_BEFORE_VALUE.has(wordBefore(src, i)));
       if (!opens) {

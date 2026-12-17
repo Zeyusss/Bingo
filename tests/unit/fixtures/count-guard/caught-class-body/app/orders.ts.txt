@@ -1,0 +1,14 @@
+// A character class holding both quotes, ahead of a plural write under a state guard
+// whose count is never read. The class is written after a `)` on purpose: that is not
+// a position the comment-and-string reader treats as a regex opener, so the class was
+// read as code, the first quote opened a string, the second closed it, and the write
+// below was blanked. This checker reads the same stripped text, so in a file shaped
+// this way it reported nothing at all - a security guard green over a write it could
+// not see, which is the one failure it cannot report. The class is recognised now.
+export const reopenCase = async (tx: any, label: string) => {
+  if (label.length) /['"]/.test(label);
+  await tx.orders.updateMany({
+    where: { id: label, refundStatus: "manual_pending" },
+    data: { refundStatus: null, refundOwedMinor: null, refundNote: null },
+  });
+};

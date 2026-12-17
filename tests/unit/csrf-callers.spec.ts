@@ -191,16 +191,17 @@ describe("the caller scan", () => {
     expect(callShapedTokens(source).map((token: { text: string }) => token.text)).toEqual([]);
   });
 
-  it("still blanks a call after a character-class regex, and says so as string text", () => {
-    // The last honest gap in this reader, pinned as the defect it is rather than
-    // settled: a character class holding both quotes is not a recognised regex
-    // position, so the reader reads the class as code, the first quote opens a string
-    // and the call after it is blanked. It is reported - the run reds with the file and
-    // the line - but with the rule `string`, which is the wrong name for it. It must
-    // NOT be settled in the suppression file: an entry there would clear a live
-    // unguarded write with a reason that says "text, not code". So this test asserts
-    // the report fires, and it reds on the day the reader learns the class, which is
-    // the day somebody should come and delete it.
+  it("reads a call after a both-quote character class as code, and names it as code", () => {
+    // The class used to be the reader's last honest gap: a class holding both quotes is
+    // not a regex position it recognised, so the class was read as code, the first quote
+    // opened a string, and the call after it was blanked and reported as "inside string
+    // text". That is the wrong rule for a live unguarded write - it tells a person the
+    // call is not code - and count-guard-check reads the same stripped text, so in a file
+    // shaped this way it lost a counted write and reported nothing at all.
+    //
+    // The reader knows the class now, so the call survives and is reported as what it is.
+    // This case is the one the old case said should replace it: it reds on the day the
+    // reader learns the class, and the day is today.
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-class-"));
     materialise(FIXTURES, root);
     fs.writeFileSync(
@@ -218,7 +219,24 @@ describe("the caller scan", () => {
 
     expect(code).toBe(1);
     expect(err.join("\n")).toContain("apps/demo-ui/src/classBody.ts:3");
-    expect(err.join("\n")).toContain("inside string text");
+    expect(err.join("\n")).toContain("writes to a guarded path");
+    expect(err.join("\n")).not.toContain("inside string text");
+  });
+
+  it("still closes a genuine string that carries a quote, so the code after it is read", () => {
+    // The other direction of the same rule, and the one that stops the easy version of
+    // it: teaching the reader that a quote inside a class is not a string must not make
+    // a real string run past its own end. `it's` closes at the double quote that ends it,
+    // and the call written after it stays visible.
+    const source = ['const label = "it' + "'" + 's"; axios.post("/order/api/x", { label });'].join("\n");
+    const strings = blankedRanges(source).filter((range: { kind: string }) => range.kind === "string");
+    // The first string is the label's own text, and it ends where its closing quote is -
+    // not at the quote inside the call's URL, which is a second string and its own range.
+    expect(source[strings[0].end]).toBe('"');
+    expect(source.slice(strings[0].end)).toContain("axios.post(");
+    expect(
+      callShapedTokens(source).map((token: { text: string }) => token.text).join(" "),
+    ).toContain("post(");
   });
 
   it("blanks no call-shaped token in any shape the reader has been taught", () => {

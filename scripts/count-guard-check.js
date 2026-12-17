@@ -834,6 +834,27 @@ function blankStrings(src) {
 // around it. Length and line numbers are preserved the same way, and the `${`
 // and its closing `}` are kept so the braces a reader walks still balance even
 // when the expression holds an object literal or a nested template.
+// Whether the quote at `at` sits inside a regex literal's character class.
+//
+// A class holding both quotes - `['"]` - is written after a `)` as often as not, and
+// there a `/` reads as a division, so the class is read as code and its first quote
+// opens a string that closes at the second one. Everything between them is blanked,
+// and a counted write written after the class is a write this checker cannot see.
+// A class belongs to a regex when a slash sits before it on the same line.
+function insideRegexClass(src, at) {
+  let open = -1;
+  for (let j = at - 1; j >= 0 && src[j] !== "\n"; j -= 1) {
+    if (src[j] === "]") return false;
+    if (src[j] === "[") {
+      open = j;
+      break;
+    }
+  }
+  if (open < 0) return false;
+  for (let j = open - 1; j >= 0 && src[j] !== "\n"; j -= 1) if (src[j] === "/") return true;
+  return false;
+}
+
 function blankStringsKeepingExpressions(src) {
   const out = src.split("");
   const blank = (i) => {
@@ -891,7 +912,9 @@ function blankStringsKeepingExpressions(src) {
       continue;
     }
     if (c === '"' || c === "'") {
-      quote = c;
+      // Regex text, not a string opener, when the quote is inside a character class.
+      if (insideRegexClass(src, i)) blank(i);
+      else quote = c;
     } else if (c === "`") {
       stack.push({ kind: "template" });
     } else if (c === "/" && !/[\w$)\]}]/.test(prev)) {
