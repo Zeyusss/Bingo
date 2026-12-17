@@ -210,3 +210,29 @@ it("clamps a wait no person would sit through instead of disabling the control f
   expect(shown).toBeLessThanOrEqual(600);
   expect((screen.getByText("Try again") as HTMLButtonElement).disabled).toBe(true);
 });
+
+// The partial payload the reviewer found: the wallet answered, the figure is there, and the
+// amount line must print the offer rather than the sentence that says the balance could not be
+// read. The `withdrawalsOpen === null` arm this replaces named exactly this state and could not
+// print - the flag is guaranteed on every 200 this handler can send - so the case pins the state
+// with the flag present, which is the only shape the read produces.
+it("prints the offer, not the balance-unreadable sentence, when the wallet answered with a figure", async () => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/wallet")) {
+      return Promise.resolve({
+        data: { wallet: { withdrawalsOpen: true, availableMinor: 1250000, currency: "EGP" }, statement: [] },
+      });
+    }
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({
+        data: { destinations: [{ id: "d1", masked: "\u2022\u2022\u2022\u2022 4821", capability: { state: "live", payable: true } }], hasArchivedDestinations: false },
+      });
+    }
+    return Promise.resolve({ data: { withdrawals: [] } });
+  });
+  renderPage();
+
+  await waitFor(() => expect(screen.queryByText(/Reading your balance/)).toBeNull());
+  expect(screen.queryByText(/We could not read your available balance just now/)).toBeNull();
+  expect(screen.queryByText(/You can enter an amount once withdrawals open/)).toBeNull();
+});

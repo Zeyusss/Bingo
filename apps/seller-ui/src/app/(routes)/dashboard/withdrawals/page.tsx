@@ -26,7 +26,7 @@ import {
   destinationVerificationWait,
 } from "@packages/utils/seller-payout-destinations";
 import { isRetiredDestination } from "@packages/utils/seller-payout-retired";
-import { BALANCE_UNREADABLE_SENTENCE, withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
+import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import {
   SETTLEMENT_WINDOW_SOURCE_BY_TYPE,
   SETTLEMENT_WINDOW_BY_TYPE,
@@ -1760,10 +1760,6 @@ const WithdrawalsPage = () => {
                 ? // In flight is not failed. The block says what it is doing, and the sentence that
                   // claims a read failed is kept for a read that did.
                   "Reading your balance…"
-                : withdrawalsOpen === null
-                ? // The read answered without a figure the page can use, so nothing can be checked.
-                  // The ceiling module's own string, imported rather than restated.
-                  BALANCE_UNREADABLE_SENTENCE
                 : !open
                 ? "You can enter an amount once withdrawals open."
                 : liveDestinations.length === 0
