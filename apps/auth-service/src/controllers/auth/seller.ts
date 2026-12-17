@@ -593,6 +593,11 @@ const unreadableVerificationStatus = (error: unknown): string | null => {
  * throws before anything else, so answering from the throw would tell an unauthenticated caller
  * that an address has a seller row.
  */
+// One refusal, two paths: the ordinary login answers it after the password, and the unreadable-row
+// path answers the same thing for a blocked row rather than pointing support at a record.
+const RESTRICTED_REFUSAL =
+  "Your account is currently restricted. Please contact support or the site administration for assistance.";
+
 const UNREADABLE_STATUS_REFUSAL =
   "We can't open your seller account because its verification record needs correcting. Please contact support with the email you signed up with, and they will fix it.";
 
@@ -672,6 +677,14 @@ export const loginSeller = async (
         await recordAccountFailure(address);
         return next(new AuthError("Invalid email or password"));
       }
+      // A blocked or deleted account is the true fact, and it outranks a record this build cannot
+      // read. The ordinary path answers the restriction after the password, and this row carries
+      // the same flags in LOGIN_SELLER_SELECT - so a blocked seller who also has an unreadable
+      // verificationStatus was being told to correct a record that is not their problem, and
+      // support was pointed at it too.
+      if (readableSeller.isBlocked || readableSeller.isDeleted) {
+        return res.status(403).json({ message: RESTRICTED_REFUSAL, restricted: true });
+      }
       // The id and the value go to the log; the seller hears only that the record needs
       // correcting and who to ask. `verificationStatus` cannot be named here - reading it is what
       // fails - so the value comes from the error, which is the only place it appears.
@@ -735,8 +748,7 @@ export const loginSeller = async (
     // blocked" without a password. admin.ts has always done it in this order.
     if (seller.isBlocked || seller.isDeleted) {
       return res.status(403).json({
-        message:
-          "Your account is currently restricted. Please contact support or the site administration for assistance.",
+        message: RESTRICTED_REFUSAL,
         restricted: true,
       });
     }

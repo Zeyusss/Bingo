@@ -240,6 +240,69 @@ describe("a seller row this build cannot read", () => {
     }
   });
 
+  it("answers a blocked seller with the restriction, not with a verification record to correct", async () => {
+    // The row is blocked AND carries a status this build cannot read. Both facts are true, and the
+    // restriction is the one that decides the answer: the ordinary path refuses a blocked seller
+    // after the password, and this path reaches the same row with the same flags. Naming the
+    // record instead sends the seller - and support - to the wrong problem.
+    db.sellers.findMany
+      .mockRejectedValueOnce(unreadable())
+      .mockResolvedValueOnce([{ ...sellerRow, isBlocked: true }]);
+    compare.mockResolvedValue(true);
+
+    const blocked = await run("seller@example.test", "Correct1!");
+
+    expect(blocked.res.status).toHaveBeenCalledWith(403);
+    expect(blocked.res.json).toHaveBeenCalledWith({
+      message: "Your account is currently restricted. Please contact support or the site administration for assistance.",
+      restricted: true,
+    });
+    expect(blocked.res.status).not.toHaveBeenCalledWith(409);
+    expect(blocked.next).not.toHaveBeenCalled();
+  });
+
+  it("answers as an unknown address when the readable read finds no row", async () => {
+    // The first read threw on the enum and the narrow read found nothing, so the throw was not
+    // about a row this address owns. Falling through to the 409 would name a record that does not
+    // exist; answering as an unknown address keeps the two indistinguishable.
+    // Both narrow reads answer empty: the helper asks the normalised column first and the stored
+    // forms second, and a case that only answers one of them throws inside the helper instead of
+    // reaching the branch it is about.
+    db.sellers.findMany
+      .mockRejectedValueOnce(unreadable())
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    compare.mockResolvedValue(false);
+
+    const gone = await run("seller@example.test", "Correct1!");
+
+    expect(statusOf(gone.next)).toBe(401);
+    expect(gone.res.status).not.toHaveBeenCalledWith(409);
+  });
+
+  it("answers as an unknown address when the readable read finds two rows", async () => {
+    // Two rows hold one address. The narrow read cannot pick one to check the password against, so
+    // the answer is the same refusal a collision gets on the ordinary path - never a 409 naming a
+    // record, which would say the address is real and its record is broken.
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+    db.sellers.findMany
+      .mockRejectedValueOnce(unreadable())
+      .mockResolvedValueOnce([sellerRow, { ...sellerRow, id: "seller-2" }]);
+    compare.mockResolvedValue(false);
+
+    const collision = await run("seller@example.test", "Correct1!");
+
+    expect(statusOf(collision.next)).toBe(401);
+    expect(collision.res.status).not.toHaveBeenCalledWith(409);
+    // The log line is what this branch alone does: without it the collision falls through to the
+    // no-row branch and answers the same 401, so the status alone cannot tell the two apart - and
+    // a case that cannot tell them apart cannot keep either from being deleted.
+    expect(logged.mock.calls.map((call) => String(call[0])).join("\n")).toMatch(
+      /2 seller rows match one address \(ids: seller-1, seller-2\); refusing to sign in/,
+    );
+    logged.mockRestore();
+  });
+
   it("answers a wrong password on that row the ordinary way", async () => {
     // Answering the named refusal from the read alone would tell an unauthenticated caller that
     // this address has a seller row, which is the oracle the rest of this file exists to deny.
