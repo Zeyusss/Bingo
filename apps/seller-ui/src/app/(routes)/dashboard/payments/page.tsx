@@ -45,15 +45,13 @@ const fetchPayments = async (queryString: string) => {
   return {
     payments,
     pagination,
-    summary: res.data.summary || {
-      totalRevenue: 0,
-      grossRevenue: 0,
-      refundsTotal: 0,
-      totalPayments: 0,
-      platformFeeTotal: 0,
-      sellerEarnings: 0,
-      unrecordedFeePayments: 0,
-    },
+    // Absent, not zeroed. This used to default the whole summary to zeros, and the page above reads
+    // `data?.summary` - so the default here made every figure on the page a real zero and the
+    // page's own guard never ran: a read that answered without a summary, or an older order-service
+    // that does not send one, rendered as a shop that had earned nothing, been charged nothing and
+    // was owed nothing. Every field on the page is read through `summary?.x`, and a figure that is
+    // not there prints the state of the request instead, so nothing downstream needs the object.
+    summary: res.data.summary,
   };
 };
 

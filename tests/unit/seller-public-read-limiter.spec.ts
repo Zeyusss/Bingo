@@ -457,6 +457,13 @@ it("sends the shop page's read direct to the service when the deploy gives it an
 
   // The page is wired to this resolver rather than to a base of its own, and sends no
   // forwarding header of its own anywhere.
+  // Source, not a render, and the reason is the risk, not the effort. Driving this would mean
+  // moving the read out of the page into its own module, because the page is a Next server
+  // component whose exports Next typechecks - a production refactor to make a test possible. That
+  // is worth paying for where the screen can lie about money; this one cannot: a shop page that
+  // fails to load shows a sentence, and the sentence is cased above at the helper it comes from.
+  // What is left here only says the page delegates to those helpers instead of inlining a
+  // comparison of its own.
   const page = readFileSync(
     join(__dirname, "../../apps/user-ui/src/app/(routes)/shop/[id]/page.tsx"),
     "utf8",
@@ -577,6 +584,10 @@ it("classifies a failed shop read by what the answer says about the shop", () =>
   expect(classifyShopLoadFailure(302)).toBe("unavailable");
 
   // And the page uses it rather than its own comparison.
+  // Source, not a render: the shop page is a Next server component whose read is not exported,
+  // and Next typechecks a page's exports, so there is nothing here to mount or call. What the read
+  // does with an answer is cased above, at the resolver and the two helpers it delegates to; this
+  // only says the page delegates to them instead of inlining a comparison of its own.
   const page = readFileSync(
     join(__dirname, "../../apps/user-ui/src/app/(routes)/shop/[id]/page.tsx"),
     "utf8",
@@ -607,6 +618,10 @@ it("says one fixed sentence on a failed shop read, whatever the client threw", (
   expect(shopLoadMessage("missing", 404)).toBe("Shop not found");
 
   // And the page renders that sentence rather than the exception's own text.
+  // Source, not a render: the shop page is a Next server component whose read is not exported,
+  // and Next typechecks a page's exports, so there is nothing here to mount or call. What the read
+  // does with an answer is cased above, at the resolver and the two helpers it delegates to; this
+  // only says the page delegates to them instead of inlining a comparison of its own.
   const page = readFileSync(
     join(__dirname, "../../apps/user-ui/src/app/(routes)/shop/[id]/page.tsx"),
     "utf8",
