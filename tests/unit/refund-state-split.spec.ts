@@ -508,9 +508,15 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     expect(notices).toHaveLength(1);
   });
 
-  // The day-old hand-over prices what it can and nothing more. A row with no cap and a total nobody
-  // can read priced its cap at NaN, and NaN is not a figure a queue can show or a settle can send.
-  it("writes no cap for a person when there is no figure that can be priced", async () => {
+  // The day-old hand-over prices what it can and nothing more. Both cases below drive a total a row
+  // can actually hold: a NaN cannot arrive at all, because Prisma refuses to load a row whose Float it
+  // cannot convert - so a fixture driving one proves what the mock accepts, and the field it used to
+  // skip is the field this arm got wrong. A stored zero and a stored negative are both finite, so
+  // "finite" was never the question: the question is whether the total prices a refund.
+  it.each([
+    ["a stored zero", 0],
+    ["a stored negative", -250],
+  ])("writes no committed figure for %s, which prices nothing", async (_label, total) => {
     stripeRefunds.list.mockResolvedValue({ data: [refundAt("requires_action")] });
     const deps = makeDeps();
 
@@ -518,7 +524,7 @@ describe("settlePendingRefund only closes the order on money that is back", () =
       {
         ...order,
         refundStatus: "pending",
-        total: NaN,
+        total,
         refundOwedMinor: null,
         updatedAt: new Date(Date.now() - 25 * HOUR),
       } as any,
@@ -530,7 +536,8 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     expect(write.data.refundStatus).toBe("manual");
     expect(write.data.refundOwedMinor).toBeNull();
     expect(write.data.refundSettledBaseMinor).toBeNull();
-    // Not the NaN the priced arithmetic used to write into the committed figure.
+    // Not a reservation priced from a total that prices nothing. A negative total used to be written
+    // here as a negative committed figure, which reads as money that went back.
     expect(write.data.refundedMinor).toBeUndefined();
     expect(write.data.refundNote).toContain("priced from the payment record");
   });

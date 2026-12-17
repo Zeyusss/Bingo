@@ -13,6 +13,7 @@ import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotificatio
 import type { AmountRefusal, RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
 import { refundPromiseKey } from '@packages/utils/refund-promise-key';
 import { readOrderLog } from "./order-log-rows";
+import { isSendableRefundMinor } from "@packages/utils/cancel-refusal";
 
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // How long to wait after each attempt before the next one, counted from the
@@ -698,21 +699,29 @@ export const settlePendingRefund = async (
   // is the double pay this whole state exists to stop. Unverified has its own
   // escalation above, and it keeps the row retryable.
   if (order.updatedAt.getTime() < now - REFUND_MANUAL_AFTER_MS) {
-    // Two figures, two questions, and only the ones that read are written. `owedMinor` is not a
+    // Two figures, two questions, and only the ones that price are written. `owedMinor` is not a
     // number when the row has no cap and its total prices nothing, and the arithmetic below wrote
     // that straight into the cap: `refundStillOwedMinor` answers NaN on it, the queue prints the row with
     // no amount, and a settle has nothing to send - the same invented figure the cancellation door
-    // now refuses to write. `refundedMinor` is NaN for the same reason on the same row.
+    // now refuses to write. `refundedMinor` is priced from the same total, so it fails the same way
+    // on the same row, and a total that is finite but not money (a stored zero or a negative) used to
+    // pass the test this figure was written under.
     const totalMinor = orderTotalMinor(order.total);
-    const capPriced = Number.isFinite(owedMinor);
+    // Both figures ask the same question, so both ask it with the same predicate: does this price a
+    // refund? "Finite" was the old test, and a stored zero and a stored negative are both finite.
+    const capPriced = isSendableRefundMinor(owedMinor as number);
     const marked = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
       // A person owes this money, so the order records the amount committed: a
       // case must not decide the same total again on top of it.
       data: {
         refundStatus: 'manual',
-        // Only when it reads: a figure the row cannot support is not a record of anything.
-        ...(Number.isFinite(totalMinor) ? { refundedMinor: totalMinor } : {}),
+        // Only when the total prices a refund, which is not the same question as whether it is a
+        // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a
+        // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
+        // wrote a reservation of nothing. The door asks this question with the same predicate, so the
+        // two cannot drift apart.
+        ...(isSendableRefundMinor(totalMinor) ? { refundedMinor: totalMinor } : {}),
         // Why the queue row exists, written with the status that puts it there - or no cap at all,
         // with the base cleared beside it, when there is no figure to write.
         // The sweep priced this cap from the row; a row with no figure records no source either.
