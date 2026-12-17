@@ -536,6 +536,33 @@ describe("reading destinations", () => {
     expect(res.body.destinations[0].remainingTodayMinor).toBeNull();
     expect(res.body.destinations[0].remainingThisMonthMinor).toBeNull();
   });
+
+  it("says the shop has an archived destination, and sends nothing about the row itself", async () => {
+    // The picker's empty state is ambiguous without this: a seller who archived the one they had
+    // and a seller who never saved one both arrive with an empty list and read the same sentence.
+    // The fact travels as a boolean; the archived row's id, mask and hash stay here.
+    methods.findMany.mockResolvedValue([
+      rowFor({ id: "pm_live", identifierLast4: "1111", archivedAt: null }),
+      rowFor({ id: "pm_gone", identifierLast4: "9999", archivedAt: new Date() }),
+    ]);
+    const res = response();
+    await listPayoutDestinations(req(), res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.destinations).toHaveLength(1);
+    expect(res.body.hasArchivedDestinations).toBe(true);
+    expect(JSON.stringify(res.body)).not.toContain("pm_gone");
+    expect(JSON.stringify(res.body)).not.toContain("9999");
+  });
+
+  it("says no when the shop has archived nothing", async () => {
+    methods.findMany.mockResolvedValue([rowFor({ archivedAt: null })]);
+    const res = response();
+    await listPayoutDestinations(req(), res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.hasArchivedDestinations).toBe(false);
+  });
 });
 
 describe("one wallet, one key", () => {

@@ -866,7 +866,13 @@ const WithdrawalsPage = () => {
     queryKey: ["seller-payout-destinations"],
     queryFn: async () => {
       const res = await axiosInstance.get("/order/api/seller/payout-destinations");
-      return (res.data?.destinations ?? []) as Destination[];
+      return {
+        rows: (res.data?.destinations ?? []) as Destination[],
+        // A fact about the shop rather than about any row: the picker's empty option says which of
+        // the two empty states the seller is in, and the archived rows themselves stay on the
+        // server.
+        hasArchived: res.data?.hasArchivedDestinations === true,
+      };
     },
   });
 
@@ -960,9 +966,12 @@ const WithdrawalsPage = () => {
   // destination is still the record of where the seller asked to be paid: dropping it from the
   // screen would read as the row having vanished rather than as the rail having closed.
   const savedDestinations = useMemo(
-    () => (destinations.data ?? []).filter((row) => row && row.id),
+    () => (destinations.data?.rows ?? []).filter((row) => row && row.id),
     [destinations.data],
   );
+  // Whether the shop has an archived destination. Read from the response rather than from the
+  // rows: the archived ones are not in the payload, which is why an empty list is ambiguous.
+  const hasArchivedDestination = destinations.data?.hasArchived === true;
   const retiredDestinations = useMemo(
     () => savedDestinations.filter(isUnsupportedDestination),
     [savedDestinations],
@@ -1544,7 +1553,15 @@ const WithdrawalsPage = () => {
               {liveDestinations.length === 0 ? (
                 <option value="">
                   {savedDestinations.length === 0
-                    ? "Add a payout destination first"
+                    ? hasArchivedDestination
+                      ? // 28 characters, inside the 32 this box was measured at: the same select
+                        // sets "No destination can receive money" (32) at 240px in a ~276px text
+                        // box at 390, so this arm is measured against that budget rather than
+                        // written to fit an idea. The wrapping line under the field carries the
+                        // requests sentence, because two lines under one picker is a lot of text
+                        // for a state where the seller has one thing to do.
+                        "Your destination is archived"
+                      : "Add a payout destination first"
                     : // Short enough to survive a native select at 390: the option is the one
                       // place on this screen that cannot wrap, and the long form was clipped
                       // mid-word. Why a rail cannot receive money is stated in the amber block
@@ -1588,6 +1605,16 @@ const WithdrawalsPage = () => {
               )}
             </select>
           </label>
+          {/* Only in the archived empty state, and only with a request in hand: the second clause
+              points at the request list below, so with an empty list it would point at nothing.
+              Muted rather than amber - this says where money already asked for stands, and amber on
+              this page is the warning treatment. */}
+          {savedDestinations.length === 0 && hasArchivedDestination && (requests.data ?? []).length > 0 ? (
+            <span className="mt-1 block text-xs text-gray-500">
+              Requests you already made keep the destination they were made to, and each one below
+              shows where it stands.
+            </span>
+          ) : null}
           {/* The account name the money would go to, and the wait when nobody has checked it
                 yet. Stated here, before the request is made, because the alternative is the
                 seller finding out when an admin cannot approve it. */}

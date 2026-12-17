@@ -87,6 +87,11 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
     return res.status(200).json({
       success: true,
       destinations,
+      // A fact about the shop, not a tally: the picker needs to tell "you archived the one you
+      // had" from "you never saved one", and both arrive as an empty list. Nothing about those
+      // rows travels with it - no id, no mask, no hash, and no count, which would answer a
+      // question the seller did not ask on a screen that shows none of them.
+      hasArchivedDestinations: rows.length > live.length,
       // Every rail, so the screen can show the ones the seller cannot use yet with the
       // reason instead of a dead option.
       rails: destinationCapabilities().map((entry) => ({
