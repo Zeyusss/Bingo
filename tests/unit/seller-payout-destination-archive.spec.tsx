@@ -66,6 +66,36 @@ describe("archiving a payout destination", () => {
     await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1));
   });
 
+  it("says the prompt was dismissed when the seller declines it, instead of leaving the button looking dead", async () => {
+    // The panel stays open on a declined prompt, and the button it was already showing stays
+    // there - which is right, because nothing was archived. What was missing is why: cold, an
+    // unchanged panel reads as a control that does nothing rather than as the seller's own
+    // decline, and the archive they meant to make never happens.
+    declined.mockReturnValue(true);
+    http.delete.mockRejectedValueOnce({ response: { status: 403, data: { code: "REAUTH_REQUIRED" } } });
+    const onArchived = setup();
+
+    fireEvent.click(screen.getByRole("button", { name: /archive this destination/i }));
+    fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
+
+    // The exact sentence, not a prefix of it: a matcher loose enough to accept the retired
+    // wording - "dismissed, so the request was not sent" - would stay green with the false
+    // clause back, which is the one thing this case exists to stop.
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "Nothing was archived: the password prompt was dismissed. Archive it again when you can enter the password.",
+        ),
+      ).toBeTruthy(),
+    );
+    // One request, no retry loop: a declined prompt is an answer, and the control must not go on
+    // asking behind it. The case this replaced asserted the count, so the replacement keeps it.
+    expect(http.delete).toHaveBeenCalledTimes(1);
+    expect(onArchived).not.toHaveBeenCalled();
+    // And the control is still there to try again, not replaced by the message.
+    expect(screen.getByRole("button", { name: /archive it/i })).toBeTruthy();
+  });
+
   it("shows the route's sentence when an unfinished withdrawal freezes the row", async () => {
     http.delete.mockRejectedValueOnce({
       response: { status: 409, data: { message: "This destination has a withdrawal that has not finished." } },
@@ -78,19 +108,6 @@ describe("archiving a payout destination", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "This destination has a withdrawal that has not finished.",
     );
-    expect(onArchived).not.toHaveBeenCalled();
-  });
-
-  it("says nothing when the password prompt was declined", async () => {
-    declined.mockReturnValue(true);
-    http.delete.mockRejectedValueOnce({ response: { status: 403, data: { code: "REAUTH_REQUIRED" } } });
-    const onArchived = setup();
-
-    fireEvent.click(screen.getByRole("button", { name: /archive this destination/i }));
-    fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
-
-    await waitFor(() => expect(http.delete).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole("alert")).toBeNull();
     expect(onArchived).not.toHaveBeenCalled();
   });
 

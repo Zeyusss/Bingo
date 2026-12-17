@@ -37,8 +37,18 @@ export const PayoutDestinationArchive = ({ destinationId, label, onArchived }: P
       onArchived();
       setConfirming(false);
     } catch (caught: any) {
-      // A declined password prompt already told the seller nothing was sent.
-      if (!reauthWasDeclined(caught)) {
+      // A declined prompt is an answer, not a failure: the seller dismissed it, nothing was
+      // archived, and the panel is left open with the button it had. Silence here read as a dead
+      // button - a seller who dismissed the prompt had no way to tell their own decline from a
+      // control that does nothing - so the panel says which of the two happened, and what to do
+      // about it. It does not describe the mechanics: the prompt exists because a request was
+      // refused, and what the seller needs is what happened to their archive, not how the retry
+      // was suppressed.
+      if (reauthWasDeclined(caught)) {
+        setError(
+          "Nothing was archived: the password prompt was dismissed. Archive it again when you can enter the password.",
+        );
+      } else {
         setError(caught?.response?.data?.message ?? "This destination could not be archived.");
       }
     } finally {
