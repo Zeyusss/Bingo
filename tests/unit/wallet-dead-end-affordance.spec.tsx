@@ -223,21 +223,22 @@ it("prints the figures paragraph only for a refusal that carried no sentence of 
   renderPage();
 
   await waitFor(() =>
-    expect(screen.getByText(/Nothing was loaded, so no figure is shown here\./)).toBeTruthy(),
+    expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy(),
   );
-  expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
+  // And no sentence of this file's own above it: the headline and the paragraph already say it.
+  expect(screen.queryByText(/Nothing was loaded, so no figure is shown here\./)).toBeNull();
 });
 it("does not claim the figures were never sent when a server answered in words with no code", async () => {
   // The distinction the paragraph is gated on: this body carries a sentence and no code. A server
   // answered, so the paragraph - which says these are the figures the server could not send - would
   // be false. `code === null` let it through; the server's own silence does not. The sentence is
   // deliberately the same wording as this file's default, because the point is where it came from.
-  refuse(500, { status: "error", message: "Nothing was loaded, so no figure is shown here. Try again in a moment." });
+  refuse(500, { status: "error", message: "The withdrawals service is restarting." });
 
   renderPage();
 
   await waitFor(() =>
-    expect(screen.getByText(/Nothing was loaded, so no figure is shown here\./)).toBeTruthy(),
+    expect(screen.getByText(/The withdrawals service is restarting\./)).toBeTruthy(),
   );
   expect(screen.queryByText(/These are the figures the server could not send/)).toBeNull();
 });
@@ -260,9 +261,9 @@ it("prints the figures paragraph for a read that failed with no answer to read a
   renderPage();
 
   await waitFor(() =>
-    expect(screen.getByText(/Nothing was loaded, so no figure is shown here\./)).toBeTruthy(),
+    expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy(),
   );
-  expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
+  expect(screen.queryByText(/Nothing was loaded, so no figure is shown here\./)).toBeNull();
   // Not a dead end: nothing here says the failure cannot be retried, because nothing was read that
   // would say so. The control stays live and the sentence beside it is the retry, not the dead end.
   expect(screen.queryByText(/Waiting will not clear this/)).toBeNull();

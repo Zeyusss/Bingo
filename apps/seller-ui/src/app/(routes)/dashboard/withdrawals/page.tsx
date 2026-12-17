@@ -755,16 +755,14 @@ const retryDeadlineOf = (header: unknown, at: number): number | null => {
 const DEAD_END_CODES = new Set(["WALLET_FIGURES_UNREADABLE", "RECORD_UNREADABLE"]);
 
 /**
- * What this file says when a read failed and the server sent no sentence of its own.
+ * The string this file carries when a read failed and the server sent no sentence of its own.
  *
- * It used to read "We could not load your withdrawals just now." two lines under a headline that
- * already says "Your withdrawals could not be loaded", so the panel said the same thing twice and
- * never said the thing the reader needs: what is on the screen. It names the state now - nothing
- * was loaded, so no figure is shown - and keeps the one action a reader can take.
- *
- * One constant rather than two literals: the sentence is printed for a refusal that carried no
- * words and for a read that never answered at all, and two copies of it are how the two states come
- * to say different things about the same failure.
+ * It is not printed. A failed read with no words has three lines already - the headline, the
+ * paragraph naming the figures the server could not send, and the retry - and every version of a
+ * fourth sentence was a restatement of one of them: "We could not load your withdrawals just now"
+ * repeated the headline, and "Nothing was loaded, so no figure is shown here" repeated the
+ * paragraph. It stays as the value `message` carries so nothing downstream reads an empty string,
+ * and the card renders it nowhere.
  */
 const WITHDRAWALS_UNREADABLE_FALLBACK =
   "Nothing was loaded, so no figure is shown here. Try again in a moment.";
@@ -1272,7 +1270,14 @@ const WithdrawalsPage = () => {
           </div>
           {/* The server's own sentence, and the package's constant when a dead-end refusal arrived
               without one: the two cannot drift, because there is only one string. */}
-          <p className="mt-2 text-sm leading-relaxed text-rose-800">{bodySentence}</p>
+          {/* Printed only when the words came from somewhere other than this file: the server's own
+              sentence, or the package's constant for a dead end that arrived without one. This
+              file's fallback is never printed - the headline above already says the read failed and
+              the paragraph below already says which figures are missing, so a third sentence
+              restating it is the page telling a seller the same thing twice in different words. */}
+          {refusal.hasOwnMessage || refusal.deadEnd ? (
+            <p className="mt-2 text-sm leading-relaxed text-rose-800">{bodySentence}</p>
+          ) : null}
           {refusal.deadEnd ? (
             // Not a wait, because waiting does not fix it: the figures behind the balance could not
             // be read, so the same read fails the same way until the data is repaired. Asking for a

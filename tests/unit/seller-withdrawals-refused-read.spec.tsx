@@ -83,7 +83,11 @@ it("does not print a zero even when the failure carries no message of its own", 
   renderPage();
 
   await waitFor(() => expect(screen.getByText(/Your withdrawals could not be loaded/)).toBeTruthy());
-  expect(screen.getByText(/Nothing was loaded, so no figure is shown here\./)).toBeTruthy();
+  // No fourth sentence: the headline says the read failed, the paragraph below names the figures the
+  // server could not send, and a sentence between them restated one of the two.
+  expect(screen.queryByText(/Nothing was loaded, so no figure is shown here\./)).toBeNull();
+  expect(screen.queryByText(/We could not load your withdrawals just now\./)).toBeNull();
+  expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
   expect(screen.queryByText(/Available balance/)).toBeNull();
 });
 
