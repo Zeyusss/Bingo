@@ -1349,10 +1349,13 @@ const moneyLineOf = (
         partialRefundSentence(formatEgp(refundedMinor / 100), formatEgp(totalMinor / 100)),
         // The note names a provider and a statement, and a hand payout has neither: the money was
         // paid back by a person, so there is no provider completing it and nothing to watch for in a
-        // bank or wallet. refund-status.ts guards the same note for a cash order
-        // (`refundMethodOf(order) === "cash" ? null : partialRefundNote`); this arm was the one place
-        // the method was ignored, and the whole-order sentence three lines above already reads it.
-        ...(ctx.refundMethod === "cash" ? [] : [partialRefundNote]),
+        // bank or wallet. refund-status.ts guards the same note on two clauses - the status the queue
+        // wrote when it took the refund over, and a cash order - and this arm read only the second:
+        // a row whose refund had been handed to a person still printed a bank window under it, two
+        // lines above a money block saying the rest is paid back by hand. `refundHandPaid` is the
+        // caller's reading of `refundStatus === "manual_pending"`, which is the status this arm never
+        // looked at; the whole-order sentence three lines above reads the method, and this reads both.
+        ...(ctx.refundMethod === "cash" || ctx.refundHandPaid ? [] : [partialRefundNote]),
       ];
     }
     case "refunded":

@@ -37,6 +37,43 @@ const fold = (events: StoredOrderEvent[]): DerivedOrderState => {
 
 const PAID = [ev(1, "order_placed"), ev(2, "payment_settled")];
 
+// A hand payout is money a person sends, not money a provider completes. The partly-refunded arm used
+// to guard the waiting-time line on a cash order alone, so a row whose refund the queue had taken over
+// - `refundStatus === "manual_pending"`, which the page passes as `refundHandPaid` - still printed a
+// bank window under the amount, two lines above a money block saying the rest is paid back by hand.
+// The window is right for a card refund that is genuinely in flight, so both arms are pinned here: the
+// absence on a hand payout, and the presence on a card.
+describe("the waiting-time line on a partly refunded order", () => {
+  const PARTLY = [
+    ev(1, "order_placed"),
+    ev(2, "payment_settled"),
+    ev(3, "refund_committed"),
+    ev(4, "refund_settled", { data: { amountMinor: 3000, full: false } }),
+  ];
+  const PARTIAL = "30.00 EGP of 80.00 EGP has been refunded.";
+  const WINDOW =
+    "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.";
+
+  it("says nothing about a bank or a provider when the refund was handed to a person", () => {
+    const view = orderStatusView(fold(PARTLY), { totalMajor: 80, refundHandPaid: true });
+    // The amount stays: the money did come back, and the buyer's record of it is this line.
+    expect(view.lines).toEqual([PARTIAL]);
+  });
+
+  it("keeps the window for a card refund that is still in flight", () => {
+    // The other arm, so the case above cannot be satisfied by dropping the window everywhere.
+    const view = orderStatusView(fold(PARTLY), { totalMajor: 80, refundHandPaid: false });
+    expect(view.lines).toEqual([PARTIAL, WINDOW]);
+  });
+
+  it("keeps the window when the refund is on a card and the page says nothing about a hand payout", () => {
+    // `refundHandPaid` absent is the ordinary card row: the flag is the caller's reading of a column
+    // that is only set when the queue took the refund over, so absent must read as "not a hand payout".
+    const view = orderStatusView(fold(PARTLY), { totalMajor: 80 });
+    expect(view.lines).toEqual([PARTIAL, WINDOW]);
+  });
+});
+
 describe("the sentence under the status line", () => {
   it("V1 awaiting_payment", () => {
     const view = orderStatusView(fold([ev(1, "order_placed")]));
