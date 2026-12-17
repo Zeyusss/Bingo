@@ -47,13 +47,18 @@ const serve = () => {
   http.get.mockImplementation(() => Promise.reject(refused()));
 };
 
-const renderPage = () => {
+const renderPageWithClient = () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <WithdrawalsPage />
     </QueryClientProvider>,
   );
+  return { client };
+};
+
+const renderPage = () => {
+  renderPageWithClient();
 };
 
 afterEach(() => {
@@ -296,9 +301,50 @@ it("says it is reading, and states nothing about the data, when the queries are 
     // The third arm, and the one the cut exists for: "Waiting on us" showed a dash only while
     // fetching, so a paused query fell through to this sentence. Asserting it absent is what makes
     // restoring isLoading on that arm alone red here - without it the pair above passes and the
-    // third arm can be dropped by a later edit with nothing to notice. The amount line's arm is
-    // not asserted here because it does not exist on this tree: it is #2064's, and it asks isPending.
+    // third arm can be dropped by a later edit with nothing to notice.
     expect(screen.queryByText(/Nothing of yours is waiting on us/)).toBeNull();
+    // The amount line's own node, which this case used to leave alone on the grounds that its arm
+    // was another cut's. The card carries a second dash - the one "Waiting on us" prints - so an
+    // assertion over the card's whole text passed on that dash while the amount line's guard was
+    // blanked: the clause meant to pin the figure was pinning someone else's arm. It reads the
+    // figure's own node now.
+    expect(screen.getByTestId("available-balance-figure").textContent).toBe("\u2014");
+    // The requests table, the fourth arm that asked isLoading: a paused read has no rows, so it
+    // printed the empty-history sentence about a history nobody had read.
+    expect(screen.queryByText(/Nothing yet. The first request you send shows up here./)).toBeNull();
+    expect(screen.getByText(/Your requests have not been read yet/)).toBeTruthy();
+  } finally {
+    onlineManager.setOnline(true);
+  }
+});
+
+// The other half of the same card: a read that HAS answered, whose refetch is now paused. The
+// figure is true as of a read that has not been refreshed, which is a different claim from a
+// current one, and `walletState` alone cannot tell the two apart - data present wins, so both
+// read `settled`. The card has to ask `readStateIsStale`, and this is the case that says so.
+it("says a figure is as of the last read when the refetch behind it is paused", async () => {
+  http.get.mockImplementation((url: string) =>
+    Promise.resolve(
+      url.includes("wallet")
+        ? { data: { availableMinor: 250000, pendingReleaseMinor: 0 } }
+        : { data: { withdrawals: [], destinations: [] } },
+    ),
+  );
+  const { client } = renderPageWithClient();
+
+  await waitFor(() =>
+    expect(screen.getByTestId("available-balance-figure").textContent).toContain("2,500.00 EGP"),
+  );
+  expect(screen.getByTestId("available-balance-figure").textContent).not.toContain("as of");
+
+  // The connection goes away, and the read that would refresh the figure pauses with the figure
+  // still on screen.
+  onlineManager.setOnline(false);
+  try {
+    await client.refetchQueries();
+    await waitFor(() =>
+      expect(screen.getByTestId("available-balance-figure").textContent).toContain("as of the last read"),
+    );
   } finally {
     onlineManager.setOnline(true);
   }

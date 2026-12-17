@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state";
 import { toast } from "react-hot-toast";
 import { errorToastText } from "apps/seller-ui/src/utils/error-toast";
 import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
@@ -1200,6 +1201,33 @@ const WithdrawalsPage = () => {
     ],
   );
   const anyReadFailed = wallet.isError || destinations.isError || requests.isError;
+  // The balance card's own read, asked rather than inferred. The guard below tested `isLoading`
+  // and was right only because a paused read also leaves `availableMinor` undefined: the day a
+  // paused read carries a stale figure, it would print that figure as the balance with no dash
+  // and no waiting state, and every case would stay green because nothing asserts on the figure's
+  // own node.
+  const walletState = readStateOf({
+    isPending: wallet.isPending,
+    isLoading: wallet.isLoading,
+    isError: wallet.isError,
+    fetchStatus: wallet.fetchStatus,
+    data: wallet.data,
+  });
+  const walletIsStale = readStateIsStale({ data: wallet.data, fetchStatus: wallet.fetchStatus });
+  // The requests table is a fourth arm that asked `isLoading` and printed a definite sentence
+  // underneath it: a paused read is not loading and has no rows, so a seller whose connection
+  // dropped read "Nothing yet. The first request you send shows up here." about a history nobody
+  // had read.
+  const requestsState = readStateOf(
+    {
+      isPending: requests.isPending,
+      isLoading: requests.isLoading,
+      isError: requests.isError,
+      fetchStatus: requests.fetchStatus,
+      data: requests.data,
+    },
+    (rows) => Array.isArray(rows) && rows.length === 0,
+  );
 
   // The wait is derived from the deadline on every tick, so the sentence counts down and never
   // names a wait that has passed. A deadline that is absent or unparseable is not a zero: the
@@ -1419,9 +1447,11 @@ const WithdrawalsPage = () => {
             Available balance
           </div>
           <div className="mt-2 text-3xl font-semibold tracking-tight text-gray-900">
-            {wallet.isLoading || availableMinor === undefined
-              ? "—"
-              : formatEgp(availableMinor / 100)}
+            <span data-testid="available-balance-figure">
+              {walletState === "reading" || walletState === "paused" || availableMinor === undefined
+                ? "—"
+                : `${formatEgp(availableMinor / 100)}${walletIsStale ? " as of the last read" : ""}`}
+            </span>
           </div>
           {owedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-amber-700">
@@ -1864,14 +1894,22 @@ const WithdrawalsPage = () => {
               </tr>
             </thead>
             <tbody className="block md:table-row-group">
-              {requests.isLoading ? (
+              {requestsState === "reading" ? (
                 <tr>
                   <td className="block px-4 py-6 text-gray-500 md:table-cell md:px-6" colSpan={5}>
                     Loading your requests…
                   </td>
                 </tr>
               ) : null}
-              {!requests.isLoading && (requests.data ?? []).length === 0 ? (
+              {requestsState === "paused" ? (
+                <tr>
+                  <td className="block px-4 py-10 text-center text-gray-500 md:table-cell md:px-6" colSpan={5}>
+                    Your requests have not been read yet. Nothing has gone wrong with them: the
+                    request is waiting for a connection, and the list will appear when one returns.
+                  </td>
+                </tr>
+              ) : null}
+              {requestsState === "empty" ? (
                 <tr>
                   <td className="block px-4 py-10 text-center text-gray-500 md:table-cell md:px-6" colSpan={5}>
                     Nothing yet. The first request you send shows up here.
