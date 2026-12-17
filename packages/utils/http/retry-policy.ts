@@ -159,7 +159,15 @@ export const isRetryableRequest = (
 
 /**
  * The same rule one layer up, for a query client: may this query be sent again after
- * this failure, given the budget its caller wants for everything else. A 429 spends
+ * this failure, given the budget its caller wants for everything else.
+ *
+ * The request manager owns the per-request count: it decides how many times one send is repeated,
+ * and this layer spends its budget only on the failure the manager handed back. The two numbers
+ * are not the same kind of number - the manager's budget is repeats, so a budget of three is four
+ * sends, while this layer's budget is attempts, so a budget of three is three sends of the same
+ * request - and one read therefore costs at most (1 + the manager's repeats) x this layer's
+ * attempts. tests/unit/retry-attempt-total.spec.ts pins that product for a 500 carrying a
+ * catch-all code. A 429 spends
  * none of that budget - the status list above says why, and a query layer is the worse
  * place to spend it, because React Query's own backoff is a second or two while the
  * window a refusal names is a minute or an hour. Every console and the buyer app call

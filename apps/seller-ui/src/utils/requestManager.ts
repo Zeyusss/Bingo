@@ -199,7 +199,10 @@ class RequestManager {
   };
   
   private readonly MAX_CONCURRENT = 6;
-  private readonly MAX_RETRIES = 3;
+  // Readable rather than private: a spec has to pin the number the manager actually uses, and a
+  // copy in the spec is a second place to edit while a cast to a private field yields undefined
+  // on a rename - which reads as "no default supplied" and silently falls back to three.
+  readonly MAX_RETRIES = 3;
   private readonly BASE_DELAY = 1000;
   private readonly MAX_DELAY = 30000;
   private readonly JITTER_FACTOR = 0.1;
