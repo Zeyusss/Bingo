@@ -6,6 +6,7 @@ import {
   flexRender,
 } from '@tanstack/react-table';
 import { useQuery } from '@tanstack/react-query';
+import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
 import axiosInstance from 'apps/seller-ui/src/utils/axiosInstance';
@@ -81,11 +82,22 @@ const SellerPayments = () => {
     },
   })
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isPending, isError, fetchStatus } = useQuery({
     queryKey: ['seller-payments', queryString],
     queryFn: () => fetchPayments(queryString),
     staleTime: 1000 * 60 * 5,
   });
+  // What the read has actually told this page, asked once instead of inferred from `isLoading`.
+  // `!isLoading` is true for a paused read as well as for a failed one, so the words below used to
+  // call a paused request "could not be read" and print figures for a shop whose read had not
+  // answered - the shape `readStateOf` exists to stop.
+  const readState = readStateOf(
+    { isPending, isLoading, isError, fetchStatus, data },
+    (payload) => Array.isArray((payload as any)?.payments) && (payload as any).payments.length === 0,
+  );
+  // A settled answer whose refetch is paused is a figure that is true as of a read that has not
+  // been refreshed, which is a different claim from a current one and has to say so.
+  const readIsStale = readStateIsStale({ data, fetchStatus });
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
@@ -115,17 +127,29 @@ const SellerPayments = () => {
   const summary = data?.summary;
   const paymentsRead = Array.isArray(data?.payments);
   // The state word for a figure this page does not have, in the voice the wallet badge already uses
-  // fifteen lines up: "reading" while the request is in flight, "could not be read" once it is not.
-  const figureState = isLoading ? "reading" : "could not be read";
+  // fifteen lines up, and with three words rather than two: "reading" while a fetch is in flight,
+  // "not read yet" for a read that has not answered and is not coming until the connection returns,
+  // "could not be read" only once the read has actually failed. Two words forced the paused read
+  // into one of the other two, and both of those state a fact about the shop.
+  const figureState =
+    readState === "failed" ? "could not be read" : readState === "paused" ? "not read yet" : "reading";
   const figureText = (value: unknown): string =>
-    typeof value === "number" && Number.isFinite(value) ? formatEgp(value) : figureState;
+    typeof value === "number" && Number.isFinite(value)
+      ? readIsStale
+        ? `${formatEgp(value)} as of the last read`
+        : formatEgp(value)
+      : figureState;
   // The count is a figure too, and "0 payments" over an empty list is the same false statement in
   // the header as it is in the body.
   const countText = paymentsRead
-    ? `${pagination.total} payments`
-    : isLoading
-      ? "reading payments"
-      : "payments could not be read";
+    ? readIsStale
+      ? `${pagination.total} payments as of the last read`
+      : `${pagination.total} payments`
+    : readState === "failed"
+      ? "payments could not be read"
+      : readState === "paused"
+        ? "payments not read yet"
+        : "reading payments";
 
   // The wallet, for the one figure on this page that is money in hand. Same key and same fetch
   // as the withdrawals page, so the two screens read one balance: this page's own totals are
@@ -145,12 +169,25 @@ const SellerPayments = () => {
     typeof walletAvailable === "number" && Number.isFinite(walletAvailable) ? walletAvailable : undefined;
   // A read that failed, or one that came back without a figure, says so. Printing 0.00 for it
   // would state a fact about the seller's balance that this page does not have.
+  const walletState = readStateOf({
+    isPending: wallet.isPending,
+    isLoading: wallet.isLoading,
+    isError: wallet.isError,
+    fetchStatus: wallet.fetchStatus,
+    data: wallet.data,
+  });
+  const walletIsStale = readStateIsStale({ data: wallet.data, fetchStatus: wallet.fetchStatus });
   const availableText =
     availableMinor !== undefined
-      ? `Available to withdraw: ${formatEgp(availableMinor / 100)}`
-      : wallet.isLoading
+      ? `Available to withdraw: ${formatEgp(availableMinor / 100)}${walletIsStale ? " as of the last read" : ""}`
+      : walletState === "reading"
         ? "Available to withdraw: reading your wallet"
-        : "Available to withdraw: could not be read just now";
+        : walletState === "paused"
+          ? "Available to withdraw: not read yet"
+          : // A settled payload with no figure in it is a payload this page cannot read the balance
+            // from, which is the same sentence as a failed read for this one figure - and not the
+            // same as zero, which is what the page printed before row 1846's rule reached it.
+            "Available to withdraw: could not be read just now";
 
   const columns = useMemo(
     () => [
@@ -499,7 +536,7 @@ const SellerPayments = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {readState === "reading" ? (
               <TableRow>
                 <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
                   <div className="flex flex-col items-center justify-center space-y-3">
@@ -508,7 +545,29 @@ const SellerPayments = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : !paymentsRead ? (
+            ) : readState === "paused" ? (
+              // A read that has not answered and is not coming until the connection returns. It is
+              // neither loading nor failed, and the failure sentence below told a seller their
+              // payments could not be read while nothing had been refused.
+              <TableRow>
+                <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
+                  <div className="flex flex-col items-center justify-center space-y-3">
+                    <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center">
+                      <span className="text-2xl">📶</span>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-gray-600 font-semibold font-[Work Sans]">
+                        Your payments have not been read yet
+                      </p>
+                      <p className="text-sm text-gray-500 font-[Work Sans]">
+                        Nothing has gone wrong with them: this page reads them from the server, and the
+                        request is waiting for a connection. It will go on its own when one returns.
+                      </p>
+                    </div>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ) : readState === "failed" ? (
               // A failed read is not an empty list. "No confirmed payments yet" over a request that
               // never answered tells a seller their shop has taken nothing, which is the same false
               // statement as the 0.00 badges above it, one row further down.
@@ -530,7 +589,7 @@ const SellerPayments = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : table.getRowModel().rows.length === 0 ? (
+            ) : readState === "empty" || table.getRowModel().rows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
                   <div className="flex flex-col items-center justify-center space-y-3">

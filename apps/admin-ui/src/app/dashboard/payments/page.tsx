@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { readStateOf } from "@packages/utils/query-read-state";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
@@ -145,7 +146,7 @@ const PaymentsPage = () => {
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
-  const { data, isLoading, isError, refetch } = useQuery<
+  const { data, isLoading, isPending, isError, fetchStatus, refetch } = useQuery<
     OrdersApiResponse,
     Error,
     OrdersApiResponse
@@ -181,6 +182,13 @@ const PaymentsPage = () => {
       ? data
       : { orders: [], currentPage: 1, totalPages: 1 };
   const orders = safeData.orders;
+  // What the read has answered, asked once. `!isError` is true for a paused read as well, so the
+  // empty arm below printed "No payments found" and the header printed "0 payments" for a
+  // request nothing had answered - a statement about the shop's money made from silence.
+  const readState = readStateOf(
+    { isPending, isLoading, isError, fetchStatus, data },
+    (payload) => Array.isArray((payload as any)?.orders) && (payload as any).orders.length === 0,
+  );
   // A page can sit past the end when the data behind it shrinks - the sweep
   // soft-deletes rows, or a filter in another tab moved them - and the pager
   // then says "Page 3 of 2" until something is touched. Step back to the last
@@ -202,8 +210,13 @@ const PaymentsPage = () => {
         </div>
         <div className="flex items-center gap-4">
           <div className="text-sm text-gray-500">
-            {safeData.total ?? orders.length}{" "}
-            {(safeData.total ?? orders.length) === 1 ? "payment" : "payments"}
+            {readState === "failed" || readState === "paused"
+              ? readState === "paused"
+                ? "payments not read yet"
+                : "payments could not be read"
+              : `${safeData.total ?? orders.length} ${
+                  (safeData.total ?? orders.length) === 1 ? "payment" : "payments"
+                }`}
           </div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
@@ -283,13 +296,20 @@ const PaymentsPage = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {readState === "reading" ? (
               <TableRow>
                 <TableCell colSpan={7} className="text-center py-8">
                   <div className="flex items-center justify-center space-x-2">
                     <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-blue-600"></div>
                     <span>Loading payments...</span>
                   </div>
+                </TableCell>
+              </TableRow>
+            ) : readState === "paused" ? (
+              <TableRow>
+                <TableCell colSpan={7} className="text-center py-8 text-gray-500">
+                  This list has not been read yet. Nothing has gone wrong with it: the request is
+                  waiting for a connection, and the rows will appear on their own when one returns.
                 </TableCell>
               </TableRow>
             ) : !isError && orders.length === 0 ? (

@@ -29,10 +29,11 @@
  *      the two arms agree by construction rather than by luck - but they are not two
  *      proofs, and the spec says which case pins which.
  *   3. No data, a fetch in flight, is `reading`. `isLoading` is `isPending &&
- *      isFetching`, so this arm and rule 5 divide the no-data world between them. The
- *      order of 2 and 3 is belt-and-braces rather than load-bearing: a fetch cannot be
- *      in flight and paused at once, so moving 3 above 2 changes no answer, and nothing
- *      here claims it does.
+ *      isFetching`, so this arm and rule 5 divide the no-data world between them. On the
+ *      order of 2 and 3: no case can tell the two orders apart, because a fetch cannot be
+ *      in flight and paused at once. Reordering them and seeing every case stay green is
+ *      not evidence the order is right - it is the absence of a case that could see the
+ *      difference.
  *   4. No data and an error is `failed`.
  *   5. No data, nothing in flight and no error is `paused` too: nothing has answered and
  *      nothing is coming until something changes. A disabled query, an idle query and a

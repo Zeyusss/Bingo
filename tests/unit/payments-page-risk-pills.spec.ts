@@ -54,9 +54,14 @@ describe("the payments page names money at risk and money owed", () => {
     // omits is absent rather than NaN, and a response that never arrived prints no figure at all.
     expect(PAGE).not.toMatch(/const summary = data\?\.summary \|\| \{/);
     expect(PAGE).toMatch(/const summary = data\?\.summary;/);
-    expect(PAGE).toMatch(
-      /typeof value === "number" && Number\.isFinite\(value\) \? formatEgp\(value\) : figureState/,
-    );
+    // The figure's own guard, in its current shape: a finite number prints a figure, and
+    // anything else names the state of the request. The expression grew a second arm when a
+    // settled-but-paused read started saying "as of the last read", so this pins the guard
+    // itself rather than the whole ternary - a case that pinned the ternary's text redded on a
+    // change that kept the rule it was written for.
+    expect(PAGE).toMatch(/typeof value === "number" && Number\.isFinite\(value\)/);
+    expect(PAGE).toMatch(/formatEgp\(value\)/);
+    expect(PAGE).toMatch(/: figureState;/);
     expect(PAGE).toMatch(/\(summary\?\.owedUnknownCount \|\| 0\) > 0/);
   });
 });

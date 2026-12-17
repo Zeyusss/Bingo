@@ -1,6 +1,7 @@
 "use client";
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { readStateOf } from "@packages/utils/query-read-state";
 import { toast } from "react-hot-toast";
 import { CheckCircle2, ChevronRight, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
@@ -447,8 +448,27 @@ const WithdrawalsQueuePage = () => {
         ? `This request is on ${retiredRailLabels}, ${retiredRailIs}. It cannot go through its rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here.`
         : `These ${retiredRailCount} requests are on ${retiredRailLabels}, ${retiredRailIs}. None of them can go through their rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here.`;
   const tableRows = showingPaid ? paidRows : rows;
-  const tableBusy = showingPaid ? paidQueue.isLoading : queue.isLoading;
-  const tableFailed = showingPaid ? paidQueue.isError : queue.isError;
+  // What each read has actually answered, asked once instead of inferred from `isLoading`.
+  // `!isLoading` is true for a paused read, so the two arms below used to treat a paused queue
+  // as an empty one - "Nothing is waiting" over a list nobody had read - and the cards printed
+  // four zeros for money that had not been counted.
+  const emptyRows = (payload: any) => Array.isArray(payload?.rows) && payload.rows.length === 0;
+  const queueState = readStateOf(
+    { isPending: queue.isPending, isLoading: queue.isLoading, isError: queue.isError, fetchStatus: queue.fetchStatus, data: queue.data },
+    emptyRows,
+  );
+  const paidState = readStateOf(
+    { isPending: paidQueue.isPending, isLoading: paidQueue.isLoading, isError: paidQueue.isError, fetchStatus: paidQueue.fetchStatus, data: paidQueue.data },
+    emptyRows,
+  );
+  const tableState = showingPaid ? paidState : queueState;
+  const tableBusy = tableState === "reading";
+  const tableFailed = tableState === "failed";
+  const tablePaused = tableState === "paused";
+  // A figure is only printed when a read answered it. A paused read is not a zero, and the dash
+  // is what this page already uses for a figure it does not have.
+  const figureOf = (state: string, count: number): string | number =>
+    state === "failed" || state === "paused" ? "\u2014" : count;
   const tableHasMore = showingPaid
     ? paidQueue.data?.hasMore === true
     : queue.data?.hasMore === true;
@@ -486,18 +506,18 @@ const WithdrawalsQueuePage = () => {
         <div className="flex gap-3">
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
             <div className="text-xs text-gray-500">Waiting</div>
-            <div className="text-lg font-semibold text-gray-900">{queue.isError ? "\u2014" : pending.length}</div>
+            <div className="text-lg font-semibold text-gray-900">{figureOf(queueState, pending.length)}</div>
           </div>
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
             <div className="text-xs text-gray-500">Approved, not paid</div>
-            <div className="text-lg font-semibold text-gray-900">{queue.isError ? "\u2014" : approved.length}</div>
+            <div className="text-lg font-semibold text-gray-900">{figureOf(queueState, approved.length)}</div>
           </div>
           {/* Its own figure rather than a sub-line under the one beside it: a sub-line
               buried the count between two wrapped labels and made the reader learn that it
               was excluded from the number above. A card says it without an explanation. */}
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
             <div className="text-xs text-gray-500">Refused</div>
-            <div className="text-lg font-semibold text-gray-900">{queue.isError ? "\u2014" : refused.length}</div>
+            <div className="text-lg font-semibold text-gray-900">{figureOf(queueState, refused.length)}</div>
           </div>
           {/* The way in to the rows that already went out. It is a button as well as a count
               because those rows are a different read: without it the settled figures are in
@@ -517,7 +537,7 @@ const WithdrawalsQueuePage = () => {
             <div>
               <div className={`text-xs ${showingPaid ? "text-gray-300" : "text-gray-500"}`}>Paid</div>
               <div className="text-lg font-semibold">
-                {paidQueue.isError ? "\u2014" : paidRows.length}
+                {figureOf(paidState, paidRows.length)}
               </div>
             </div>
             {/* A chevron, a hover state and a focus ring: with none of them this sat in a row
@@ -628,7 +648,15 @@ const WithdrawalsQueuePage = () => {
                 its own limiter (30 a minute per admin, answering 429), so a refusal is
                 reachable with nothing else going wrong. The failure is stated above the
                 table, and this sentence only renders once a read has succeeded. */}
-            {!tableBusy && !tableFailed && tableRows.length === 0 ? (
+            {tablePaused ? (
+              <TableRow className="max-[1199px]:block max-[1199px]:rounded-xl max-[1199px]:border max-[1199px]:border-gray-200 max-[1199px]:bg-white max-[1199px]:p-4">
+                <TableCell colSpan={showingPaid ? 5 : 6} className="py-10 text-center text-gray-500 max-[1199px]:block max-[1199px]:p-0">
+                  This queue has not been read yet. Nothing has gone wrong with it: the request is
+                  waiting for a connection, and the rows will appear on their own when one returns.
+                </TableCell>
+              </TableRow>
+            ) : null}
+            {!tableBusy && !tableFailed && !tablePaused && tableRows.length === 0 ? (
               <TableRow className="max-[1199px]:block max-[1199px]:rounded-xl max-[1199px]:border max-[1199px]:border-gray-200 max-[1199px]:bg-white max-[1199px]:p-4">
                 <TableCell colSpan={showingPaid ? 5 : 6} className="py-10 text-center text-gray-500 max-[1199px]:block max-[1199px]:p-0">
                   {showingPaid
