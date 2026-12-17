@@ -1681,12 +1681,16 @@ const WithdrawalsPage = () => {
             <span className={`mt-1 block text-xs ${tooMuch || belowMinimum ? "text-rose-600" : "text-gray-500"}`}>
               {!open
                 ? "You can enter an amount once withdrawals open."
-                : liveDestinations.length === 0 && (availableMinor ?? 0) > 0
-                  ? // A figure the seller cannot act on: there is money to ask for and nothing that
-                    // can receive it. `availableMinor` is the value the "Available balance" headline
-                    // prints above, read here rather than derived a second time, so the headline and
-                    // this decision cannot disagree. With nothing earned the ceiling still prints: the
-                    // headline and the form show the same 0.00, and nothing is wrong.
+                : liveDestinations.length === 0
+                  ? // No destination can receive money, so nothing is quoted: not a ceiling, and not
+                    // a zero either. The sentence this replaces told a seller to "choose where the
+                    // money should go" over a picker whose only option is the empty one, and said
+                    // "right now" about a state that lasts until they add a rail. That option has two
+                    // arms - "Add a payout destination first" when nothing is saved, above, and "No
+                    // destination can receive money" when every saved destination is retired - and
+                    // this line is suppressed over both, because neither can send anything. The
+                    // amount the headline prints is the balance; this line is the offer, and there
+                    // is no offer to make.
                     null
                   : ceiling.binding === "cooling"
                   ? // The reason and the hour are already stated under the destination field, in

@@ -31,7 +31,17 @@ import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/wit
 
 const http = axiosInstance as any;
 
-const serve = (wallet: Record<string, any>, statement: any[] = []) => {
+const liveDestination = {
+  id: "d1",
+  type: "bank",
+  masked: "•••• 4821",
+  verifiedStatus: "verified",
+  isDefault: true,
+  payableAfter: null,
+  capability: { state: "live", payable: true, reason: null },
+};
+
+const serve = (wallet: Record<string, any>, statement: any[] = [], destinations: any[] = []) => {
   http.get.mockImplementation((url: string) => {
     if (url.includes("/seller/wallet")) {
       return Promise.resolve({
@@ -49,7 +59,7 @@ const serve = (wallet: Record<string, any>, statement: any[] = []) => {
       });
     }
     if (url.includes("/payout-destinations")) {
-      return Promise.resolve({ data: { destinations: [] } });
+      return Promise.resolve({ data: { destinations } });
     }
     return Promise.resolve({ data: { withdrawals: [] } });
   });
@@ -68,7 +78,10 @@ afterEach(() => {
 });
 
 it("shows nothing available and the shortfall, never a negative headline", async () => {
-  serve({ availableMinor: 0, owedMinor: 20000 });
+  // A destination is served here on purpose. "Two places say 0.00 and agree" is a claim about a
+  // seller who can act on the figure; with nothing that can receive money the form's line is
+  // suppressed instead of agreeing with the headline, and the case below is the one that says so.
+  serve({ availableMinor: 0, owedMinor: 20000 }, [], [liveDestination]);
 
   renderPage();
 
@@ -88,6 +101,18 @@ it("shows nothing available and the shortfall, never a negative headline", async
   expect(shortfall.textContent).not.toMatch(/refunds and chargebacks|chargeback/i);
   // The minus sign never reaches the screen.
   expect(screen.queryByText(/-200\.00 EGP/)).toBeNull();
+});
+
+it("offers no ceiling at all when no destination can receive money", async () => {
+  // Absolute, not "no positive ceiling": at 0.00 the old line still told the seller to choose a
+  // destination from a picker that had none, and said "right now" about a state that lasts until
+  // they add a rail. The headline is where the balance is read; this line is the offer.
+  serve({ availableMinor: 0, owedMinor: 0 }, [], []);
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("0.00 EGP")).toBeTruthy());
+  expect(screen.queryByText(/You can withdraw up to/)).toBeNull();
 });
 
 it("says nothing about a shortfall when the balance is positive", async () => {
@@ -294,10 +319,15 @@ it("states a hold larger than the shortfall as its own figure, not a slice of it
   expect(shortfall.textContent).not.toContain("The movements below show");
 });
 
-// The state the suppression is for: money to withdraw and nowhere for it to go. The picker says
-// why, and a ceiling beside it would be a figure the seller cannot act on, over a control that
-// cannot send it. The 0.00 case above is the other side of the same line: with nothing earned the
-// ceiling still prints, because the headline and the form have to show the same figure.
+// The state the suppression is for: nothing that can receive money, whatever the balance. The
+// picker says why, and a ceiling beside it would be a figure the seller cannot act on, over a
+// control that cannot send it.
+//
+// The 0.00 case above differs from this one by destination, not by balance: it serves a live
+// destination, so the ceiling prints there because there is somewhere for the money to go. An
+// earlier cut suppressed the line only when the balance was above zero, which left a seller at
+// 0.00 reading "choose where the money should go" over a picker that had nothing in it. That
+// balance term is gone, so the two cases now separate on the destination alone.
 it("quotes no ceiling when there is money to withdraw and nothing that can receive it", async () => {
   serve({ availableMinor: 45000, owedMinor: 0 });
 
