@@ -632,7 +632,6 @@ const ALLOWED = [
 // Generated from the tree in the commit that added the rule, so it describes
 // what exists rather than what should.
 const LIMITER_BASELINE = [
-  { method: "DELETE", path: "/chatting/api/message/:messageId", basis: "edge-limiter", reason: "deletes one message; the handler resolves the caller from the session by role and matches it against the message, so scope does the work and the api-chatting mount's 200 a minute per address bounds the rate" },
   { method: "POST", path: "/product/api/abandoned-cart/admin/force-trigger/:userId", basis: "edge-limiter", reason: "mails one buyer a real reminder to the userId in the path, and reads the whole abandoned-cart table to find that cart. The api-product mount's 200 a minute per address is the only rate bound and it counts requests, not emails - sufficiency is queue row 487" },
   { method: "PUT", path: "/product/api/abandoned-cart/opt-out", basis: "edge-limiter", reason: "sets one flag on the caller's own row (optOutOfCartEmails(req.user.id)); scope does the work and the api-product mount's 200 a minute per address bounds the rate" },
   { method: "POST", path: "/product/api/abandoned-cart/unsubscribe-by-link", basis: "edge-limiter", reason: "the unsubscribe confirm form (row 1691): the link's signed token is the credential and the write sets one flag, so the token does the work and the api-product mount's 200 a minute per address is the whole rate bound; a per-account bucket would only punish everyone behind a shared address, and the GET beside it writes nothing" },

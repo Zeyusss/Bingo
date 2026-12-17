@@ -58,6 +58,33 @@ const anyCsrf = requireCsrf(["user", "seller"]);
  router.get("/get-seller-conversations",isAuthenticated,isSeller,getSellerConversations);
  router.get("/get-messages/:conversationId",isAuthenticated,fetchMessages);
  router.get("/get-seller-messages/:conversationId",isAuthenticated,isSeller,fetchSellerMessages);
- router.delete("/message/:messageId",isAuthenticated,anyCsrf,deleteMessage);
+// The last write in this file with no limiter on it. The register row for it asks for a limiter on
+// the message delete, keyed per account rather than per address; the number is not repeated here
+// because the register is not in this tree and a reader cannot resolve it. Deleting a message
+// writes the message row and the conversation's index, and an authenticated loop here
+// is the same cost as the loop the create route above is limited for - so it carries
+// the same shape rather than a name a reader has to go and find: thirty a minute per
+// account, keyed on the account after the guards, and built inline at the registration
+// because static analysis only counts a limiter it can see built there.
+ router.delete(
+   "/message/:messageId",
+   isAuthenticated,
+   anyCsrf,
+   rateLimit({
+     windowMs: 60 * 1000,
+     max: 30,
+     store: new RedisRateLimitStore("message-delete"),
+     standardHeaders: true,
+     legacyHeaders: false,
+     keyGenerator: (req: any) =>
+       `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+     message: {
+       success: false,
+       message: "Too many messages withdrawn. Please wait a minute and try again.",
+       retryAfter: 60,
+     },
+   }),
+   deleteMessage,
+ );
 
  export default router;
