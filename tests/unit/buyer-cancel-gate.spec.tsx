@@ -291,8 +291,12 @@ it("says nothing about finishing a refund on a fully refunded order", async () =
   render(<OrderPage />);
   await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
 
+  // One assertion, not two: the phrase this case used to also search for ("finishing the rest of
+  // the refund") exists only in comments - refund-in-flight.ts:4 and refund-in-flight.spec.ts:2 -
+  // and the page prints the state through the `refund-finishing` test id above. A query for words
+  // the page cannot print is a line that cannot fail, so it was deleted rather than left as
+  // coverage. The absence assertion above is the one that would catch a refund line on this row.
   expect(screen.queryByTestId("refund-finishing")).toBeNull();
-  expect(screen.queryByText(/finishing the rest of the refund/)).toBeNull();
 });
 
 it("hides the button when the row cannot price the remainder at all", async () => {
