@@ -33,7 +33,7 @@ jest.mock("apps/seller-ui/src/utils/reauth-prompt", () => ({
 }));
 
 import React from "react";
-import { fireEvent, render, waitFor, cleanup, screen } from "@testing-library/react";
+import { fireEvent, render, waitFor, cleanup, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
@@ -91,6 +91,19 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
+// The trigger's accessible name is "Archive " plus the rail it names, so these cases match it on
+// the verb and not on the rail: a destination name is copy, and a case about which confirmation is
+// open should not go red when that copy is reworded. The pattern excludes the confirmation's own
+// "Archive it", so the two states stay distinguishable - that difference is what every case here
+// asserts. It is scoped to the picker's own cell, so a control on another row cannot satisfy it.
+const archiveTrigger = (select: HTMLSelectElement) => {
+  // The row that holds the picker and the two destination controls. Scoping here keeps the
+  // retired block's own control, on another part of the page, out of these cases.
+  const row = select.closest("div.mt-5.grid");
+  if (!row) throw new Error("the picker's row is not where this spec expects it");
+  return within(row as HTMLElement).findByRole("button", { name: /^archive (?!it$)/i });
+};
+
 describe("the archive confirmation follows the destination, not the position", () => {
   it("closes when the picker moves to another destination", async () => {
     serve();
@@ -98,13 +111,13 @@ describe("the archive confirmation follows the destination, not the position", (
     const select = await picker();
 
     fireEvent.change(select, { target: { value: "dest-a" } });
-    fireEvent.click(await screen.findByRole("button", { name: /archive this destination/i }));
+    fireEvent.click(await archiveTrigger(select));
     expect(screen.getByRole("button", { name: /archive it/i })).toBeTruthy();
 
     fireEvent.change(select, { target: { value: "dest-b" } });
 
     // Closed, not carried over: the trigger is back and no confirmation is open on B.
-    expect(await screen.findByRole("button", { name: /archive this destination/i })).toBeTruthy();
+    expect(await archiveTrigger(select)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /archive it/i })).toBeNull();
     expect(http.delete).not.toHaveBeenCalled();
   });
@@ -118,7 +131,7 @@ describe("the archive confirmation follows the destination, not the position", (
     const select = await picker();
 
     fireEvent.change(select, { target: { value: "dest-a" } });
-    fireEvent.click(await screen.findByRole("button", { name: /archive this destination/i }));
+    fireEvent.click(await archiveTrigger(select));
     fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "This destination has a withdrawal that has not finished.",
@@ -130,6 +143,6 @@ describe("the archive confirmation follows the destination, not the position", (
     // about a destination that has none.
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(screen.queryByText(/has not finished/)).toBeNull();
-    expect(screen.getByRole("button", { name: /archive this destination/i })).toBeTruthy();
+    expect(await archiveTrigger(select)).toBeTruthy();
   });
 });
