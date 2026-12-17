@@ -561,6 +561,19 @@ function ProfileContent() {
       ? deliveryClassOf(order.deliveryStatus)
       : 'bg-gray-100 text-gray-700 border-gray-200';
     const refundWords = headline ? null : refundWordsFor(order);
+    // A label the reader took from the row's own record rather than from a live state reads as
+    // progress it cannot show: "Ordered" on a row with no history is the step the record states,
+    // not the first step of a story. The card keeps the chip and prints the reader's sentence
+    // under it - for that arm only, so an ordinary row keeps the layout it has (row 2873).
+    //
+    // The arm is named by the payload's own field and by nothing else. There is no fallback on the
+    // sentence's words: a comparison across the deployment boundary would go quiet the first time
+    // the service changed one of them while a browser held an older bundle, and it would go quiet
+    // without an error, which is the state this row was filed about.
+    //
+    // The cost, named here so it is a decision and not a surprise: a bundle older than the field
+    // prints nothing on this card until it is redeployed, for one deploy after the field ships.
+    const recordStepSentence = headline?.recordStep === true ? headline.sentence : null;
     return (
     <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors">
       <div className="flex items-center gap-4">
@@ -589,6 +602,11 @@ function ProfileContent() {
         </span>
         {refundWords && (
           <p className="text-xs text-gray-600 mt-1">{refundWords}</p>
+        )}
+        {recordStepSentence && (
+          <p data-testid="recent-order-record-step" className="text-xs text-gray-600 mt-1">
+            {recordStepSentence}
+          </p>
         )}
       </div>
     </div>

@@ -13,6 +13,16 @@ export type OrderHeadlineView = Readonly<{
   /** This sentence is addressed to the buyer, not the person reading the seller's list. */
   buyerUpdate: boolean;
   refundDetail?: Readonly<{ sentence: string; buyerUpdate: boolean }>;
+  /**
+   * The label came from the row's own record rather than from a live state, so the sentence is
+   * the one that says what the record can and cannot show.
+   *
+   * A field rather than a comparison against this module's copy of the sentence: the payload is
+   * built by the service and read by a bundle that may be days older, so a surface keying on the
+   * text would go quiet the first time one word of the sentence changed on the other side, and
+   * quiet is the pre-fix state (row 2873).
+   */
+  recordStep?: true;
 }>;
 
 export const ORDER_HEADLINE_UNAVAILABLE: OrderHeadlineView = {
@@ -47,7 +57,7 @@ export const LEGACY_RECORD_SENTENCE =
  */
 export const recordStepHeadline = (deliveryStatus?: string | null): OrderHeadlineView | null =>
   isDeliveryStatus(deliveryStatus)
-    ? { label: deliveryLabelOf(deliveryStatus), sentence: LEGACY_RECORD_SENTENCE, buyerUpdate: false }
+    ? { label: deliveryLabelOf(deliveryStatus), sentence: LEGACY_RECORD_SENTENCE, buyerUpdate: false, recordStep: true }
     : null;
 
 /** Use the existing buyer readings and words. The new precedence table is not applied here. */
@@ -117,12 +127,23 @@ export function orderHeadlineForScreen(
     const moneySpeaks = refund.kind === "status" || refund.kind === "settled" || refund.kind === "partial";
     const moneySentence = (moneySpeaks ? refund.line : null) ??
       (moneyOutcome.kind === "taken_back_by_bank" ? CHARGEBACK_LOST_LINE : refundLineFor("disputed"));
+    // Three sources can fill the sentence slot on this arm, and the field that names the record
+    // step has to follow whichever one did. Chained as `??` it served the record sentence with no
+    // field whenever a disputed row had no log, which is a card that prints nothing (row 2873),
+    // so the source is named here rather than chained.
+    const stepView = recordStepHeadline(record.deliveryStatus);
+    const sentenceSource = ordinary ? "state" as const : stepView ? "record" as const : "unavailable" as const;
     return {
       label: moneySpeaks ? refund.label : refundLabelFor("disputed"),
       // Only the step's own sentence survives in the slot, and a row with no log keeps the
       // sentence that says why its progress is missing rather than losing it to this arm.
-      sentence: ordinary?.sentence ?? recordStepHeadline(record.deliveryStatus)?.sentence ?? ORDER_HEADLINE_UNAVAILABLE.sentence,
+      sentence: sentenceSource === "state"
+        ? ordinary!.sentence
+        : sentenceSource === "record"
+          ? stepView!.sentence
+          : ORDER_HEADLINE_UNAVAILABLE.sentence,
       buyerUpdate: ordinary?.buyerUpdate ?? false,
+      ...(sentenceSource === "record" ? { recordStep: true as const } : {}),
       refundDetail: { sentence: moneySentence, buyerUpdate: true },
     };
   }
