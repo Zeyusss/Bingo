@@ -295,8 +295,22 @@ const ACTOR_WORDS: Record<OrderEventActor, string> = {
   provider: "Payment provider",
 };
 
+/**
+ * The word for an actor the record does not name: an event written without one, or with a
+ * token this build does not know. Both are one fact to the admin reading the log - nobody
+ * knows who did it - so both read the same way, and the token itself is never printed.
+ *
+ * The empty string this used to answer left the line as "12 Dec 2026, 11:00Refund settled":
+ * the date ran into the sentence with nothing between them, which reads as a broken render
+ * rather than as a fact about the record (row 2876). The separator in the panel is drawn
+ * only around a word, so the fallback is a word rather than punctuation.
+ */
+export const ACTOR_NOT_RECORDED = "Actor not recorded";
+
 export const actorWords = (actorType?: string | null): string =>
-  actorType && actorType in ACTOR_WORDS ? ACTOR_WORDS[actorType as OrderEventActor] : "";
+  actorType && actorType in ACTOR_WORDS
+    ? ACTOR_WORDS[actorType as OrderEventActor]
+    : ACTOR_NOT_RECORDED;
 
 /** When it happened: a date and a time, because a case's log is read against the clock. */
 export const eventWhen = (at?: string | null): string => {
