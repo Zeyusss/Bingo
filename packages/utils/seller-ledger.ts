@@ -67,7 +67,7 @@ export type OrderForLedger = {
   status?: string | null;
   isDeleted?: boolean | null;
   paymentMethod?: string | null;
-  total?: number | null;
+  total: number | null;
   /**
    * The payment this order belongs to. One payment can carry several orders, which is why
    * it is here: a chargeback's figure is the payment's, and the share of it that belongs to
@@ -82,10 +82,10 @@ export type OrderForLedger = {
    * unknown fee rather than a free order.
    */
   platformFeeRecordedAt?: Date | string | null;
-  refundedMinor?: number | null;
-  refundSettledMinor?: number | null;
-  refundStatus?: string | null;
-  refundUnattributedAt?: Date | string | null;
+  refundedMinor: number | null;
+  refundSettledMinor: number | null;
+  refundStatus: string | null;
+  refundUnattributedAt: Date | string | null;
   fundsHeldBy?: string | null;
   /**
    * What a person recorded the bank took on this order, written by the

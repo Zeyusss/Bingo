@@ -144,14 +144,17 @@ export const refundReservedOf = (order: {
 };
 
 export const orderMoneyOf = (order: {
-  total?: number | null;
+  // The five the revenue fold reads are required, so a caller that did not select one is a
+  // compile error rather than a zero. The fee fields stay optional: they are read as "not
+  // recorded" and a missing one is a real answer the screens say out loud.
+  total: number | null;
+  refundedMinor: number | null;
+  refundStatus: string | null;
+  refundUnattributedAt: Date | string | null;
+  refundSettledMinor: number | null;
   paymentMethod?: string | null;
   platformFeeMinor?: number | null;
   platformFeeRecordedAt?: Date | string | null;
-  refundedMinor?: number | null;
-  refundStatus?: string | null;
-  refundUnattributedAt?: Date | string | null;
-  refundSettledMinor?: number | null;
 }): OrderMoney => {
   const netRevenue = netRevenueOf(order);
   const totalMinor = totalMinorOf(order.total);
@@ -200,14 +203,17 @@ export type EarningsReading =
     };
 
 export const earningsReadingOf = (order: {
-  total?: number | null;
+  // The same five required fields as the fold it passes the object to, for the same reason: this
+  // function hands the whole object on, so an optional field here would let a select that missed a
+  // column reach the revenue fold as a zero.
+  total: number | null;
+  refundedMinor: number | null;
+  refundStatus: string | null;
+  refundUnattributedAt: Date | string | null;
+  refundSettledMinor: number | null;
   paymentMethod?: string | null;
   platformFeeMinor?: number | null;
   platformFeeRecordedAt?: Date | string | null;
-  refundedMinor?: number | null;
-  refundStatus?: string | null;
-  refundUnattributedAt?: Date | string | null;
-  refundSettledMinor?: number | null;
   chargebackLostMinor?: number | null;
 }): EarningsReading => {
   const money = orderMoneyOf(order);

@@ -1525,7 +1525,7 @@ export const feeUnknownForShop = async (
   let count = 0;
   for (const order of orders) {
     if (isCashOnDelivery(order.paymentMethod)) continue;
-    const money = orderMoneyOf(order as any) as { feeRecorded?: boolean };
+    const money = orderMoneyOf(order) as { feeRecorded?: boolean };
     if (money.feeRecorded !== false) continue;
     count += 1;
     if (orderIds.length < 20) orderIds.push(order.id);

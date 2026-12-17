@@ -105,11 +105,14 @@ export type OrderPaymentSummary = {
  */
 export type OrderPaymentRow = {
   status?: string | null;
-  total?: number | null;
-  refundStatus?: string | null;
+  // The five the revenue fold reads are required, so a caller cannot pass a row whose select missed
+  // one and have it priced as a zero. Each is still nullable: a row that genuinely holds null reads
+  // as null.
+  total: number | null;
+  refundStatus: string | null;
   refundCaseCloseReason?: CaseRefundCloseReason | null;
-  refundedMinor?: number | null;
-  refundSettledMinor?: number | null;
+  refundedMinor: number | null;
+  refundSettledMinor: number | null;
   refundOwedMinor?: number | null;
   /**
    * The money already returned when the cap was recorded. `refundOwedReading` reads it
@@ -120,7 +123,7 @@ export type OrderPaymentRow = {
    * `refundSettledMinor`. Optional because the column is nullable and older rows carry null.
    */
   refundSettledBaseMinor?: number | null;
-  refundUnattributedAt?: Date | string | null;
+  refundUnattributedAt: Date | string | null;
   /**
    * When the bank decided a chargeback against this order, if it has. The status stays
    * "disputed" after the loss, so this is the only field on the row that separates an

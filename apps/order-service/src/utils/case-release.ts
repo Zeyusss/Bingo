@@ -151,7 +151,7 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
     return { released: false, amountMinor: 0, reason: "already_released" };
   }
 
-  const money = orderMoneyOf(order as any);
+  const money = orderMoneyOf(order);
   // The mark is written from here rather than only from the post-commit path: this
   // function is what the decision's own transaction runs, so a refusal on the request
   // path used to leave the row unmarked until the next sweep got round to it, and a

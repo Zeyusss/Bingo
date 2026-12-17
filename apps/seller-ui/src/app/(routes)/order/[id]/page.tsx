@@ -455,7 +455,21 @@ const Page = () => {
   // status, so a refunded order read "Paid" in amber with nothing but the colour
   // telling it apart from a paid one, and the total was printed as though the
   // seller had been paid all of it.
-  const payment = orderPaymentSummary(order, paid, order?.state ?? null);
+  // The five the money fold reads are stated rather than left to the payload: orderPaymentSummary
+  // requires them, so a select that missed a column is a compile error instead of a zero. `?? null`
+  // is the same value the fold read from an absent field before, so nothing here moves a figure.
+  const payment = orderPaymentSummary(
+    {
+      ...order,
+      total: order.total ?? null,
+      refundStatus: order.refundStatus ?? null,
+      refundedMinor: order.refundedMinor ?? null,
+      refundSettledMinor: order.refundSettledMinor ?? null,
+      refundUnattributedAt: order.refundUnattributedAt ?? null,
+    },
+    paid,
+    order?.state ?? null,
+  );
   // Once a second money figure sits under the gross, the gross is context: three
   // numbers all wearing the page's accent is three numbers nobody reads first.
   const grossIsContext =

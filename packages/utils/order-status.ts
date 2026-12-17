@@ -261,11 +261,17 @@ export const NET_MONEY_SELECT = {
  * never took, and that is the anomaly a person has to be able to see.
  */
 export const netRevenueOf = (order: {
-  total?: number | null;
-  refundedMinor?: number | null;
-  refundStatus?: string | null;
-  refundUnattributedAt?: Date | string | null;
-  refundSettledMinor?: number | null;
+  // Required, and that is the fix rather than a tidying: every field below is read, so an
+  // optional one collapses "the caller did not select this column" into "the row holds nothing"
+  // and prices the two the same. A select that misses one is now a compile error at the caller
+  // instead of a quiet zero - or, for refundSettledMinor, a partly refunded order reported at
+  // full value. Nothing here changes at runtime: each field is still nullable, and a row that
+  // genuinely holds null still reads as null.
+  total: number | null;
+  refundedMinor: number | null;
+  refundStatus: string | null;
+  refundUnattributedAt: Date | string | null;
+  refundSettledMinor: number | null;
 }): number => {
   const total = Number(order.total ?? 0);
   const recorded = order.refundedMinor ?? null;
@@ -314,11 +320,15 @@ export const netRevenueOf = (order: {
  * debt the seller owes on this line, and a negative revenue figure would read as one.
  */
 export const reportedRevenueOf = (order: {
-  total?: number | null;
-  refundedMinor?: number | null;
-  refundStatus?: string | null;
-  refundUnattributedAt?: Date | string | null;
-  refundSettledMinor?: number | null;
+  // Required for the same reason as netRevenueOf's: this passes the whole object to a function
+  // that reads every one of these fields, so an optional field here would let a select that
+  // missed a column reach the fold as a zero. Only chargebackLostMinor stays optional - the fold
+  // reads it with `?? 0` and a missing loss is a real answer, not a column that was not asked for.
+  total: number | null;
+  refundedMinor: number | null;
+  refundStatus: string | null;
+  refundUnattributedAt: Date | string | null;
+  refundSettledMinor: number | null;
   chargebackLostMinor?: number | null;
 }): number => {
   const priced = netRevenueOf(order);

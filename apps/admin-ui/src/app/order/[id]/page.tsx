@@ -218,15 +218,20 @@ const Page = () => {
   // subtracts when the status says refunded or when the settled marker is set, so an order
   // whose money moved without a status used to print "Total Paid" here while the seller's
   // revenue already had it deducted. Two screens, one question, one answer.
+  // Every field the fold reads is stated, because netRevenueOf requires them: a select that misses
+  // one is a compile error there rather than a quiet zero here. This object is an API payload rather
+  // than a select, so `?? null` is the honest way to say "the route did not send it" - it is the same
+  // value the fold already read from an absent field, and unlike `?? 0` it prices nothing at zero.
   const moneyCameBack = order
     ? netRevenueOf({
-        total: order.total,
+        total: order.total ?? null,
         refundedMinor: order.refundedMinor ?? null,
         refundStatus: order.refundStatus ?? null,
-        // Passed through, not collapsed: `?? null` and `?? 0` both turn "the payload did not
-        // carry this" into a figure the panel will price from. The route sends a number when
-        // it has one, and the panel's own reader decides what a missing one means.
-        refundSettledMinor: order.refundSettledMinor,
+        refundSettledMinor: order.refundSettledMinor ?? null,
+        // The field the hand-built object used to omit. The same page reads it separately into the
+        // verdict below, so passing it here is what makes one function answer instead of two reads
+        // agreeing by luck.
+        refundUnattributedAt: order.refundUnattributedAt ?? null,
       }) < Number(order.total ?? 0)
     : false;
   const paid = order?.status === 'Paid' && !moneyCameBack && !refundOnRecord && !refundCaseWord;
