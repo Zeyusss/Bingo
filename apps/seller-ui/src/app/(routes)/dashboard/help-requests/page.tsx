@@ -108,10 +108,18 @@ export default function HelpRequestsPage() {
       // the screen with it and left the seller with no way back to the other fifty -
       // a page reload was the only route. Step back instead and let the effect fetch.
       if (remaining.length === 0 && page > 1) setPage(page - 1);
+      // Where the answer is, not what the buyer has been told (row 1891). The route writes the
+      // answer into the conversation and sends the notice best effort, so "has been told" was a
+      // delivery claim the code had not established: when the notice failed, the seller was told
+      // the buyer knew and nothing corrected them. Both sentences below are true whether or not
+      // the notice lands, and neither weakens into "should have been told".
+      //
+      // No "we have also sent them a notice" clause until the route reports that it sent one: a
+      // clause conditional on a field that does not exist is how "has been told" got here.
       toast.success(
         choice === "accept"
-          ? "The buyer has been told you will help."
-          : "The buyer has been told you cannot help with this one."
+          ? "Your answer is in your chat with the buyer, where they can reply."
+          : "Your answer is in your chat with the buyer."
       );
       if (conversationId) {
         router.push(`/dashboard/inbox?conversationId=${conversationId}`);

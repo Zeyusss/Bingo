@@ -26,6 +26,7 @@ jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
   default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
 }));
 
+import toast from "react-hot-toast";
 import http from "apps/seller-ui/src/utils/axiosInstance";
 import HelpRequestsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/help-requests/page";
 
@@ -272,4 +273,35 @@ it("steps back when the service answers an empty page above the first, because r
   await waitFor(() => expect(screen.getAllByTestId("help-request-row")).toHaveLength(50));
   expect(api.get).toHaveBeenLastCalledWith("/order/api/seller/help-requests?page=1");
   expect(screen.queryByTestId("help-requests-empty")).toBeNull();
+});
+
+it("says where the answer is, not that the buyer has been told", async () => {
+  // Row 1891. The route writes the answer into the conversation and sends the notice best effort,
+  // so "The buyer has been told you will help" claimed a delivery the code had not established.
+  // Both answers now name where the answer actually is.
+  api.get.mockResolvedValue({ data: { requests: [request] } });
+  api.post.mockResolvedValue({ data: { answered: "accept", conversationId: "conv-1" } });
+
+  render(<HelpRequestsPage />);
+  fireEvent.click(await screen.findByText("I will help"));
+
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      "Your answer is in your chat with the buyer, where they can reply."
+    )
+  );
+  expect(toast.success).not.toHaveBeenCalledWith(expect.stringMatching(/has been told/));
+});
+
+it("says the same thing for a refusal, and claims no delivery either", async () => {
+  api.get.mockResolvedValue({ data: { requests: [request] } });
+  api.post.mockResolvedValue({ data: { answered: "refuse", conversationId: "conv-2" } });
+
+  render(<HelpRequestsPage />);
+  fireEvent.click(await screen.findByText("Cannot help"));
+
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith("Your answer is in your chat with the buyer.")
+  );
+  expect(toast.success).not.toHaveBeenCalledWith(expect.stringMatching(/has been told/));
 });
