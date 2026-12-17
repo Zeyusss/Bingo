@@ -755,6 +755,21 @@ const retryDeadlineOf = (header: unknown, at: number): number | null => {
 const DEAD_END_CODES = new Set(["WALLET_FIGURES_UNREADABLE", "RECORD_UNREADABLE"]);
 
 /**
+ * What this file says when a read failed and the server sent no sentence of its own.
+ *
+ * It used to read "We could not load your withdrawals just now." two lines under a headline that
+ * already says "Your withdrawals could not be loaded", so the panel said the same thing twice and
+ * never said the thing the reader needs: what is on the screen. It names the state now - nothing
+ * was loaded, so no figure is shown - and keeps the one action a reader can take.
+ *
+ * One constant rather than two literals: the sentence is printed for a refusal that carried no
+ * words and for a read that never answered at all, and two copies of it are how the two states come
+ * to say different things about the same failure.
+ */
+const WITHDRAWALS_UNREADABLE_FALLBACK =
+  "Nothing was loaded, so no figure is shown here. Try again in a moment.";
+
+/**
  * What the seller should tell support, per dead-end code.
  *
  * The sentence used to be one fixed line naming the balance, and the refusal can come from any of
@@ -820,7 +835,7 @@ const readRefusalOf = (
   // fire, and a dead end that arrives without a sentence would print the generic line instead.
   const ownMessage =
     typeof body?.message === "string" && body.message.trim() ? body.message.trim() : null;
-  const message = ownMessage ?? "We could not load your withdrawals just now.";
+  const message = ownMessage ?? WITHDRAWALS_UNREADABLE_FALLBACK;
   const code = typeof body?.code === "string" && body.code.trim() ? body.code.trim() : null;
   const headers = response?.headers;
   const header =
@@ -1228,7 +1243,7 @@ const WithdrawalsPage = () => {
     // the sentence came from, and it would be told to the reader as a fact about the server.
     const refusal =
       readRefusal ?? {
-        message: "We could not load your withdrawals just now.",
+        message: WITHDRAWALS_UNREADABLE_FALLBACK,
         retryDeadline: null,
         code: null,
         deadEnd: false,

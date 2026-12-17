@@ -223,7 +223,7 @@ it("prints the figures paragraph only for a refusal that carried no sentence of 
   renderPage();
 
   await waitFor(() =>
-    expect(screen.getByText(/We could not load your withdrawals just now\./)).toBeTruthy(),
+    expect(screen.getByText(/Nothing was loaded, so no figure is shown here\./)).toBeTruthy(),
   );
   expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
 });
@@ -232,12 +232,12 @@ it("does not claim the figures were never sent when a server answered in words w
   // answered, so the paragraph - which says these are the figures the server could not send - would
   // be false. `code === null` let it through; the server's own silence does not. The sentence is
   // deliberately the same wording as this file's default, because the point is where it came from.
-  refuse(500, { status: "error", message: "We could not load your withdrawals just now." });
+  refuse(500, { status: "error", message: "Nothing was loaded, so no figure is shown here. Try again in a moment." });
 
   renderPage();
 
   await waitFor(() =>
-    expect(screen.getByText(/We could not load your withdrawals just now\./)).toBeTruthy(),
+    expect(screen.getByText(/Nothing was loaded, so no figure is shown here\./)).toBeTruthy(),
   );
   expect(screen.queryByText(/These are the figures the server could not send/)).toBeNull();
 });
@@ -260,7 +260,7 @@ it("prints the figures paragraph for a read that failed with no answer to read a
   renderPage();
 
   await waitFor(() =>
-    expect(screen.getByText(/We could not load your withdrawals just now\./)).toBeTruthy(),
+    expect(screen.getByText(/Nothing was loaded, so no figure is shown here\./)).toBeTruthy(),
   );
   expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
   // Not a dead end: nothing here says the failure cannot be retried, because nothing was read that

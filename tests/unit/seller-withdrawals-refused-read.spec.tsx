@@ -83,7 +83,7 @@ it("does not print a zero even when the failure carries no message of its own", 
   renderPage();
 
   await waitFor(() => expect(screen.getByText(/Your withdrawals could not be loaded/)).toBeTruthy());
-  expect(screen.getByText(/We could not load your withdrawals just now\./)).toBeTruthy();
+  expect(screen.getByText(/Nothing was loaded, so no figure is shown here\./)).toBeTruthy();
   expect(screen.queryByText(/Available balance/)).toBeNull();
 });
 

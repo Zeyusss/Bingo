@@ -75,9 +75,51 @@ describe("gateway proxy error handler", () => {
     makeProxyErrorHandler("read", 30_000)(Object.assign(new Error("x"), { code: "ETIMEDOUT" }), onRead);
     expect(onRead.body.message).toBe("The server took too long to answer. Try again in a moment.");
 
-    const unreachable = fakeRes("POST");
-    makeProxyErrorHandler("write", 30_000)(resetError(), unreachable);
-    expect(unreachable.body.message).toMatch(/changed nothing/);
+  });
+
+  it("tells an unreachable write that the outcome is unknown, and a read that nothing loaded", () => {
+    // The arm that used to print "This request changed nothing" for both methods. A gateway that
+    // never reached the upstream cannot know a write changed nothing, which is what the timeout arm
+    // above already refuses to claim.
+    const write = fakeRes("POST");
+    makeProxyErrorHandler("write", 30_000)(resetError(), write);
+    expect(write.body.message).toBe(
+      "The server could not be reached. We cannot tell whether this request went through, so check before trying again.",
+    );
+
+    const read = fakeRes("GET");
+    makeProxyErrorHandler("read", 30_000)(resetError(), read);
+    expect(read.body.message).toBe(
+      "The server could not be reached, so this page could not be loaded. Try again in a moment.",
+    );
+  });
+
+  it("answers an unanswered request only with one of the sentences it is allowed to say", () => {
+    // An allowlist, not a ban on "changed nothing". The ban was measured green against an arm that
+    // said "Nothing was changed." - the same claim, in words the pattern did not contain - so the
+    // case answered a slightly different question from the one its comment claimed. Naming the class
+    // is what holds: every method and both failure arms must produce one of these four sentences, so
+    // a new arm cannot reach a seller without being added here deliberately.
+    //
+    // The class of defect this belongs to, because it is the third of its kind in one day: an
+    // assertion about the absence of a thing has to name the thing's class, not one spelling of it.
+    const allowed = new Set([
+      // timed out - a read submitted nothing, so it is told to try again
+      "The server took too long to answer. Try again in a moment.",
+      // timed out - a write may have been carried out before the answer was lost
+      "The server took too long to answer. This request may still be completing, so check before trying again.",
+      // unreachable - a read loaded nothing, and says so without claiming anything changed
+      "The server could not be reached, so this page could not be loaded. Try again in a moment.",
+      // unreachable - a write may have arrived, which the gateway cannot know
+      "The server could not be reached. We cannot tell whether this request went through, so check before trying again.",
+    ]);
+    for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]) {
+      for (const err of [resetError(), Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })]) {
+        const res = fakeRes(method);
+        makeProxyErrorHandler("mount", 30_000)(err, res);
+        expect(allowed.has(String(res.body.message))).toBe(true);
+      }
+    }
   });
 
   it("reads a start stamp the shared decorator helper wrote", () => {
