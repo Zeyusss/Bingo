@@ -195,8 +195,19 @@ const orderTotalMinor = (total?: number | null) => Math.round(Number(total ?? 0)
 // must not do is close an order as Cancelled on a reservation.
 const rowMoney = (
   row: ReconciliationQueueRow
-): "none" | "full" | "partial" | "committed" | "onRecord" => {
+): "none" | "full" | "partial" | "committed" | "onRecord" | "unknown" => {
   const total = orderTotalMinor(row.total);
+  // A column that did not arrive is not a column that reads zero. The queue selects both of
+  // these, so a row the server sent carries them - `null` for "no refund", which is a figure and
+  // reads as none - and an absent one means the response did not carry it: an older order-service,
+  // a proxy that dropped a field, a shape this screen has not seen.
+  //
+  // It matters on one arm only, and that is why the test sits at the end rather than the top: a
+  // decided status already withholds the completion and says the amount is not recorded, so that
+  // row keeps the truer answer. The arm this changes is "none", which offers the completion - and
+  // an admin closing an order on a refund figure that never arrived is a money decision made on an
+  // absence.
+  const figuresArrived = row.refundSettledMinor !== undefined && row.refundedMinor !== undefined;
   // Money that moved, not the cap: the cap counts a decision's promise from the moment it is
   // made, and it carries reservations as well as refunds. The settled figure is the one the
   // seller's card, netRevenueOf and the refund queue all price a row from.
@@ -210,7 +221,10 @@ const rowMoney = (
   }
   if (committed > 0) return "committed";
   if (REFUND_DECIDED_STATES.includes(status)) return "onRecord";
-  return "none";
+  // The last arm, and the only one the absence changes: with no figure and nothing on the row
+  // saying a refund exists, this screen cannot tell a clean order from one whose figures it never
+  // received - so it says so instead of offering the completion.
+  return figuresArrived ? "none" : "unknown";
 };
 
 // Whether a dispute, not a refund, is what holds this row's close. The chargeback
@@ -225,6 +239,13 @@ const isDisputed = (row: ReconciliationQueueRow) => String(row.refundStatus ?? "
 // operator after an amount that would change nothing.
 const onRecordLabel = (row: ReconciliationQueueRow) =>
   isDisputed(row) ? "Under dispute" : "Refund on record";
+// What a row whose refund figures did not arrive says, and why it gets no control. The completion
+// is withheld rather than offered on a zero: "nothing went back" is a claim this screen cannot make
+// about a row it could not read, and the action it authorises records money as returned.
+const UNKNOWN_FIGURES_LABEL = "Refund figures not read";
+const UNKNOWN_FIGURES_SENTENCE =
+  "This order's refund figures did not arrive with the row, so this screen cannot tell whether money went back. Completing or closing on that would record money as returned that nothing here can see. Reload the row; the order page is where the refund itself is read.";
+
 // What a row with a commitment and no money settled says. It names the figure, because the
 // column beside it prints the order's total and not the refund, and it says what a close would
 // claim rather than what the admin may do - the control is not here, and the order page is where
@@ -883,6 +904,18 @@ const ReconciliationQueuePage = () => {
                               className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                             >
                               {chargebackCloseNote(chargebackCloseAsksProvider(row))}
+                            </p>
+                          </div>
+                        ) : rowMoney(row) === "unknown" ? (
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
+                              {UNKNOWN_FIGURES_LABEL}
+                            </span>
+                            <p
+                              data-testid="action-detail"
+                              className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
+                            >
+                              {UNKNOWN_FIGURES_SENTENCE}
                             </p>
                           </div>
                         ) : rowMoney(row) === "full" ? (

@@ -29,7 +29,12 @@ const row = (over: Record<string, any> = {}) => ({
   total: 200,
   paymentMethod: "card",
   refundStatus: "manual",
-  needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+    // Both columns the queue selects, null because no refund is recorded: a fixture
+  // that omits them is a shape the server does not send, and the screen reads absence
+  // as a figure it could not read.
+  refundedMinor: null,
+  refundSettledMinor: null,
+needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
   reconciliationReason: "stock released",
   createdAt: new Date().toISOString(),
   user: { id: "u1", name: "Nour Hassan" },
