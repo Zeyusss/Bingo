@@ -28,7 +28,7 @@ jest.mock("react-hot-toast", () => ({
 }));
 
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
 
@@ -269,4 +269,29 @@ it("says it is reading the balance, and does not name a failed read, while the w
 
   await waitFor(() => expect(screen.getByText(/Reading your balance/)).toBeTruthy());
   expect(screen.queryByText(/We could not read your available balance just now/)).toBeNull();
+});
+
+// A paused query is pending without fetching, and that is the state `isLoading` cannot see:
+// isLoading is true only while a fetch is in flight, so a paused query falls through every arm
+// that asks it to the empty statement underneath. jsdom never pauses a fetch on its own, so the
+// state is forced through react-query's own online manager rather than assumed.
+it("says it is reading, and states nothing about the data, when the queries are paused", async () => {
+  onlineManager.setOnline(false);
+  try {
+    http.get.mockImplementation(() => new Promise(() => {}));
+    renderPage();
+
+    await waitFor(() => expect(screen.getByText(/Reading your money movements/)).toBeTruthy());
+    expect(screen.getByText(/Checking your payout destinations/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing has moved yet/)).toBeNull();
+    expect(screen.queryByText(/Add a payout destination first/)).toBeNull();
+    // The third arm, and the one the cut exists for: "Waiting on us" showed a dash only while
+    // fetching, so a paused query fell through to this sentence. Asserting it absent is what makes
+    // restoring isLoading on that arm alone red here - without it the pair above passes and the
+    // third arm can be dropped by a later edit with nothing to notice. The amount line's arm is
+    // not asserted here because it does not exist on this tree: it is #2064's, and it asks isPending.
+    expect(screen.queryByText(/Nothing of yours is waiting on us/)).toBeNull();
+  } finally {
+    onlineManager.setOnline(true);
+  }
 });

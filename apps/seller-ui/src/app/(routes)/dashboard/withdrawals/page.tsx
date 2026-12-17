@@ -1465,7 +1465,7 @@ const WithdrawalsPage = () => {
             <Clock3 className="h-4 w-4" />
             Waiting on us
           </div>
-          {wallet.isLoading ? (
+          {wallet.isPending ? (
             <div className="mt-2 text-xl font-semibold tracking-tight text-gray-900">—</div>
           ) : waits.length === 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
@@ -1492,7 +1492,7 @@ const WithdrawalsPage = () => {
           <Receipt className="h-4 w-4" />
           Money movements
         </div>
-        {wallet.isLoading ? (
+        {wallet.isPending ? (
           // The arm the balance block above has had all along, and this one did not: the
           // statement is empty while the read that fills it has not answered, so the empty
           // sentence below was a claim about the seller's money made without the data that
@@ -1579,7 +1579,7 @@ const WithdrawalsPage = () => {
             >
               {liveDestinations.length === 0 ? (
                 <option value="">
-                  {destinations.isLoading
+                  {destinations.isPending
                     ? // Same rule as the movements block: the picker's only option used to name a
                       // state of the seller's shop while the read that would settle it was still
                       // in flight, and "Add a payout destination first" is an instruction to go and
