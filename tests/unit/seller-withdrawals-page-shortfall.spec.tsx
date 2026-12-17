@@ -78,18 +78,18 @@ afterEach(() => {
 });
 
 it("shows nothing available and the shortfall, never a negative headline", async () => {
-  // A destination is served here on purpose. "Two places say 0.00 and agree" is a claim about a
-  // seller who can act on the figure; with nothing that can receive money the form's line is
-  // suppressed instead of agreeing with the headline, and the case below is the one that says so.
+  // A destination is served here on purpose: this is the shape row 2791 was about, where the picker
+  // can receive money and the balance is 0.00. The offer line is suppressed anyway, because there is
+  // nothing to offer - "You can withdraw up to 0.00 EGP right now. Choose where the money should go"
+  // invited the seller to pick a destination for money that is not there. The headline still prints
+  // the balance, which is the figure the request is measured against.
   serve({ availableMinor: 0, owedMinor: 20000 }, [], [liveDestination]);
 
   renderPage();
 
-  // Two places say 0.00 - the headline and the form's "you can withdraw up to" - and that is
-  // the point: the number the seller reads and the number the request is measured against are
-  // the same one.
-  await waitFor(() => expect(screen.getAllByText(/0\.00 EGP/).length).toBeGreaterThanOrEqual(2));
-  expect(screen.getByText(/You can withdraw up to 0\.00 EGP right now/)).toBeTruthy();
+  await waitFor(() => expect(screen.getByText(/200\.00 EGP short/)).toBeTruthy());
+  expect(screen.getByText("0.00 EGP")).toBeTruthy();
+  expect(screen.queryByText(/You can withdraw up to/)).toBeNull();
   const shortfall = screen.getByText(/200\.00 EGP short/);
   // The whole sentence, because what row 1176 changed is what it stopped saying: it names no
   // cause and points at the movements card, which is the only thing on the page that stays
@@ -113,6 +113,19 @@ it("offers no ceiling at all when no destination can receive money", async () =>
 
   await waitFor(() => expect(screen.getByText("0.00 EGP")).toBeTruthy());
   expect(screen.queryByText(/You can withdraw up to/)).toBeNull();
+});
+
+// The state row 2791 names, without the shortfall: a destination that can receive money, and a
+// balance of nothing. The picker is fine, so nothing about it needs saying; the offer line has
+// nothing to offer, and the headline is the one place the figure appears.
+it("quotes no ceiling at 0.00 even when a destination can receive money", async () => {
+  serve({ availableMinor: 0, owedMinor: 0 }, [], [liveDestination]);
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("0.00 EGP")).toBeTruthy());
+  expect(screen.queryByText(/You can withdraw up to/)).toBeNull();
+  expect(screen.queryByText(/Choose where the money should go/)).toBeNull();
 });
 
 it("says nothing about a shortfall when the balance is positive", async () => {

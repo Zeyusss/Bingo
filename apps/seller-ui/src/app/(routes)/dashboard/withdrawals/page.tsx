@@ -1681,16 +1681,15 @@ const WithdrawalsPage = () => {
             <span className={`mt-1 block text-xs ${tooMuch || belowMinimum ? "text-rose-600" : "text-gray-500"}`}>
               {!open
                 ? "You can enter an amount once withdrawals open."
-                : liveDestinations.length === 0
-                  ? // No destination can receive money, so nothing is quoted: not a ceiling, and not
-                    // a zero either. The sentence this replaces told a seller to "choose where the
-                    // money should go" over a picker whose only option is the empty one, and said
-                    // "right now" about a state that lasts until they add a rail. That option has two
-                    // arms - "Add a payout destination first" when nothing is saved, above, and "No
-                    // destination can receive money" when every saved destination is retired - and
-                    // this line is suppressed over both, because neither can send anything. The
-                    // amount the headline prints is the balance; this line is the offer, and there
-                    // is no offer to make.
+                : liveDestinations.length === 0 || (availableMinor ?? 0) <= 0
+                  ? // Nothing to quote, in either state that has nothing to offer. No destination can
+                    // receive money - the picker's empty option has two arms, "Add a payout
+                    // destination first" when nothing is saved, above, and "No destination can
+                    // receive money" when every saved destination is retired - or the balance is
+                    // zero, so a ceiling here would be a figure with nothing behind it sent to a
+                    // picker with nothing to send it to. The amount the headline prints is the
+                    // balance, its 0.00 included; this line is the offer, and there is no offer to
+                    // make.
                     null
                   : ceiling.binding === "cooling"
                   ? // The reason and the hour are already stated under the destination field, in
