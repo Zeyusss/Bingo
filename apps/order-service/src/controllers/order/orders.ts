@@ -66,7 +66,7 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionDedupeKey } from "../../utils/coupon-redemption";
-import { settledMarkerFor, settledMinorOf } from "../../utils/order-refund-record";
+import { logMovementClaim, settledMarkerFor, settledMinorOf } from "../../utils/order-refund-record";
 import { countedMovementClaim } from "@packages/utils/settled-refund-movement";
 import {
   recordReconciliation,
@@ -2977,7 +2977,22 @@ export const createOrder = async (
                   markerMinor: Math.max(0, Math.round(Number((claimRow as any)?.refundSettledMinor ?? 0))),
                   paymentIntentId: (charge as any)?.payment_intent ?? null,
                 });
+                // Decided first, then said: the warning has to describe what this allocation actually did
+                // with the money, and a row that already lists the refund id suppresses the count for a
+                // reason the claim does not know about.
                 const alreadyClaimed = namedInAList || claim.arm === "one";
+                logMovementClaim({
+                  where: "charge.refunded allocation",
+                  orderId: allocation.orderId,
+                  refundIds: claimedIds,
+                  amountMinor: movedMinor,
+                  claim,
+                  decided: alreadyClaimed
+                    ? namedInAList
+                      ? "suppressed_by_id_list"
+                      : "suppressed_by_movement"
+                    : "counted",
+                });
                 if (alreadyClaimed) continue;
                 // Whether this write moves the figure at all. An allocation that adds
                 // nothing is here for the marker alone: the money is already on the row as

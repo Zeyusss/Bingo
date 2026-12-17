@@ -52,6 +52,15 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   releaseDelayDaysForShop: jest.fn(),
   ORDER_LEDGER_SELECT: {},
 }));
+const claimLog: { level: string; message: string }[] = [];
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({
+    debug: (message: string) => claimLog.push({ level: "debug", message }),
+    info: (message: string) => claimLog.push({ level: "info", message }),
+    warning: (message: string) => claimLog.push({ level: "warning", message }),
+    error: (message: string) => claimLog.push({ level: "error", message }),
+  }),
+}));
 jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   releaseReservation: jest.fn(),
   commitReservation: jest.fn(),
@@ -502,6 +511,72 @@ describe("charge.refunded", () => {
       { where: expect.objectContaining({ id: "o1" }), data: expect.objectContaining({ refundedMinor: { increment: 100_00 } }) },
       { where: expect.objectContaining({ id: "o2" }), data: expect.objectContaining({ refundedMinor: { increment: 150_00 } }) },
     ]);
+  });
+
+  it("warns at the allocation site when two movements could be the refund it is about to count", async () => {
+    // The allocation site is the one that runs on the ordinary charge.refunded path, and its arm is the
+    // one a person needs: the count is proceeding while two entries could be this refund.
+    claimLog.length = 0;
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Paid", refundedMinor: 0, refundSettledMinor: 1000 }]);
+    db.orders.findUnique.mockResolvedValue({
+      stateVersion: 1,
+      refundStatus: null,
+      refundedMinor: 0,
+      refundSettledMinor: 1000,
+      refundSettledIds: [],
+      refundFailedIds: [],
+      refundSettledMovements: [
+        { refundId: null, amountMinor: 1000, landedMinor: 1000, paymentIntentId: "pi_1" },
+        { refundId: null, amountMinor: 1000, landedMinor: 1000, paymentIntentId: "pi_1" },
+      ],
+    });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    const warnings = claimLog.filter((entry) => entry.level === "warning").map((entry) => entry.message);
+    expect(warnings.length).toBeGreaterThan(0);
+    // The arm here is the one the allocation can actually reach: its amount is a remainder below the
+    // order's total, so the claim cannot prove the movement is this refund's and says so rather than
+    // reporting an absence. The line names the site, the refund and both entries.
+    expect(
+      warnings.some(
+        (line) =>
+          /charge\.refunded allocation/.test(line) &&
+          /cannot judge \(amount_below_total\)/.test(line) &&
+          /1000 landed at 1000 on pi_1/.test(line),
+      ),
+    ).toBe(true);
+  });
+
+  it("says the count was suppressed, not counted, when the allocation finds the refund id already on the row", async () => {
+    // The re-delivered webhook, end to end at the site that runs on the ordinary path: the refund id is
+    // already in the row's list and there is no id-less movement of this amount, so the claim finds nothing
+    // to match and the allocation writes nothing. The arm is `none` and the write was a suppression, and a
+    // line built from the arm alone said "the money is counted" on a row that counted nothing.
+    claimLog.length = 0;
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Paid", refundedMinor: 0, refundSettledMinor: 0 }]);
+    db.orders.findUnique.mockResolvedValue({
+      stateVersion: 1,
+      refundStatus: null,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+      refundSettledIds: ["re_1"],
+      refundFailedIds: [],
+      refundSettledMovements: [],
+    });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    const allocation = claimLog.filter((entry) => /charge\.refunded allocation/.test(entry.message)).map((entry) => entry.message);
+    expect(allocation.length).toBeGreaterThan(0);
+    expect(allocation.every((line) => /already lists this refund id/.test(line))).toBe(true);
+    expect(allocation.some((line) => /the money is counted/.test(line))).toBe(false);
   });
 
   it("records a partial refund on the only order of the payment, without marking it unknown", async () => {

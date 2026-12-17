@@ -20,7 +20,88 @@ import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { orderEventKey, recordOrderEventIn } from "./order-events";
 import { countedMovementClaim, movementCandidatesByAmount, movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
+import type { CountedMovementClaim } from "@packages/utils/settled-refund-movement";
+import { createLogger } from "@packages/libs/logs/structured-logger";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+
+const logger = createLogger("order-service");
+
+/**
+ * Say which arm the movement claim answered with, and the entries behind it.
+ *
+ * The three counting sites act on one arm only - `one`, the one that suppresses the count - so the
+ * other three were computed and dropped. That is the shape this whole row is about one layer down: an
+ * instrument whose answer nobody reads. `several` and `unproven` are the arms a person has to see,
+ * because they are money that may be counted twice and a code that has declined to decide; `none` is
+ * the ordinary case and is said at debug, so the arm is on the record without drowning the log.
+ *
+ * The sentence names the site, the refund ids the caller was asking about, the amount, and - for the
+ * two arms a person acts on - the entries themselves, so the reader does not have to go and read the
+ * row to know what the code was comparing.
+ */
+type LoggedDecision = "counted" | "suppressed_by_movement" | "suppressed_by_id_list";
+
+/**
+ * What the site did with the money, in the site's own terms.
+ *
+ * The arm says what the claim found. It does not say what the write did with it: `none` is still
+ * suppressed when the row's id lists already hold the refund, and `one` is suppressed by the id list
+ * rather than by the movement it matched. The first version of this built the last clause from the
+ * arm, so a re-delivered webhook - the refund id already on the row, no movement of that amount to
+ * match - said "the money is counted" on a row that counted nothing. That is the sentence this cut
+ * exists to remove, one branch further along.
+ */
+const decidedClause = (decided: LoggedDecision): string => {
+  if (decided === "counted") return "the money is counted";
+  if (decided === "suppressed_by_id_list") return "the count is suppressed because the row already lists this refund id";
+  return "the count is suppressed by the movement match";
+};
+
+const capitalised = (clause: string) => `${clause.charAt(0).toUpperCase()}${clause.slice(1)}`;
+
+export const logMovementClaim = (input: {
+  where: string;
+  orderId: string;
+  refundIds?: (string | null | undefined)[] | null;
+  amountMinor: number;
+  claim: CountedMovementClaim;
+  /**
+   * What the site actually did with the money, which the claim alone cannot say: a site can suppress for
+   * a reason that is not the claim (the allocation refuses a row whose id lists already hold the refund),
+   * and a warning that promised the money was counted would then be false. The caller decides, after it
+   * has decided, and the sentence is built from that.
+   */
+  decided: LoggedDecision;
+}): void => {
+  const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0);
+  const named = ids.length > 0 ? ids.join(", ") : "none";
+  if (input.claim.arm === "none") {
+    logger.debug(
+      `Order ${input.orderId} (${input.where}): no counted movement of ${input.amountMinor} minor units matches refund(s) ${named}, so ${decidedClause(input.decided)}.`,
+    );
+    return;
+  }
+  if (input.claim.arm === "one") {
+    logger.info(
+      `Order ${input.orderId} (${input.where}): refund(s) ${named} at ${input.amountMinor} minor units match one movement already counted on this row (matched by ${input.claim.matchedBy}), so ${decidedClause(input.decided)}.`,
+    );
+    return;
+  }
+  const candidates = input.claim.candidates
+    .map((entry) => `${entry.amountMinor} landed at ${entry.landedMinor} on ${entry.paymentIntentId ?? "no payment"}`)
+    .join("; ");
+  const what =
+    input.claim.arm === "several"
+      ? `${input.claim.candidates.length} movements could be this refund`
+      : `a movement this caller cannot judge (${input.claim.why})`;
+  const then =
+    input.decided === "counted"
+      ? "The money is counted, and a person has to say whether it was already counted."
+      : `${capitalised(decidedClause(input.decided))}; the entries above are what a person still has to reconcile.`;
+  logger.warning(
+    `Order ${input.orderId} (${input.where}): refund(s) ${named} at ${input.amountMinor} minor units - ${what}: ${candidates}. ${then}`,
+  );
+};
 
 /**
  * A filter term that matches the figure a request read, in both shapes that figure takes:
@@ -763,6 +844,14 @@ export const recordRefundedMinor = async (input: {
       markerMinor: Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0))),
       paymentIntentId: input.paymentIntentId ?? null,
     });
+    logMovementClaim({
+      where: "recordRefundedMinor",
+      orderId: input.orderId,
+      refundIds: [input.refundId],
+      amountMinor: input.amountMinor,
+      claim,
+      decided: claim.arm === "one" ? "suppressed_by_movement" : "counted",
+    });
     if (claim.arm === "one") {
       return { ok: false, reason: "already_counted", alreadyRefunded, remaining };
     }
@@ -1034,6 +1123,14 @@ export const raiseRefundedMinorToTotal = async (input: {
       totalMinor: input.totalMinor,
       markerMinor: Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0))),
       paymentIntentId: input.paymentIntentId ?? null,
+    });
+    logMovementClaim({
+      where: "raiseRefundedMinorToTotal",
+      orderId: input.orderId,
+      refundIds: wantedIds,
+      amountMinor: movedMinor,
+      claim,
+      decided: claim.arm === "one" ? "suppressed_by_movement" : "counted",
     });
     if (claim.arm === "one") return { ok: false, reason: "already_counted" };
   }
