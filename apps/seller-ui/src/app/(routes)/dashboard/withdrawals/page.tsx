@@ -26,7 +26,7 @@ import {
   destinationVerificationWait,
 } from "@packages/utils/seller-payout-destinations";
 import { isRetiredDestination } from "@packages/utils/seller-payout-retired";
-import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
+import { BALANCE_UNREADABLE_SENTENCE, withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import {
   SETTLEMENT_WINDOW_SOURCE_BY_TYPE,
   SETTLEMENT_WINDOW_BY_TYPE,
@@ -899,7 +899,15 @@ const WithdrawalsPage = () => {
     },
   });
 
-  const open = wallet.data?.withdrawalsOpen === true;
+  // Open, closed, or not read yet. The two-state version collapsed "not read" into "closed", which
+  // is a fact about the seller's account that a failed or in-flight read has not established - and on
+  // an outage it is the sentence a seller reads first. `open` stays the question the controls ask
+  // ("may I submit"), and the questions the copy asks go to `withdrawalsOpen`.
+  const withdrawalsOpen: boolean | null =
+    wallet.data && typeof wallet.data.withdrawalsOpen === "boolean"
+      ? wallet.data.withdrawalsOpen
+      : null;
+  const open = withdrawalsOpen === true;
   // The Cairo civil day, read once: every date on this screen is the seller's day, and two rows
   // on one screen cannot disagree about what day it is.
   const today = civilDayIn(BUSINESS_TIME_ZONE);
@@ -1438,7 +1446,11 @@ const WithdrawalsPage = () => {
                 ? `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing, and ${formatEgp((heldMinor) / 100)} is on hold for an open case on one of your orders. Neither is part of the figure above.`
                 : `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing. It is not part of the figure above.`}
             </p>
-          ) : availableClause ? (
+          ) : availableClause && !wallet.isPending && !wallet.isError ? (
+            // The clause ranks the buckets that explain a low figure, and it cannot rank what it has
+            // not read: with no payload yet it fell to `pendingReleaseUnread` and told a seller the
+            // amount "could not be read just now" while the read was still in flight - the same
+            // unknown-as-fact the rest of this cut removes, one block higher up.
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
               {availableClauseOf(
                 availableClause.bucket,
@@ -1487,7 +1499,16 @@ const WithdrawalsPage = () => {
           <Receipt className="h-4 w-4" />
           Money movements
         </div>
-        {statementRows.length === 0 ? (
+        {wallet.isPending ? (
+          <p className="mt-3 text-sm leading-relaxed text-gray-600">Loading your money movements…</p>
+        ) : wallet.isError ? (
+          // "Nothing has moved yet" is a claim about the seller's history. A read that failed has not
+          // established it, and the empty state is not the unknown state. Unreachable today while the
+          // whole-screen card covers a failed read; kept for the same reason as the picker's arm.
+          <p className="mt-3 text-sm leading-relaxed text-gray-600">
+            We could not load your money movements.
+          </p>
+        ) : statementRows.length === 0 ? (
           <p className="mt-3 text-sm leading-relaxed text-gray-600">
             Nothing has moved yet. An order shows up here once its money is yours, and a payout
             once it has left.
@@ -1527,7 +1548,7 @@ const WithdrawalsPage = () => {
           <h2 className="text-base font-semibold text-gray-900">Ask for money</h2>
         </div>
 
-        {!open && wallet.isSuccess ? (
+        {withdrawalsOpen === false ? (
           // Gated on the wallet having landed, not only on the gate: before it does, the figure
           // above is drawn as an em dash, and a money panel should not state a rule beside a
           // placeholder that is not a number yet.
@@ -1567,7 +1588,16 @@ const WithdrawalsPage = () => {
             >
               {liveDestinations.length === 0 ? (
                 <option value="">
-                  {savedDestinations.length === 0
+                  {destinations.isPending
+                    ? "Loading your destinations…"
+                    : destinations.isError
+                      ? // The read did not answer, so the page does not know whether there are any.
+                        // "Add a payout destination first" here invited a seller to add a destination
+                        // they may already have. Unreachable today while the whole-screen card covers
+                        // a failed read - kept because the card is scoped to this page's three reads
+                        // and this arm must not be the thing that breaks if that scope narrows.
+                        "Your destinations could not be loaded"
+                      : savedDestinations.length === 0
                     ? hasArchivedDestination
                       ? // 28 characters, inside the 32 this box was measured at: the same select
                         // sets "No destination can receive money" (32) at 240px in a ~276px text
@@ -1726,7 +1756,15 @@ const WithdrawalsPage = () => {
               <span className="px-3 text-sm text-gray-500">{currency}</span>
             </div>
             <span className={`mt-1 block text-xs ${tooMuch || belowMinimum ? "text-rose-600" : "text-gray-500"}`}>
-              {!open
+              {wallet.isPending
+                ? // In flight is not failed. The block says what it is doing, and the sentence that
+                  // claims a read failed is kept for a read that did.
+                  "Reading your balance…"
+                : withdrawalsOpen === null
+                ? // The read answered without a figure the page can use, so nothing can be checked.
+                  // The ceiling module's own string, imported rather than restated.
+                  BALANCE_UNREADABLE_SENTENCE
+                : !open
                 ? "You can enter an amount once withdrawals open."
                 : liveDestinations.length === 0
                   ? // No destination can receive money, so nothing is quoted: not a ceiling, and not
@@ -1773,7 +1811,10 @@ const WithdrawalsPage = () => {
               take the whole row under the amount until xl, where the right cell is wide enough
               for them to sit side by side again. */}
           <div className="flex flex-wrap items-center gap-4 lg:col-span-2 xl:col-span-1">
-            {!addingDestination ? (
+            {!addingDestination && !destinations.isPending ? (
+                // Not while the picker above says it is still loading them: an invitation to add a
+                // destination beside a picker that has not read them reads as the page contradicting
+                // itself two lines apart.
                 <button
                   type="button"
                   onClick={() => setAddingDestination(true)}
@@ -1847,7 +1888,18 @@ const WithdrawalsPage = () => {
                   </td>
                 </tr>
               ) : null}
-              {!requests.isLoading && (requests.data ?? []).length === 0 ? (
+              {requests.isError ? (
+                // "Nothing yet" is a statement about the seller's history, and a read that failed has
+                // not made it. Unreachable today while the whole-screen card covers a failed read,
+                // for the same reason as the picker's error arm: it must not be the thing that
+                // breaks if that scope narrows.
+                <tr>
+                  <td className="block px-4 py-10 text-center text-gray-500 md:table-cell md:px-6" colSpan={5}>
+                    We could not load your requests.
+                  </td>
+                </tr>
+              ) : null}
+              {!requests.isLoading && !requests.isError && (requests.data ?? []).length === 0 ? (
                 <tr>
                   <td className="block px-4 py-10 text-center text-gray-500 md:table-cell md:px-6" colSpan={5}>
                     Nothing yet. The first request you send shows up here.

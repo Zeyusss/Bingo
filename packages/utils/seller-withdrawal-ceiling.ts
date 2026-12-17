@@ -150,6 +150,17 @@ const capRefusal = (amountMinor: number, capMinor: number, capLabel: string): st
 const sentenceOf = (clause: string): string =>
   `${clause.charAt(0).toUpperCase()}${clause.slice(1)}.`;
 
+/**
+ * What a field says when the balance could not be read, so no figure can be checked.
+ *
+ * Exported because the page prints it too: it printed a shortened version - "We could not read your
+ * balance, so the amount cannot be checked." - while its own comment claimed "one fact has one
+ * sentence wherever it is printed". Two sentences for one fact is the defect this module's
+ * neighbours exist to remove, and the comment asserting the property was the tell.
+ */
+export const BALANCE_UNREADABLE_SENTENCE =
+  "We could not read your available balance just now, so the amount cannot be checked. Nothing has been sent.";
+
 export const withdrawalCeiling = (input: {
   issuer?: string | null;
   availableMinor?: number | null;
@@ -182,8 +193,7 @@ export const withdrawalCeiling = (input: {
       minimumMinor: 0,
       noun: "available",
       reason: null,
-      sentence:
-        "We could not read your available balance just now, so the amount cannot be checked. Nothing has been sent.",
+      sentence: BALANCE_UNREADABLE_SENTENCE,
       refusal:
         "Your available balance could not be read just now, so this request cannot be checked. Nothing has been sent.",
     };

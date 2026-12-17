@@ -69,6 +69,33 @@ Two responses are contracts with something that is not us, and they keep their o
 - the health probe (`packages/middleware/health.ts`) answers `{ status, service, checks }`
   with 200 or 503, which is what a monitor expects.
 
+## An empty state is a claim
+
+An empty state may only be rendered from a read that succeeded. A page that cannot tell "nothing"
+from "not read" has no business saying "nothing", and the two states are not the same state wearing
+different clothes: one is a fact about the reader's account, the other is a fact about our uptime.
+
+The instance is the seller's withdrawals page. On a full order-service outage it rendered its normal
+shell and stated three things no read had established - "Add a payout destination first", "Nothing
+has moved yet. An order shows up here once its money is yours", and "You can enter an amount once
+withdrawals open." Every state on that page was derived from `data` and never from the query's
+status, so a read in flight and a read that failed both collapsed into "none" and "closed", and
+`withdrawalsOpen === true` turned "not read" into "withdrawals are closed". The page had an error
+branch; it fired only once a read had settled as failed, which is why a warm session showed the card
+and a fresh one showed the shell. Measured on a full outage across five runs, the false sentences stand for
+between nine and eleven and a half seconds - 11.0, 11.5, 11.3, 11.3 and 9.0 - and then the page
+settles to its error card in every one. Most of that window is the wait after the last failed
+attempt rather than retries: the network shows one retry per read, at T+0.8s and again at
+T+1.8-1.9s. A band and a count rather than a single timing, because one reading from one run is
+what made an earlier version of this paragraph claim the card was unreachable. One wrinkle: in one
+of the two instrumented runs the withdrawals endpoint attempted once while the other two retried,
+so one retry per read is the usual shape and not a guarantee.
+
+So a page carries three states per read - open, closed, not known - and the controls ask the first
+question ("may I submit", false unless known open) while the copy asks the second ("what may I
+state"). "Loading your destinations…" and "Your destinations could not be loaded" are different
+sentences from "Add a payout destination first", and only the last one is a fact.
+
 ## Legacy shapes
 
 `{ success: false, message }`, `{ message }` and `{ error }` still appear in older
