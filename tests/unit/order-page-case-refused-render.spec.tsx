@@ -10,6 +10,10 @@
 // showed a refund line beside a decision that refused one - two stories about one
 // order, on the row a case was needed for.
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { hrefIsServed } from "@packages/utils/spec-tree";
+import { join } from "path";
+
+const USER_APP = join(__dirname, "../../apps/user-ui/src/app");
 
 jest.mock("next/navigation", () => ({
   useParams: () => ({ orderId: "64b7f0f0f0f0f0f0f0f0f0f0" }),
@@ -71,6 +75,8 @@ it("tells the buyer their case was reviewed and no refund is owed, with a way to
   // support address, so none is written into the copy.
   const link = screen.getByText("contact us") as HTMLAnchorElement;
   expect(link.getAttribute("href")).toBe("/contact");
+  // And the app serves it, which the literal alone cannot say.
+  expect(hrefIsServed(USER_APP, link.getAttribute("href"))).toBe(true);
   // One line at 390: without this the link breaks after "contact" and leaves
   // "us." alone on the next line. Only this paragraph's link - the identical one
   // in the "If you have questions" paragraph for a manual refund is untouched.

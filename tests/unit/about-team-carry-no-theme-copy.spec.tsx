@@ -8,6 +8,10 @@
 // handmade" section. The rule was too narrow; the reason behind it was not. These cases are the
 // ratchet: if the words or the files come back, this reds.
 import { render, screen } from "@testing-library/react";
+import { phraseIsWritten } from "@packages/utils/spec-tree";
+import { join } from "path";
+
+const SOURCE_ROOTS = [join(__dirname, "../../apps"), join(__dirname, "../../packages")];
 import AboutUs from "../../apps/user-ui/src/app/(routes)/about-us/page";
 import OurTeam from "../../apps/user-ui/src/app/(routes)/our-team/page";
 import { teamMembers } from "../../apps/user-ui/src/shared/team-members";
@@ -78,6 +82,12 @@ describe("the team cards", () => {
         /zeyad/i.test(a.getAttribute("href") ?? ""),
       );
       expect(placeholders).toHaveLength(0);
+      // A negative case is only about a real thing while the thing can happen at all. The card's
+      // social href is not a literal in the source - it is `member.linkedin`, rendered when a
+      // member carries one - so what makes this assertion live is that the field is still read
+      // here. Without that, "no card links to a named person" would be a case about a URL shape
+      // nothing writes, which is the failure this sweep exists to catch.
+      expect(phraseIsWritten(SOURCE_ROOTS, "member.linkedin")).toBe(true);
       unmount();
     }
   });

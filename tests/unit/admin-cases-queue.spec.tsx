@@ -11,6 +11,10 @@
 // "waiting on a decision" costs an admin a second look.
 import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { hrefIsServed } from "@packages/utils/spec-tree";
+import { join } from "path";
+
+const ADMIN_APP = join(__dirname, "../../apps/admin-ui/src/app");
 
 const getMock = jest.fn();
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
@@ -134,6 +138,8 @@ describe("the cases queue", () => {
     // The id in the first column and the action at the end of the row: both reach the
     // same order, and neither is the only way in.
     expect(links.length).toBe(2);
+    // Both reach the order page this app serves, which the literal alone cannot say.
+    expect(hrefIsServed(ADMIN_APP, links[0].getAttribute("href"))).toBe(true);
     expect(screen.getByText("Open the case")).toBeTruthy();
   });
 

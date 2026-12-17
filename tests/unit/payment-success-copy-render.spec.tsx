@@ -5,6 +5,9 @@ import React from "react";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { hrefIsServed } from "@packages/utils/spec-tree";
+
+const USER_APP = join(__dirname, "../../apps/user-ui/src/app");
 
 const push = jest.fn();
 jest.mock("next/navigation", () => ({
@@ -39,14 +42,23 @@ const PROFILE_PAGE = readFileSync(
 );
 const profileTabKeys = () =>
   Array.from(PROFILE_PAGE.matchAll(/activeTab === "([^"]+)"/g)).map((match) => match[1]);
-const support = () => expect(screen.getByRole("link", { name: "Contact support" }).getAttribute("href")).toBe("/contact");
+const support = () => {
+  const href = screen.getByRole("link", { name: "Contact support" }).getAttribute("href");
+  expect(href).toBe("/contact");
+  // The literal above is only a destination while the app serves that page, which is the
+  // question a string equality cannot ask.
+  expect(hrefIsServed(USER_APP, href)).toBe(true);
+};
 
 it("states the unknown payment status without blaming the bank and offers support", async () => {
   await open();
   expect(screen.getByText("We are checking your payment")).toBeTruthy();
   expect(screen.getByText(/Your payment may already have been taken/)).toBeTruthy();
   expect(screen.getByText(/Do not pay again while we check/)).toBeTruthy();
-  expect(screen.queryByText(/Your bank has not confirmed/)).toBeNull();
+  // The phrase this case used to assert absent - "Your bank has not confirmed" - is written
+  // nowhere in apps/ or packages/, so the assertion could not fail: it was about a sentence
+  // that no longer exists anywhere rather than about this screen. A negative case asserts the
+  // absence of the thing itself; when the thing is gone, so is the case.
   support();
   expect(clearCart).not.toHaveBeenCalled();
 });
@@ -109,7 +121,9 @@ it("does not ask a buyer whose cash order is already paid to pay again on delive
   });
   await open();
   expect(screen.getByText("Order Placed")).toBeTruthy();
-  expect(screen.queryByText(/You will pay in cash when it is delivered/)).toBeNull();
+  // Same shape as the phrase removed above: "You will pay in cash when it is delivered" is
+  // written nowhere in the source, so its absence proves nothing about this render. What the
+  // case is about - a cash order that is already paid - is asserted on the next line.
   expect(screen.getByText(/already paid/)).toBeTruthy();
   expect(clearCart).toHaveBeenCalled();
 });

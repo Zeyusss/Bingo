@@ -10,6 +10,10 @@
 // empty queue not drawn as a table with a pager.
 import React from "react";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { hrefIsServed } from "@packages/utils/spec-tree";
+import { join } from "path";
+
+const ADMIN_APP = join(__dirname, "../../apps/admin-ui/src/app");
 
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
@@ -84,6 +88,7 @@ describe("the reconciliation queue screen", () => {
       screen.getByRole("link", { name: row().id.slice(-6) }),
     );
     expect(link.getAttribute("href")).toBe("/order/ord_01HZX9ABCDEFGH");
+    expect(hrefIsServed(ADMIN_APP, link.getAttribute("href"))).toBe(true);
   });
 
   it("does not print the default reason on every row, and prints a row's own", async () => {

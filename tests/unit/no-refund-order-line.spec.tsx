@@ -8,6 +8,10 @@
 // satisfies: deleting the whole rendered offer left it green. What holds the offer on
 // that page is the anchor a buyer can see, so that is what is asserted here.
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
+import { hrefIsServed } from "@packages/utils/spec-tree";
+import { join } from "path";
+
+const USER_APP = join(__dirname, "../../apps/user-ui/src/app");
 
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
@@ -30,8 +34,6 @@ jest.mock("react-hot-toast", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }));
 
-import fs from "node:fs";
-import path from "node:path";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import {
   NO_REFUND_REASONS,
@@ -141,9 +143,9 @@ describe("the line under a refusal", () => {
     expect(REFUSAL_FOLLOW_UP_HREF).toBe("/contact");
     expect(REFUSAL_FOLLOW_UP_LEAD).toBe("If you have another problem with this order,");
     expect(REFUSAL_FOLLOW_UP_LINK).toBe("contact us");
-    expect(
-      fs.existsSync(path.resolve(__dirname, "../../apps/user-ui/src/app/(routes)/contact/page.tsx"))
-    ).toBe(true);
+    // The route list rather than one page path: a page can move to another route group, and a
+    // path that no longer exists says nothing about whether the href lands anywhere.
+    expect(hrefIsServed(USER_APP, REFUSAL_FOLLOW_UP_HREF)).toBe(true);
   });
 
   it("keeps a line for every reason it does not suppress", () => {

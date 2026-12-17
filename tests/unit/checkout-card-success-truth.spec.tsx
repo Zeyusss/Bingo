@@ -16,6 +16,10 @@
 // promise resolve (a redirect of 'if_required' would), the panel says something true
 // instead of assuming the money was taken. No buyer sees these words today.
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { hrefIsServed } from "@packages/utils/spec-tree";
+import { join } from "path";
+
+const USER_APP = join(__dirname, "../../apps/user-ui/src/app");
 import fs from "fs";
 import path from "path";
 
@@ -61,11 +65,11 @@ it("sends the buyer to the page that answers the question, not to a tab key that
   // /profile?tab=Orders, where the profile page's tab keys are its labels
   // ("My Orders") and the content area has no fallback, so a buyer landed on an
   // empty page - a link that opens nothing, which no string equality would catch.
-  expect(
-    fs.existsSync(
-      path.resolve(__dirname, "../../apps/user-ui/src/app/(routes)/payment-success/page.tsx")
-    )
-  ).toBe(true);
+  // The check reads the app's route list rather than one page path: a page can move to
+  // another route group, and a path that no longer exists says nothing about whether the
+  // href a buyer follows lands anywhere. This is the shape `hrefIsServed` generalises -
+  // it was written here first, by hand, for this one link.
+  expect(hrefIsServed(USER_APP, href)).toBe(true);
   expect(screen.queryByText(/success/i)).toBeNull();
 });
 

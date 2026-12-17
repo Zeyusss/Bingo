@@ -7,6 +7,10 @@
 // cart panel and checkout use.
 import React from "react";
 import { act, render, screen } from "@testing-library/react";
+import { hrefIsServed } from "@packages/utils/spec-tree";
+import { join } from "path";
+
+const USER_APP = join(__dirname, "../../apps/user-ui/src/app");
 import { renderToStaticMarkup } from "react-dom/server";
 import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
 
@@ -55,6 +59,9 @@ it("links to real categories when the request returns them", async () => {
   render(<Footer />);
   const garden = await screen.findByRole("link", { name: "Garden & Outdoor" });
   expect(garden.getAttribute("href")).toBe("/products?categories=Garden%20%26%20Outdoor");
+  // A category link is only useful while /products is a page this app serves; the query string
+  // is the filter, not the destination.
+  expect(hrefIsServed(USER_APP, garden.getAttribute("href"))).toBe(true);
   expect(screen.getByRole("link", { name: "Home & Living" }).getAttribute("href")).toBe("/products?categories=Home%20%26%20Living");
   expect(screen.queryByRole("link", { name: "Jewelry" })).toBeNull();
   expect(screen.getByRole("heading", { name: "Shop Categories" })).toBeTruthy();
