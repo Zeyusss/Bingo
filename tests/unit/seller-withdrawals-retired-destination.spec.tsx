@@ -27,7 +27,7 @@ jest.mock("react-hot-toast", () => ({
 }));
 
 import React from "react";
-import { render, waitFor, cleanup, screen, fireEvent } from "@testing-library/react";
+import { render, waitFor, cleanup, screen, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
@@ -150,6 +150,29 @@ it("does not offer a retired destination as a choice, and says at the top that i
   // And it is not in the select: the only option is the rail that can actually be paid.
   await waitFor(() => expect(optionText()).toContain("Vodafone Cash"));
   expect(optionText()).not.toMatch(/stripe/i);
+});
+
+it("offers the archive control on the retired row itself, and names that row in the confirmation", async () => {
+  // The control beside the picker is bound to the selected row, and a retired rail is never an
+  // option in the picker - so before this the amber block named a destination the seller could
+  // not remove, and a retired row stayed in their view for good. Archiving is the act that takes
+  // it out: the route writes archivedAt and keeps the row.
+  serve([stripeRow, vodafoneRow]);
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/A payout destination you saved is retired/)).toBeTruthy());
+  const retiredRow = screen.getByText(/Stripe · •••• 4242/).closest("li");
+  expect(retiredRow).toBeTruthy();
+
+  // The control is inside the retired row, not only beside the picker: the picker's own control
+  // is there too, for the live destination it has selected.
+  const control = within(retiredRow as HTMLElement).getByText("Archive this destination");
+  expect(screen.getAllByText("Archive this destination").length).toBe(2);
+
+  fireEvent.click(control);
+  // The same two-step panel, and it names the rail and the last four it is about to stop.
+  await waitFor(() => expect(within(retiredRow as HTMLElement).getByText(/Archive Stripe · •••• 4242/)).toBeTruthy());
 });
 
 it("shows the window of the chosen destination, and the source the window was read from", async () => {

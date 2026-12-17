@@ -1350,6 +1350,33 @@ const WithdrawalsPage = () => {
                   {destinationNameOf(row.type)} · {row.masked ?? row.identifierMasked ?? ""}
                 </p>
                 {row.capability?.reason ? <p className="mt-0.5">{row.capability.reason}</p> : null}
+                {/* The one row on this page the seller could not act on. The archive control
+                    lives beside the picker, and a retired rail is never an option in it, so this
+                    block named the row and offered nothing. The act is the same one: the route
+                    writes archivedAt and keeps the row, so archiving is what takes it out of the
+                    seller's sight without deleting the record of where money went. Same
+                    confirmation, same refusals, same re-read - one behaviour in two places rather
+                    than a second control with its own words.
+
+                    Two facts a future reader will need and cannot see from here. First, this is
+                    one-way from the seller's side: there is no unarchive route anywhere in the
+                    tree, and the only recovery for a row archived by mistake is someone clearing
+                    archivedAt in the database - so do not add an "unarchive" that would bring a
+                    rail back whose money has already gone elsewhere. Second, the row keeps
+                    isDefault true if it was the default, because the archive route writes only
+                    archivedAt and leaves the flag alone; nothing reads that flag to route money
+                    today - a withdrawal names its own destination and this page preselects
+                    liveDestinations[0] - so a reader who starts trusting it should read this
+                    first rather than discover the stale flag as a bug. */}
+                <PayoutDestinationArchive
+                  destinationId={row.id}
+                  label={`${destinationNameOf(row.type)} · ${row.masked ?? row.identifierMasked ?? ""}`}
+                  onArchived={() => {
+                    queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
+                    queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
+                    toast.success("Destination archived. Money already requested keeps going to it.");
+                  }}
+                />
               </li>
             ))}
           </ul>
