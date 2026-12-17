@@ -529,19 +529,36 @@ export type AvailableBucket = "held" | "awaitingRemittance" | "pendingRelease" |
  */
 export type AvailableExplanation =
   | { bucket: AvailableBucket; amountMinor: number }
-  | { bucket: "pendingReleaseUnread" };
+  | { bucket: "pendingReleaseUnread" }
+  // A bucket that could not be read at all. Not a bucket of zero: the clause cannot rank a figure it
+  // does not have, and naming a smaller one that did arrive would be a true fact used to explain a
+  // number it does not explain.
+  | { bucket: "amountUnread" };
 
 export const explainAvailable = (input: {
-  heldMinor: number;
-  awaitingRemittanceMinor: number;
+  heldMinor: number | undefined;
+  awaitingRemittanceMinor: number | undefined;
   pendingReleaseMinor: number | undefined;
-  withdrawnMinor: number;
+  withdrawnMinor: number | undefined;
 }): AvailableExplanation | null => {
   if (
     typeof input.pendingReleaseMinor !== "number" ||
     !Number.isFinite(input.pendingReleaseMinor)
   ) {
     return { bucket: "pendingReleaseUnread" };
+  }
+  // The other three, on the same rule: absent is not zero. Any one missing and the ranking cannot be
+  // trusted, because the bucket that is missing might be the one that would have been named - and
+  // the hold is the one most likely to be the largest of them.
+  if (
+    typeof input.heldMinor !== "number" ||
+    !Number.isFinite(input.heldMinor) ||
+    typeof input.awaitingRemittanceMinor !== "number" ||
+    !Number.isFinite(input.awaitingRemittanceMinor) ||
+    typeof input.withdrawnMinor !== "number" ||
+    !Number.isFinite(input.withdrawnMinor)
+  ) {
+    return { bucket: "amountUnread" };
   }
   const candidates = ([
     { bucket: "held", amountMinor: Math.max(0, Math.round(Number(input.heldMinor ?? 0))) },
@@ -647,6 +664,14 @@ export const CLOSED_PANEL_SENTENCE =
 
 // The pending-release figure as the payload has it, or undefined when it has none: a string is
 // read as its number, and a missing or unreadable field stays missing rather than becoming zero.
+/** A wallet figure the payload may not have carried: a number, or undefined. Never a zero. */
+const minorOf = (data: unknown, field: string): number | undefined => {
+  const raw = (data as Record<string, unknown> | undefined)?.[field];
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+};
+
 const pendingReleaseMinorOf = (data: unknown): number | undefined => {
   const raw = (data as { pendingReleaseMinor?: unknown } | undefined)?.pendingReleaseMinor;
   if (raw === undefined || raw === null || raw === "") return undefined;
@@ -655,7 +680,7 @@ const pendingReleaseMinorOf = (data: unknown): number | undefined => {
 };
 
 export const availableClauseOf = (
-  bucket: AvailableBucket | "pendingReleaseUnread",
+  bucket: AvailableBucket | "pendingReleaseUnread" | "amountUnread",
   amount: string,
 ): string => {
   switch (bucket) {
@@ -664,6 +689,10 @@ export const availableClauseOf = (
       // sentence about a different bucket - is a true fact used to explain a number it does not
       // explain.
       return "Part of your earnings is still waiting to be released, and the amount could not be read just now, so this figure does not explain itself yet. Reload the page to read it again.";
+    case "amountUnread":
+      // Names no bucket, because it does not know one: an absent field says nothing about whether
+      // that bucket has money in it, so a sentence naming it would assert a fact nobody has.
+      return "An amount behind this figure could not be read just now, so we cannot say which part of your earnings it leaves out. Reload the page to read it again.";
     case "held":
       return `${amount} is on hold while we settle a case on one of your orders. If the case goes your way, it stops being held.`;
     case "awaitingRemittance":
@@ -959,12 +988,16 @@ const WithdrawalsPage = () => {
     owedMinor > 0 || refundReservedMinor > 0
       ? null
       : explainAvailable({
-          heldMinor,
-          awaitingRemittanceMinor: Number(wallet.data?.awaitingRemittanceMinor ?? 0),
+          // The same reader as the two below it: absent is not zero, and the hold is the bucket
+          // most likely to be the largest of the three.
+          heldMinor: minorOf(wallet.data, "heldMinor"),
+          // Passed through as absent, like the figure below: a payload that did not carry one of
+          // these must not be ranked as if it were zero.
+          awaitingRemittanceMinor: minorOf(wallet.data, "awaitingRemittanceMinor"),
           // Passed through as absent rather than as zero: a payload that did not carry this
           // figure must not be ranked against the others as if it were the smallest one.
           pendingReleaseMinor: pendingReleaseMinorOf(wallet.data),
-          withdrawnMinor: Number(wallet.data?.withdrawnMinor ?? 0),
+          withdrawnMinor: minorOf(wallet.data, "withdrawnMinor"),
         });
 
   // Every saved row, then the ones that can be chosen. Both lists, because a retired

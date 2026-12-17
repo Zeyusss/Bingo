@@ -1,4 +1,24 @@
+/**
+ * @jest-environment jsdom
+ */
+import React from "react";
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+const getMock = jest.fn();
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(""),
+  usePathname: () => "/dashboard/withdrawals",
+}));
+jest.mock("react-hot-toast", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+
 import { availableClauseOf, explainAvailable } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
 
 /**
  * The clause names ONE bucket, and which one is a judgement, not an accident: a seller whose
@@ -62,15 +82,26 @@ describe("explainAvailable", () => {
     ).toEqual({ bucket: "awaitingRemittance", amountMinor: 12000 });
   });
 
-  it("treats a negative or unusable amount as nothing to name", () => {
+  it("treats a negative amount as nothing to name, and an unusable one as unread", () => {
+    // Negative clamps to zero, and a bucket of zero is not named.
     expect(
       explainAvailable({
         heldMinor: -500,
-        awaitingRemittanceMinor: Number.NaN,
+        awaitingRemittanceMinor: 0,
         pendingReleaseMinor: 0,
         withdrawnMinor: 0,
       }),
     ).toBeNull();
+    // NaN is not a figure of zero: it is a figure that could not be read, and the clause says so
+    // rather than ranking it as the smallest bucket.
+    expect(
+      explainAvailable({
+        heldMinor: 0,
+        awaitingRemittanceMinor: Number.NaN,
+        pendingReleaseMinor: 0,
+        withdrawnMinor: 0,
+      }),
+    ).toEqual({ bucket: "amountUnread" });
   });
 });
 
@@ -128,5 +159,123 @@ describe("a payload that did not carry the pending-release figure", () => {
 
     expect(page).toContain("pendingReleaseMinor: pendingReleaseMinorOf(wallet.data)");
     expect(page).not.toContain("pendingReleaseMinor: Number(wallet.data?.pendingReleaseMinor ?? 0)");
+  });
+});
+
+describe("a payload that did not carry the remittance or withdrawn figure", () => {
+  const none = {
+    heldMinor: 0,
+    awaitingRemittanceMinor: 0,
+    pendingReleaseMinor: 0,
+    withdrawnMinor: 0,
+  };
+
+  // The pre-cut behaviour, driven: with awaitingRemittanceMinor defaulted to 0 at the call site,
+  // a payload that did not carry it still names a smaller bucket that did arrive - a true fact
+  // used to explain a figure it does not explain.
+  it("says it cannot tell rather than naming the bucket it happens to have", () => {
+    expect(explainAvailable({ ...none, heldMinor: 18000, awaitingRemittanceMinor: undefined })).toEqual({
+      bucket: "amountUnread",
+    });
+    // And the sentence names no bucket and no amount.
+    const sentence = availableClauseOf("amountUnread", "");
+    expect(sentence).toBe(
+      "An amount behind this figure could not be read just now, so we cannot say which part of your earnings it leaves out. Reload the page to read it again.",
+    );
+    expect(sentence).not.toMatch(/on hold|paid out|courier|released/);
+    expect(sentence).not.toMatch(/\d/);
+  });
+
+  it("says the same when the withdrawn figure is the one that did not arrive", () => {
+    expect(explainAvailable({ ...none, heldMinor: 18000, withdrawnMinor: undefined })).toEqual({
+      bucket: "amountUnread",
+    });
+  });
+
+
+  // The reviewer's drive: with the hold absent and the courier figure present, the pre-cut code
+  // answers the courier sentence - a true fact about a bucket that may not be the largest one, and
+  // the hold is the bucket most likely to be it.
+  it("says it cannot tell when the hold is the figure that did not arrive", () => {
+    expect(
+      explainAvailable({
+        heldMinor: undefined,
+        awaitingRemittanceMinor: 18000,
+        pendingReleaseMinor: 0,
+        withdrawnMinor: 0,
+      }),
+    ).toEqual({ bucket: "amountUnread" });
+  });
+
+  it("still names a bucket when all three figures arrived", () => {
+    expect(explainAvailable({ ...none, heldMinor: 18000 })).toEqual({ bucket: "held", amountMinor: 18000 });
+  });
+});
+
+describe("on the page, with one of the two figures missing from the payload", () => {
+  const SENTENCE =
+    "An amount behind this figure could not be read just now, so we cannot say which part of your earnings it leaves out. Reload the page to read it again.";
+
+  const serveWallet = (wallet: Record<string, unknown>) => {
+    getMock.mockImplementation((url: string) => {
+      if (String(url).includes("/seller/wallet")) {
+        return Promise.resolve({ data: { success: true, statement: [], wallet } });
+      }
+      if (String(url).includes("/payout-destinations")) {
+        return Promise.resolve({ data: { success: true, destinations: [], rails: [], coolingMinutes: 1440 } });
+      }
+      return Promise.resolve({ data: { success: true, withdrawals: [] } });
+    });
+  };
+
+  const mountPage = async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      React.createElement(QueryClientProvider, { client }, React.createElement(WithdrawalsPage)),
+    );
+    await waitFor(() => expect(getMock).toHaveBeenCalled());
+  };
+
+  afterEach(() => {
+    cleanup();
+    jest.clearAllMocks();
+  });
+
+  // The pre-cut defect, driven at the call site rather than at the helper: with the figure
+  // defaulted to 0 there, this payload names the hold - a true fact explaining a figure it does
+  // not explain.
+  it("says it cannot tell when the remittance figure did not arrive", async () => {
+    serveWallet({ currency: "EGP", withdrawalsOpen: true, availableMinor: 45000, owedMinor: 0, pendingRequestMinor: 0, heldMinor: 18000, pendingReleaseMinor: 0, withdrawnMinor: 0 });
+    await mountPage();
+
+    expect(await screen.findByText(SENTENCE)).toBeTruthy();
+    // No bucket is named, and no amount is printed in the clause.
+    expect(screen.queryByText(/is on hold while we settle a case/)).toBeNull();
+    expect(screen.queryByText(/cash a courier has not handed over/)).toBeNull();
+  });
+
+  it("says it cannot tell when the hold did not arrive, rather than naming the courier", async () => {
+    serveWallet({ currency: "EGP", withdrawalsOpen: true, availableMinor: 45000, owedMinor: 0, pendingRequestMinor: 0, awaitingRemittanceMinor: 18000, pendingReleaseMinor: 0, withdrawnMinor: 0 });
+    await mountPage();
+
+    expect(await screen.findByText(SENTENCE)).toBeTruthy();
+    expect(screen.queryByText(/cash a courier has not handed over/)).toBeNull();
+  });
+
+  it("says the same when the withdrawn figure did not arrive", async () => {
+    serveWallet({ currency: "EGP", withdrawalsOpen: true, availableMinor: 45000, owedMinor: 0, pendingRequestMinor: 0, heldMinor: 18000, awaitingRemittanceMinor: 0, pendingReleaseMinor: 0 });
+    await mountPage();
+
+    expect(await screen.findByText(SENTENCE)).toBeTruthy();
+    expect(screen.queryByText(/is on hold while we settle a case/)).toBeNull();
+  });
+
+  // And the other side: with all three there, the page still names the bucket that took the most.
+  it("still names the hold when every figure arrived", async () => {
+    serveWallet({ currency: "EGP", withdrawalsOpen: true, availableMinor: 45000, owedMinor: 0, pendingRequestMinor: 0, heldMinor: 18000, awaitingRemittanceMinor: 0, pendingReleaseMinor: 0, withdrawnMinor: 0 });
+    await mountPage();
+
+    expect(await screen.findByText(/is on hold while we settle a case/)).toBeTruthy();
+    expect(screen.queryByText(SENTENCE)).toBeNull();
   });
 });

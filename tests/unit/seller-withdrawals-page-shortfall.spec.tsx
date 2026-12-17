@@ -137,7 +137,17 @@ it("says nothing about a shortfall when the balance is positive", async () => {
 // The clause that names the bucket explaining a lower-than-expected available figure. One
 // clause, only when a bucket is non-zero, and never beside the shortfall sentence.
 it("names the bucket holding the money when a case is holding it", async () => {
-  serve({ availableMinor: 27000, owedMinor: 0, heldMinor: 18000, pendingReleaseMinor: 0 });
+  // Every figure the clause ranks, because the route always sends all four: a payload missing one
+  // is not a shape the wallet endpoint produces, and under the unread arm it would be read as an
+  // amount nobody could read rather than as this shop's zero.
+  serve({
+    availableMinor: 27000,
+    owedMinor: 0,
+    heldMinor: 18000,
+    pendingReleaseMinor: 0,
+    awaitingRemittanceMinor: 0,
+    withdrawnMinor: 0,
+  });
 
   renderPage();
 

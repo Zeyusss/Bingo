@@ -75,10 +75,13 @@ it("reads zero owed when a request and a hold are the same money", async () => {
     pendingRequestMinor: 100000,
     heldMinor: 100000,
     refundReservedMinor: 0,
-    // The endpoint always answers this figure; the fixture carried it implicitly as zero through
-    // the page's old default. It is stated here because an absent one is now a different state -
-    // the page says it could not read the figure rather than explaining the balance without it.
+    // The endpoint always answers these three; the fixture carried them implicitly as zero
+    // through the page's old defaults. They are stated here because an absent one is now a
+    // different state - the page says it could not read the figure rather than explaining the
+    // balance without it.
     pendingReleaseMinor: 0,
+    awaitingRemittanceMinor: 0,
+    withdrawnMinor: 0,
   });
 
   renderPage();
@@ -96,10 +99,13 @@ it("says nothing about a shortfall, and names the hold instead", async () => {
     pendingRequestMinor: 100000,
     heldMinor: 100000,
     refundReservedMinor: 0,
-    // The endpoint always answers this figure; the fixture carried it implicitly as zero through
-    // the page's old default. It is stated here because an absent one is now a different state -
-    // the page says it could not read the figure rather than explaining the balance without it.
+    // The endpoint always answers these three; the fixture carried them implicitly as zero
+    // through the page's old defaults. They are stated here because an absent one is now a
+    // different state - the page says it could not read the figure rather than explaining the
+    // balance without it.
     pendingReleaseMinor: 0,
+    awaitingRemittanceMinor: 0,
+    withdrawnMinor: 0,
   });
 
   renderPage();
@@ -123,6 +129,10 @@ it("shows the request on the waiting card, which is where the 1,000 now appears"
     heldMinor: 100000,
     refundReservedMinor: 0,
     pendingReleaseMinor: 0,
+    // The same three figures, for the same reason: the endpoint sends them, and the clause that
+    // ranks the buckets cannot rank one it was not given.
+    awaitingRemittanceMinor: 0,
+    withdrawnMinor: 0,
   });
 
   renderPage();
