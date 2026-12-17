@@ -60,7 +60,9 @@ describe("archiving a payout destination", () => {
 
     // Nothing has been sent by asking.
     expect(http.delete).not.toHaveBeenCalled();
-    expect(screen.getByText(/Archive Vodafone Cash · •••• 4750\?/)).toBeTruthy();
+    // The panel names the destination it is about, and the name comes from the same value the
+    // label prop is built from - so this follows a reworded rail rather than pinning it.
+    expect(screen.getByText(new RegExp(`Archive ${escapeRegExp(LABEL)}\\?`))).toBeTruthy();
     expect(screen.getByText(/Money already requested keeps going to it/)).toBeTruthy();
     expect(onArchived).not.toHaveBeenCalled();
   });
