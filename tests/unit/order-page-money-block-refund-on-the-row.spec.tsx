@@ -740,7 +740,10 @@ it("prints the figure as owed, not as returned, while a hand refund is still owe
   route(
     order({
       refundStatus: "manual_pending",
-      refundSettledMinor: 50000,
+      // 500.00 committed and 200.00 handed over: 300.00 is what a person still has to pay. The row
+      // needs a commitment above the settled figure, or there is nothing left owed to label.
+      rowRefundedMinor: 50000,
+      refundSettledMinor: 20000,
       foldMoneyState: "refund_pending",
       foldRefundedMinor: 50000,
     })
@@ -750,8 +753,8 @@ it("prints the figure as owed, not as returned, while a hand refund is still owe
   await screen.findByTestId("status-block");
 
   const money = paragraphs("money-block");
-  expect(money).toContain("Refund owed 500 EGP");
-  expect(money.join(" ")).not.toContain("Refunded 500 EGP");
+  expect(money).toContain("Refund owed 300 EGP");
+  expect(money.join(" ")).not.toContain("Refunded 300 EGP");
   // And the sentence that makes the label necessary is still on the page.
   expect(screen.getByText(/The money is still owed to you/)).toBeTruthy();
 });
@@ -773,7 +776,17 @@ it("still prints the figure as returned once the money has gone back", async () 
 // apart saying opposite things, which is the defect #1876 removed from the sentence and this cut put
 // back one line over. The sentence and the figure now take the same window.
 it("says the money is still owed over an owed figure when the row and the fold disagree", async () => {
-  route(order({ refundStatus: "manual_pending", refundSettledMinor: 50000 }));
+  // The fold says the refund completed and the row says a person still owes 300.00 of it: the
+  // disagreement this case is about. The figure is the commitment less what settled, and the
+  // sentence and the figure both take the row's window.
+  // The log still reads paid while the row says a hand payout owes the whole commitment: the
+  // disagreement this case is about. Nothing has been handed over, so the whole 500.00 is owed and
+  // the block prints it under the owed label.
+  route(order({
+    refundStatus: "manual_pending",
+    rowRefundedMinor: 50000,
+    refundSettledMinor: 0,
+  }));
 
   render(<OrderPage />);
   await screen.findByTestId("status-block");

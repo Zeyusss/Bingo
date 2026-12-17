@@ -42,7 +42,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { refundLineFor } from "../../packages/utils/refund-copy";
+import { HAND_REFUND_SETTLED_SENTENCE, refundLineFor } from "../../packages/utils/refund-copy";
 
 const REFUNDED = refundLineFor("refunded", "card", { moneyBack: true });
 const STILL_OWED = refundLineFor("manual_pending");
@@ -82,17 +82,17 @@ it("tells the buyer their money came back when no status names it", async () => 
   expect(screen.getByText(/Refund:/)).toBeTruthy();
 });
 
-// Re-pinned 15 Dec, and the rule this case used to hold is now the other way round.
+// Re-pinned 18 Dec. The row it was written for held `manual_pending` beside the settled marker at
+// its total, and the rule it pinned was that the window outranks the figure - because the marker on
+// a hand row was read as the amount a person had yet to pay rather than money that had moved.
 //
-// It was written for the row that held `manual_pending` beside the marker at its total, where the
-// sentence and the figure said opposite things about the same money. The answer then was that the
-// figure outranks the status. The answer now is that the window outranks the figure: on a
-// `manual_pending` row the settled figure is the amount a person has yet to pay, not money that
-// moved, so this row is owed and both lines have to say so. What the old pin protected - a row whose
-// column is stale and whose money really did come back - is a shape nothing in the tree writes, and
-// the window is the only fact on the row that names who owes whom.
-it("prints the owed sentence, not the settled one, on a manual_pending row with a figure at its total", async () => {
-  route(settled({ refundStatus: "manual_pending" }));
+// The writers answer that the other way: `refundSettledMinor` counts money that actually moved
+// (order-refund-record.ts:318), and the amount still owed on a hand row is the commitment less that
+// figure, which is the expression the buyer's finish line already used (row 2890). So the row this
+// case drives has a commitment at the total and nothing settled - the whole order is owed - and the
+// window still decides the label, because no money has moved and the block says owed.
+it("prints the owed sentence, not the settled one, on a manual_pending row with nothing settled yet", async () => {
+  route(settled({ refundStatus: "manual_pending", refundedMinor: 50000, refundSettledMinor: 0 }));
 
   render(<OrderPage />);
 
@@ -100,9 +100,25 @@ it("prints the owed sentence, not the settled one, on a manual_pending row with 
   expect(screen.queryByText(REFUNDED)).toBeNull();
   // The label and the figure are separate spans, so they are asserted separately.
   expect(screen.getByText("Refund owed")).toBeTruthy();
-  // Two 500s on the page now - the order total and the amount owed - which is the point: the block
-  // says the whole order is owed, not that it came back.
-  expect(screen.getAllByText("500 EGP").length).toBe(2);
+  // Three 500s on the page now - the order total, the amount owed, and what is left of the order -
+  // which is the point: the block says the whole order is owed, not that it came back.
+  expect(screen.getAllByText("500 EGP").length).toBe(3);
+});
+
+// The other side of the same rule, and the shape the status field gets wrong on its own: a hand
+// payout whose settled column reaches the order's total. The money moved - the column is money that
+// came back to the buyer - so the sentence may not tell them it is still owed, whatever
+// `manual_pending` still says on the row. It says who paid it, because nothing went back through
+// their payment method.
+it("says the hand payout moved when the settled column is at its total, not that it is owed", async () => {
+  route(settled({ refundStatus: "manual_pending" }));
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(HAND_REFUND_SETTLED_SENTENCE)).toBeTruthy());
+  expect(screen.queryByText(STILL_OWED)).toBeNull();
+  // Nothing is owed on this row, so no owed figure is printed either.
+  expect(screen.queryByText("Refund owed")).toBeNull();
 });
 
 it("says nothing about a refund on a cash order with money recorded on the row", async () => {
