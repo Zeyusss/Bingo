@@ -1362,9 +1362,14 @@ model help_requests {
 model order_cases {
   id                String    @id @default(auto()) @map("_id") @db.ObjectId
   orderId           String    @db.ObjectId
-  // Unique: two concurrent opens of the same help request would otherwise both
-  // succeed and leave one order with two open cases.
-  helpRequestId     String    @unique @db.ObjectId
+  // Unique among the rows that carry one, which is not the same as `@unique` in Mongo: a unique
+  // index there treats a missing value as a value, so the declaration allowed exactly one caseless
+  // case document in the whole database and refused the second. The constraint is a partial unique
+  // index created by scripts/create-order-case-help-request-index.mjs as a deploy step, and it has
+  // to be: Prisma cannot express one, so dropping `@unique` here is what stops `prisma db push`
+  // recreating the plain index on the next deploy. Two concurrent opens of one help request are
+  // still refused - that is what the partial index holds.
+  helpRequestId     String    @db.ObjectId
   userId            String    @db.ObjectId
   shopId            String    @db.ObjectId
   // open | awaiting_seller | decided | closed
