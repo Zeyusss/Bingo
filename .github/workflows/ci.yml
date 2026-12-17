@@ -477,6 +477,16 @@ jobs:
       - name: Money-screen refusals are written through the copy module
         run: node scripts/check-money-refusal-surface.js
 
+      # The currency is decided in one module: formatEgp and formatEgpCompact end their string with
+      # it, so `${formatEgp(total)} EGP` prints it twice and `formatEgp(total) + " LE"` prints two
+      # currencies on one amount. Neither throws and no case fails, which is why the surface is
+      # frozen by declaration instead: apps/ and packages/, an allowlist keyed by file and enclosing
+      # function with an exact count and a reason, so a splice added tomorrow is a finding the day
+      # it lands and a declared one cannot grow or drift onto another line. The tree as it stands has
+      # none, and the scan says so rather than passing on a walk that read nothing.
+      - name: A currency is printed by the formatter that owns it
+        run: node scripts/check-currency-splice.js
+
       # Money figures a test derives for itself instead of asking the code that owns
       # them. Twice in two days a money defect merged green this way; the shape is
       # tests/unit/case-decision.spec.ts, whose balance() counted a credit only
