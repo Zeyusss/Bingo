@@ -214,6 +214,20 @@ export const settleNoticeText = (
   return `Marked refunded, ${formatEgp(recordedMinor / 100)} recorded as paid back by hand. The order has left the queue.`;
 };
 
+/**
+ * Whether money provably moved at the provider.
+ *
+ * Two facts establish it and either one is enough: `refundSettledMinor` above zero, or the order
+ * itself reading refunded. A recorded cap is neither. The refund route stamps a cap as the source
+ * when an attempt leaves the buyer owed money, and on a failed or still-parked attempt nothing
+ * settled while the cap is there, so a cap on its own says a figure was recorded and nothing about
+ * what was sent.
+ */
+export function providerSent(order: RefundQueueRow): boolean {
+  if (Number(order.refundSettledMinor ?? 0) > 0) return true;
+  return order.refundStatus === "refunded";
+}
+
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {
   // First, before any invitation: a row a chargeback already took back must not
@@ -228,7 +242,13 @@ export function refundReason(order: RefundQueueRow): string {
   if (order.providerCheckNote) return order.providerCheckNote;
   // The provider's event writes "refunded" on the order, so the switch below has
   // no state to read: what needs a person is the case, not the money.
-  if (order.settleThroughCase) {
+  // Only where money moved. The sentence asserts the provider sent it, and neither a case flag nor
+  // a recorded cap supports that: `settleThroughCase` is true on any order a case at manual_pending
+  // + decided is waiting on, and a cap is written by the refund route when an attempt leaves the
+  // buyer owed money, with nothing settled on a failed or parked attempt. Those rows fall through
+  // to the manual_pending arm below, which has the sentence for an amount the record does not carry
+  // (row 2786) and the still-owed one when a figure was recorded (row 2790).
+  if (order.settleThroughCase && providerSent(order)) {
     return "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it.";
   }
   // The field first, because it says which job this is without reading a note. The

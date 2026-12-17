@@ -2201,7 +2201,13 @@ describe("the settle action is only for the orders no case owns", () => {
     );
     expect(html).not.toContain("Mark settled");
     expect(html).toContain("Open the case");
-    expect(html).toContain("Paid by the provider");
+    // This assertion used to read the other way, and it pinned the claim on a row where nothing
+    // establishes that money moved: the fixture above records a cap of 40000 and no settled
+    // figure, and a cap is written by the refund route when an attempt leaves the buyer owed money
+    // even though a failed or parked attempt settled nothing. "Paid by the provider" is now gated
+    // on the money that moved - a settled figure above zero, or the order reading refunded - so a
+    // capped row with nothing sent says what is still owed instead of claiming a payment (row 2790).
+    expect(html).not.toContain("Paid by the provider");
     // This assertion used to read the other way, expecting the words "Settled through
     // the case". That label sat one branch further down, where settleThroughCase is
     // false - so it could only ever print on a row no case was settling, which is the

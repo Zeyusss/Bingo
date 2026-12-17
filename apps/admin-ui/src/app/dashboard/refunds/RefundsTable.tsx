@@ -8,6 +8,7 @@ import { formatEgp } from "../../../utils/format-currency";
 import {
   recordOwedWouldBeRead,
   refundOutstanding,
+  providerSent,
   refundReason,
   settleActionLabel,
   waitedFor,
@@ -132,7 +133,14 @@ const RefundsTable = ({
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">
                   {row.handPayoutBlockedLost ? "Taken back by the bank" : "In a chargeback dispute"}
                 </div>
-              ) : row.settleThroughCase ? (
+              ) : row.settleThroughCase && providerSent(row) ? (
+                // "Paid by the provider" says money left, so the gate is the money that moved and
+                // not a figure on the record: the refund route writes a cap when an attempt leaves
+                // the buyer owed money, and on a failed or parked attempt nothing settled while the
+                // cap is there. A row with a cap, a case, and nothing sent printed this claim too
+                // (rows 2786 and 2790). When the money did not move the row falls through to the
+                // arms below - the unknown-amount one when no figure was recorded, the still-owed
+                // one when one was - and keeps its case link.
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">Paid by the provider</div>
               ) : owed === null ? (
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">
