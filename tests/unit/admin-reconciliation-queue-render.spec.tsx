@@ -45,7 +45,12 @@ const row = (over: Record<string, any> = {}) => ({
   status: "paid",
   total: 487,
   paymentMethod: "card",
-  needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+    // Both columns the queue selects, null because no refund is recorded: a fixture
+  // that omits them is a shape the server does not send, and the screen reads absence
+  // as a figure it could not read.
+  refundedMinor: null,
+  refundSettledMinor: null,
+needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
   reconciliationReason: DEFAULT_RECONCILIATION_REASON,
   createdAt: new Date().toISOString(),
   user: { id: "u1", name: "Nour Hassan" },
@@ -147,9 +152,24 @@ describe("the reconciliation queue screen", () => {
   it("does not wrap the action label, and keeps the waiting column in one convention", async () => {
     const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
     respondWith([
-      row({ id: "ord_01HZX9RECENT", needsReconciliationAt: hoursAgo(7) }),
-      row({ id: "ord_01HZX9TWODAYS", needsReconciliationAt: hoursAgo(24 * 2 + 11) }),
-      row({ id: "ord_01HZX9OLDONE", needsReconciliationAt: hoursAgo(24 * 8) }),
+      row({ id: "ord_01HZX9RECENT",       // Both columns the queue selects, null because no refund is recorded: a fixture
+      // that omits them is a shape the server does not send, and the screen reads absence
+      // as a figure it could not read.
+      refundedMinor: null,
+      refundSettledMinor: null,
+needsReconciliationAt: hoursAgo(7) }),
+      row({ id: "ord_01HZX9TWODAYS",       // Both columns the queue selects, null because no refund is recorded: a fixture
+      // that omits them is a shape the server does not send, and the screen reads absence
+      // as a figure it could not read.
+      refundedMinor: null,
+      refundSettledMinor: null,
+needsReconciliationAt: hoursAgo(24 * 2 + 11) }),
+      row({ id: "ord_01HZX9OLDONE",       // Both columns the queue selects, null because no refund is recorded: a fixture
+      // that omits them is a shape the server does not send, and the screen reads absence
+      // as a figure it could not read.
+      refundedMinor: null,
+      refundSettledMinor: null,
+needsReconciliationAt: hoursAgo(24 * 8) }),
     ]);
     render(<ReconciliationQueuePage />);
 
