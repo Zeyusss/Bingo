@@ -115,9 +115,21 @@ export const PayoutDestinationArchive = ({ destinationId, label, railName, leftB
           Two forms, because two different things are true. On the second, the picker in front of
           the seller still lists another destination - it cannot receive money yet - so a sentence
           saying they have none is false about their own account, and "add one" sends them to the
-          wrong screen. Its remedy clause is deliberately neutral: the shape covers a rail waiting
-          on its account and a rail inside its cooling window, and the specific fix for each is
-          already in the amber line above the picker, which this must not try to repeat. */}
+          wrong screen. Its remedy clause names no remedy on purpose, and this is where that
+          sentence's reader is: with the panel open the seller is looking at the rail they can be
+          paid on, not at the blocked one. The remedy for the blocked rail appears when that rail
+          is selected, as the amber line under the field - under it, not above the picker, and not
+          at all while the panel is open on another row. What says a second rail exists at this
+          moment is the count on the field's own label ("1 of 2 cannot be paid yet"), which reads
+          the same predicate this prop does, so the confirmation and that line cannot disagree
+          about whether a rail can be paid.
+
+          Which also means the two shapes are indistinguishable here. With the picker on the
+          payable rail, neither the blocked row's identity nor its reason is on screen, so a rail
+          inside its cooling window and a rail with no account yet render the same confirmation,
+          to the pixel. That is a fact about this screen rather than about the copy - the seller
+          learns which of the two it is when they go to that row - so the sentence must not imply
+          they can tell from here. */}
       {leftBehind === "none" ? (
         <p className="mt-1 text-sm text-gray-700">
           You have no other payout destination, so after this none can receive your money until you

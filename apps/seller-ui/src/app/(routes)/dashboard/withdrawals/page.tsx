@@ -1465,8 +1465,11 @@ const WithdrawalsPage = () => {
                   // destination at all only when there is no live one left - and with none that can
                   // receive money yet when the live rows it does have all fail that test. Read off
                   // the list the server returned, not off a count this page keeps, and the same
-                  // cannotBePaidNow the amber line above counts, so the two surfaces cannot disagree
-                  // about whether a rail can be paid.
+                  // cannotBePaidNow the count on the picker's own label counts further down this
+                  // page, so the two surfaces cannot disagree about whether a rail can be paid.
+                  // That count is not above this block: it sits in the card that holds the form,
+                  // below this one, and it is gray rather than amber - amber on this page is the
+                  // warning treatment, and a count is not a warning.
                   leftBehind={
                     liveDestinations.length === 0
                       ? "none"
@@ -1908,8 +1911,10 @@ const WithdrawalsPage = () => {
                 // own list. Every other row on this page is either the one being archived or one
                 // that is already out of the list. The second arm is every shape where the rows
                 // left cannot be paid yet - a rail waiting on its account, or one inside its
-                // cooling window. It is cannotBePaidNow, the predicate the amber line above counts,
-                // so this and that line cannot disagree about whether a rail can be paid.
+                // cooling window. It is cannotBePaidNow, the predicate the count on the field's
+                // own label above this picker counts, so the two cannot disagree about whether a
+                // rail can be paid. That line is gray, not amber: the amber sentences are the ones
+                // under the field, and they appear only for the row that is selected.
                 leftBehind={
                   otherLiveDestinations.length === 0
                     ? "none"
