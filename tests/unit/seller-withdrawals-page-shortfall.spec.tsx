@@ -31,9 +31,12 @@ import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/wit
 
 const http = axiosInstance as any;
 
+// "bank" is not one of the seven issuers the ceiling prices, so this fixture was rendering the
+// no-issuer arm while claiming to be a destination that can receive money. A real rail, so the
+// cases below pin the sentence a seller with a usable channel actually reads.
 const liveDestination = {
   id: "d1",
-  type: "bank",
+  type: "bank_card",
   masked: "•••• 4821",
   verifiedStatus: "verified",
   isDefault: true,
@@ -85,11 +88,18 @@ it("shows nothing available and the shortfall, never a negative headline", async
 
   renderPage();
 
-  // Two places say 0.00 - the headline and the form's "you can withdraw up to" - and that is
-  // the point: the number the seller reads and the number the request is measured against are
-  // the same one.
+  // The headline prints 0.00 and the field explains the grey button rather than offering a
+  // ceiling: the balance, the channel's smallest payout, and the conclusion. A real rail is served
+  // here on purpose - the fixture used to carry "bank", which is not one of the seven issuers the
+  // ceiling module prices, so this case was pinning the no-issuer arm's sentence.
   await waitFor(() => expect(screen.getAllByText(/0\.00 EGP/).length).toBeGreaterThanOrEqual(2));
-  expect(screen.getByText(/You can withdraw up to 0\.00 EGP right now/)).toBeTruthy();
+  // findByText: the field's sentence needs the destination list as well as the wallet, and the
+  // headline above arrives with the wallet alone.
+  expect(
+    await screen.findByText(
+      "You have 0.00 EGP available, and the smallest payout on this channel is 5.00 EGP, so nothing can be asked for yet.",
+    ),
+  ).toBeTruthy();
   const shortfall = screen.getByText(/200\.00 EGP short/);
   // The whole sentence, because what row 1176 changed is what it stopped saying: it names no
   // cause and points at the movements card, which is the only thing on the page that stays

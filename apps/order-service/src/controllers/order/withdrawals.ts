@@ -179,9 +179,12 @@ export const decideWithdrawalRequest = (
     return { ok: false, status: 400, message: "Enter an amount greater than zero." };
   }
 
-  // The EGP minimum and the recipient wallet's caps are stated per Paymob channel; a rail
-  // that is not one of them has no figure here to check against, and is refused above for
-  // being unpayable anyway.
+  // The EGP minimum and the recipient wallet's caps are stated per Paymob channel; a rail that is
+  // not one of them has no figure here to check against, so this is skipped for it. The skip is
+  // live, not dead: manual_bank_transfer ships live by default and payoutCapabilityRefusal above
+  // returns null for it, so a manual request reaches the balance check below with no per-channel
+  // minimum and no recipient cap behind it. Nothing in this controller refuses a manual amount for
+  // being too small to be worth a transfer - the balance ceiling is the only bound it applies.
   if (isPayoutIssuer(destination.type)) {
     const amountRefusal = withdrawalAmountRefusal({
       issuer: destination.type,

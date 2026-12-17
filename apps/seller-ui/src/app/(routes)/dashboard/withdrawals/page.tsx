@@ -1734,7 +1734,14 @@ const WithdrawalsPage = () => {
                     : // The floor is said before it is refused: a seller who types 100.00 on a
                       // channel whose smallest payout is 112.00 should have read that figure
                       // somewhere on the screen rather than learning it from a dead button.
-                      `${ceiling.sentence} ${minimumSentence}`}
+                      // The floor is only appended when the module has one. A rail the wallet
+                      // rules do not price returns `minimumMinor: 0`, and the append printed "The
+                      // smallest payout on this channel is 0.00 EGP" - a limit the server does not
+                      // have, since the request route skips the per-channel minimum for exactly
+                      // that rail.
+                      ceiling.minimumMinor > 0
+                        ? `${ceiling.sentence} ${minimumSentence}`
+                        : ceiling.sentence}
             </span>
           </label>
           {/* The two destination controls share one cell, under the picker and beside the

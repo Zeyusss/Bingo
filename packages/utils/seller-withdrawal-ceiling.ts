@@ -189,10 +189,41 @@ export const withdrawalCeiling = (input: {
     };
   }
   if (!isPayoutIssuer(input.issuer)) {
-    // No destination chosen, so there is no floor and no cap to check against - but the balance
-    // is still a fact about the seller, and the page prints it beside the headline that sums the
-    // same ledger. So the figure stands and the sentence says what is missing: the channel's
-    // rules, which cannot be stated until the channel is.
+    // Two states reach here and they are not the same sentence. A rail is chosen whose type is not
+    // one of the seven the wallet rules price - `manual_bank_transfer` is the fallback that keeps a
+    // shop payable on day one, and it is live by default - or nothing has been chosen at all.
+    // `!isPayoutIssuer` collapses them, and the value does not: the page passes the selected
+    // destination's type, so a chosen rail arrives as a non-empty string and nothing arrives as
+    // null.
+    const railChosen = typeof input.issuer === "string" && input.issuer.trim() !== "";
+    if (railChosen) {
+      // There is no floor and no cap to name on a rail the wallet rules do not price, so the
+      // sentence states the ceiling and stops: it does not ask the seller to choose a channel that
+      // is already in the picker above it, and it does not name a smallest payout the server does
+      // not have. At zero it states no ceiling at all - a 0.00 offer over a disabled button is the
+      // hole this arm was printing - and says instead why the button is disabled.
+      return {
+        ceilingMinor: available,
+        availableKnown: true,
+        // The balance binds this rail: the wallet rules price no cap for it, so there is no
+        // channel rule for `binding` to name. Nothing reads this field except the page's cooling
+        // check, which is why a wrong value here would not have printed anything - the same small
+        // untruth as the 0.00 floor, and it belongs in the same arm.
+        binding: "balance",
+        minimumMinor: 0,
+        noun: "available",
+        reason: null,
+        sentence:
+          available > 0
+            ? `You can withdraw up to ${formatEgp(available / 100)} right now.`
+            : "You have 0.00 EGP available, so there is nothing to ask for yet.",
+        refusal: overCeilingSentence(available, "available", null),
+      };
+    }
+    // Nothing chosen, so there is no floor and no cap to check against - but the balance is still
+    // a fact about the seller, and the page prints it beside the headline that sums the same
+    // ledger. So the figure stands and the sentence says what is missing: the channel's rules,
+    // which cannot be stated until the channel is.
     return {
       ceilingMinor: available,
       availableKnown: true,
