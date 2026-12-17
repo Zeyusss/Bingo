@@ -148,13 +148,15 @@ describe("the refund-status check", () => {
 
   it("holds the real tree's entries to the statements they name, one per occurrence", () => {
     const declared = ALLOW.reduce((sum: number, entry: any) => sum + (entry.count ?? 1), 0);
-    // The tree's twenty-two writes, each with an argument. A change to any of them makes its
+    // The tree's twenty-three writes, each with an argument. A change to any of them makes its
     // entry dead and the strict run red, which is the point of keying on the statement.
-    // Twenty-two and not twenty-one since the shared promotion landed: the descriptor is a
-    // write here, and both callers name their own status field rather than spreading it,
-    // because a spread status is a non-write to this census and an unreadable pair to the
-    // count guard. Spelling it costs one entry per caller and keeps both guards reading.
-    expect(declared).toBe(22);
+    // Twenty-two before the undo's parking write: the descriptor the shared promotion returns is
+    // a write here, and both of its callers name their own status field rather than spreading it,
+    // because a spread status is a non-write to this census and an unreadable pair to the count
+    // guard. Spelling it costs one entry per caller and keeps both guards reading. The
+    // twenty-third is the undo's reverted arm, which writes the status on the row it has just
+    // restored so a debt the cancellation could not settle keeps an owner.
+    expect(declared).toBe(23);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");

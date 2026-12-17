@@ -22,6 +22,7 @@ import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import {
   cancelClaimReleaseArms,
   cancelClaimReleaseData,
+  revertedCancelDebtArms,
   cancelOrderClaim,
   cancelRefundPriceArms,
   cancelSafetyArms,
@@ -8103,6 +8104,65 @@ export const cancelOrder = async (
           );
         }
         if (undoState.outcome === "reverted") {
+          // The undo puts the row back as it was, and on a row whose committed figure already
+          // covered the order that includes a debt this cancellation neither created nor settled:
+          // 300.00 committed with 200.00 settled comes back as a Paid order with no refund status,
+          // and every reader that prices a refund answers 0 for a statusless row. Parking it here
+          // is what keeps the money owed from having no status, no queue and no figure - the sweep
+          // selects it, the queue prints it, and a person settles it if the retries do not.
+          const debt = revertedCancelDebtArms(order);
+          if (debt) {
+            try {
+              // Pinned to the row the undo just restored: the figures it was priced from, and the
+              // absence of a status, which is what the undo wrote. A row that moved in between is
+              // not this write's to price, and a person is told instead of it being written blind.
+              const parked = await prisma.orders.updateMany({
+                where: {
+                  id: orderId,
+                  status: order.status,
+                  // Both optional columns go through `unset`, not a bare null: a plain null filter
+                  // matches nothing on Mongo for a row where the field was never written, and the
+                  // point of this pin is to land on the row the undo restored.
+                  AND: [unset("refundStatus"), unset("refundOwedMinor")],
+                  ...sameNumberAsRead("refundedMinor", order.refundedMinor),
+                  ...sameNumberAsRead("refundSettledMinor", (order as any).refundSettledMinor),
+                },
+                data: {
+                  // Manual, not pending. The provider refused this refund, so a retry is not the
+                  // next move - a person is - and `manual` is a state the refund queue's own
+                  // order-side arm lists (REFUND_QUEUE_STATUSES). Pending would be worse than
+                  // useless here: the reconcile sweep selects Cancelled rows with pending or
+                  // unverified, and this row goes back to its pre-cancel status, so a pending
+                  // parked row would be on no clock and in no queue - visible to a reader and
+                  // reachable by nobody, which is the defect this write exists to close.
+                  refundStatus: "manual",
+                  refundOwedMinor: debt.owedMinor,
+                  refundOwedSource: "cap",
+                  refundSettledBaseMinor: debt.baseMinor,
+                  refundNote:
+                    "The refund this cancellation asked for was refused and the order was put back as it was. The order had already committed more than it has sent, so the rest is still owed: a person has to settle it.",
+                  updatedAt: new Date(),
+                },
+              });
+              if (parked.count !== 1) {
+                logger.error(
+                  `Order ${order.id}: the cancellation was undone and ${debt.owedMinor} minor units are still owed on it, but the row moved before the debt could be recorded. Nothing was queued for it; a person has to price the refund from the order.`,
+                );
+                await alertAdminsRefundNeedsManual(
+                  order,
+                  "The refund failed and the cancellation was undone, but the money the order still owes could not be recorded, so nothing will retry it.",
+                );
+              }
+            } catch (parkError: any) {
+              logger.error(
+                `Order ${order.id}: the cancellation was undone and ${debt.owedMinor} minor units are still owed on it, and recording the debt failed: ${parkError?.message}. A person has to price the refund from the order.`,
+              );
+              await alertAdminsRefundNeedsManual(
+                order,
+                "The refund failed and the cancellation was undone, but the money the order still owes could not be recorded, so nothing will retry it.",
+              );
+            }
+          }
           return sendApiError(
             res,
             502,

@@ -64,6 +64,8 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
 }));
 
+import { unset } from "@packages/libs/mongo/unset";
+import { REFUND_QUEUE_STATUSES } from "../../apps/order-service/src/utils/refund-queue-statuses";
 import prisma from "@packages/libs/prisma";
 
 import { cancelOrder } from "../../apps/order-service/src/controllers/order";
@@ -574,6 +576,100 @@ describe("cancelOrder", () => {
       expect.objectContaining({ id: oid }),
       expect.objectContaining({ amountMinor: 10000 }),
     );
+  });
+
+  it("parks the money a reverted cancellation leaves owed, instead of leaving it with no status", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    // The row the door allows because nothing is left to commit: 300.00 committed, 200.00 settled,
+    // so the cancellation queues a cap of 0 and asks the provider for the 100.00 still owed. The
+    // provider refuses, the undo puts the row back - and before this write the 100.00 came back to
+    // a Paid order with no refund status, which every reader prices at zero.
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      total: 300,
+      refundedMinor: 30000,
+      refundSettledMinor: 20000,
+    };
+
+    const { res } = await run(order);
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    const parked = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((write: any) => write?.data?.refundOwedMinor === 10000);
+    expect(parked).toBeDefined();
+    // Pinned to the row the undo restored: the figures it was priced from, the status it wrote, and
+    // no cap, so a row that moved in between is not overwritten.
+    expect(parked.where).toMatchObject({
+      id: oid,
+      status: "Paid",
+      refundedMinor: 30000,
+      refundSettledMinor: 20000,
+    });
+    // Both optional columns go through `unset`: a bare null matches nothing on Mongo for a row
+    // where the field was never written, and this pin has to land on the row the undo restored.
+    expect(parked.where.AND).toEqual([unset("refundStatus"), unset("refundOwedMinor")]);
+    expect(parked.data).toMatchObject({
+      refundStatus: "manual",
+      refundOwedMinor: 10000,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 20000,
+    });
+    // And the write is what makes the row readable: the shared reader prices it, which is the
+    // difference between a debt a person can see and one nothing reports.
+    expect(refundStillOwedMinor({ ...order, ...parked.data })).toBe(10000);
+  });
+
+  it("parks it where a person will find it, not where a sweep would", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      total: 300,
+      refundedMinor: 30000,
+      refundSettledMinor: 20000,
+    };
+
+    await run(order);
+
+    const parked = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((write: any) => write?.data?.refundOwedMinor === 10000);
+    expect(parked).toBeDefined();
+
+    // Reachable is a different claim from "the write happened" and "the figure prices", and it
+    // is the one the reviewer asked for: the refund queue's order-side arm lists
+    // REFUND_QUEUE_STATUSES, so this status has to be in that list or no screen shows the debt.
+    expect(REFUND_QUEUE_STATUSES).toContain(parked.data.refundStatus);
+    // And it must not be a state a sweep will send from. The reconcile job selects Cancelled
+    // rows with pending or unverified (order-lifecycle.job.ts:1149-1152), and this row goes
+    // back to its pre-cancel status, so nothing unattended can move this money.
+    expect(["pending", "unverified"]).not.toContain(parked.data.refundStatus);
+    expect(order.status).not.toBe("Cancelled");
+  });
+
+  it("parks nothing on a reverted cancellation that leaves nothing owed", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    await run(order);
+
+    const caps = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((write: any) => write?.data && "refundOwedMinor" in write.data);
+    expect(caps).toHaveLength(0);
   });
 
   it("leaves the row to the sweep when the undo's own pin misses, and does not retry it", async () => {

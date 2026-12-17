@@ -189,6 +189,41 @@ export const refundCapThisCancelQueues = (order: {
 };
 
 /**
+ * The debt a reverted cancellation must not bury.
+ *
+ * The undo puts a cancelled order back where it was: the status, the delivery step and the refund
+ * status restored, and the cap this cancellation queued taken back with them. On most rows that is
+ * the whole truth. On a row whose committed figure already covered the order - the shape
+ * cancel-refusal.ts describes, 300.00 committed with 200.00 settled - the cancellation neither
+ * created that debt nor settled it, and the undo does not either: the row goes back to Paid with
+ * `refundStatus` null, and every reader that prices a refund answers 0 for a statusless row
+ * (`refundStillOwedMinor`'s own no-status arm). The 100.00 still owed then has no status, no queue
+ * and no figure, which is the one failure a money row must not have.
+ *
+ * So the undo asks this first: what does the restored row still owe, as the money it committed less
+ * the money that actually went back. Null means there is nothing to park - nothing committed, or all
+ * of it settled - and the row is left exactly as it was, which is what the undo has always done.
+ *
+ * The figures come from the caller's own read rather than a second one, for the reason the claim and
+ * its release arms do: the undo pins them in its where, so the write that parks this debt pins the
+ * same two numbers and lands only on the row the undo restored.
+ *
+ * A committed figure that cannot be priced is not a debt this can park: `orderTotalMinor` multiplies
+ * by a hundred, so a total whose hundredfold overflows leaves a non-finite figure, and a cap nothing
+ * can send is worse than no cap - the same refusal the claim makes above.
+ */
+export const revertedCancelDebtArms = (order: {
+  refundedMinor?: number | null;
+  refundSettledMinor?: number | null;
+}): { owedMinor: number; baseMinor: number } | null => {
+  const committedMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+  const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  const owedMinor = committedMinor - settledMinor;
+  if (!Number.isFinite(owedMinor) || owedMinor <= 0) return null;
+  return { owedMinor, baseMinor: settledMinor };
+};
+
+/**
  * The arms an undo carries so it takes back only the cap this cancellation queued.
  *
  * The not-issued undo puts an order back after the provider answered that no refund was
