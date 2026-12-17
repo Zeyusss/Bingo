@@ -142,3 +142,168 @@ export const movementReleasedByFailure = (input: {
           : "amount",
   };
 };
+
+/**
+ * Whether a movement already counted on the row is the movement this provider refund is about.
+ *
+ * The three counting arms - the `charge.refunded` claim, `recordRefundedMinor` and
+ * `raiseRefundedMinorToTotal` - decided this from the two id lists alone, and an id-less movement is
+ * in neither list: `clearUnattributedRefund` records that money as a movement with a null refund id
+ * and puts its drift key in `refundAttributedDriftKeys`, which names an episode rather than a
+ * refund. So a provider refund of money already counted found no id to match, was counted a second
+ * time, and the figure rose for money that moved once.
+ *
+ * The rule is the release arm's, inverted in the direction the money points. There, an
+ * unidentifiable movement refuses to subtract, because subtracting money you cannot identify is the
+ * quiet way to lose it. Here, refusing means not recording money that moved, which is the worse
+ * direction - so the claim that the money is already counted is the thing that needs proof.
+ *
+ * The proof is one entry carrying the provider's id, or - for an entry with no id - the amount AND
+ * the payment AND that the amount is the order's whole total. Each of those three is doing work:
+ *
+ *   the id      names the refund itself; nothing else can match it.
+ *   the payment excludes the ordinary coincidence of two orders for one figure with one refunded.
+ *   the total   is what makes the amount unique ON THIS ORDER. Two refunds of the same amount on one
+ *               payment are indistinguishable by payment and amount, so the second would be
+ *               suppressed and its money never recorded - silently, in the worse direction. A refund
+ *               of the whole total cannot have a twin: two movements each equal to the total would
+ *               exceed it. So an amount below the total never suppresses, however well it matches,
+ *               and says so in its own arm for a person to reconcile.
+ *
+ * A caller that brings no payment cannot judge either, and neither can a caller whose only candidate
+ * names no payment. Both are reported as unproven rather than as none: "I found nothing" and "I
+ * could not look" are different facts, and a caller reading `none` would conclude the row holds no
+ * movement when the truth is that nobody checked. Absence is payment-independent - if no entry of
+ * the amount stands on the row, none of them can be this refund's - so `none` is proven whichever
+ * payment the caller holds.
+ *
+ * Two entries carrying the same provider id are one movement seen twice, not two movements, so
+ * candidates are deduped by id before the arms are decided: counting them as several would make the
+ * caller record money the row already holds.
+ *
+ * Every arm is returned, not only the uncertain ones, because the fault this shape exists to stop is
+ * money that moved while the log said nothing about it.
+ */
+export type CountedMovementClaim =
+  | { arm: "one"; entry: SettledRefundMovement; matchedBy: "id" | "payment" }
+  | { arm: "none" }
+  | {
+      arm: "several";
+      candidates: { amountMinor: number; landedMinor: number; paymentIntentId: string | null }[];
+    }
+  | {
+      /**
+       * A movement of this amount stands on the row and this caller cannot prove it is this
+       * refund's. Never a suppression, and never reported as an absence.
+       */
+      arm: "unproven";
+      why: "no_payment" | "entry_names_no_payment" | "amount_below_total" | "marker_below_entry";
+      candidates: { amountMinor: number; landedMinor: number; paymentIntentId: string | null }[];
+    };
+
+const candidateShape = (entry: Partial<SettledRefundMovement> | null | undefined) => ({
+  amountMinor: Math.max(0, Math.round(Number(entry?.amountMinor ?? 0))),
+  landedMinor: Math.max(0, Math.round(Number(entry?.landedMinor ?? 0))),
+  paymentIntentId:
+    typeof entry?.paymentIntentId === "string" && entry.paymentIntentId.length > 0
+      ? entry.paymentIntentId
+      : null,
+});
+
+/** One entry per provider id: a row that names the same refund twice counted it once. */
+const distinctMovements = (
+  movements: (Partial<SettledRefundMovement> | null | undefined)[],
+): (Partial<SettledRefundMovement> | null | undefined)[] => {
+  const seen = new Set<string>();
+  const out: (Partial<SettledRefundMovement> | null | undefined)[] = [];
+  for (const entry of movements) {
+    const id = typeof entry?.refundId === "string" && entry.refundId.length > 0 ? entry.refundId : null;
+    if (id === null) {
+      out.push(entry);
+      continue;
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(entry);
+  }
+  return out;
+};
+
+export const countedMovementClaim = (input: {
+  movements?: (Partial<SettledRefundMovement> | null | undefined)[] | null;
+  refundId?: string | null;
+  amountMinor: number;
+  /**
+   * The order's own total. An amount below it can never suppress, because a second refund of the
+   * same amount on the same payment could not be told apart from the first.
+   */
+  totalMinor: number;
+  /**
+   * The settled marker the row carries. An entry proves the money is counted only while the marker
+   * still covers it: a marker standing below an entry's own landed figure is the record a release left
+   * behind, not evidence of money on the row, and suppressing there would leave the marker low and
+   * take away the one write that would have corrected it.
+   */
+  markerMinor: number;
+  /** The payment this refund belongs to. Without it an id-less match cannot be proven. */
+  paymentIntentId?: string | null;
+}): CountedMovementClaim => {
+  const refundId =
+    typeof input.refundId === "string" && input.refundId.length > 0 ? input.refundId : null;
+  const payment =
+    typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0
+      ? input.paymentIntentId
+      : null;
+  const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
+  const total = Math.max(0, Math.round(Number(input.totalMinor ?? 0)));
+  const movements = distinctMovements(input.movements ?? []);
+
+  // The provider's own id proves it wherever it appears, on any payment.
+  if (refundId !== null) {
+    const byId = movements.filter((entry) => entry && entry.refundId === refundId);
+    if (byId.length === 1) {
+      return {
+        arm: "one",
+        entry: settledRefundMovement({
+          refundId,
+          amountMinor: Number(byId[0]?.amountMinor ?? 0),
+          landedMinor: Number(byId[0]?.landedMinor ?? 0),
+          paymentIntentId: byId[0]?.paymentIntentId ?? null,
+        }),
+        matchedBy: "id",
+      };
+    }
+    if (byId.length > 1) return { arm: "several", candidates: byId.map(candidateShape) };
+  }
+
+  const atAmount = movementCandidatesByAmount({ movements, amountMinor: amount });
+  if (atAmount.length === 0) return { arm: "none" };
+  if (!payment) return { arm: "unproven", why: "no_payment", candidates: atAmount };
+  const samePayment = atAmount.filter((entry) => entry.paymentIntentId === payment);
+  const noPaymentOnEntry = atAmount.filter((entry) => !entry.paymentIntentId);
+  const rest = [...samePayment, ...noPaymentOnEntry];
+  // Every movement of this amount sits on another payment: none of them can be this refund's.
+  if (rest.length === 0) return { arm: "none" };
+  // An amount below the total can never be proven unique on this order, however well it matches.
+  if (amount < total) return { arm: "unproven", why: "amount_below_total", candidates: rest };
+  if (samePayment.length === 1 && noPaymentOnEntry.length === 0) {
+    const [only] = samePayment;
+    // The marker has to cover the entry for it to be evidence of money still counted on this row.
+    const marker = Math.max(0, Math.round(Number(input.markerMinor ?? 0)));
+    if (marker < Math.max(0, Math.round(Number(only.landedMinor ?? 0)))) {
+      return { arm: "unproven", why: "marker_below_entry", candidates: rest };
+    }
+    return {
+      arm: "one",
+      entry: settledRefundMovement({
+        refundId: null,
+        amountMinor: only.amountMinor,
+        landedMinor: only.landedMinor,
+        paymentIntentId: only.paymentIntentId,
+      }),
+      matchedBy: "payment",
+    };
+  }
+  if (rest.length === 1) return { arm: "unproven", why: "entry_names_no_payment", candidates: rest };
+  return { arm: "several", candidates: rest };
+};

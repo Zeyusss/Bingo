@@ -2251,18 +2251,25 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               // A lost race is the only thing the retry can fix. A cap refusal is
               // an answer: telling the admin a write conflict happened when the
               // money simply is not there is a sentence about nothing.
-              if (recorded.reason === "conflict") {
+              // A suppression is not a lost race: the money is already on the row, counted as a
+              // movement with no provider id, so this decision has nothing to add and nothing to
+              // retry. Treated as recorded at the figure the row already carries, which is what the
+              // rest of this branch reads.
+              if (recorded.reason === "already_counted") {
+                refundedTotalAfterDecision = recorded.alreadyRefunded;
+              } else if (recorded.reason === "conflict") {
                 throw Object.assign(new Error("refundedMinor was written by another caller"), { code: "P2034" });
+              } else {
+                return { capRefusal: recorded };
               }
-              return { capRefusal: recorded };
             }
-            refundedTotalAfterDecision = recorded.refundedTotal;
-            if (recorded.overTotal) {
+            if (recorded.ok) refundedTotalAfterDecision = recorded.refundedTotal;
+            if (recorded.ok && recorded.overTotal) {
               // A log line is read by whoever reads logs. The admin who decided the
               // case needs to see that this order went past its total, so it is a
               // case event too.
               logger.warning(
-                `Order ${existing.orderId} is recorded past its total after case ${input.caseId} refunded ${check.amountMinor}: refundedMinor is now ${recorded.refundedTotal}. Money moved, so it is recorded; a person should look.`,
+                `Order ${existing.orderId} is recorded past its total after case ${input.caseId} refunded ${check.amountMinor}: refundedMinor is now ${refundedTotalAfterDecision}. Money moved, so it is recorded; a person should look.`,
               );
               await tx.case_events.create({
                 data: {

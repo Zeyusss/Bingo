@@ -67,6 +67,7 @@ import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reserv
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { settledMarkerFor, settledMinorOf } from "../../utils/order-refund-record";
+import { countedMovementClaim } from "@packages/utils/settled-refund-movement";
 import {
   recordReconciliation,
   refundIsUnsettled,
@@ -2951,17 +2952,32 @@ export const createOrder = async (
                 // A separate read rather than a widened one: this pass holds the allocation plan and
                 // the marker figures, not the order rows themselves, so there is nothing here to
                 // widen. It runs once per allocation that names ids, and only then.
-                const claimRow = claimedIds.length > 0
-                  ? await tx.orders.findUnique({
-                      where: { id: allocation.orderId },
-                      select: { refundSettledIds: true, refundFailedIds: true },
-                    })
-                  : null;
-                const alreadyClaimed = claimedIds.length > 0 && (() => {
-                  const settledIds: string[] = Array.isArray((claimRow as any)?.refundSettledIds) ? (claimRow as any).refundSettledIds : [];
-                  const failedIds: string[] = Array.isArray((claimRow as any)?.refundFailedIds) ? (claimRow as any).refundFailedIds : [];
-                  return claimedIds.some((id: string) => settledIds.includes(id) || failedIds.includes(id));
-                })();
+                // The row as this write is about to meet it: the two id lists and the movements.
+                // Read for every allocation that writes, not only the ones naming ids, because an
+                // id-less movement is named by neither list and the amount is the only thing that
+                // can identify it.
+                const claimRow = await tx.orders.findUnique({
+                  where: { id: allocation.orderId },
+                  select: { refundSettledIds: true, refundFailedIds: true, refundSettledMovements: true, refundSettledMinor: true },
+                });
+                const settledIds: string[] = Array.isArray((claimRow as any)?.refundSettledIds) ? (claimRow as any).refundSettledIds : [];
+                const failedIds: string[] = Array.isArray((claimRow as any)?.refundFailedIds) ? (claimRow as any).refundFailedIds : [];
+                const namedInAList = claimedIds.some((id: string) => settledIds.includes(id) || failedIds.includes(id));
+                // The lists cannot name a movement that carries no refund id, and a case that clears
+                // an unattributed refund records the money that way. Only the proven match suppresses
+                // - one id-less movement of this amount on this payment, and only when the amount is
+                // the order's whole total - because refusing to record money that moved is the worse
+                // direction on the counting arm. The payment is the charge's own, from the same event
+                // as the refunds.
+                const claim = countedMovementClaim({
+                  movements: (claimRow as any)?.refundSettledMovements,
+                  refundId: claimedIds.length === 1 ? claimedIds[0] : null,
+                  amountMinor: movedMinor,
+                  totalMinor: totalById.get(allocation.orderId) ?? 0,
+                  markerMinor: Math.max(0, Math.round(Number((claimRow as any)?.refundSettledMinor ?? 0))),
+                  paymentIntentId: (charge as any)?.payment_intent ?? null,
+                });
+                const alreadyClaimed = namedInAList || claim.arm === "one";
                 if (alreadyClaimed) continue;
                 // Whether this write moves the figure at all. An allocation that adds
                 // nothing is here for the marker alone: the money is already on the row as
@@ -8410,7 +8426,14 @@ export const cancelOrder = async (
               typeof (refundResult as any)?.refundId === "string" ? [(refundResult as any).refundId] : undefined,
           }),
         );
-        if (!raised.ok) {
+        if (!raised.ok && raised.reason === "already_counted") {
+          // The money is on the row already, counted as a movement that carries no provider id. No
+          // alert and no repair: nothing moved, nothing is owed, and telling a person to price it
+          // again from the payment record would send them to re-record money the order already has.
+          logger.info(
+            `Order ${order.id}: the provider refund was already counted on the row as a settled movement without a refund id; the figure was left as it stands.`,
+          );
+        } else if (!raised.ok) {
           refundRecorded = false;
           logger.error(
             `Order ${order.id}: the refund settled at the provider and the order's refunded figure was not raised, because the row moved under the write. A person has to price it from the payment record.`,

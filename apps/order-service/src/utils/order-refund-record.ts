@@ -19,7 +19,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { orderEventKey, recordOrderEventIn } from "./order-events";
-import { movementCandidatesByAmount, movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
+import { countedMovementClaim, movementCandidatesByAmount, movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 
 /**
@@ -679,7 +679,13 @@ export type RefundedMinorOutcome =
   | { ok: true; refundedTotal: number; overTotal: boolean }
   | {
       ok: false;
-      reason: "nothing_left" | "amount_above_total" | "conflict";
+      /**
+       * The money this refund would record is already on the row, counted as a movement that carries
+       * no provider id. Its own reason rather than `conflict`: a conflict means the row moved under
+       * the write and a person has to price it again, and this means the opposite - the row did not
+       * move, nothing is owed, and no alert belongs on it.
+       */
+      reason: "nothing_left" | "amount_above_total" | "conflict" | "already_counted";
       alreadyRefunded: number;
       remaining: number;
     };
@@ -701,6 +707,14 @@ export const recordRefundedMinor = async (input: {
    * a manual clear has no provider refund behind it and must not name one.
    */
   refundId?: string | null;
+  /**
+   * The payment that refund sits on, when the caller holds it. It is the second half of the proof
+   * that money already on the row is this refund's: an id-less movement records the payment it was
+   * counted against, and the amount alone cannot separate two orders for the same figure with one
+   * refunded. A caller that does not bring it is told the match is unproven rather than told there
+   * is no movement - see countedMovementClaim.
+   */
+  paymentIntentId?: string | null;
 }): Promise<RefundedMinorOutcome> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
@@ -717,6 +731,11 @@ export const recordRefundedMinor = async (input: {
       // absent, and an omitted String[] is absent, not empty, which is most rows.
       refundSettledIds: true,
       refundFailedIds: true,
+      // And the movements, because an id-less movement is in neither list. A case that clears an
+      // unattributed refund records that money as a movement with no refund id and puts its drift
+      // key in a list of episodes, so a provider refund of the same money matched nothing here and
+      // was counted a second time: 5,000 became 10,000 on a 5,000 order.
+      refundSettledMovements: true,
     },
   });
   const alreadyRefunded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
@@ -730,6 +749,22 @@ export const recordRefundedMinor = async (input: {
     const failedIds: string[] = Array.isArray((fresh as any)?.refundFailedIds) ? (fresh as any).refundFailedIds : [];
     if (settledIds.includes(input.refundId) || failedIds.includes(input.refundId)) {
       return { ok: false, reason: "conflict", alreadyRefunded, remaining };
+    }
+    // The lists cannot name an id-less movement, and this is the arm that could count one twice.
+    // Only the proven match suppresses - one id-less movement of this amount on this payment - so
+    // zero, several or a caller with no payment all leave the count to proceed. Refusing here would
+    // mean not recording money that moved, which is the worse direction on the counting arm; the
+    // release arm keeps its refusal, where the money points the other way.
+    const claim = countedMovementClaim({
+      movements: (fresh as any)?.refundSettledMovements,
+      refundId: input.refundId,
+      amountMinor: input.amountMinor,
+      totalMinor: input.orderTotalMinor,
+      markerMinor: Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0))),
+      paymentIntentId: input.paymentIntentId ?? null,
+    });
+    if (claim.arm === "one") {
+      return { ok: false, reason: "already_counted", alreadyRefunded, remaining };
     }
   }
   // Money that arrived against a commitment the row already carries is already in
@@ -942,10 +977,22 @@ export const raiseRefundedMinorToTotal = async (input: {
    * something.
    */
   paymentIntentId?: string | null;
-}): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "conflict" }> => {
+}): Promise<
+  | { ok: true; refundedTotal: number }
+  | { ok: false; reason: "conflict" | "already_counted" }
+> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true, refundSettledIds: true, refundFailedIds: true },
+    select: {
+      refundedMinor: true,
+      refundStatus: true,
+      refundSettledMinor: true,
+      refundSettledIds: true,
+      refundFailedIds: true,
+      // The movements as well as the id lists, for the reason the record above gives: an id-less
+      // movement is in neither list, and a raise that cannot see one can count that money again.
+      refundSettledMovements: true,
+    },
   });
   const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   // The money this raise moves: what the marker has not yet counted, bounded by the order's total.
@@ -977,6 +1024,18 @@ export const raiseRefundedMinorToTotal = async (input: {
     if (wantedIds.some((id) => settledIds.includes(id) || failedIds.includes(id))) {
       return { ok: false, reason: "conflict" };
     }
+    // The lists cannot name an id-less movement. Only the proven match suppresses; the reasoning is
+    // countedMovementClaim's own, and the release arm keeps its refusal because the money points the
+    // other way there.
+    const claim = countedMovementClaim({
+      movements: (fresh as any)?.refundSettledMovements,
+      refundId: wantedIds.length === 1 ? wantedIds[0] : null,
+      amountMinor: movedMinor,
+      totalMinor: input.totalMinor,
+      markerMinor: Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0))),
+      paymentIntentId: input.paymentIntentId ?? null,
+    });
+    if (claim.arm === "one") return { ok: false, reason: "already_counted" };
   }
   // The movement this raise counts, in the one shape a later failure can match on.
   //
