@@ -35,6 +35,7 @@ jest.mock("next/navigation", () => ({
 
 import OrderPage from "../../apps/admin-ui/src/app/order/[id]/page";
 import CaseRefundPanel from "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel";
+import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../apps/order-service/src/utils/case-refusal-messages";
 
 afterEach(() => {
   cleanup();
@@ -1062,4 +1063,26 @@ it("prints no figure in the log but the one its sentence names", async () => {
   // case is 1,250.00, so a line echoing the decision instead of the event lands here as a second
   // entry and the case fails.
   expect(text.match(/\d[\d,]*\.\d{2} EGP/g) ?? []).toEqual(["900.00 EGP"]);
+});
+
+// Row 2788. The close the panel offers on a refunded order is refused by the route when another case
+// on the same order was settled by the hand payout recorded on it (`hand_payout_second_case`). The
+// read now sends that refusal's own sentence in `handPayoutBlocked`, so the panel withholds the
+// close instead of promising a click the route answers with a refusal. The read's computation is
+// cased in case-read-close-second-case.spec.ts; this pins what the screen does with it.
+it("offers no close on a row the read says was settled by another case", async () => {
+  getMock.mockResolvedValue(
+    panelBody(handCase({ decisionAmountMinor: null, refundOwedMinor: null }), {
+      handPayoutBlocked: HAND_PAYOUT_SECOND_CASE_MESSAGE,
+      orderRefundStatus: "refunded",
+      refundSettledMinor: 125000,
+      refundSettledBaseMinor: 0,
+    }),
+  );
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await screen.findByText("Refund, not payable by hand");
+
+  expect(screen.getByText(HAND_PAYOUT_SECOND_CASE_MESSAGE)).toBeTruthy();
+  expect(screen.queryByText("Close without a hand payout")).toBeNull();
+  expect(screen.queryByText(/can be closed from here without a hand payout/)).toBeNull();
 });

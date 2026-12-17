@@ -20,3 +20,29 @@ export const handPayoutRecordedForCase = async (caseId: string): Promise<boolean
   });
   return row !== null;
 };
+
+/**
+ * Whether a person paid *this order* back by hand, read from the platform's own debit.
+ *
+ * The case-level question above cannot answer the order-level one: its where clause matches the case
+ * the transfer settled, and the route that closes a second case needs to know the order carries a
+ * hand payout at all, because that transfer is matched to the order rather than to a case. So the
+ * where clause lives here once and both readers pass the client they are in - the route passes its
+ * transaction, the admin's case read passes the module client - rather than the two writing the same
+ * query twice and drifting apart.
+ */
+export const handPayoutRecordedForOrder = async (
+  db: { ledger_entries: { findFirst: (args: any) => Promise<any> } },
+  orderId: string,
+): Promise<boolean> => {
+  const row = await db.ledger_entries.findFirst({
+    where: {
+      orderId,
+      account: "platform",
+      entryType: HEADLINE_CASH_ENTRY,
+      direction: LEDGER_DIRECTION.debit,
+    },
+    select: { id: true },
+  });
+  return row !== null;
+};

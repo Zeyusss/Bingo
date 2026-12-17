@@ -84,6 +84,8 @@ import {
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { driftStampFor } from "@packages/utils/payment-drift";
 import { countOrderCasesWhere, readOrderCases } from "./order-case-rows";
+import { handPayoutRecordedForOrder } from "./case-hand-payout";
+import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "./case-refusal-messages";
 
 const logger = createLogger("order-service");
 
@@ -855,17 +857,7 @@ export const settleManualRefund = async (input: {
       // paid by a person and this second settlement would be a double payout. The
       // seller's own COD settlement is written on the seller account, which is what
       // keeps the two apart. With no such row, the provider paid.
-      const paidByHand = Boolean(
-        await tx.ledger_entries.findFirst({
-          where: {
-            orderId: orderCase.orderId,
-            account: "platform",
-            entryType: "cod_settlement",
-            direction: LEDGER_DIRECTION.debit,
-          },
-          select: { id: true },
-        }),
-      );
+      const paidByHand = await handPayoutRecordedForOrder(tx, String(orderCase.orderId));
       if (paidByHand) {
         // The read above matches the payout by order and entry type, not by the case it paid,
         // so it can only say that this order was paid by hand - not which of its cases that
@@ -883,11 +875,7 @@ export const settleManualRefund = async (input: {
           row.id !== input.caseId && row.refundStatus === "manual_settled",
         );
         if (settledElsewhere > 0) {
-          refusal = {
-            reason: "hand_payout_second_case",
-            message:
-              "This order already has a case settled with a hand payout, and this check matches that payout to the order rather than to the case it settled. Closing this one as already paid would record one transfer against two cases. Nothing was written: read the other case on this order before paying anything.",
-          };
+          refusal = { reason: "hand_payout_second_case", message: HAND_PAYOUT_SECOND_CASE_MESSAGE };
           return;
         }
       }

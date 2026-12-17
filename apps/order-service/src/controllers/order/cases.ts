@@ -12,7 +12,8 @@ import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
-import { handPayoutRecordedForCase } from "../../utils/case-hand-payout";
+import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../utils/case-refusal-messages";
+import { handPayoutRecordedForCase, handPayoutRecordedForOrder } from "../../utils/case-hand-payout";
 import {
   CASE_TYPES,
   adminRequestDueAt,
@@ -26,7 +27,7 @@ import {
   buyerReasonSentence,
 } from "../../utils/case-rules";
 import { findOrderCaseId, findOrderCasesWithStatus, helpRequestRefusal, orderReturnWindowDays } from "../../utils/order-support";
-import { readWaitingCaseIds } from "../../utils/order-case-rows";
+import { countOrderCasesWhere, readWaitingCaseIds } from "../../utils/order-case-rows";
 export { orderReturnWindowDays } from "../../utils/order-support";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
@@ -1388,6 +1389,24 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       });
       const block = handPayoutBlockedByDispute(order ?? {});
       handPayoutBlocked = block.blocked ? block.message : null;
+      // A second refusal the panel could not see, and the one that made it promise a close the route
+      // answers with "read the other case on this order". An order reading "refunded" is closed
+      // without a payout only when the platform wrote a hand payout for it and no other case on it
+      // was settled by that transfer (case-decision.ts, the refunded branch). With another case
+      // already settled, the close is refused - so the sentence offering it is withheld here, in the
+      // route's own words, rather than offered and refused after the click.
+      //
+      // Read only on the shape the route refuses on: "refunded" is the status that branch runs in,
+      // and both reads below are the ones that branch makes, in the same order.
+      if (!handPayoutBlocked && order?.refundStatus === "refunded") {
+        const paidByHandOnOrder = await handPayoutRecordedForOrder(prisma, String(orderCase.orderId));
+        if (paidByHandOnOrder) {
+          const settledElsewhere = await countOrderCasesWhere(prisma, String(orderCase.orderId), (row) =>
+            String(row.id) !== String(orderCase.id) && row.refundStatus === "manual_settled",
+          );
+          if (settledElsewhere > 0) handPayoutBlocked = HAND_PAYOUT_SECOND_CASE_MESSAGE;
+        }
+      }
       // Row 1302: the order's own state, for the screen that closes a case without a
       // payout. A no-refund close on a pending_payment order completes the sale, and
       // when it cannot, the order is stamped for the reconciliation queue - so the
