@@ -1023,3 +1023,43 @@ it("prints a set's figure once, because the sentence already names it", async ()
   // Exactly once: the sentence's own mention, and no second line under it.
   expect(text.split("900.00 EGP").length - 1).toBe(1);
 });
+
+// The row above pins that the set's own figure is not printed twice. This pins the stronger
+// property the same conjunct is responsible for: the log prints no figure but the sentence's own.
+// A count of one string cannot see a second, different figure - a line printing the decision's
+// 1,250.00 under a sentence naming the event's 900.00 leaves the count at one and tells a reader
+// the wrong number on a money screen. So this reads every figure in the log and requires the list
+// to be exactly the one the sentence names.
+//
+// To prove this case is alive it takes TWO edits, not one, and a reader who tries one will watch
+// it stay green and conclude it is dead. The printed amount alone is invisible: with
+// `refundAttributedFigure(event) === null` in place the line never renders for this event, so
+// whatever it would print is never on screen. The figure can only be wrong once the line is on
+// screen, so the mutation is that conjunct removed AND the printed amount swapped for the
+// decision's. Measured that way it fails with a second entry in the list, and the count-of-one
+// case above stays green - which is the gap this case exists to close.
+it("prints no figure in the log but the one its sentence names", async () => {
+  getMock.mockResolvedValue(
+    panelBody(handCase(), {
+      events: [
+        {
+          id: "ev-1",
+          kind: "refund_attributed",
+          at: "2026-12-09T06:05:00.000Z",
+          actorType: "admin",
+          amountMinor: 90000,
+          metadata: { refundOwedMinor: { from: null, to: 90000 } },
+        },
+      ],
+    }),
+  );
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await screen.findByText("What has happened on this case");
+
+  const log = screen.getByText("What has happened on this case").parentElement!.querySelector("ol")!;
+  const text = log.textContent ?? "";
+  // Every figure the log prints, in the format the panel prints money in. The decision on this
+  // case is 1,250.00, so a line echoing the decision instead of the event lands here as a second
+  // entry and the case fails.
+  expect(text.match(/\d[\d,]*\.\d{2} EGP/g) ?? []).toEqual(["900.00 EGP"]);
+});
