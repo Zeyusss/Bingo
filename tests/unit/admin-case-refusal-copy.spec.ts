@@ -91,38 +91,16 @@ it("finds the clean code when a longer identifier comes first", () => {
   expect(parts!.before).toContain("WALLET_FIGURES_UNREADABLE_V2");
 });
 
-it("is what the panel's reopen action uses, and the close action does not carry it", () => {
-  // The close path does not read the shop's balance, so this code cannot arrive on it. One call site,
-  // with the action named; a second wiring would be a sentence nothing can reach, and a diff that
-  // shows two looks like coverage of two.
+it("is built in one place, so a second call site cannot add a sentence nothing can reach", () => {
+  // Source, not render: what a render can prove - that the reopen action's refusal is drawn with
+  // its code as a token - is in tests/unit/admin-case-refusal-token-render.spec.tsx. What no render
+  // can prove is that there is no second call site: a diff showing two looks like coverage of two,
+  // and a sentence built for an action that cannot raise it is copy nobody will ever read. The
+  // close path does not read the shop's balance, so the code cannot arrive on it.
   const source = readFileSync(
     join(__dirname, "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx"),
     "utf8"
   );
   expect(source.split("caseRefusalCopy(").length - 1).toBe(1);
-  expect(source).toContain('import { caseRefusalCopy, splitRefusalText } from "./case-refusal-copy";');
-  const actions = [...source.matchAll(/caseRefusalCopy\(([\s\S]{0,400}?)\)\s*\)/g)].map(
-    (match) => /"(close|reopen)"/.exec(match[1])?.[1] ?? null
-  );
-  expect(actions).toEqual(["reopen"]);
 });
 
-it("draws the token through the panel, in a neutral chip rather than red on red", () => {
-  // The paragraph is already the alarm; the code is an identifier to quote, not a second alarm. And it
-  // is drawn by the shared divider, not by slicing inside the component.
-  const source = readFileSync(
-    join(__dirname, "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx"),
-    "utf8"
-  );
-  expect(source).toContain("<code className=");
-  expect(source).toContain("font-mono");
-  // Darker than the card, not brighter: a near-white chip in a dark sentence is the loudest thing
-  // in the alert, which is the opposite of an identifier sitting inside it.
-  expect(source).toContain("bg-gray-700");
-  expect(source).toContain("text-gray-100");
-  expect(source).not.toContain("bg-gray-100");
-  expect(source).not.toContain("bg-red-100");
-  expect(source).toContain("splitRefusalText(");
-  expect(source.split("<RefusalText").length - 1).toBe(1);
-  expect(source).not.toMatch(/navigator\.clipboard/);
-});
