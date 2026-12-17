@@ -27,8 +27,12 @@
  * figure echoed and the figure recorded are the digits that were typed.
  */
 
-export const CHARGEBACK_AMOUNT_SHAPE =
-  "Enter the amount as digits with at most two decimal places, like 487 or 487.99. Nothing was sent.";
+// The shape, in one place. The refusal below and the hint under the field both render this
+// phrase, so a reader of the field and a reader of a refusal are reading one sentence with two
+// readers rather than two literals that happen to match today.
+export const CHARGEBACK_AMOUNT_HINT = "digits with at most two decimal places, like 487 or 487.99";
+
+export const CHARGEBACK_AMOUNT_SHAPE = `Enter the amount as ${CHARGEBACK_AMOUNT_HINT}. Nothing was sent.`;
 
 export type ChargebackAmount =
   | { ok: true; minor: number; recorded: string }

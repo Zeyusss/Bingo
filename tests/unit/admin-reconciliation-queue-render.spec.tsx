@@ -331,8 +331,12 @@ describe("the reconciliation queue screen", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
 
+    // By element, not by text: the slot under the field now warns in the submit's own sentence
+    // before the click, so the words are on screen twice by design and a text query counts them
+    // instead of reading them. The refusal is the alert; the assertion is that the operator is
+    // told and that nothing was written.
     await waitFor(() =>
-      expect(screen.getByText(/more than the order charged/)).toBeTruthy()
+      expect(screen.getByRole("alert").textContent).toMatch(/more than the order charged/),
     );
     expect(http.post).not.toHaveBeenCalled();
   });

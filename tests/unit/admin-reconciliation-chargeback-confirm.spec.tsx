@@ -14,7 +14,7 @@
 // amount typed, the order reference and the shop, and no request has been sent at that
 // point. With the two prompts put back it fails - there is no dialog to read the three
 // facts off, and the row's button opens a prompt instead.
-import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent, act } from "@testing-library/react";
 
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
@@ -24,6 +24,11 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
+import { CHARGEBACK_AMOUNT_HINT, CHARGEBACK_AMOUNT_SHAPE } from "../../apps/admin-ui/src/utils/chargeback-amount";
+
+import { readFileSync } from "fs";
+import { join } from "path";
+const read = (file: string) => readFileSync(join(__dirname, "../..", file), "utf8");
 
 const http = axiosInstance as any;
 
@@ -122,7 +127,7 @@ it("refuses a figure with a third decimal instead of rounding it into a differen
   fireEvent.change(screen.getByLabelText(/Why is this order being closed/), { target: { value: "bank decided" } });
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
 
-  await waitFor(() => expect(screen.getByText(/at most two decimal places/i)).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/at most two decimal places/i));
   expect(http.post).not.toHaveBeenCalled();
 });
 
@@ -135,7 +140,7 @@ it("refuses a comma-grouped figure rather than reading its digits as the amount"
   fireEvent.change(screen.getByLabelText(/Why is this order being closed/), { target: { value: "bank decided" } });
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
 
-  await waitFor(() => expect(screen.getByText(/at most two decimal places/i)).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/at most two decimal places/i));
   expect(http.post).not.toHaveBeenCalled();
 });
 
@@ -148,7 +153,7 @@ it("echoes the figure it will record, and sends exactly that many minor units", 
   fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "486.9" } });
   fireEvent.change(screen.getByLabelText(/Why is this order being closed/), { target: { value: "bank decided" } });
   await waitFor(() =>
-    expect(screen.getByText(/This records 486\.90 EGP against order CHARGE\./)).toBeTruthy(),
+    expect(screen.getByText(/This figure is what will be recorded: 486\.90 EGP\./)).toBeTruthy(),
   );
 
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
@@ -156,22 +161,26 @@ it("echoes the figure it will record, and sends exactly that many minor units", 
   expect(http.post.mock.calls[0][1]).toEqual({ amountMinor: 48690, reason: "bank decided" });
 });
 
-it("does not state a figure it will refuse: the echo stops above the order's own total", async () => {
-  // The panel refuses a figure above what the order charged at the cap check, so an echo there
-  // would be a money sentence the same screen contradicts one click later. Nothing is written
-  // either way, but a false sentence about money is the defect this cut exists to remove.
+it("states the refusal in the echo's own slot above the order total, rather than going quiet", async () => {
+  // The panel refuses a figure above what the order charged at the cap check. The slot used to
+  // vanish there, which told the operator nothing: they watched the confirmation disappear and
+  // learned why only by pressing the button. The refusal now arrives in the same place.
   respondWith([row()]);
   await openPanel();
 
   fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "9000" } });
-  // By id, not by text: the row's own action line also says "This records what the bank took".
-  const dialog = screen.getByRole("dialog");
-  expect(dialog.textContent).not.toMatch(/This records 9000[.]00/);
-  expect(document.getElementById("chargeback-amount-recorded")).toBeNull();
+  const slot = document.getElementById("chargeback-amount-recorded") as HTMLElement;
+  // The same sentence the submit raises, said before the click: one string, so the live warning
+  // and the submitted refusal cannot describe different outcomes.
+  const liveCap = slot.textContent;
+  expect(liveCap).toMatch(/^That is more than the order charged \(487\.00 EGP\), so it cannot be this order's loss\. Nothing was sent\.$/);
+  expect(liveCap).not.toMatch(/This figure is what will be recorded/);
 
   fireEvent.change(screen.getByLabelText(/Why is this order being closed/), { target: { value: "bank decided" } });
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
-  await waitFor(() => expect(screen.getByText(/more than the order charged/i)).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/more than the order charged/i));
+  // Live and submitted are the same words, not two descriptions of one refusal.
+  expect(screen.getByRole("alert").textContent).toBe(liveCap);
   expect(http.post).not.toHaveBeenCalled();
 });
 
@@ -183,26 +192,88 @@ it("clears a refusal when the figure changes, so the red sentence and the echo n
   fireEvent.change(amount, { target: { value: "" } });
   fireEvent.change(screen.getByLabelText(/Why is this order being closed/), { target: { value: "bank decided" } });
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
-  await waitFor(() => expect(screen.getByText(/at most two decimal places/i)).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/at most two decimal places/i));
 
   fireEvent.change(amount, { target: { value: "487" } });
-  expect(screen.queryByText(/at most two decimal places/i)).toBeNull();
-  expect(screen.getByText(/This records 487\.00 EGP against order CHARGE\./)).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText(/This figure is what will be recorded: 487\.00 EGP\./)).toBeTruthy();
 });
 
-it("announces the echo: it is the field's described-by target and it is live", async () => {
-  // The one sentence that says what will be recorded was a plain paragraph, so a screen reader
-  // read the static help text and never the figure. The assertion is on the attribute, because
-  // that is the part a screen reader follows.
+it("keeps the described-by target present at every figure, so a description is never promised and absent", async () => {
+  // The slot is the amount field's description. When it appeared and disappeared with the
+  // figure, a screen reader got silence where a description had been promised - worse than
+  // having no description at all.
   respondWith([row()]);
   await openPanel();
 
-  fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "487" } });
-  const echo = screen.getByText(/This records 487\.00 EGP against order CHARGE\./);
-  expect(echo.getAttribute("aria-live")).toBe("polite");
-  const describedBy = screen.getByLabelText("Amount the bank took (EGP)").getAttribute("aria-describedby");
-  expect(describedBy).toContain("chargeback-amount-recorded");
-  expect(echo.id).toBe("chargeback-amount-recorded");
+  const amount = screen.getByLabelText("Amount the bank took (EGP)");
+  expect(amount.getAttribute("aria-describedby")).toContain("chargeback-amount-recorded");
+  expect(document.getElementById("chargeback-amount-recorded")).toBeTruthy();
+  expect(screen.getByText(/Nothing recorded yet/)).toBeTruthy();
+
+  fireEvent.change(amount, { target: { value: "487" } });
+  expect(screen.getByText(/This figure is what will be recorded: 487\.00 EGP\./)).toBeTruthy();
+
+  fireEvent.change(amount, { target: { value: "" } });
+  expect(document.getElementById("chargeback-amount-recorded")).toBeTruthy();
+});
+
+it("announces the settled figure, not every prefix of it", async () => {
+  // A live region on the visible line read 487.99 as five figures. The visible line stays
+  // immediate; the announcement follows half a second after the typing stops.
+  jest.useFakeTimers();
+  try {
+    respondWith([row()]);
+    render(<ReconciliationQueuePage />);
+    const control = await screen.findByRole("button", { name: "Record chargeback loss" });
+    fireEvent.click(control);
+    const amount = screen.getByLabelText("Amount the bank took (EGP)");
+    const live = document.querySelector('[aria-live="polite"]') as HTMLElement;
+    expect(live).toBeTruthy();
+
+    for (const value of ["4", "48", "487"]) {
+      fireEvent.change(amount, { target: { value } });
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+    }
+    // Nothing announced mid-typing: the region is still empty while the prefix changes.
+    expect(live.textContent).toBe("");
+
+    act(() => {
+      jest.advanceTimersByTime(600);
+    });
+    expect(live.textContent).toBe("This figure is what will be recorded: 487.00 EGP.");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it("draws the field's hint and the refusal from one phrase, not two that happen to match", async () => {
+  // The hint under the field and the sentence a refused figure gets described the same shape in
+  // two hand-written literals. They agreed; nothing made them. Both now render
+  // CHARGEBACK_AMOUNT_HINT, and this is the case that would red if either went its own way.
+  respondWith([row()]);
+  await openPanel();
+
+  const hint = document.getElementById("chargeback-amount-why") as HTMLElement;
+  expect(hint.textContent).toContain(CHARGEBACK_AMOUNT_HINT);
+
+  fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "1,2,3" } });
+  fireEvent.change(screen.getByLabelText(/Why is this order being closed/), { target: { value: "bank decided" } });
+  fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(CHARGEBACK_AMOUNT_SHAPE));
+  expect(screen.getByRole("alert").textContent).toContain(CHARGEBACK_AMOUNT_HINT);
+
+  // Text that happens to match is not the same as one source: a second hand-written copy of the
+  // phrase renders the identical sentence and would pass everything above. So the phrase must
+  // appear once in the code, in the util, and both renderers must name the identifier.
+  const util = read("apps/admin-ui/src/utils/chargeback-amount.ts");
+  const page = read("apps/admin-ui/src/app/dashboard/reconciliation/page.tsx");
+  const phrase = "digits with at most two decimal places";
+  expect(util.match(new RegExp(phrase, "g")) ?? []).toHaveLength(1);
+  expect(page).not.toContain(phrase);
+  expect(page).toContain("{CHARGEBACK_AMOUNT_HINT}");
 });
 
 it("refuses an amount of zero and keeps the panel open with nothing sent", async () => {
@@ -216,7 +287,7 @@ it("refuses an amount of zero and keeps the panel open with nothing sent", async
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
 
   await waitFor(() =>
-    expect(screen.getByText(/at most two decimal places/i)).toBeTruthy()
+    expect(screen.getByRole("alert").textContent).toMatch(/at most two decimal places/i)
   );
   expect(screen.getByRole("dialog")).toBeTruthy();
   expect(http.post).not.toHaveBeenCalled();
@@ -232,7 +303,7 @@ it("refuses an empty amount and keeps the panel open with nothing sent", async (
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
 
   await waitFor(() =>
-    expect(screen.getByText(/at most two decimal places/i)).toBeTruthy()
+    expect(screen.getByRole("alert").textContent).toMatch(/at most two decimal places/i)
   );
   expect(screen.getByRole("dialog")).toBeTruthy();
   expect(http.post).not.toHaveBeenCalled();
@@ -264,7 +335,7 @@ it("refuses a figure above the order and sends only the corrected one", async ()
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
 
   await waitFor(() =>
-    expect(screen.getByText(/more than the order charged \(487.00 EGP\)/)).toBeTruthy()
+    expect(screen.getByRole("alert").textContent).toMatch(/more than the order charged \(487\.00 EGP\)/)
   );
   expect(http.post).not.toHaveBeenCalled();
 

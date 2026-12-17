@@ -19,7 +19,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { formatEgp } from "@packages/utils/currency";
-import { chargebackAmountOf } from "@/utils/chargeback-amount";
+import { CHARGEBACK_AMOUNT_HINT, chargebackAmountOf } from "@/utils/chargeback-amount";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
@@ -104,6 +104,12 @@ export type ReconciliationQueueRow = {
 // formatEgp already returns for it. "0.00 EGP" on this screen would read as an order
 // that charged nothing, which is a claim about the buyer's money rather than a blank.
 const money = (value: number | null | undefined) => formatEgp(value);
+
+// One sentence for the cap, used by the refusal the submit raises and by the line that warns
+// before the click. Two copies would drift; the frame that found this saw the submitted one
+// land in the same slot the live one had left empty.
+const overCapSentence = (charged: string) =>
+  `That is more than the order charged (${charged}), so it cannot be this order's loss. Nothing was sent.`;
 
 // What the money was paid with, in words. The column printed the stored value, so
 // a row read "card" beside "EGP 487.00" - one of those two is a database value and
@@ -422,6 +428,30 @@ const ReconciliationQueuePage = () => {
     setChargeback(null);
   };
 
+  // What the echo says, and what is announced once the typing settles. Both read the same
+  // parse and the same cap check the submit uses, so neither can describe a different outcome.
+  const amountSentence = (() => {
+    if (!chargeback) return "";
+    const parsed = chargebackAmountOf(chargeback.amount);
+    if (!parsed.ok) return "Nothing recorded yet: type the amount the bank took.";
+    if (parsed.minor > orderTotalMinor(chargeback.row.total)) {
+      // The same sentence the submit raises, said while the operator is still typing. The order
+      // is already named in the cell above, so this line says what it is for: the figure that
+      // will be recorded.
+      return overCapSentence(money(chargeback.row.total));
+    }
+    return `This figure is what will be recorded: ${parsed.recorded} EGP.`;
+  })();
+  const [announcedAmount, setAnnouncedAmount] = useState("");
+  useEffect(() => {
+    if (!amountSentence) {
+      setAnnouncedAmount("");
+      return;
+    }
+    const settled = setTimeout(() => setAnnouncedAmount(amountSentence), 500);
+    return () => clearTimeout(settled);
+  }, [amountSentence]);
+
   const recordChargebackLoss = async () => {
     if (!chargeback) return;
     const row = chargeback.row;
@@ -437,9 +467,7 @@ const ReconciliationQueuePage = () => {
     }
     const amountMinor = parsed.minor;
     if (amountMinor > orderTotalMinor(row.total)) {
-      setChargebackError(
-        `That is more than the order charged (${money(row.total)}), so it cannot be this order's loss. Nothing was sent.`
-      );
+      setChargebackError(overCapSentence(money(row.total)));
       return;
     }
     if (!chargeback.reason.trim()) {
@@ -1037,8 +1065,8 @@ const ReconciliationQueuePage = () => {
               className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <p id="chargeback-amount-why" className="mt-1 text-xs text-gray-500">
-              Enter what the dispute took, as the payment provider shows it. This is recorded on
-              the order and is what the bank's loss is written at.
+              Enter what the dispute took, as the payment provider shows it: {CHARGEBACK_AMOUNT_HINT}.
+              This is recorded on the order and is what the bank's loss is written at.
             </p>
 
             <label htmlFor="chargeback-reason" className="mt-4 block text-sm font-semibold text-gray-800">
@@ -1065,26 +1093,22 @@ const ReconciliationQueuePage = () => {
               </p>
             )}
 
-            {/* The last thing read before confirming is the figure that will be written, in
-                the form the record carries it. A figure that cannot be read is not echoed:
-                the refusal above says what shape is accepted, and this line would otherwise
-                promise a number nobody typed. */}
-            {(() => {
-              const echoed = chargebackAmountOf(chargeback.amount);
-              // Only a figure this screen will actually record is stated. Above the order's own
-              // total the submit refuses at the cap check, so an echo there would be a money
-              // sentence the same panel then contradicts - it fails safe and reads false.
-              if (!echoed.ok || echoed.minor > orderTotalMinor(chargeback.row.total)) return null;
-              return (
-                <p
-                  id="chargeback-amount-recorded"
-                  aria-live="polite"
-                  className="mt-4 text-sm font-medium text-gray-800"
-                >
-                  {`This records ${echoed.recorded} EGP against order ${chargeback.row.id.slice(-6)}.`}
-                </p>
-              );
-            })()}
+            {/* The last thing read before confirming is the figure that will be written, in the
+                form the record carries it. The slot is always on screen and always has a
+                sentence, because it is the amount field's description: an id that appears and
+                disappears gives a screen reader silence where a description was promised, and a
+                line that vanishes tells the operator nothing about why. Above the order's total
+                it states the refusal in the same slot instead of going quiet, so the reason
+                arrives before the click rather than after it. */}
+            <p id="chargeback-amount-recorded" className="mt-4 text-sm font-medium text-gray-800">
+              {amountSentence}
+            </p>
+            {/* Announced, but only once it settles: this is recomputed on every keystroke, and a
+                live region on the visible line read 487.99 as five figures. The visible line
+                stays immediate; the announcement follows half a second after the typing stops. */}
+            <span aria-live="polite" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" }}>
+              {announcedAmount}
+            </span>
 
             <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
               <button
