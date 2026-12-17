@@ -24,3 +24,28 @@ export const isPiasterAmount = (value: number): boolean =>
   Math.abs(value * 100 - Math.round(value * 100)) < PIASTER_WHOLE_TOLERANCE;
 
 export const PIASTER_AMOUNT_MESSAGE = "must have at most 2 decimal places";
+
+/**
+ * The largest price one unit may carry, in EGP.
+ *
+ * The reason is arithmetic rather than commercial. The stock cap beside this one is
+ * 1,000,000 units, so the worst legitimate total is 1e6 units at 1e6 EGP, which is 1e14
+ * piastres - comfortably inside 2^53, so every subtotal, commission base and refund cap
+ * downstream stays exactly representable rather than merely finite. A price the float can
+ * still carry overflows the raw cart sum into Infinity, and an infinite total is one no
+ * reader can round and no provider can be asked for.
+ *
+ * The ceiling is ours, not the payment provider's: there is no documented provider maximum
+ * to cite, and a round number with a stated purpose is better than implying a rule we do not
+ * have. It is also far above anything this marketplace sells.
+ */
+export const MAX_UNIT_PRICE_EGP = 1_000_000;
+
+/**
+ * Names the ceiling and the unit, because a seller who hits it has to know what to change:
+ * a refusal that only says "invalid" leaves them guessing which of the two limits they met.
+ */
+export const PRICE_CEILING_MESSAGE = `must be ${MAX_UNIT_PRICE_EGP.toLocaleString("en-US")} EGP or less`;
+
+export const isPriceWithinCeiling = (value: number): boolean =>
+  Number.isFinite(value) && value <= MAX_UNIT_PRICE_EGP;

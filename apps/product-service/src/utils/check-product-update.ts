@@ -1,4 +1,9 @@
-import { isPiasterAmount, PIASTER_AMOUNT_MESSAGE } from "./piaster-amount";
+import {
+  isPiasterAmount,
+  isPriceWithinCeiling,
+  PIASTER_AMOUNT_MESSAGE,
+  PRICE_CEILING_MESSAGE,
+} from "./piaster-amount";
 import { salePriceIsCleared } from "./sale-price";
 
 // Checks for a product edit that need the stored product as well as the request.
@@ -23,8 +28,18 @@ export function checkProductUpdate(
   if (regular_price && !isPiasterAmount(parseFloat(regular_price))) {
     return `regular_price ${PIASTER_AMOUNT_MESSAGE}`;
   }
+  // Payable is not the same as plausible: a price the float carries but nobody could pay
+  // overflows the cart's raw sum once quantity multiplies it. The ceiling is the arithmetic
+  // one (see MAX_UNIT_PRICE_EGP), checked on what the request sends for the same reason the
+  // piaster check is.
+  if (regular_price && !isPriceWithinCeiling(parseFloat(regular_price))) {
+    return `regular_price ${PRICE_CEILING_MESSAGE}`;
+  }
   if (sale_price && !isPiasterAmount(parseFloat(sale_price))) {
     return `sale_price ${PIASTER_AMOUNT_MESSAGE}`;
+  }
+  if (sale_price && !isPriceWithinCeiling(parseFloat(sale_price))) {
+    return `sale_price ${PRICE_CEILING_MESSAGE}`;
   }
   const regular = regular_price ? parseFloat(regular_price) : existing.regular_price;
   // A product with no discount stores its regular price as its sale price. If

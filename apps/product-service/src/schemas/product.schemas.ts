@@ -1,6 +1,11 @@
 import { z } from "zod/v3";
 import { SLUG_PATTERN } from "@packages/utils/slug";
-import { isPiasterAmount, PIASTER_AMOUNT_MESSAGE } from "../utils/piaster-amount";
+import {
+  isPiasterAmount,
+  isPriceWithinCeiling,
+  PIASTER_AMOUNT_MESSAGE,
+  PRICE_CEILING_MESSAGE,
+} from "../utils/piaster-amount";
 
 const objectId = z
   .string()
@@ -36,6 +41,7 @@ const optionalSalePrice = z.preprocess(
     .number({ invalid_type_error: "sale_price must be a number" })
     .positive("sale_price must be greater than 0")
     .refine(isPiasterAmount, `sale_price ${PIASTER_AMOUNT_MESSAGE}`)
+    .refine(isPriceWithinCeiling, `sale_price ${PRICE_CEILING_MESSAGE}`)
     .optional(),
 );
 
@@ -190,7 +196,8 @@ export const createProductSchema = z
     regular_price: z.coerce
       .number({ invalid_type_error: "regular_price must be a number" })
       .positive("regular_price must be greater than 0")
-      .refine(isPiasterAmount, `regular_price ${PIASTER_AMOUNT_MESSAGE}`),
+      .refine(isPiasterAmount, `regular_price ${PIASTER_AMOUNT_MESSAGE}`)
+      .refine(isPriceWithinCeiling, `regular_price ${PRICE_CEILING_MESSAGE}`),
     customProperties: z
       .union([z.record(z.unknown()), z.array(z.unknown())])
       .optional()
