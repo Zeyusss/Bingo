@@ -452,6 +452,35 @@ describe("cancelOrder", () => {
     expect(undo.where.AND).toEqual([{ refundOwedMinor: 10000 }, { refundSettledBaseMinor: 0 }]);
   });
 
+  it("refuses the cancellation when the total overflows, instead of handing the send a figure it must refuse", async () => {
+    // The door used to leave this to the send: an overflowed total is above zero, so it passed the
+    // door's own test, reached processRefund with an unpriceable amountMinor, and came back as
+    // `refusedAmount: "unreadable"` - a result the door could not tell from a provider that
+    // answered, so the cancellation was recorded as a refund that needs a person on a total nobody
+    // can price. The door now asks the same question the send asks - one predicate, `isSendableRefundMinor`,
+    // read by both - before the claim.
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_overflow",
+      total: 2e306,
+    };
+
+    const { res } = await run(order);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toMatch(/total on this order does not price a refund/i);
+    // The sentence names the shape that reaches it. The total read perfectly well at 2e306; what it
+    // cannot do is price, and an operator told it "could not be read" goes looking for a missing
+    // total on a row whose total is absurd.
+    expect(res.json.mock.calls[0][0].message).toMatch(/overflows when it is converted to piastres/i);
+    // Nothing was claimed, nothing was sent, and nothing was undone: the order is left exactly as
+    // it was.
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(processRefund).not.toHaveBeenCalled();
+  });
+
   it("queues no cap when the order's total overflows in piastres", async () => {
     // Reachable, not hypothetical: a price at the piastre-finite boundary times a quantity of two
     // is a total whose hundredfold is Infinity, and `Math.max(0, Infinity - x)` is Infinity - a cap

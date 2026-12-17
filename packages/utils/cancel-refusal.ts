@@ -131,3 +131,20 @@ export const outstandingRefundMinor = (order: {
   const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
   return Math.max(0, totalMinor - settledMinor);
 };
+
+/**
+ * Whether a figure is one a refund can move: a whole number of piastres above zero.
+ *
+ * Two readers, and they have to answer the same way, which is why this is one function. The send
+ * asks it of the figure a caller handed it; the cancel door asks it of the total it is about to
+ * price into that figure. The door asked only `> 0` while the send asked whole-and-positive, so a
+ * total that overflows in piastres (1e308, whose hundredfold is Infinity) passed the door, reached
+ * the send as an unpriceable figure, and came back as a refusal the door could not tell from a
+ * provider answer - after the claim, so the cancellation stood with a refund a person had to price.
+ *
+ * The integer test is what catches that shape: Infinity is not an integer. `outstandingRefundMinor`
+ * above rounds both of its inputs, so the figure the door hands the send is a whole number whenever
+ * the total it prices is.
+ */
+export const isSendableRefundMinor = (amountMinor: number): boolean =>
+  Number.isInteger(amountMinor) && amountMinor > 0;

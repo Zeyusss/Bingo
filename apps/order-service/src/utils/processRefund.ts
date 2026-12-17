@@ -3,6 +3,7 @@ import { stripeClientOptions } from "@packages/libs/stripe/client";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { isCashOnDelivery } from "./payment-method";
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
+import { isSendableRefundMinor } from "@packages/utils/cancel-refusal";
 
 const logger = createLogger("order-service");
 
@@ -189,6 +190,18 @@ export const processRefund = async (
    * Set when this call refused the figure it was handed, before asking anyone. Nothing was sent,
    * so the row is exactly as it was: a caller that writes what an attempt means must leave it
    * alone rather than record a refusal as an outcome.
+   *
+   * Only a caller that SUPPLIES a figure can receive it. Four of the five callers pass no
+   * `amountMinor` at all - the replaced-session arm (orders.ts:1306), the seller-unavailable arm
+   * (:1502), the dispute refund (:5541) and the captured-but-cannot-complete arm (shared.ts:424),
+   * each of which hands `total: 0` and lets the call price the whole intent - so the guard above
+   * is never reached for them and this field cannot be set. That is structural rather than an
+   * oversight, and it is why they do not read it.
+   *
+   * The cancel door (orders.ts:7703) is the one caller that supplies a figure, and it now asks the
+   * same question before the claim: an unpriceable total takes its own refusal rather than reaching
+   * here. The field stays because the next caller that supplies a figure needs it, and because a
+   * refusal that silently became an outcome is the defect this whole path exists to stop.
    */
   refusedAmount?: AmountRefusal;
   message: string;
@@ -256,7 +269,7 @@ export const processRefund = async (
   const amount =
     suppliedAmountMinor === undefined
       ? toMinorUnits(order.total)
-      : Number.isInteger(suppliedAmountMinor) && suppliedAmountMinor > 0
+      : isSendableRefundMinor(suppliedAmountMinor)
         ? suppliedAmountMinor
         : undefined;
 

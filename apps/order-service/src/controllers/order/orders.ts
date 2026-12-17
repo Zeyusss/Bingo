@@ -9,7 +9,11 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import { formatDay } from "@packages/utils/date";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
-import { cancelledInLogRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import {
+  cancelledInLogRefusesCancel,
+  isSendableRefundMinor,
+  refundStateRefusesCancel,
+} from "@packages/utils/cancel-refusal";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
@@ -7546,20 +7550,31 @@ export const cancelOrder = async (
     // answer no, and the arm below treats them the same way - none of them is a figure a person can
     // send, and a row reading no money is not evidence that none was taken.
     const totalMinor = orderTotalMinor(order.total);
-    // A total that reads as money is a positive figure. Zero and a negative are not money this
-    // refund can be priced from, and neither is one that prices nothing: the three are one answer.
+    // A total that prices a refund is a whole number of piastres above zero. Zero and a negative
+    // price nothing, and a total that overflows in piastres (1e308, whose hundredfold is Infinity)
+    // prices an amount no provider can take: the three are one answer, and it is the answer the
+    // send gives, because both read the one predicate rather than a copy each.
     //
-    // What can reach this arm is a total of zero or a negative one. A total that parses and
-    // overflows when converted to piastres (1e308, whose hundredfold is Infinity) is above zero,
-    // so it does not come here: it goes to the send, which refuses the figure it derives. A total
-    // the ORM cannot read at all never reaches this service - Prisma refuses to load the row - so
-    // no arm here is defending against an unparseable column.
-    const totalReadsAsMoney = totalMinor > 0;
+    // The overflow belongs here rather than at the send, and this door used to leave it to the
+    // send: it tested `> 0`, the overflow passed, and processRefund refused the figure with
+    // `refusedAmount: "unreadable"` - a result this door could not tell from a provider that
+    // answered, so the cancellation was recorded as a refund that needs a person on a total nobody
+    // can price. Asking before the claim means the figure the send is handed is one it can move.
+    //
+    // The figure it hands over is not this total but `refundOnRecord.outstandingMinor`: the total
+    // less what settled, rounded by `outstandingRefundMinor` as this total is rounded by
+    // `orderTotalMinor`. So this test holds for that figure only while both keep rounding - if the
+    // outstanding arithmetic ever hands over a fractional figure, the send refuses it and this test
+    // cannot see that.
+    //
+    // A total the ORM cannot read at all never reaches this service - Prisma refuses to load the
+    // row - so no arm here is defending against an unparseable column.
+    const totalReadsAsMoney = isSendableRefundMinor(totalMinor);
     if (!totalReadsAsMoney && order.paymentIntentId) {
       return sendApiError(
         res,
         409,
-        "The total on this order could not be read, so nothing was refunded and the order was left as it was. A refund of an unknown amount is not sent, and cancelling without one would keep money the buyer paid. Set the order's total, then cancel again.",
+        "The total on this order does not price a refund, so there is no amount to send: nothing was refunded and the order was left as it was. A total that is missing, zero or less prices nothing, and a total that overflows when it is converted to piastres prices an amount no provider can take. Correct the total, then cancel again.",
       );
     }
 

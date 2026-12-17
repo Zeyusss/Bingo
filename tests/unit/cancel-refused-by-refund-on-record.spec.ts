@@ -365,7 +365,7 @@ describe("a cancel on an order that has already had money back", () => {
     const res = await runCancel({ ...paidCardOrder, total: null });
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order could not be read");
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order does not price a refund");
     expect(mockProcessRefund).not.toHaveBeenCalled();
     // Before the claim: neither the row nor the stock was touched, so the order is exactly as it
     // was. (The one log read is the refund-on-record question above, which folds the log when the
@@ -379,7 +379,7 @@ describe("a cancel on an order that has already had money back", () => {
     // Zero is not a readable total either: it is what an absent one reads as, and this row has a
     // payment intent, so a person has to say what was charged.
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order could not be read");
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order does not price a refund");
     expect(mockProcessRefund).not.toHaveBeenCalled();
   });
 
@@ -393,7 +393,7 @@ describe("a cancel on an order that has already had money back", () => {
     // a row with a payment intent the door refuses before the claim rather than cancelling with no
     // refund and keeping money the shop is holding.
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order could not be read");
+    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order does not price a refund");
     expect(mockProcessRefund).not.toHaveBeenCalled();
     expect(mdb.orders.updateMany).not.toHaveBeenCalled();
   });
