@@ -159,8 +159,16 @@ if (range) {
     });
   } catch (error) {
     const said = String(error?.stderr ?? error?.message ?? "").trim();
-    if (/cannot read the range/.test(said)) unreadable.push(said.split("\n")[0]);
-    else failures.push({ field: "commit identity", rule: "check-commit-identity.js", matched: said.split("\n").slice(0, 4).join(" | ") });
+    // Classified on the code the gate documents, not on its prose. 0 ok, 1 refused, 2 could not
+    // check is that gate's own contract, and matching sentences here meant every message it ever
+    // added had to be taught to this file - and the cost of forgetting was that "I could not check"
+    // was reported as "found a problem", which is the one misreport this file exists to avoid.
+    // A process that could not run at all has no code, and that is not a refusal either.
+    if (error?.status === 1) {
+      failures.push({ field: "commit identity", rule: "check-commit-identity.js", matched: said.split("\n").slice(0, 4).join(" | ") });
+    } else {
+      unreadable.push(said.split("\n")[0]);
+    }
   }
   let log = "";
   try {

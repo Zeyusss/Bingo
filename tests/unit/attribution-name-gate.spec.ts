@@ -27,6 +27,16 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_DATE: "2026-12-16T00:00:00+0200",
     GIT_COMMITTER_DATE: "2026-12-16T00:00:00+0200",
+    // Cleared rather than inherited: this suite also runs on a runner, where GITHUB_EVENT_PATH
+    // names the real pull request. The identity half reads that payload to learn which pull a range
+    // belongs to, so a fixture commit numbered (#600) would be judged against #2029 and refused -
+    // a case about a word in a message, failing because of the pull request the suite is running
+    // under. Measured by setting GITHUB_EVENT_PATH to a pull request's payload: without this the
+    // technical-word case reds, with it the file is green either way.
+    GITHUB_EVENT_PATH: "",
+    GITHUB_EVENT_NAME: "",
+    GITHUB_EVENT_BEFORE: "",
+    GITHUB_SHA: "",
     ...extra,
   };
 }
@@ -35,12 +45,39 @@ function git(dir: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd: dir, encoding: "utf8", env: env() }).trim();
 }
 
-function repo(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "attribution-names-"));
+// A lane's repo, with the origin a lane has. The identity half this file delegates to asks origin
+// for `refs/pull/<n>/head` and exits 2 when it cannot read them - the arm that says "could not
+// check" rather than "found a problem". Only the cases whose subject carries a number reach that
+// read; the rest stop earlier, at a subject with no number or at a range that cannot be read. So
+// the origin is here for the cases that need it, and measured by flipping this default to no
+// origin: two of the 22 cases go red, and they are the two whose subjects carry a number.
+function repo(options: { origin?: boolean } = {}): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "attribution-names-"));
+  const dir = path.join(root, "lane");
+  fs.mkdirSync(dir);
   git(dir, "init", "--quiet", "--initial-branch=main");
   git(dir, "config", "user.name", NAME);
   git(dir, "config", "user.email", EMAIL);
+  if (options.origin !== false) git(dir, "remote", "add", "origin", seedOrigin(root));
   return dir;
+}
+
+// The numbers a case may name, seeded so the existence arm stays out of the way of cases about
+// attribution.
+const PULL_NUMBERS = [...Array.from({ length: 40 }, (_, index) => index + 1), 600];
+
+function seedOrigin(root: string): string {
+  const origin = path.join(root, "origin.git");
+  fs.mkdirSync(origin);
+  git(origin, "init", "--quiet", "--bare");
+  const seed = path.join(root, "seed");
+  execFileSync("git", ["clone", "--quiet", origin, seed], { encoding: "utf8", env: env() });
+  git(seed, "config", "user.name", NAME);
+  git(seed, "config", "user.email", EMAIL);
+  git(seed, "checkout", "--quiet", "-b", "master");
+  commit(seed, "A pull's head (#1)");
+  git(seed, "push", "--quiet", "origin", "master", ...PULL_NUMBERS.map((number) => `HEAD:refs/pull/${number}/head`));
+  return origin;
 }
 
 function commit(dir: string, subject: string, body?: string): string {
@@ -215,6 +252,21 @@ describe("the commit half", () => {
     const result = run(dir, ["--range", `${base}..HEAD`]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("NAME GATE FAIL [commit message ");
+  });
+
+  it("reports a could-not-check from the identity gate as unreadable, not as a finding", () => {
+    // The identity gate exits 2 when it cannot read the pull refs from origin - it says so in its
+    // own usage block, and it is the arm that must not be reported as a refusal. This file used to
+    // classify that by matching the sentence, so a message it had not been taught fell through to
+    // "NAME GATE FAIL [commit identity]" and named a number nobody had checked. The code is the
+    // contract, so the case pins the code: no origin here, so the gate cannot check.
+    const dir = repo({ origin: false });
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "chat: page a thread by cursor so a message cannot be skipped (#600)", "The rows come back on a cursor the server closes under it.");
+    const result = run(dir, ["--range", `${base}..HEAD`]);
+    expect(result.stderr).toContain("cannot read the pull refs from origin");
+    expect(result.stderr).not.toContain("NAME GATE FAIL");
+    expect(result.status).toBe(2);
   });
 
   it("passes a commit whose message uses the technical word", () => {

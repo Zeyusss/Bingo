@@ -75,12 +75,38 @@ function git(dir: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd: dir, encoding: "utf8", env: env() }).trim();
 }
 
-function repo(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit-identity-"));
+function repo(options: { origin?: boolean } = {}): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "commit-identity-"));
+  const dir = path.join(root, "lane");
+  fs.mkdirSync(dir);
   git(dir, "init", "--quiet", "--initial-branch=main");
   git(dir, "config", "user.name", NAME);
   git(dir, "config", "user.email", EMAIL);
+  if (options.origin !== false) git(dir, "remote", "add", "origin", seedOrigin(root));
   return dir;
+}
+
+// The numbers a case may name. Generous on purpose: the number in a fixture's subject is not
+// what most of these cases are about, so the origin carries every number they use and the
+// existence rule stays out of their way.
+const PULL_NUMBERS = Array.from({ length: 40 }, (_, index) => index + 1);
+
+// A lane's origin: a bare repository carrying `refs/pull/<n>/head`, which is the ref GitHub keeps
+// for every pull it has opened, including after the branch is deleted. A fixture without one is
+// a fixture where every subject's number names nothing, which is the state the existence case
+// below is about rather than the state the other cases should be judged in.
+function seedOrigin(root: string): string {
+  const origin = path.join(root, "origin.git");
+  fs.mkdirSync(origin);
+  git(origin, "init", "--quiet", "--bare");
+  const seed = path.join(root, "seed");
+  execFileSync("git", ["clone", "--quiet", origin, seed], { encoding: "utf8", env: env() });
+  git(seed, "config", "user.name", NAME);
+  git(seed, "config", "user.email", EMAIL);
+  git(seed, "checkout", "--quiet", "-b", "master");
+  commit(seed, "A pull's head (#1)");
+  git(seed, "push", "--quiet", "origin", "master", ...PULL_NUMBERS.map((number) => `HEAD:refs/pull/${number}/head`));
+  return origin;
 }
 
 function commit(dir: string, subject: string, options: { author?: Person; committer?: Person; body?: string } = {}): string {
@@ -124,14 +150,22 @@ function commitAs(dir: string, person: Person, message: string, parents: string[
 
 type Run = { status: number; stdout: string; stderr: string };
 
-function check(dir: string, args: string[], event: Record<string, string> = {}): Run {
+function check(dir: string, args: string[], event: Record<string, string> = {}, payload?: unknown): Run {
+  const extra: Record<string, string> = { ...event };
+  if (payload === undefined) {
+    extra.GITHUB_EVENT_PATH = "";
+  } else {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "commit-identity-event-")), "event.json");
+    fs.writeFileSync(file, JSON.stringify(payload));
+    extra.GITHUB_EVENT_PATH = file;
+  }
   const result = spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: dir,
     encoding: "utf8",
     // Cleared rather than left alone: this suite also runs on a runner, where GITHUB_* name
     // the real event, and a case about a pull request would then be measuring the push that
     // started it.
-    env: env({ GITHUB_EVENT_NAME: "", GITHUB_EVENT_BEFORE: "", GITHUB_SHA: "", ...event }),
+    env: env({ GITHUB_EVENT_NAME: "", GITHUB_EVENT_BEFORE: "", GITHUB_SHA: "", ...extra }),
   });
   return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
@@ -246,6 +280,49 @@ describe("the check refuses a commit that is not the user's", () => {
   });
 });
 
+describe("the number in a subject is checked against a pull, not only against a shape", () => {
+  // The defect: the gate read `(#<digits>)` and nothing else. A lane that could not find its pull
+  // number wrote a plausible one instead, and two subjects on this lane carried a number that
+  // named no pull in the repository - the gate passed both, and what caught them was a person
+  // reading the titles. So the number is now held against the pull the range belongs to, and
+  // against the pulls the repository has.
+  it("refuses a number that is not the pull the range belongs to", () => {
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut that names its neighbour (#3)");
+
+    // The same commit, under the number it actually carries: clean. Without this half the case
+    // would pass on a gate that refused every number.
+    const asItsOwn = check(dir, ["--pull", "3", `${base}..HEAD`]);
+    expect(asItsOwn.stderr).toBe("");
+    expect(asItsOwn.status).toBe(0);
+
+    const asNeighbour = check(dir, ["--pull", "2", `${base}..HEAD`]);
+    expect(asNeighbour.status).toBe(1);
+    expect(asNeighbour.stderr).toContain("subject names pull #3, and this range is pull #2");
+  });
+
+  it("refuses a number that names no pull in the repository", () => {
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut whose number was made up (#999)");
+    const run = check(dir, [`${base}..HEAD`]);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("this repository has no pull #999");
+  });
+
+  it("refuses rather than passing when it cannot read the pull refs at all", () => {
+    // No origin to ask. A gate that cannot check the number is not a gate that found it clean,
+    // and the shape check alone is what let the made-up numbers through.
+    const dir = repo({ origin: false });
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut with a number nobody can check (#2)");
+    const run = check(dir, [`${base}..HEAD`]);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("cannot read the pull refs from origin");
+  });
+});
+
 describe("--ci reads the range the event owns", () => {
   // A pull request as a runner sees it: the head fetched by ref, and HEAD on the merge ref
   // GitHub built, whose committer is GitHub.
@@ -260,9 +337,13 @@ describe("--ci reads the range the event owns", () => {
     return { dir, base, cut };
   }
 
+  // The payload a runner writes for a pull request: the number is what the gate has to hold every
+  // subject in the range against, so it is part of the event as much as the range is.
+  const pullPayload = { pull_request: { number: 2 } };
+
   it("reads the pull request's own commits, and says which range it read", () => {
     const { dir, base, cut } = pullRequest();
-    const run = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "pull_request" });
+    const run = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "pull_request" }, pullPayload);
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
     expect(run.stdout).toContain(`${base}..${cut}`);
@@ -277,14 +358,14 @@ describe("--ci reads the range the event owns", () => {
     const byDefault = check(dir, []);
     expect(byDefault.status).toBe(1);
     expect(byDefault.stderr).toContain("committer is");
-    expect(check(dir, ["--ci"], { GITHUB_EVENT_NAME: "pull_request" }).status).toBe(0);
+    expect(check(dir, ["--ci"], { GITHUB_EVENT_NAME: "pull_request" }, pullPayload).status).toBe(0);
   });
 
   it("reads what a fast-forward landing added, where origin/master..HEAD is empty", () => {
     // 67b69abe's shape: master already points at the commit, the subject carries no number,
     // and the default range is empty - which prints ok. The event's before..after is the only
     // range that contains the commit that landed.
-    const dir = repo();
+    const dir = repo({ origin: false });
     const before = commit(dir, "A commit that was already on master (#10)");
     const landed = commit(dir, "Hand back a refund a chargeback closed, when the dispute is won");
     git(dir, "update-ref", "refs/remotes/origin/master", landed);
@@ -293,7 +374,15 @@ describe("--ci reads the range the event owns", () => {
     expect(byDefault.status).toBe(0);
     expect(byDefault.stdout).toContain("nothing in origin/master..HEAD");
 
-    const run = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: before, GITHUB_SHA: landed });
+    // The landing push is the one event that judges its whole range, and the payload's ref is
+    // what says so - a push to master may land several pulls at once, so none of its commits is
+    // "already landed" from this gate's point of view.
+    const run = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: before, GITHUB_SHA: landed },
+      { ref: "refs/heads/master" },
+    );
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("does not end in (#<pr number>)");
   });
@@ -305,12 +394,22 @@ describe("--ci reads the range the event owns", () => {
     const base = commit(dir, "master's tip when the cut was made (#11)");
     git(dir, "update-ref", "refs/remotes/origin/master", base);
     const cut = commit(dir, "A cut on a branch this push creates (#12)");
-    const clean = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: ZERO_SHA, GITHUB_SHA: cut });
+    const clean = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: ZERO_SHA, GITHUB_SHA: cut },
+      { ref: "refs/heads/merge/pr-12" },
+    );
     expect(clean.status).toBe(0);
     expect(clean.stdout).toContain(`${base}..${cut}`);
 
     const dirty = commit(dir, "A cut with no number on a branch this push creates");
-    const refused = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: ZERO_SHA, GITHUB_SHA: dirty });
+    const refused = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: ZERO_SHA, GITHUB_SHA: dirty },
+      { ref: "refs/heads/merge/pr-12" },
+    );
     expect(refused.status).toBe(1);
   });
 
@@ -323,7 +422,12 @@ describe("--ci reads the range the event owns", () => {
     const only = commit(dir, "The first commit on master (#1)");
     git(dir, "update-ref", "refs/remotes/origin/master", only);
 
-    const created = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: ZERO_SHA, GITHUB_SHA: only });
+    const created = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: ZERO_SHA, GITHUB_SHA: only },
+      { ref: "refs/heads/master" },
+    );
     expect(created.status).toBe(2);
     expect(created.stderr).toContain("measured nothing");
 
@@ -349,6 +453,144 @@ describe("--ci reads the range the event owns", () => {
     expect(run.stderr).toContain("workflow_dispatch");
   });
 
+  it("refuses a pull request whose payload names no pull, rather than checking only the shape", () => {
+    // A runner always sets GITHUB_EVENT_PATH, so this is the state where the event arrived
+    // without its payload: no number to hold the subjects against, which is exactly the gap the
+    // shape check left open. It exits 2 rather than judging the reference by its brackets.
+    const { dir } = pullRequest();
+    const run = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "pull_request" });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("cannot tell which pull this range belongs to");
+  });
+
+  it("judges the commits a rebase push introduces, not master's own", () => {
+    // The refusal this replaced: the range a force-push reports is before..after, and after a
+    // rebase `after` carries master's commits that landed since the branch's old tip. Judging the
+    // whole range refused two of master's own subjects on every rebase push, and a lane cannot
+    // amend a commit that is already landed. Their numbers name nothing here on purpose.
+    const dir = repo();
+    const oldTip = commit(dir, "A cut on the branch as it stood (#40)");
+    commit(dir, "Something that landed while the branch waited (#900)");
+    const landedTwo = commit(dir, "Something else that landed (#901)");
+    git(dir, "update-ref", "refs/remotes/origin/master", landedTwo);
+    const replayed = commit(dir, "A cut on the branch as it stood (#40)");
+
+    const run = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: oldTip, GITHUB_SHA: replayed },
+      { ref: "refs/heads/merge/pr-40" },
+    );
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    // The pull comes from the ref this push moved, which is the only thing on a push that names it.
+    expect(run.stdout).toContain("this range is pull #40 (the pushed ref refs/heads/merge/pr-40)");
+    expect(run.stdout).toContain("2 of the 3 commit(s) in this range are already on master");
+    expect(run.stdout).toContain("1 commit(s) in");
+
+    // The same replay naming a pull that exists but is not this one: refused by the equality arm,
+    // which is the arm that carries the weight now.
+    const wrong = commit(dir, "A cut on the branch as it stood (#39)");
+    const refused = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: replayed, GITHUB_SHA: wrong },
+      { ref: "refs/heads/merge/pr-40" },
+    );
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("subject names pull #39, and this range is pull #40");
+  });
+
+  it("checks existence on a landing push, which names no single pull", () => {
+    // A push to master may land several pulls at once, so there is no one number to hold the
+    // subjects against. The gate says so and checks that each number names a pull that exists,
+    // rather than exiting 2 - a gate that blocked every landing because it could not name the
+    // pull would be worse than the defect it fixes.
+    const dir = repo();
+    const before = commit(dir, "Already on master (#39)");
+    const landed = commit(dir, "A landing that names nothing real (#900)");
+    git(dir, "update-ref", "refs/remotes/origin/master", landed);
+
+    const run = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: before, GITHUB_SHA: landed },
+      { ref: "refs/heads/master" },
+    );
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("a landing push names no single pull");
+    expect(run.stderr).toContain("this repository has no pull #900");
+
+    // The same landing carrying a number that does exist is clean, so the case cannot pass on a
+    // gate that refuses every landing.
+    const fine = commit(dir, "A landing that names a real pull (#40)");
+    git(dir, "update-ref", "refs/remotes/origin/master", fine);
+    const clean = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: landed, GITHUB_SHA: fine },
+      { ref: "refs/heads/master" },
+    );
+    expect(clean.stderr).toBe("");
+    expect(clean.status).toBe(0);
+  });
+
+  it("refuses a push whose payload names no ref, rather than finding nothing to judge", () => {
+    // The hole this closes: on a landing the workflow has already fetched master, so every commit
+    // in the range is an ancestor of it and the filter sets them all aside. The ref is the only
+    // thing that says "this is the landing, judge it whole", so an unreadable payload must refuse
+    // rather than print that there is nothing here - which is a false sentence about the push the
+    // gate exists for. The runner always writes that file; this is the broken-environment path.
+    const dir = repo();
+    const before = commit(dir, "Already on master (#39)");
+    const landed = commit(dir, "A landing that would go unjudged (#900)");
+    git(dir, "update-ref", "refs/remotes/origin/master", landed);
+    const run = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: before, GITHUB_SHA: landed });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("cannot read the ref this push moved");
+    expect(run.stdout).not.toContain("nothing here to judge");
+  });
+
+  it("prints the remedy for the problem it found, not the identity one for every refusal", () => {
+    // An amend that sets both identity fields cannot change a number, so attaching it to a number
+    // refusal told a lane to run a command that could not fix what was refused.
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut that names a number nobody has (#900)");
+    const numberOnly = check(dir, ["--pull", "900", `${base}..HEAD`]);
+    expect(numberOnly.status).toBe(1);
+    expect(numberOnly.stderr).toContain("this repository has no pull #900");
+    expect(numberOnly.stderr).toContain("putting the pull's own in the subject");
+    expect(numberOnly.stderr).not.toContain("GIT_AUTHOR_NAME");
+
+    const other = repo();
+    const otherBase = commit(other, "The base (#1)");
+    commit(other, "A cut replayed on a box whose git config is the box's (#2)", {
+      committer: { name: "Instinct Agent", email: "agent@instinct.com" },
+    });
+    const identityOnly = check(other, [`${otherBase}..HEAD`]);
+    expect(identityOnly.status).toBe(1);
+    expect(identityOnly.stderr).toContain("GIT_AUTHOR_NAME");
+    expect(identityOnly.stderr).not.toContain("putting the pull's own in the subject");
+  });
+
+  it("skips master's own commits in a local range too, and says it did", () => {
+    // The answer must not depend on how the gate was invoked: an explicit range over commits that
+    // have landed is the same question as a rebase push that brought them in. Refusing them here
+    // is what the first cut did, and a lane cannot amend a commit that is already master's.
+    const dir = repo();
+    const first = commit(dir, "The first commit on master (#1)");
+    commit(dir, "Something that landed with a number nobody has (#900)");
+    commit(dir, "Something else that landed with a number nobody has (#901)");
+    git(dir, "update-ref", "refs/remotes/origin/master", "HEAD");
+
+    const run = check(dir, [`${first}..HEAD`]);
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("already on master, so this run does not answer for them");
+    expect(run.stdout).toContain("nothing in this range is this run's to judge");
+  });
+
   it("fails when the refs the workflow fetches are not there", () => {
     // A fetch that did not run is a missing range, not a clean one.
     const dir = repo();
@@ -367,7 +609,7 @@ describe("the range a count rests on", () => {
   //
   // The tree: a bare origin, a lane with one commit of its own rebased onto current master, and
   // the lane's origin/master rolled back to where it stood before the rebase's fetch.
-  function staleLane(): { dir: string; stale: string; head: string } {
+  function staleLane(): { dir: string; stale: string; origin: string; head: string } {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "commit-identity-stale-"));
     const origin = path.join(root, "origin.git");
     fs.mkdirSync(origin);
@@ -379,7 +621,7 @@ describe("the range a count rests on", () => {
     git(seed, "config", "user.email", EMAIL);
     git(seed, "checkout", "--quiet", "-b", "master");
     commit(seed, "The base (#1)");
-    git(seed, "push", "--quiet", "origin", "master");
+    git(seed, "push", "--quiet", "origin", "master", ...PULL_NUMBERS.map((number) => `HEAD:refs/pull/${number}/head`));
 
     const lane = path.join(root, "lane");
     execFileSync("git", ["clone", "--quiet", origin, lane], { encoding: "utf8", env: env() });
@@ -396,7 +638,7 @@ describe("the range a count rests on", () => {
     // The rebase's fetch moved the ref; put it back where it stood before, which is the state
     // a box is in when it has not fetched since the branch was cut.
     git(lane, "update-ref", "refs/remotes/origin/master", stale);
-    return { dir: lane, stale, head: git(lane, "rev-parse", "HEAD") };
+    return { dir: lane, stale, origin, head: git(lane, "rev-parse", "HEAD") };
   }
 
   it("fetches the base before counting, and says the ref had moved", () => {
@@ -420,8 +662,11 @@ describe("the range a count rests on", () => {
   });
 
   it("says the base may be stale when the fetch cannot run, rather than refusing", () => {
-    const { dir, stale } = staleLane();
-    git(dir, "remote", "rename", "origin", "gone");
+    // The remote is reachable but the branch it is asked for is not: that is a fetch that cannot
+    // run, which is the case this has always been about. Renaming the remote away would also take
+    // the pull refs with it, and a box that cannot read those is a different answer (exit 2).
+    const { dir, stale, origin } = staleLane();
+    git(origin, "update-ref", "-d", "refs/heads/master");
     git(dir, "update-ref", "refs/remotes/origin/master", stale);
     const run = check(dir, []);
     expect(run.status).toBe(0);
@@ -432,8 +677,8 @@ describe("the range a count rests on", () => {
 
   it("refuses when the base ref cannot be resolved at all", () => {
     // No ref and no fetch is a range that measures nothing, and that is exit 2 rather than a
-    // count against nothing.
-    const dir = repo();
+    // count against nothing. No origin either, which is the box this case has always been about.
+    const dir = repo({ origin: false });
     commit(dir, "A commit (#1)");
     const run = check(dir, []);
     expect(run.status).toBe(2);

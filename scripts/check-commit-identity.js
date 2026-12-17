@@ -15,11 +15,19 @@
  *   node scripts/check-commit-identity.js <range>      # any git revision range
  *   node scripts/check-commit-identity.js --no-fetch   # count against the ref as it stands, and say so
  *   node scripts/check-commit-identity.js --ci         # the range this CI event owns
+ *   node scripts/check-commit-identity.js --pull <n>   # the pull this range belongs to, when nothing else names it
  *
  * Exit 0 when every commit in the range is clean, 1 otherwise, 2 when the range cannot
  * be read - and, in --ci, 2 as well rather than reading a range that is not the event's, and
  * 2 when the range it resolved is empty: a run that measured nothing has not established that
  * anything is clean.
+ *
+ * Two more causes exit 2, and both are "could not check" rather than "found a problem": a pull
+ * request whose payload names no pull, and a run that cannot read `refs/pull/<n>/head` from origin.
+ * The second fires on a plain local run too, on a box that cannot reach the origin, so a lane
+ * offline sees 2 rather than a pass it did not earn. Exit 2 fails the step exactly as 1 does -
+ * ci.yml runs this under `set -o pipefail` with no continue-on-error - so neither is a way past
+ * the gate.
  *
  * --ci is how the `identity` job in ci.yml reads a range that exists on a runner, and it
  * exists because the default above is wrong in both directions there:
@@ -41,6 +49,18 @@
  * Neither range is left to a shell expression in the workflow, so the range and the rules
  * stay in one file, and tests/unit/commit-identity-gate.spec.ts measures both.
  *
+ * The range says which commits are judged. It does not say which pull they belong to, and that
+ * was the other half of the rule missing: this gate accepted any `(#<number>)` at the end of a
+ * subject, so a lane that could not find its pull number wrote a plausible one instead - this
+ * lane did, on two subjects, and what caught it was a person reading the titles, not this file.
+ * So the number is read from the event and every subject in the range must name that pull: the
+ * payload's `pull_request.number` on a pull request, the `merge/pr-<n>` ref on a push that
+ * creates a merge branch. Where the event names no single pull, as on a push to master, the
+ * number must still name a pull that exists - the gate asks origin for `refs/pull/<n>/head`,
+ * the ref GitHub keeps for every pull it has opened. A gate that cannot read those refs does
+ * not pass: it exits 2 and says so, because "I could not check" and "there is nothing to
+ * check" are the two sentences this file exists to keep apart.
+ *
  * The default range is only as good as the ref behind it, and a remote-tracking ref is a
  * cache. A lane that rebased onto master after a fetch, on a box whose origin/master was last
  * updated days ago, counts everything that landed in between as if it were its own: a
@@ -59,11 +79,12 @@
  */
 
 const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
 
 // Two spaces between the names, exactly as the account carries them.
 const NAME = "Zeyad  Ali";
 const EMAIL = "dght839@gmail.com";
-const PR_NUMBER = /\(#\d+\)$/;
+const PR_REFERENCE = /\(#(\d+)\)$/;
 const TRAILER = /^co-authored-by:/im;
 // Attribution only. A message may explain the tool by name - that is history worth
 // keeping - but it may not attribute the commit to it. So the name is refused in the
@@ -73,6 +94,88 @@ const TRAILER_LINE = /^[A-Za-z][A-Za-z-]*:.*$/m;
 
 function git(args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
+}
+
+// The ref this push moved, out of the event payload. Empty when there is no payload to read,
+// which is the ordinary state of a run on a box rather than on a runner.
+function pushTarget() {
+  const payloadPath = process.env.GITHUB_EVENT_PATH || "";
+  if (!payloadPath) return "";
+  try {
+    return String(JSON.parse(fs.readFileSync(payloadPath, "utf8"))?.ref || "");
+  } catch {
+    return "";
+  }
+}
+
+// A commit that is already on master is not this push's to answer for. The range a force-push
+// reports is `before..after`, and after a rebase `after` contains master's own commits - the ones
+// that landed since the branch's old tip - so judging everything in the range refuses history on
+// every rebase push, and nobody can amend a commit that is already landed. The landing push is the
+// exception and is judged whole: there the commits in the range are the ones landing.
+function isOnMaster(sha) {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/master"], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The pull this range belongs to, when the event or the command line names one.
+//
+// Three sources, in the order that trusts them: an explicit --pull (a lane that knows its
+// number), the CI payload's own `pull_request.number`, and the ref a merge branch was pushed
+// to. Anything else is no answer, and no answer is reported as no answer - the caller decides
+// whether it can still check the number another way (existence) or has to stop.
+function expectedPull(explicit) {
+  const named = String(explicit || process.env.PR_NUMBER || "").trim();
+  if (/^\d+$/.test(named)) return { number: Number(named), why: "--pull" };
+
+  const payloadPath = process.env.GITHUB_EVENT_PATH || "";
+  if (!payloadPath) return null;
+  let payload;
+  try {
+    payload = JSON.parse(fs.readFileSync(payloadPath, "utf8"));
+  } catch {
+    return null;
+  }
+  const fromPayload = payload?.pull_request?.number;
+  if (Number.isInteger(fromPayload)) {
+    return { number: fromPayload, why: "the event payload's pull_request.number" };
+  }
+  const ref = String(payload?.ref || "");
+  const merge = /^refs\/heads\/merge\/pr-(\d+)$/.exec(ref);
+  if (merge) return { number: Number(merge[1]), why: `the pushed ref ${ref}` };
+  return null;
+}
+
+// Which of these numbers name a pull this repository has. One `ls-remote` for the whole set,
+// because the answer is one fact per number and the round trip is the cost.
+//
+// `refs/pull/<n>/head` is what GitHub keeps for every pull it has opened, including after the
+// branch is deleted and the pull is closed, so its absence is the number naming nothing. The
+// caller refuses rather than passing when this cannot be read: a made-up number is exactly the
+// shape that gets through when the check quietly gives up.
+function pullsThatExist(numbers) {
+  const refs = numbers.map((number) => `refs/pull/${number}/head`);
+  try {
+    const out = execFileSync("git", ["ls-remote", "--quiet", "origin", ...refs], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: FETCH_TIMEOUT_MS,
+    });
+    const found = new Set();
+    for (const line of out.split("\n")) {
+      const match = /^refs\/pull\/(\d+)\/head$/.exec((line.split("\t")[1] || "").trim());
+      if (match) found.add(Number(match[1]));
+    }
+    return { found };
+  } catch (error) {
+    return { error: String((error && error.message) || error).split("\n")[0].trim() };
+  }
 }
 
 // The commits this CI event owns. Every way it can fail exits 2 and says which ref or
@@ -155,6 +258,11 @@ function refresh(ref) {
 const args = process.argv.slice(2);
 const ci = args.includes("--ci");
 const noFetch = args.includes("--no-fetch");
+// `--pull <n>` names the pull a lane already knows. Its value is a number, not a range, so it is
+// taken out of the positional search rather than being read as one.
+const pullAt = args.findIndex((arg) => arg === "--pull");
+const pullArg = pullAt === -1 ? "" : String(args[pullAt + 1] || "");
+const positional = args.filter((arg, index) => !arg.startsWith("--") && index !== (pullAt === -1 ? -1 : pullAt + 1));
 let range;
 if (ci) {
   try {
@@ -169,7 +277,7 @@ if (ci) {
     process.exit(2);
   }
 } else {
-  range = args.find((arg) => !arg.startsWith("--")) || "origin/master..HEAD";
+  range = positional[0] || "origin/master..HEAD";
 }
 
 const baseRef = ci ? null : baseRefOf(range);
@@ -237,6 +345,109 @@ if (commits.length === 0) {
   process.exit(0);
 }
 
+// The pull this range belongs to, and the pulls that exist. Both are resolved once, here,
+// rather than per commit: they are one fact each, and a question asked inside the loop is a
+// question that can be answered differently for two commits of the same range.
+const expected = expectedPull(pullArg);
+const event = process.env.GITHUB_EVENT_NAME || "";
+if (ci && !expected && (event === "pull_request" || event === "pull_request_target")) {
+  console.error(
+    "check-commit-identity: --ci cannot tell which pull this range belongs to. The event is a pull " +
+      "request and the payload names no pull_request.number, so a subject's (#<n>) could be any number " +
+      "at all and this gate would be checking the shape of the reference rather than the reference. It " +
+      "exits 2 rather than passing: give the step GITHUB_EVENT_PATH, which the runner sets, or pass " +
+      "--pull <n>.",
+  );
+  process.exit(2);
+}
+
+// A push that is not the landing judges the commits it introduces. The landing push judges the
+// whole range, because there the range is the landing.
+//
+// The ref is the only thing that tells the two apart, and on a runner the workflow fetches master
+// before this runs - so on a landing, refs/remotes/origin/master is already the pushed tip and
+// every commit in the range is an ancestor of it. Without the ref, the filter would set the
+// landing aside and report that there was nothing to judge, which is a false sentence about the
+// one push this gate exists for. So an unreadable payload on a push is exit 2, not a skip.
+const target = pushTarget();
+if (ci && event === "push" && !target) {
+  console.error(
+    "check-commit-identity: --ci cannot read the ref this push moved. The event is a push and its " +
+      "payload names no ref, so this gate cannot tell a landing from a branch push - and the two are " +
+      "judged differently, because a landing's commits are all ancestors of the master this workflow " +
+      "fetched and a branch push's are not. It exits 2 rather than concluding that there is nothing to " +
+      "judge: a gate that answers an unreadable environment with a pass is the failure this file was " +
+      "written about. Give the step GITHUB_EVENT_PATH, which the runner always writes.",
+  );
+  process.exit(2);
+}
+const landing = target === "refs/heads/master";
+
+// The ancestor exclusion is a property of the question, not of the event: a commit already on
+// master is not this run's to answer for, whichever way the range was named. It used to be gated
+// on the CI push, so the same commit was refused by an explicit range and skipped by the default
+// one - an answer that depended on how the gate was invoked, which is the class of defect this
+// change is about. The landing push keeps its carve-out: there the range is the landing.
+let judged = commits;
+if (!landing) {
+  judged = commits.filter((commit) => !isOnMaster(commit.sha));
+  const alreadyLanded = commits.length - judged.length;
+  if (alreadyLanded > 0) {
+    console.log(
+      `check-commit-identity: ${alreadyLanded} of the ${commits.length} commit(s) in this range are already on ` +
+        "master, so this run does not answer for them - a rebase brings master's own commits into the range, " +
+        "and nobody can amend a commit that has landed",
+    );
+  }
+}
+if (judged.length === 0) {
+  console.log(
+    "check-commit-identity: nothing in this range is this run's to judge - every commit in it is already master's",
+  );
+  process.exit(0);
+}
+
+if (expected) {
+  console.log(
+    `check-commit-identity: this range is pull #${expected.number} (${expected.why}), and every subject in it must name that pull`,
+  );
+} else if (event === "push" && landing) {
+  console.log(
+    "check-commit-identity: a landing push names no single pull - several may land in one range - so each " +
+      "subject's number is checked for the pull it names existing, not against one pull. The number is held " +
+      "against the pull itself on the pull request and on the merge branch, which is where a cut is judged",
+  );
+} else if (event === "push") {
+  console.log(
+    "check-commit-identity: this push's event named no pull, so each subject's number is checked for the pull " +
+      "it names existing rather than against one pull - the merge/pr-<n> ref and a pull request's payload are " +
+      "what name the pull, and neither was readable here",
+  );
+}
+
+const referenced = [
+  ...new Set(
+    judged
+      .map((commit) => PR_REFERENCE.exec(commit.subject))
+      .filter(Boolean)
+      .map((match) => Number(match[1])),
+  ),
+];
+let existing = null;
+if (referenced.length > 0) {
+  const existence = pullsThatExist(referenced);
+  if (existence.error) {
+    console.error(
+      `check-commit-identity: cannot read the pull refs from origin (${existence.error}), so it cannot tell ` +
+        `whether ${referenced.map((n) => `#${n}`).join(", ")} name pulls that exist. A gate that could not check ` +
+        "is not a gate that passed: it exits 2. Run it where origin is reachable and carries refs/pull/<n>/head " +
+        "(git ls-remote origin refs/pull/<n>/head), or pass --pull <n> for the pull this range belongs to.",
+    );
+    process.exit(2);
+  }
+  existing = existence.found;
+}
+
 // Whitespace is the failure this message exists for. `git am` collapses the two spaces in
 // "Zeyad  Ali" to one, `git log` still reads as two at a glance, and a lane concludes the
 // gate is wrong instead of the commit - two lanes spent a morning on exactly that, and one
@@ -257,14 +468,29 @@ const identityProblem = (field, name, email) => {
 };
 
 const failures = [];
-for (const commit of commits) {
+for (const commit of judged) {
   const problems = [];
   const author = identityProblem("author", commit.an, commit.ae);
   if (author) problems.push(author);
   const committer = identityProblem("committer", commit.cn, commit.ce);
   if (committer) problems.push(committer);
-  if (!PR_NUMBER.test(commit.subject)) {
+  const reference = PR_REFERENCE.exec(commit.subject);
+  if (!reference) {
     problems.push(`subject does not end in (#<pr number>): "${commit.subject}"`);
+  } else {
+    const number = Number(reference[1]);
+    if (expected && number !== expected.number) {
+      problems.push(
+        `subject names pull #${number}, and this range is pull #${expected.number} (${expected.why}) - the ` +
+          `number has to be the pull's own, not one that merely looks like it`,
+      );
+    }
+    if (existing && !existing.has(number)) {
+      problems.push(
+        `subject names pull #${number}, and this repository has no pull #${number} - refs/pull/${number}/head ` +
+          `is not there, so the number names nothing`,
+      );
+    }
   }
   if (TRAILER.test(commit.body)) {
     problems.push("body carries a co-authored-by trailer");
@@ -285,20 +511,37 @@ for (const commit of commits) {
 }
 
 if (failures.length > 0) {
-  console.error(`check-commit-identity: ${failures.length} of ${commits.length} commit(s) in ${range} refused`);
+  console.error(`check-commit-identity: ${failures.length} of ${judged.length} commit(s) in ${range} refused`);
   for (const failure of failures) {
     console.error(`  ${failure.sha.slice(0, 8)} ${failure.subject}`);
     for (const problem of failure.problems) console.error(`    - ${problem}`);
   }
-  console.error(
-    "Fix with the four variables on one amend, which sets both fields at once:\n" +
-      "  GIT_AUTHOR_NAME='Zeyad  Ali' GIT_AUTHOR_EMAIL=dght839@gmail.com \\\n" +
-      "  GIT_COMMITTER_NAME='Zeyad  Ali' GIT_COMMITTER_EMAIL=dght839@gmail.com \\\n" +
-      "  git commit --amend --reset-author --no-edit\n" +
-      "A rebase, a cherry-pick or `git am` re-creates the commit with this machine's config as the committer while the author survives, so a replay is where the committer goes wrong - `--author=` alone does not set it."
+  // The remedy is printed for the kind of problem that was found. An amend sets both identity
+  // fields and nothing else, so attaching it to a refusal about a number told a lane to run a
+  // command that could not change what was refused.
+  const identityRefused = failures.some((failure) =>
+    failure.problems.some((problem) => /^(author|committer) is /.test(problem)),
   );
+  if (identityRefused) {
+    console.error(
+      "Fix the identity with the four variables on one amend, which sets both fields at once:\n" +
+        "  GIT_AUTHOR_NAME='Zeyad  Ali' GIT_AUTHOR_EMAIL=dght839@gmail.com \\\n" +
+        "  GIT_COMMITTER_NAME='Zeyad  Ali' GIT_COMMITTER_EMAIL=dght839@gmail.com \\\n" +
+        "  git commit --amend --reset-author --no-edit\n" +
+        "A rebase, a cherry-pick or `git am` re-creates the commit with this machine's config as the committer while the author survives, so a replay is where the committer goes wrong - `--author=` alone does not set it.",
+    );
+  }
+  if (failures.some((failure) => failure.problems.some((problem) => problem.startsWith("subject names pull")))) {
+    console.error(
+      "Fix the number by putting the pull's own in the subject - the pull this branch is, not one that reads " +
+        "plausibly and not a placeholder:\n" +
+        "  git commit --amend -m \"<subject> (#<the pull's number>)\"\n" +
+        "A number that names no pull in this repository is a number nobody can follow to a review, and the gate " +
+        "refuses it even when everything else about the commit is right.",
+    );
+  }
   process.exit(1);
 }
 
-console.log(`check-commit-identity: ${commits.length} commit(s) in ${range} ok`);
+console.log(`check-commit-identity: ${judged.length} commit(s) in ${range} ok`);
 process.exit(0);
