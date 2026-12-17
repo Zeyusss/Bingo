@@ -1371,6 +1371,7 @@ const WithdrawalsPage = () => {
                 <PayoutDestinationArchive
                   destinationId={row.id}
                   label={`${destinationNameOf(row.type)} · ${row.masked ?? row.identifierMasked ?? ""}`}
+                  railName={destinationNameOf(row.type)}
                   onArchived={() => {
                     queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
                     queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
@@ -1719,6 +1720,7 @@ const WithdrawalsPage = () => {
                 key={selectedDestination.id}
                 destinationId={selectedDestination.id}
                 label={`${destinationNameOf(selectedDestination.type)} · ${selectedDestination.masked ?? selectedDestination.identifierMasked ?? ""}`}
+                railName={destinationNameOf(selectedDestination.type)}
                 onArchived={() => {
                   // Same rule as the create form: re-read rather than render the 200 body.
                   queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });

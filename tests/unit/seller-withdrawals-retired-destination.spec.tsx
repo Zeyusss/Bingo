@@ -180,20 +180,37 @@ it("offers the archive control on the retired row itself, and names that row in 
 
   // The control is inside the retired row, not only beside the picker: the picker's own control
   // is there too, for the live destination it has selected.
-  const control = within(retiredRow as HTMLElement).getByText(stripeTrigger);
-  expect(screen.getAllByText(/^Archive /).length).toBe(2);
+  const control = within(retiredRow as HTMLElement).getByRole("button", { name: stripeTrigger });
+  expect(screen.getAllByRole("button", { name: /^archive /i }).length).toBe(2);
 
   // Two archive controls can be on this page at once and they archive different rails. A bare
   // "Archive this destination" on both read the same while doing different things, and there is
   // no unarchive route - so each one names the rail it stops.
-  const names = screen.getAllByText(/^Archive /).map((node) => (node.textContent ?? "").trim());
+  const names = screen
+    .getAllByRole("button", { name: /^archive /i })
+    .map((node) => (node.textContent ?? "").trim());
   expect(names).toContain(stripeTrigger);
   expect(names.some((name) => name.includes(destinationNameOf(vodafoneRow.type)))).toBe(true);
   expect(new Set(names).size).toBe(names.length);
 
   fireEvent.click(control);
   // The same two-step panel, and it names the rail and the last four it is about to stop.
-  await waitFor(() => expect(within(retiredRow as HTMLElement).getByText(stripeConfirmation)).toBeTruthy());
+  // Scoped to the paragraph: the commit button now carries the same string as the heading, so a
+  // text match alone would find two elements and pin neither.
+  await waitFor(() =>
+    expect(within(retiredRow as HTMLElement).getByText(stripeConfirmation, { selector: "p" })).toBeTruthy(),
+  );
+
+  // And the control that commits names the rail too, so the two archive controls on the page are
+  // still distinct with this panel open - which is the state where a shared "Archive it" was
+  // measured on two panels at once. One panel open, one trigger: two controls, two names.
+  const openNames = screen
+    .getAllByRole("button", { name: /^archive /i })
+    .map((node) => (node.textContent ?? "").trim());
+  expect(openNames).toHaveLength(2);
+  // The commit names the rail without the mask, because the full label wrapped the row at 390.
+  expect(openNames).toContain(`Archive ${destinationNameOf(stripeRow.type)}`);
+  expect(new Set(openNames).size).toBe(openNames.length);
 });
 
 it("shows the window of the chosen destination, and the source the window was read from", async () => {

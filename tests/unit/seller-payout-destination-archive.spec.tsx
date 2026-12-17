@@ -38,9 +38,12 @@ const RAIL = destinationNameOf("vodafone");
 const LABEL = `${RAIL} · •••• 4750`;
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const archiveTrigger = new RegExp(`^archive ${escapeRegExp(RAIL)} `, "i");
+// The button that commits carries the rail without the mask, so it is a shorter name than the
+// trigger's and an anchored pattern tells the two states apart.
+const archiveCommit = new RegExp(`^archive ${escapeRegExp(RAIL)}$`, "i");
 
 const setup = (onArchived = jest.fn()) => {
-  render(<PayoutDestinationArchive destinationId="dest-1" label={LABEL} onArchived={onArchived} />);
+  render(<PayoutDestinationArchive destinationId="dest-1" label={LABEL} railName={RAIL} onArchived={onArchived} />);
   return onArchived;
 };
 
@@ -71,7 +74,7 @@ describe("archiving a payout destination", () => {
     const onArchived = setup();
 
     fireEvent.click(screen.getByRole("button", { name: archiveTrigger }));
-    fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
+    fireEvent.click(screen.getByRole("button", { name: archiveCommit }));
 
     await waitFor(() => expect(http.delete).toHaveBeenCalledWith("/order/api/seller/payout-destinations/dest-1"));
     await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1));
@@ -87,7 +90,7 @@ describe("archiving a payout destination", () => {
     const onArchived = setup();
 
     fireEvent.click(screen.getByRole("button", { name: archiveTrigger }));
-    fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
+    fireEvent.click(screen.getByRole("button", { name: archiveCommit }));
 
     // The exact sentence, not a prefix of it: a matcher loose enough to accept the retired
     // wording - "dismissed, so the request was not sent" - would stay green with the false
@@ -103,8 +106,9 @@ describe("archiving a payout destination", () => {
     // asking behind it. The case this replaced asserted the count, so the replacement keeps it.
     expect(http.delete).toHaveBeenCalledTimes(1);
     expect(onArchived).not.toHaveBeenCalled();
-    // And the control is still there to try again, not replaced by the message.
-    expect(screen.getByRole("button", { name: /archive it/i })).toBeTruthy();
+    // And the control is still there to try again, not replaced by the message: the panel stays
+    // open with its own button, which is the one a seller presses again.
+    expect(screen.getByRole("button", { name: archiveCommit })).toBeTruthy();
   });
 
   it("shows the route's sentence when an unfinished withdrawal freezes the row", async () => {
@@ -114,7 +118,7 @@ describe("archiving a payout destination", () => {
     const onArchived = setup();
 
     fireEvent.click(screen.getByRole("button", { name: archiveTrigger }));
-    fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
+    fireEvent.click(screen.getByRole("button", { name: archiveCommit }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       "This destination has a withdrawal that has not finished.",

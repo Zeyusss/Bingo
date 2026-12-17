@@ -91,17 +91,27 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-// The trigger's accessible name is "Archive " plus the rail it names, so these cases match it on
-// the verb and not on the rail: a destination name is copy, and a case about which confirmation is
-// open should not go red when that copy is reworded. The pattern excludes the confirmation's own
-// "Archive it", so the two states stay distinguishable - that difference is what every case here
-// asserts. It is scoped to the picker's own cell, so a control on another row cannot satisfy it.
+// The archive control's accessible name is "Archive " plus the rail it names, in both of its
+// states: the trigger and the button that commits the archive carry the same string (#2738), so a
+// destination name is copy and these cases match on the verb rather than on the rail. It is scoped
+// to the row that holds the picker, so the retired block's own control cannot satisfy it.
 const archiveTrigger = (select: HTMLSelectElement) => {
-  // The row that holds the picker and the two destination controls. Scoping here keeps the
-  // retired block's own control, on another part of the page, out of these cases.
   const row = select.closest("div.mt-5.grid");
   if (!row) throw new Error("the picker's row is not where this spec expects it");
-  return within(row as HTMLElement).findByRole("button", { name: /^archive (?!it$)/i });
+  return within(row as HTMLElement).findByRole("button", { name: /^archive /i });
+};
+
+// With both states carrying one name, the state is told apart by the panel's own dismiss control:
+// "Keep it" exists only while a confirmation is open, and it is the button a seller presses to
+// leave the panel. Counting archive-named buttons would not answer that question any more.
+const confirmationOpen = () => screen.queryByRole("button", { name: /^keep it$/i }) !== null;
+
+// The button that commits carries the rail without the mask, so its name is the trigger's name
+// minus the " · mask" tail. This pattern takes the short one and leaves the trigger alone.
+const archiveCommit = (select: HTMLSelectElement) => {
+  const row = select.closest("div.mt-5.grid");
+  if (!row) throw new Error("the picker's row is not where this spec expects it");
+  return within(row as HTMLElement).findByRole("button", { name: /^archive [^·]+$/i });
 };
 
 describe("the archive confirmation follows the destination, not the position", () => {
@@ -112,13 +122,13 @@ describe("the archive confirmation follows the destination, not the position", (
 
     fireEvent.change(select, { target: { value: "dest-a" } });
     fireEvent.click(await archiveTrigger(select));
-    expect(screen.getByRole("button", { name: /archive it/i })).toBeTruthy();
+    expect(confirmationOpen()).toBe(true);
 
     fireEvent.change(select, { target: { value: "dest-b" } });
 
-    // Closed, not carried over: the trigger is back and no confirmation is open on B.
+    // Closed, not carried over: the control is back and no confirmation is open on B.
     expect(await archiveTrigger(select)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /archive it/i })).toBeNull();
+    expect(confirmationOpen()).toBe(false);
     expect(http.delete).not.toHaveBeenCalled();
   });
 
@@ -132,7 +142,9 @@ describe("the archive confirmation follows the destination, not the position", (
 
     fireEvent.change(select, { target: { value: "dest-a" } });
     fireEvent.click(await archiveTrigger(select));
-    fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
+    // The second press is the panel's commit: the rail without the mask, which the anchored
+    // pattern above tells apart from the trigger it replaced.
+    fireEvent.click(await archiveCommit(select));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "This destination has a withdrawal that has not finished.",
     );

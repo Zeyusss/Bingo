@@ -19,11 +19,17 @@ export type PayoutDestinationArchiveProps = {
   /** The row being archived. `label` is what the seller reads, built by the page. */
   destinationId: string;
   label: string;
+  /**
+   * The rail alone, without the mask. The button that commits carries this rather than `label`:
+   * at 390 the full label wrapped it to two lines and broke the "Keep it" beside it into two
+   * stacked words, and two rails still differ by their names.
+   */
+  railName: string;
   /** Called after the route confirms the row is archived. The page re-reads its queries. */
   onArchived: () => void;
 };
 
-export const PayoutDestinationArchive = ({ destinationId, label, onArchived }: PayoutDestinationArchiveProps) => {
+export const PayoutDestinationArchive = ({ destinationId, label, railName, onArchived }: PayoutDestinationArchiveProps) => {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,13 +98,19 @@ export const PayoutDestinationArchive = ({ destinationId, label, onArchived }: P
         </p>
       ) : null}
       <div className="mt-2 flex items-center gap-3">
+        {/* The control that commits an irreversible act names the rail it commits, the same
+            string the heading above it and the trigger that opened it carry. Two of these panels
+            can be open at once, and "Archive it" read identically on both while each one archived
+            a different rail - so the panel disambiguated in its heading and then stopped
+            disambiguating at the one control that does the work. It carries the rail and not the
+            full label: the mask is what made the row wrap at 390. */}
         <button
           type="button"
           onClick={archive}
           disabled={busy}
           className="rounded-lg bg-gray-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-60"
         >
-          {busy ? "Archiving…" : "Archive it"}
+          {busy ? "Archiving…" : `Archive ${railName}`}
         </button>
         <button type="button" onClick={() => setConfirming(false)} className="text-sm text-gray-600">
           Keep it
