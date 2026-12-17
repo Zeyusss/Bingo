@@ -357,8 +357,15 @@ const OrdersPage = () => {
                       </span>
                     </TableCell>
                     <TableCell className="text-center">
+                      {/* Row 2871: an absence, not a kind of buyer. `orders.userId` is a required
+                          column, so there is no guest checkout for this word to mean: a missing
+                          `user` here is a buyer row that did not resolve - a deleted account, or a
+                          relation the read did not load - and "Guest" told an operator a category
+                          instead of a gap. The seller's order list says "N/A" for the same row with
+                          the same reasoning (row 1819); this screen now says what the rest of the
+                          tree says for a value it does not have. */}
                       <span className="text-gray-900">
-                        {order.user?.name ?? "Guest"}
+                        {order.user?.name ?? "N/A"}
                       </span>
                     </TableCell>
                     <TableCell className="text-center">
