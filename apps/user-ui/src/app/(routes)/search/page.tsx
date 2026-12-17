@@ -231,6 +231,9 @@ const SearchPage: React.FC = () => {
 
               <button
                 ref={filtersTriggerRef}
+                // The same name as the shared toolbar button: a measurement that waits on the text
+                // "Filters" is satisfied by the header funnel whether or not this control exists.
+                data-testid="page-filters-button"
                 onClick={() => {
                   // Open on the address: the drawer shows the search the buyer is looking at, not the
                   // defaults it happened to mount with.

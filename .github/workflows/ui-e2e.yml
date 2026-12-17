@@ -317,6 +317,11 @@ jobs:
         # before the screenshot pass so a clipped cell fails the job, not a review.
         run: node tests/ui/queue-widths.mjs
 
+      - name: Measure the search toolbar inside a phone viewport
+        # The unit spec cannot: jsdom lays nothing out. This reads the rendered page, so a
+        # toolbar wider than the viewport fails the job rather than a buyer's phone.
+        run: node tests/ui/search-toolbar-fits.mjs
+
       - name: Run browser checks
         if: always()
         run: node tests/ui/ui.mjs

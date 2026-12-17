@@ -12,6 +12,10 @@ const FilterButton: React.FC<FilterButtonProps> = ({ onClick, activeFiltersCount
   return (
     <button
       onClick={onClick}
+      // The toolbar's own control, named so a measurement can find it: the header funnel carries the
+      // same accessible name, and a wait for the text "Filters" is satisfied by the header even when
+      // this button never rendered - which is how a browser check measured a page with no toolbar in it.
+      data-testid="page-filters-button"
       className="relative inline-flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 shadow-sm"
     >
       <SlidersHorizontal className="w-4 h-4" />
