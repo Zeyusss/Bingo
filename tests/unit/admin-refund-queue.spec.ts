@@ -2097,25 +2097,10 @@ describe("the refund routes' limiter", () => {
   });
 });
 
+// The page's title, its quiet read, its scrolling card, the form's question, the reference it
+// collects and the two failure lines are driven in tests/unit/admin-refund-queue-page.spec.tsx,
+// which mounts the real page. What is left here is what a helper answers, which needs no render.
 describe("the refund queue page", () => {
-  const page = require("fs").readFileSync(
-    require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
-    "utf8",
-  );
-
-  it("is called Refunds to settle, like the sidebar link to it", () => {
-    expect(page).toContain("Refunds to settle");
-    expect(page).not.toContain("Refunds needing a person");
-  });
-
-  it("reads quietly, so its own box is the only thing that speaks", () => {
-    expect(page).toMatch(/admin-refunds-needing-attention[\s\S]{0,200}quiet: true/);
-  });
-
-  it("scrolls the table sideways instead of the page", () => {
-    expect(page).toContain("overflow-x-auto");
-  });
-
   it("asks the two jobs different questions in the dialog, before the write", () => {
     // The last sentence a person reads before the write. A confirm-first row asked "have
     // you already paid the buyer by hand" tells an admin to have done the one thing that
@@ -2136,34 +2121,8 @@ describe("the refund queue page", () => {
     expect(settleConfirmText("pending")).toMatch(/paid the buyer by hand/i);
     expect(settleConfirmText("manual")).toMatch(/Have you already sent this refund\?/);
     expect(settleConfirmText(null)).toMatch(/Have you already sent this refund\?/);
-    // The page chooses its words from the status it is handed, and says so when
-    // the provider had already refunded the order.
-    // The sentence is still the module's, asked with the row's own status and kind:
-    // the form that replaced the dialog reads them off the row a person clicked.
-    expect(page).toMatch(/settleConfirmText\(pendingSettle\.refundStatus, pendingSettle\.settleKind\)/);
-    expect(page).toMatch(/onSettle=\{\(id, status, kind\) =>/);
-    // The sentence after the write now sits beside the dialog's, in the same module, because
-    // it has to report the figure the route recorded and whether the provider had already
-    // sent the refund (row 1274). The page hands the answer over rather than choosing words
-    // of its own, and tests/unit/refund-settle-notice.spec.tsx reads what each answer says.
-    expect(page).toMatch(/settleNoticeText\(res\?\.data\)/);
-  });
-
-  it("offers the settle action, asks first, and collects the reference the route requires", () => {
-    // Row 1442. The route refuses a hand payout that carries no reference, and this
-    // screen used to post an empty body, so the queue could not record one at all.
-    // The confirm dialog became a form for that reason: the reference is part of the
-    // decision, not a detail after it.
-    expect(page).toContain("admin-settle-refund");
-    expect(page).not.toContain("window.confirm");
-    expect(page).toMatch(/Transfer or receipt reference/);
-    expect(page).toMatch(/referenceText/);
-    // Sent, not merely shown: a field the request drops is the same defect with a
-    // friendlier face.
-    expect(page).toMatch(/reference: String\(referenceText \?\? ""\)\.trim\(\)/);
-    // Required on the arm where a payout is certainly recorded, optional on the arm
-    // that may find the provider already paid, where the route needs none.
-    expect(page).toMatch(/pendingSettle\.settleKind === "pay_by_hand" && reference\.trim\(\)\.length === 0/);
+    // The form that replaced the dialog reads the row's own status and kind, which is
+    // asserted on the rendered question in admin-refund-queue-page.spec.tsx.
   });
 });
 
@@ -2292,14 +2251,8 @@ describe("the dashboard's quiet flag actually travels", () => {
     expect(client).toContain("if (showToast && !quiet) {");
   });
 
-  it("is passed by the page as a request option, not as an axios key", () => {
-    const page = require("fs").readFileSync(
-      require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
-      "utf8",
-    );
-    expect(page).toContain("requestOptions: { quiet: true }");
-    expect(page).not.toMatch(/\{ quiet: true \} as any/);
-  });
+  // The page half of this - that the option reaches the request - is driven in
+  // admin-refund-queue-page.spec.tsx, which reads the argument off the mocked call.
 });
 
 describe("the queue's remaining layout and empty-state rules", () => {
@@ -2480,6 +2433,10 @@ describe("the meta block in a stacked row", () => {
   });
 
   it("gives the heading and the intro the row below md, with Refresh beside them above it", () => {
+    // Source, not render: jsdom computes no layout, so a mounted page cannot say whether the
+    // paragraph got the row or was squeezed to 180px beside the button. The class list is the
+    // only place the stack exists in a test, and both halves are asserted because either one
+    // alone passes on the broken header.
     const page = require("fs").readFileSync(
       require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
       "utf8",
@@ -2490,35 +2447,19 @@ describe("the meta block in a stacked row", () => {
   });
 });
 
-describe("the count line when the queue could not be read", () => {
-  it("says it is not known instead of claiming zero", () => {
-    const page = require("fs").readFileSync(
-      require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
-      "utf8",
-    );
-    expect(page).toContain("how many refunds need a person is not known");
-  });
-});
-
 describe("the dashboard frame and the settle failure", () => {
   const read = (p: string) =>
     require("fs").readFileSync(require("path").join(__dirname, "../../apps/admin-ui/src/app", p), "utf8");
 
   it("lets the table scroll inside its card instead of the whole document", () => {
-    // A flex child defaults to min-width: auto and grows to fit the table. The frame moved out
-    // of layout.tsx into AdminShell when it gained the phone drawer, so this reads both: the
-    // layout still draws the frame, and the frame still keeps the column shrinkable.
+    // Source, not render: this is a flex child's min-width, and jsdom has no layout engine, so a
+    // mounted page cannot tell a shrinkable column from one that grows to fit the table. The two
+    // files are read because the frame moved out of layout.tsx into AdminShell when it gained the
+    // phone drawer: the layout still has to draw it, and the frame still has to keep the column
+    // shrinkable. What can be rendered - that the rows sit in a scrolling card - is in
+    // admin-refund-queue-page.spec.tsx.
     expect(read("dashboard/layout.tsx")).toContain("<AdminShell>");
     expect(read("shared/components/AdminShell.tsx")).toContain("flex-1 min-w-0");
-  });
-
-  it("gives a failed settlement its own line, so the footer does not claim the read failed", () => {
-    const page = read("dashboard/refunds/page.tsx");
-    expect(page).toContain("setSettleError(");
-    expect(page).toContain("settleError &&");
-    // The read error is the only thing that sets `error` now.
-    const settleCatch = page.slice(page.indexOf("const settle = async"));
-    expect(settleCatch.slice(0, 1200)).not.toContain("setError(");
   });
 });
 

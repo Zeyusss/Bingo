@@ -1,0 +1,199 @@
+/**
+ * @jest-environment jsdom
+ */
+// The refunds queue's own screen, driven.
+//
+// tests/unit/admin-refund-queue.spec.ts proved this page by reading its source: that the title
+// string was in the file, that "quiet: true" appeared within 200 characters of the URL, that the
+// class list held overflow-x-auto, that the form's disabled condition was the one written in the
+// page. Every one of those stayed green on a screen that drew the wrong thing - a title inside a
+// comment, a class on an element that is never rendered, a disabled condition that no longer
+// matches the button it was written for. The queue is the screen an admin decides refunds on, so
+// each case here names the property the old case was protecting, and drives the page until that
+// property either holds or the case fails.
+//
+// The two assertions that cannot be driven stay in the source spec with a why-line: jsdom computes
+// no layout, so "the header stacks below md" and "the frame keeps the column shrinkable" have no
+// rendered surface to assert on.
+import React from "react";
+import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
+
+const get = jest.fn();
+const post = jest.fn();
+
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: {
+    get: (...args: any[]) => get(...args),
+    post: (...args: any[]) => post(...args),
+  },
+}));
+
+import RefundsNeedingAttentionPage from "../../apps/admin-ui/src/app/dashboard/refunds/page";
+
+afterEach(cleanup);
+beforeEach(() => jest.clearAllMocks());
+
+const row = (over: Record<string, any> = {}) => ({
+  id: "66f1a2b3c4d5e6f708091234",
+  orderNumber: "ORD-1044",
+  status: "Cancelled",
+  paymentMethod: "COD",
+  total: 251,
+  refundStatus: "manual",
+  refundNote: "transfer_reversal_failed",
+  refundOwedMinor: 20000,
+  refundAttempts: 2,
+  refundLastAttemptAt: "2026-12-08T00:00:00.000Z",
+  refundedMinor: 0,
+  canSettle: true,
+  settleKind: "pay_by_hand" as const,
+  user: { id: "u1", name: "Nour", email: "nour@example.com" },
+  shop: { id: "s1", name: "Cairo Crafts" },
+  ...over,
+});
+
+const payload = (orders: any[]) => ({
+  data: { success: true, orders, total: orders.length, totalPages: 1, currentPage: 1 },
+});
+
+const mount = async (orders: any[] = [row()]) => {
+  get.mockResolvedValue(payload(orders));
+  const view = render(React.createElement(RefundsNeedingAttentionPage));
+  // The row has to be on screen before anything can be driven.
+  await screen.findByText("ORD-1044");
+  return view;
+};
+
+// The title the sidebar link carries. Property: the heading a person lands on names the job.
+// Drive that reds it: change the <h1> to the old "Refunds needing a person" - the second
+// assertion fails while the first still passes, which is why both are here.
+it("is called Refunds to settle, and never by the name it replaced", async () => {
+  await mount();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Refunds to settle");
+  expect(screen.queryByText(/Refunds needing a person/)).toBeNull();
+});
+
+// Property: the read is quiet, so the page's own box is the only thing that speaks when it fails.
+// Drive: drop the requestOptions argument from the load call. The interceptor then toasts the 5xx
+// on every retry and the page draws a second, stacked voice beside it.
+it("reads with the quiet flag on the request itself", async () => {
+  await mount();
+  expect(get).toHaveBeenCalled();
+  const [, options] = get.mock.calls[0];
+  expect(options).toEqual({ requestOptions: { quiet: true } });
+});
+
+// Property: a wide row scrolls inside the card, not the document.
+// Drive: take overflow-x-auto off the card that holds the table. The row then has no scrolling
+// ancestor and the case fails.
+it("gives the rows a scrolling ancestor inside the page", async () => {
+  const { container } = await mount();
+  const rowText = screen.getByText("ORD-1044");
+  let node: HTMLElement | null = rowText;
+  let scroller: HTMLElement | null = null;
+  while (node && node !== container) {
+    if (node.className && String(node.className).includes("overflow-x-auto")) {
+      scroller = node;
+      break;
+    }
+    node = node.parentElement;
+  }
+  expect(scroller).not.toBeNull();
+  // And it is not the page root: a scroller on the root would move the heading and the pager
+  // with the table, which is the defect the card was added for.
+  expect(scroller).not.toBe(container.firstElementChild);
+});
+
+// Property: the form asks the question the row's own kind calls for, before the write.
+// Drive: have the page pass a fixed status and kind into settleConfirmText, or swap the two
+// branches in the helper - either way one of the two rows shows the other's question and the case
+// fails on the sentence it must not contain.
+it("asks each row the question its own kind calls for", async () => {
+  await mount([
+    row({ id: "hand-1", orderNumber: "ORD-1044", settleKind: "pay_by_hand" }),
+    row({ id: "prov-1", orderNumber: "ORD-2001", settleKind: "confirm_provider_first", paymentMethod: "Credit Card", refundStatus: "pending" }),
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Record a hand payout" }));
+  const hand = await screen.findByText(/Have you already refunded the buyer by hand\?/);
+  expect(hand).toBeTruthy();
+  expect(screen.queryByText(/Check it at the provider first/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Confirm, then record it" }));
+  const provider = await screen.findByText(/Check it at the provider first/);
+  expect(provider).toBeTruthy();
+  // The wrong question on this row tells an admin to have done the one thing that is wrong here.
+  expect(screen.queryByText(/Have you already refunded the buyer by hand\?/)).toBeNull();
+});
+
+// Property: a hand payout cannot be recorded without the reference the route requires, and the
+// reference that is typed is the one that travels.
+// Two drives, one per arm: (a) drop the disabled condition and the empty submit goes out, failing
+// the "nothing was posted" assertion; (b) post a body without the reference and the body
+// assertion fails.
+it("refuses the click until a reference is typed, then sends it trimmed", async () => {
+  await mount([row()]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Record a hand payout" }));
+  const record = await screen.findByRole("button", { name: "Record it" });
+  // The route refuses a hand payout with no reference, and this is the arm where a payout is
+  // certainly recorded, so the button cannot be the way to send an empty one.
+  expect((record as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(record);
+  expect(post).not.toHaveBeenCalled();
+
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), {
+    target: { value: "  vodafone-778812  " },
+  });
+  expect((screen.getByRole("button", { name: "Record it" }) as HTMLButtonElement).disabled).toBe(false);
+
+  post.mockResolvedValue({ data: { settled: true, amountMinor: 20000 } });
+  fireEvent.click(screen.getByRole("button", { name: "Record it" }));
+
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  expect(post.mock.calls[0][0]).toBe("/order/api/admin-settle-refund/66f1a2b3c4d5e6f708091234");
+  expect(post.mock.calls[0][1]).toEqual({ reference: "vodafone-778812" });
+});
+
+// Property: an unread queue is not an empty one. The count line says the figure is unknown.
+// Drive: return the zero branch on the error arm - "0 refunds need a person" clears a queue that
+// was never read.
+it("says the count is not known when the queue could not be read", async () => {
+  get.mockRejectedValue({ response: { data: { message: "The refund queue could not be read." } } });
+  render(React.createElement(RefundsNeedingAttentionPage));
+
+  const line = (await screen.findByText(/how many refunds need a person is not known/)).textContent ?? "";
+  // No digit anywhere in it: a number here is a claim about a queue nobody read.
+  expect(line).not.toMatch(/\d/);
+  expect(screen.queryByText(/0 refunds need a person/)).toBeNull();
+});
+
+// Property: a failed settlement is not a failed read. It gets its own line, and the read's box
+// stays empty because the rows on screen are still good.
+// Drive: set the read's error state in the settle catch. The read box then claims the queue could
+// not be read while every row is still on screen.
+it("gives a failed settlement its own line, and leaves the read's box alone", async () => {
+  await mount([row()]);
+  post.mockRejectedValue({
+    response: { data: { message: "The settlement was not recorded. Nothing was written; reload and try again." } },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Record a hand payout" }));
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), {
+    target: { value: "vodafone-778812" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Record it" }));
+
+  await screen.findByText(/The settlement was not recorded/);
+  // The read is still good: the count keeps its figure, and the page does not start saying the
+  // queue could not be read because one settlement failed. That is the damage the old case named
+  // - the settle failure landing in the read's own state, which blanks the count and re-labels
+  // every row as unread.
+  const count = screen.getByText(/refunds? needs? a person/).textContent ?? "";
+  expect(count).toMatch(/\d/);
+  expect(count).not.toContain("not known");
+  expect(screen.queryByText(/The refund queue could not be read/)).toBeNull();
+  expect(screen.getByText("ORD-1044")).toBeTruthy();
+});
