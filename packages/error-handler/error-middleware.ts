@@ -54,11 +54,21 @@ if (anyErr?.code === "P2023") {
     // `message.findMany` throw P2023), so the sentence has to be true of any row rather than of a
     // withdrawal: something on our side could not be read. It does not say the account is unchanged -
     // see RECORD_UNREADABLE_MESSAGE for why that claim is false on the write arm.
-    // 500, not 400: the request was well formed and its id was valid - the row was broken before
-    // the request arrived - so a 4xx would be the sentence and the status disagreeing about who is
-    // at fault. Not 503 either: that says the service is temporarily unavailable and invites a
-    // retry, and a row that cannot be converted will fail the same way until the data is repaired.
-    return res.status(500).json({
+    // 409, and the reason 500 was chosen first has to be answered here rather than dropped, because
+    // a reader who sees a confident 409 has no way to know a 4xx was rejected at this exact line for
+    // a stated reason - and 409 is a 4xx.
+    //
+    // The old reason: the request was well formed and its id was valid, so the fault was ours and a
+    // 4xx would be the status and the sentence disagreeing about who is at fault. That disagreement
+    // is real and it is not what the status is read for. The sentence already says the fault is ours;
+    // a client acts on the status only to decide whether to try again and whether to count a failure.
+    // On both counts 500 is wrong - a row that cannot be converted fails identically on every retry
+    // until the data is repaired, and a monitor counting 5xx counts a data repair as a server fault.
+    // 409 is the conflict the sentence describes: this row's state conflicts with being read.
+    //
+    // Not 503 either, which announces a temporary outage and invites exactly the retry that cannot
+    // work. The P2032 arm below answers 409 for this reason and points here rather than restating it.
+    return res.status(409).json({
       status: 'error',
       message: RECORD_UNREADABLE_MESSAGE,
       code: 'RECORD_UNREADABLE',
@@ -74,9 +84,10 @@ if (anyErr?.code === "P2032") {
     // So this answers with the same RECORD_UNREADABLE vocabulary instead of falling through to the
     // generic sentence, and the sentence has to carry the part the generic one gets wrong: a row that
     // cannot be deserialized fails identically on every retry, so "try again" is advice that cannot
-    // work and the repair belongs to a person. 500 rather than 4xx: the request was well formed and
-    // the row was broken before it arrived.
-    return res.status(500).json({
+    // work and the repair belongs to a person. 409 for the same reason as the P2023 arm above: the
+    // request was well formed, and a broken row is a conflict with being read rather than a server
+    // fault that a monitor should count.
+    return res.status(409).json({
         status: 'error',
         message: RECORD_UNREADABLE_MESSAGE,
         code: 'RECORD_UNREADABLE',

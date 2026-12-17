@@ -28,10 +28,12 @@ describe("errorMiddleware", () => {
   it("answers 413 for a body that is too large", () => {
     expect(run({ type: "entity.too.large" }).status).toHaveBeenCalledWith(413);
   });
-  it("answers 500 for a row it could not read and 404 for a missing record", () => {
-    // P2023 is "inconsistent column data": the row is broken, not the request, so it is a server
-    // fault and not a 4xx. The id was valid; the stored value was not.
-    expect(run({ code: "P2023" }).status).toHaveBeenCalledWith(500);
+  it("answers 409 for a row it could not read and 404 for a missing record", () => {
+    // P2023 is "inconsistent column data": the row is broken, not the request. It used to answer 500,
+    // which told every status-only reader - a monitor counting 5xx, a client retrying 5xx by default -
+    // that a data repair was a server fault. 409 says what the sentence says: this conflicts with
+    // being read and a retry cannot clear it. The id was valid; the stored value was not.
+    expect(run({ code: "P2023" }).status).toHaveBeenCalledWith(409);
     expect(run({ code: "P2025" }).status).toHaveBeenCalledWith(404);
   });
   it("answers 500 for anything else", () => {
@@ -47,7 +49,7 @@ describe("a row the client could not deserialize", () => {
   it("answers with the code and a sentence that says a retry cannot clear it", () => {
     const res = run({ code: "P2032", message: "Failed to deserialize column of type 'Int32'." });
 
-    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.status).toHaveBeenCalledWith(409);
     const body = res.json.mock.calls[0][0];
     // The code, not just the status: the panel keys on it.
     expect(body.code).toBe("RECORD_UNREADABLE");
@@ -72,7 +74,7 @@ describe("a row the client could not deserialize", () => {
     // P2023 keeps its arm and its sentence; this cut adds one branch rather than re-pointing one.
     const res = run({ code: "P2023" });
 
-    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.status).toHaveBeenCalledWith(409);
     const body = res.json.mock.calls[0][0];
     expect(body.code).toBe("RECORD_UNREADABLE");
     expect(body.message).toBe(

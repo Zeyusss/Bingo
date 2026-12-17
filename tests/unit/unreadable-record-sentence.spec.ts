@@ -77,16 +77,21 @@ it("says something on our side could not be read, and says out loud that a write
   expect(body.message).not.toMatch(/availableAt|P2023/);
 });
 
-it("answers 500, because the request was not the fault", async () => {
-  // A 4xx next to a sentence that says part of what we keep cannot be read is the status and
-  // the body disagreeing about who is at fault, and the client reads the status.
+it("answers 409, because a row that cannot be read conflicts with the request", async () => {
+  // This case used to pin 500, and its reason was that a 4xx beside a sentence about our own data
+  // would make the status and the body disagree about who is at fault. The disagreement is real but
+  // it is not the one that costs anything: the body says the request stopped and may have gone
+  // through, and who is at fault is not a fact the client acts on. What the status is read for is
+  // whether to try again and whether to count a failure, and on both counts 500 is wrong - the row
+  // will fail identically on every retry until the data is repaired, and a monitor counting 5xx
+  // counts a data repair as a server fault. 409 is the conflict the sentence describes.
   const { status } = await readCorrupt();
 
-  expect(status).toBe(500);
-  expect(status).toBeGreaterThanOrEqual(500);
-  // Not 503: that says the service is temporarily unavailable and invites the retry that cannot
-  // work on a row that will not convert until the data is repaired.
+  expect(status).toBe(409);
+  // Not 503: that announces a temporary outage and invites exactly the retry that cannot work.
   expect(status).not.toBe(503);
+  // Not 500 any more: nothing about this failure is a server error a retry would clear.
+  expect(status).not.toBe(500);
 });
 
 it("carries a code, so a client can branch instead of matching the string", async () => {
