@@ -1023,7 +1023,7 @@ const ReconciliationQueuePage = () => {
               inputMode="decimal"
               autoFocus
               aria-describedby="chargeback-amount-why"
-              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-500"
+              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <p id="chargeback-amount-why" className="mt-1 text-xs text-gray-500">
               Enter what the dispute took, as the payment provider shows it. This is recorded on
@@ -1038,7 +1038,7 @@ const ReconciliationQueuePage = () => {
               value={chargeback.reason}
               onChange={(e) => setChargeback({ ...chargeback, reason: e.target.value })}
               rows={3}
-              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-500"
+              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <p className="mt-1 text-xs text-gray-500">
               The reason is recorded on the order with the amount. The order keeps its status, its

@@ -78,6 +78,22 @@ it("prints the amount typed, the order reference and the shop before anything is
   expect(http.post).not.toHaveBeenCalled();
 });
 
+it("wears a neutral focus ring on both fields, not the colour of the destructive button", async () => {
+  // Red is already the colour of the action this panel exists for - "Record the loss" is the
+  // destructive button, and the field's own border and helper text are neutral. A red focus
+  // ring on a field holding a figure the panel would accept made the colour mean two things
+  // at once, and the one an operator met first was "this figure is refused".
+  respondWith([row()]);
+  await openPanel();
+
+  const amount = screen.getByLabelText("Amount the bank took (EGP)");
+  const reason = screen.getByLabelText(/Why is this order being closed/);
+  for (const field of [amount, reason]) {
+    expect(field.className).toContain("focus:ring-blue-500");
+    expect(field.className).not.toContain("focus:ring-red-500");
+  }
+});
+
 it("cancelling sends nothing and closes the panel", async () => {
   respondWith([row()]);
   await openPanel();
