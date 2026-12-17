@@ -1292,6 +1292,15 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // The provider's reference is a handle on the money, not something the seller
     // can act on, so it is left out of their copy of the case rather than trusted
     // not to be quoted back.
+    //
+    // The whole row goes out, and `decidedAt` is the column the panel's hand refund is
+    // priced from: `caseHandRefundPrice` reads it against the order's last settle stamp to
+    // decide whether a row that kept no settled base is provable, so a projection added here
+    // that drops it turns a decided case that owes money into one the screen refuses to
+    // price. No writer produces that row - the decision writes the status and the stamp in
+    // one object, and the reopen clears the stamp with the amount - which is why this is a
+    // sentence and a case (tests/unit/case-read-carries-the-decision-time.spec.ts) rather
+    // than a fourth answer in the pricer.
     const shown = withoutCloseReason(
       isSeller ? (({ refundReference, ...rest }: any) => rest)(orderCase) : orderCase,
     );
