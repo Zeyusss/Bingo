@@ -161,7 +161,15 @@ export const decideWithdrawalRequest = (
 
   const destination = input.destination;
   if (!destination || destination.archivedAt) {
-    return { ok: false, status: 404, message: "That payout destination was not found." };
+    // A seller reaches this by archiving the destination in another tab and submitting from this
+    // one, so "not found" reads as a broken link on a screen that listed the row a minute ago. It
+    // says what happened to the rail, that nothing left the account, and what to do next - the
+    // three things every failure sentence on a seller's money screen carries.
+    return {
+      ok: false,
+      status: 404,
+      message: "That payout destination is no longer available. Nothing was sent. Choose another destination.",
+    };
   }
 
   const capabilityRefusal = payoutCapabilityRefusal(destination.type);

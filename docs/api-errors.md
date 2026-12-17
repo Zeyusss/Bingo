@@ -25,6 +25,31 @@ shapes and nobody could say which one was correct.
   envelope, and two of the three UIs already read it that way. The body is the envelope
   above with `code: "rate_limited"`.
 
+## What a failure sentence says
+
+A `message` is read by a person at the moment something stopped, so it answers three questions,
+in this order:
+
+1. **What stopped.** The request, the read, the save - named in their words, not in ours.
+2. **What state their money is in.** This is the clause that has to be earned. It may claim only
+   what the route can prove, and the tree has two shapes for the two cases:
+   - where the request provably never left, or provably wrote nothing: "Nothing was sent.",
+     "Nothing was changed.", "Nothing was charged."
+   - where it might have gone through: "We cannot tell whether this request went through, so
+     check before trying again." An upstream that never answered may have received the request
+     and carried it out.
+3. **What they can do next.** One action, and only one that can work. Retry advice belongs on a
+   blip; where a stored row is broken, a retry cannot clear it and the sentence says so and names
+   support instead. `packages/error-handler/unreadable-record.ts` and
+   `apps/order-service/src/utils/money-refusal-copy.ts` are the two places this is written out in
+   full, and they are the model rather than the exception.
+
+Two things never reach a sentence: a function name, field name, Prisma code or status word (those
+go to the log beside the `code`, which `errorMiddleware` already does), and a claim the answering
+layer cannot support. The gateway is where the second one was broken: its timeout arm told a write
+that the request "may still be completing, so check before trying again" while the arm three lines
+below it told a write that "this request changed nothing", for the same unanswered upstream.
+
 ## Why codes and not prose
 
 `apps/seller-ui/src/utils/axiosInstance.tsx:107` and `:112-113` decide whether to log a

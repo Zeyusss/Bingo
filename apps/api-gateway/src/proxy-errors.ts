@@ -59,7 +59,14 @@ export const makeProxyErrorHandler =
       ? isRead
         ? "The server took too long to answer. Try again in a moment."
         : "The server took too long to answer. This request may still be completing, so check before trying again."
-      : "The server could not be reached. This request changed nothing.";
+      : isRead
+        ? // A read submitted nothing, so there is no change to promise and no write to confirm.
+          // "This request changed nothing" was printed for both methods, and it is a claim the
+          // gateway cannot support on a write: an upstream that never answered may have received
+          // the request and carried it out, which is exactly what the timeout arm above refuses to
+          // claim. The same uncertainty gets the same treatment here.
+          "The server could not be reached, so this page could not be loaded. Try again in a moment."
+        : "The server could not be reached. We cannot tell whether this request went through, so check before trying again.";
     console.error(
       `[api-gateway] ${timedOut ? "timeout" : "upstream unreachable"} on ${mount} (request ${requestId}, ${method || "unknown"}): ${err?.code || err?.message || err} after ${elapsed}ms of a ${timeoutMs}ms leash${startedAt ? "" : " (no start stamp on this mount)"}`,
     );
