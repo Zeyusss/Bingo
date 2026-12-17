@@ -797,6 +797,54 @@ const report = (root, out = console.log, err = console.error) => {
   return 0;
 };
 
+
+// Argument parsing, and the reason it is written out rather than indexed.
+//
+// This used to take `process.argv[2]` as the repo root, so `--strict` was read as a path: the
+// walk found nothing under a directory named "--strict", printed "0 of 0 files under apps read"
+// and exited 0. A flag silently turned the scan into an empty one and the exit code said pass,
+// which is worse than no guard because it is counted as coverage. CI passes no arguments, so
+// nothing was red - the defect was invisible from the place that runs it.
+//
+// So an unknown flag is an error, not a path. `--strict` is accepted and does nothing: the
+// findings already decide the exit code, and a caller that passes it gets the same scan as a
+// caller that does not, which is the property the case in tests/unit/csrf-callers-args.spec.ts
+// pins.
+const parseArgs = (argv) => {
+  let root = path.join(__dirname, "..");
+  let strict = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--strict") {
+      strict = true;
+    } else if (arg === "--root") {
+      const value = argv[index + 1];
+      if (!value) return { error: "--root needs a directory" };
+      root = value;
+      index += 1;
+    } else if (arg.startsWith("-")) {
+      return { error: `unknown flag ${arg}` };
+    } else {
+      root = arg;
+    }
+  }
+  return { root: path.resolve(root), strict };
+};
+
+if (require.main === module) {
+  const parsed = parseArgs(process.argv.slice(2));
+  if (parsed.error) {
+    console.error(`check-csrf-callers: ${parsed.error}`);
+    console.error("usage: node scripts/check-csrf-callers.js [--strict] [--root DIR]");
+    process.exit(2);
+  }
+  process.exit(report(parsed.root));
+}
+
+// One export object, at the end of the file: it names `parseArgs`, which is defined below the
+// report function, and an export block above that definition throws on load for every importer -
+// the spec imported this module and got undefined for every name. A second `module.exports =`
+// assignment here was the version that did not throw and did the same damage silently.
 module.exports = {
   scanCsrfCallers,
   callShapedTokens,
@@ -808,6 +856,7 @@ module.exports = {
   matchesRoute,
   isParam,
   callText,
+  parseArgs,
   firstArg,
   enclosingTokenSource,
   guardedPaths,
@@ -817,7 +866,3 @@ module.exports = {
   unreadAppFiles,
 };
 
-if (require.main === module) {
-  const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
-  process.exit(report(root));
-}
