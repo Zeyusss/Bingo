@@ -159,13 +159,36 @@ const operatorsIn = (data: any): string[] => {
     if (value && typeof value === "object" && !Array.isArray(value)) {
       for (const key of Object.keys(value)) {
         if (key.startsWith("$")) found.add(key);
-        else if (["increment", "decrement", "multiply", "divide", "set", "push", "pull", "unset"].includes(key)) {
+        else if (["increment", "decrement", "multiply", "divide", "set", "push", "unset"].includes(key)) {
           found.add(key);
         }
       }
     }
   }
   return [...found];
+};
+
+/**
+ * `pull` is not an argument this connector has: the client rejects it at validation, before it
+ * sends a query, and names `push` as what it takes instead. Measured against @prisma/client
+ * 6.10.1 on 2026-12-16 - the other operators in the list above all pass that validation, so this
+ * is one operator and not a family.
+ *
+ * It is refused here rather than simply left out of the operator list, because a key that stops
+ * being read as an operator becomes a plain value write this double accepts: the refusal is what
+ * makes the difference between a write that can never run and a write the double answers anyway.
+ */
+const REFUSED_OPERATOR = "pull";
+const REFUSED_OPERATOR_REFUSAL = "Unknown argument `pull`. Did you mean `push`?";
+
+/** The refused operator a write's `data` names, if any. */
+const refusedOperatorIn = (data: any): boolean => {
+  if (!data || typeof data !== "object") return false;
+  for (const value of Object.values(data)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    if (Object.prototype.hasOwnProperty.call(value, REFUSED_OPERATOR)) return true;
+  }
+  return false;
 };
 
 /** The command a raw call is: `{ update: "discount_codes" }` names a write to that model. */
@@ -295,6 +318,9 @@ export const transactionDouble = (
     }
     const data = kind === "$runCommandRaw" ? null : args[0]?.data;
     if (data) {
+      // Ahead of the operator check: a refused operator must not be read as an operator, and must
+      // not fall through to a plain value write either.
+      if (refusedOperatorIn(data)) fail(REFUSED_OPERATOR_REFUSAL);
       const declared = models[model] ?? [];
       const named = operatorsIn(data).filter((op) => !declared.includes(op) && !declared.includes(op.replace("$", "")));
       if (named.length > 0) {

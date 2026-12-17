@@ -95,6 +95,27 @@ describe("a write the double was never told it models", () => {
   });
 });
 
+describe("an operator the client itself refuses", () => {
+  it("throws the client's own message for a pull, rather than reading it as a value write", async () => {
+    // `pull` is not an argument this connector has. Left out of the operator list it would stop
+    // being read as an operator and become a plain value write the double accepts - the write
+    // would look modelled and could never run. The refusal is what keeps the two apart.
+    const db = client();
+    const double = transactionDouble(db, { models: { discount_codes: ["push"] } });
+    db.$transaction = double.$transaction;
+
+    await expect(
+      db.$transaction(async (tx: any) => {
+        await tx.discount_codes.updateMany({ where: { id: "d1" }, data: { codes: { pull: "SUMMER" } } });
+      }),
+    ).rejects.toThrow("Unknown argument `pull`. Did you mean `push`?");
+
+    // And it is not counted as a write the double modelled, nor as one it was never told about:
+    // it never reached the client at all.
+    expect(double.unmodelled).toHaveLength(0);
+  });
+});
+
 describe("a callback that never runs", () => {
   it("fails when the double records the callback and returns without invoking it", async () => {
     const db = client();
