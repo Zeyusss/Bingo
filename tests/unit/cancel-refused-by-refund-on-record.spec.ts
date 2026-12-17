@@ -373,13 +373,20 @@ describe("a cancel on an order that has already had money back", () => {
     expect(mdb.orders.updateMany).not.toHaveBeenCalled();
   });
 
-  it("refuses a zero total that still carries a provider payment", async () => {
+  it("refuses a zero total that still carries a provider payment, and says a person has to correct it", async () => {
     const res = await runCancel({ ...paidCardOrder, total: 0 });
 
-    // Zero is not a readable total either: it is what an absent one reads as, and this row has a
-    // payment intent, so a person has to say what was charged.
+    // Zero prices nothing, and this row has a payment intent, so the money that moved has to be
+    // priced by a person rather than sent back as nothing.
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0]?.[0]?.message).toContain("total on this order does not price a refund");
+    const message = res.json.mock.calls[0]?.[0]?.message;
+    expect(message).toContain("total on this order does not price a refund");
+    // The sentence names the shape that is actually on the row. It used to say the total "could not
+    // be read" and tell the reader to "set the order's total": the total reads fine, it is zero, and
+    // the reader here is the buyer, who cannot set a seller's field.
+    expect(message).toContain("zero or less prices nothing");
+    expect(message).toContain("A person has to correct the total");
+    expect(message).not.toContain("Set the order's total");
     expect(mockProcessRefund).not.toHaveBeenCalled();
   });
 

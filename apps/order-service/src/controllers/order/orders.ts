@@ -7569,12 +7569,19 @@ export const cancelOrder = async (
     //
     // A total the ORM cannot read at all never reaches this service - Prisma refuses to load the
     // row - so no arm here is defending against an unparseable column.
+    //
+    // A fully discounted order cannot reach this arm either: checkout refuses a total below its
+    // 50 EGP minimum before it mints an intent (payment.ts), so a zero total carrying an intent is
+    // a total that was changed after the payment, not one the buyer's coupon produced. The total is
+    // wrong on that row, which is why the sentence says a person has to correct it - and says it
+    // that way rather than telling the reader to set it, because the reader is the buyer here and
+    // the total is the seller's field.
     const totalReadsAsMoney = isSendableRefundMinor(totalMinor);
     if (!totalReadsAsMoney && order.paymentIntentId) {
       return sendApiError(
         res,
         409,
-        "The total on this order does not price a refund, so there is no amount to send: nothing was refunded and the order was left as it was. A total that is missing, zero or less prices nothing, and a total that overflows when it is converted to piastres prices an amount no provider can take. Correct the total, then cancel again.",
+        "The total on this order does not price a refund, so there is no amount to send: nothing was refunded and the order was left as it was. A total that is missing, zero or less prices nothing, and a total that overflows when it is converted to piastres prices an amount no provider can take. A person has to correct the total before a refund can be sent.",
       );
     }
 
