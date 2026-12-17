@@ -30,8 +30,7 @@ import {
   noRefundSentence,
   refundLabelFor,
   refundLineFor,
-  CHARGEBACK_LOST_LINE,
-} from "@packages/utils/refund-copy";
+  CHARGEBACK_LOST_LINE, PART_REFUND_STATE_SENTENCE } from "@packages/utils/refund-copy";
 import { REFUND_SWEEP_STOPS, type RefundSweepStop } from "@packages/utils/refund-sweep";
 
 /** A card order the reader can describe, before any one fact is added to it. */
@@ -112,6 +111,8 @@ const ROWS: Row[] = [
       caveat: null,
       // The waiting-time line, which the view carries so a hand payout can drop it.
       note: partialRefundNote,
+      // The same fact as a state, for a surface that prints the figures itself (row 2271).
+      stateLine: PART_REFUND_STATE_SENTENCE,
     },
   },
   {

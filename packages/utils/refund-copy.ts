@@ -717,6 +717,47 @@ export const partialRefundWithoutAmount = (total: string): string =>
  * have to parse is a word that can mislead. Both arguments arrive formatted by the
  * screen's currency helper, so this module stays out of money formatting.
  */
+/**
+ * The partial refund as a state, with no figure in it.
+ *
+ * A surface that prints the settled and total figures beside this sentence - the buyer's order
+ * page prints both in its money block - does not need them said again in a sentence above: one
+ * fact stated twice in two vocabularies is the defect this row was filed about (2271). A surface
+ * with no figures beside it keeps `partialRefundSentence`, which carries them, because a
+ * "refunded" with no amount reads as a refund of nothing.
+ */
+export const PART_REFUND_STATE_SENTENCE = "Part of this order has been refunded.";
+
+/**
+ * The hand-payout partial as a state, with no figure in it.
+ *
+ * A hand payout is not money that came back. The same row's money block labels its figure "Refund
+ * owed", and the sentence under the status line says the rest of the total is still owed and that
+ * our team pays these back by hand - so a state line claiming the refund arrived would contradict
+ * the two lines below it. This is a second constant rather than one sentence bent to cover both
+ * shapes, because the two shapes are different facts about the money.
+ */
+export const PART_REFUND_HAND_STATE_SENTENCE = "Part of this order is paid back by hand.";
+
+/**
+ * Where `partialRefundSentence` may be printed, and which of its three routes this cut covers.
+ *
+ * It names two figures, so it is only true while both are on the screen: the total it compares
+ * against, and the settled figure it states. It reaches a screen by three routes, and only the
+ * first two are held by the cut that added the state-only form:
+ * 1. the headline's `sentence` (order-headline.ts) - held: every surface that prints it also
+ *    prints the row's total, and the buyer's order detail takes `stateSentence` instead;
+ * 2. the refund reader's `line` on a `partial` view, which the headline composes with the figures
+ *    when `line` is null - held by the same call sites;
+ * 3. the string the buyer's order page composes itself for its money block, page.tsx:828, from
+ *    `refundView.line ?? partialRefundSentence(...)` - NOT held by this cut. That page prints the
+ *    block's own figures beside it, so the sentence is not a second vocabulary there, but nothing
+ *    in the type stops another surface copying that composition.
+ * The settled figure lives in this sentence and nowhere else on the two list rows, so a card that
+ * dropped it would show a "refunded" with no amount, which reads as a refund of nothing. A new
+ * surface may take it only if it shows the total the sentence names; one that does not needs its
+ * own form from the reader rather than this string.
+ */
 export const partialRefundSentence = (settled: string, total: string): string =>
   `${settled} of ${total} has been refunded.`;
 

@@ -50,6 +50,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
   }),
 }));
 
+import { PART_REFUND_STATE_SENTENCE } from "@packages/utils/refund-copy";
 import prisma from "@packages/libs/prisma";
 import { refundedSettledSentence } from "../../packages/utils/refund-copy";
 import {
@@ -1547,7 +1548,16 @@ describe("one order headline for the buyer detail and seller list", () => {
     db.order_events.findMany.mockClear();
     const [seller] = await runList();
     expect(seller.orderHeadline).toEqual(buyer.orderHeadline);
-    expect(seller.orderHeadline).toEqual({ label, sentence: expect.stringContaining(part), buyerUpdate: label !== "Shipped" });
+    // The exact shape, and it caught the new field before the patch existed: the partial row's
+    // headline carries a state form beside its sentence, and every other row in this table has
+    // none - so the field is absent rather than null on those, which is the difference this
+    // assertion exists to see.
+    expect(seller.orderHeadline).toEqual({
+      label,
+      sentence: expect.stringContaining(part),
+      buyerUpdate: label !== "Shipped",
+      ...(label === "Partially refunded" ? { stateSentence: PART_REFUND_STATE_SENTENCE } : {}),
+    });
     expect(seller.status).toBe("Paid");
     expect(seller.deliveryStatus).toBe("Packed");
     expect(db.order_events.findMany).not.toHaveBeenCalled();
@@ -1566,6 +1576,9 @@ describe("one order headline for the buyer detail and seller list", () => {
     const buyer = await runDetail("user");
     const [seller] = await runList();
     expect(seller.orderHeadline).toEqual(buyer.orderHeadline);
+    // No state sentence on this row, and that is a fact rather than an omission: its part comes
+    // from the fold's own line, and the state form is set only by the refund reader's partial arm,
+    // which does not speak for a row whose part the fold already carries.
     expect(seller.orderHeadline).toEqual({ label: "Partially refunded", sentence: "100.00 EGP of 250.00 EGP has been refunded.", buyerUpdate: true });
   });
 

@@ -707,7 +707,7 @@ const page = () => {
     : null;
   // The service's common headline wins. The old view still supplies the detail lines
   // and is the fallback during a rolling deploy with an older service.
-  const orderHeadline: Pick<OrderHeadlineView, "label" | "sentence"> = order.orderHeadline ?? statusView ?? ORDER_HEADLINE_UNAVAILABLE;
+  const orderHeadline: Pick<OrderHeadlineView, "label" | "sentence" | "stateSentence"> = order.orderHeadline ?? statusView ?? ORDER_HEADLINE_UNAVAILABLE;
   // The code of the sentence the page is actually rendering, by provenance rather than by text:
   // the status view carries a code when it knows which sentence it set, and a headline the server
   // sent does not - so that case is "not comparable" and the block prints its own line.
@@ -880,7 +880,10 @@ const page = () => {
         // two voices for one fact, and the one with the figure is the one that answers the buyer.
         // When the words are identical the block stands down instead and this line keeps printing.
         ""
-      : orderHeadline.sentence;
+      // The partial arm serves a state-only form beside the sentence, because this page prints the
+      // settled and total figures in its money block. Saying them again in the status line is the
+      // second vocabulary row 2271 was filed about; a surface without the block keeps the sentence.
+      : orderHeadline.stateSentence ?? orderHeadline.sentence;
   // The two dates the window gives, and the 180-day limit when it gives none: the server
   // answers them from the same rule the case route refuses on, so this page cannot name a
   // day the app would not honour, and it omits them for a used window or an unknown read.
@@ -976,6 +979,32 @@ const page = () => {
     // block cannot say "Refunded" four lines under a sentence saying the money is still owed.
     refundHandPaid,
   });
+  // The status block's last job: not saying what the money block already says. The fold's own
+  // refund line states the amount that came back, and on the hand-payout and part-refund shapes
+  // the block below prints that same amount as a figure - "Refund owed 30.00 EGP" under a line
+  // reading "30.00 EGP of 80.00 EGP has been refunded", which is not only a duplicate but a
+  // contradiction on the row whose label says the money is owed (row 2271).
+  //
+  // Scoped by the arm that produced the status line, not by an exemption list. The drop is right
+  // only where the status line is the state form - where the line itself is telling the buyer what
+  // the money is doing, so the block underneath owns the numbers. On every other arm the status
+  // line is a different fact (the cancellation cause, the delivery step) and the fold's refund line
+  // is the only place the refund appears above the block, so it stays. Two landed cases hold that
+  // sentence on the cancelled arm; an "except cancelled" rule would answer this arm and leave the
+  // next one to ask the same question again.
+  const statusLineIsStateForm =
+    orderHeadline.stateSentence !== undefined && headlineSentence === orderHeadline.stateSentence;
+  const blockRefundFigures = paymentFigures.filter(
+    (figure) => figure.label === "Refunded" || figure.label === "Refund owed" || figure.label === "Remaining",
+  );
+  // What this instrument cannot see, named so nobody trusts it further than it goes: the test is a
+  // substring match on a formatted figure, so a fold line stating a different quantity that formats
+  // to the same string as a block figure would be dropped silently. No line order-state emits today
+  // can do that, and neither of us could construct one - but the match cannot tell "the same amount"
+  // from "the same text", and a future line that could would lose its sentence without a red.
+  const restatesABlockFigure = (line: string): boolean =>
+    statusLineIsStateForm && blockRefundFigures.some((figure) => figure.value !== "" && line.includes(figure.value));
+
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">
       <OrderIdLine order={order} />
@@ -992,7 +1021,7 @@ const page = () => {
           <p data-testid="order-headline-sentence" className="mt-1 text-sm text-gray-700">{headlineSentence}</p>
         )}
         {!lateUnshippedHeadline && specificStatusLine && <p className="mt-2 text-sm text-gray-600">{specificStatusLine}</p>}
-        {statusView?.lines.filter((line) => line !== orderHeadline.sentence).map((line) => (
+        {statusView?.lines.filter((line) => line !== orderHeadline.sentence && !restatesABlockFigure(line)).map((line) => (
           <p key={line} className="mt-2 text-sm text-gray-600">
             {line}
           </p>

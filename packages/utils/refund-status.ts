@@ -46,6 +46,8 @@ import {
   refundLineFor,
   settledReachesTotal,
   type RefundState,
+  PART_REFUND_STATE_SENTENCE,
+  PART_REFUND_HAND_STATE_SENTENCE,
 } from "@packages/utils/refund-copy";
 import { refundSweepStopNamed } from "@packages/utils/refund-sweep";
 
@@ -415,7 +417,19 @@ export const partialRefundLabel = "Partially refunded";
 export type RefundView =
   | { kind: "silent" }
   | { kind: "refused"; label: string; line: string; caveat: string | null }
-  | { kind: "status"; status: RefundStatus; label: string; line: string; caveat: string | null }
+  | {
+      kind: "status";
+      status: RefundStatus;
+      label: string;
+      line: string;
+      caveat: string | null;
+      /**
+       * The same fact as a state, when the row's status describes money that has not arrived yet.
+       * Only the hand-payout partial sets it: the same row prints "Refund owed" in its money block,
+       * so its status line cannot say the refund arrived (row 2271).
+       */
+      stateLine?: string;
+    }
   | { kind: "settled"; label: string; line: string; replacesRefusal?: true }
   | {
       kind: "partial";
@@ -430,6 +444,12 @@ export type RefundView =
       note: string | null;
       replacesRefusal?: true;
       line: string | null;
+      /**
+       * The same fact as a state, for a surface that prints the figures itself. Both forms come
+       * from here so no screen has to compose one: a page that wrote its own short sentence would
+       * be the second vocabulary this module exists to prevent (row 2271).
+       */
+      stateLine: string;
     }
   | { kind: "failed"; label: string; line: string };
 
@@ -578,6 +598,7 @@ export const refundViewOf = (
           ? partialRefundLabel
           : refundLabelFor("refunded"),
         amount,
+        stateLine: PART_REFUND_STATE_SENTENCE,
         line: hasTotal ? null : refundedAmountSentence(formatEgp(amount)),
         note: null,
         caveat: null,
@@ -648,6 +669,10 @@ export const refundViewOf = (
           formatEgp(part.totalMinor / 100),
         ),
         caveat: failureCaveat(order, status),
+        // The status line for a surface that prints the figures itself: this row's money block
+        // labels its figure "Refund owed", so the line says the part is paid back by hand rather
+        // than claiming the money arrived.
+        stateLine: PART_REFUND_HAND_STATE_SENTENCE,
       };
     }
   }
@@ -670,6 +695,7 @@ export const refundViewOf = (
         kind: "partial",
         label: partialRefundLabel,
         amount: settled / 100,
+        stateLine: PART_REFUND_STATE_SENTENCE,
         line: null,
         caveat: failureCaveat(order, null),
         // The waiting-time line is about a statement. A hand payout - cash in hand, or a
@@ -764,6 +790,7 @@ export const refundViewOf = (
       kind: "partial",
       label: partialRefundLabel,
       amount: partial,
+      stateLine: PART_REFUND_STATE_SENTENCE,
       line: null,
       caveat: failureCaveat(order, null),
       note: refundMethodOf(order) === "cash" ? null : partialRefundNote,

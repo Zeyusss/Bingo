@@ -23,6 +23,13 @@ export type OrderHeadlineView = Readonly<{
    * quiet is the pre-fix state (row 2873).
    */
   recordStep?: true;
+  /**
+   * The same fact as `sentence`, with no figure in it, for a surface that prints the figures
+   * itself. Only the partial arm sets it today: the buyer's order page prints the settled and
+   * total figures in its money block, so its status line says the state and leaves the numbers to
+   * the block. Every other surface prints `sentence`, which carries them (row 2271).
+   */
+  stateSentence?: string;
 }>;
 
 export const ORDER_HEADLINE_UNAVAILABLE: OrderHeadlineView = {
@@ -105,6 +112,9 @@ export function orderHeadlineForScreen(
       label: ordinary.label,
       sentence: ordinary.sentence,
       buyerUpdate: ordinary.buyerUpdate,
+      // No state sentence here: on a cancelled order the cause stays the status line and the buyer
+      // reads the refund below it in `refundDetail`, which is the arrangement this arm documented
+      // before the partial arm got a state-only form.
       ...(refundSentence ? { refundDetail: { sentence: refundSentence, buyerUpdate: true } } : {}),
     };
   }
@@ -167,13 +177,24 @@ export function orderHeadlineForScreen(
       if (ordinary) return { label: ordinary.label, sentence: ordinary.sentence, buyerUpdate: ordinary.buyerUpdate };
     }
     if (refund.kind === "settled" || (refund.kind === "status" && refund.status !== "disputed" && refund.status !== "failed")) {
-      return { label: refund.label, sentence: refund.line, buyerUpdate: true };
+      return {
+        label: refund.label,
+        sentence: refund.line,
+        buyerUpdate: true,
+        // The hand-payout partial is the one status row carrying a state form: its money block says
+        // "Refund owed", so a page with the figures on screen takes a line that agrees with them
+        // instead of the sentence that repeats them (row 2271).
+        ...(refund.kind === "status" && refund.stateLine ? { stateSentence: refund.stateLine } : {}),
+      };
     }
     if (refund.kind === "partial") {
       return {
         label: refund.label,
         sentence: refund.line ?? partialRefundSentence(formatEgp(refund.amount), formatEgp(facts.total)),
         buyerUpdate: true,
+        // The buyer's page prints the two figures in its money block, so the status line says the
+        // state and the block says the numbers. A list has no block and keeps `sentence`.
+        stateSentence: refund.stateLine,
       };
     }
   }
