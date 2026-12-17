@@ -122,7 +122,10 @@ function annotationsFor(text, flavour) {
       // indentation. That is what keeps jest's teardown, worker-exit and did-not-exit lines out
       // of the list without a word list having to name them.
       //
-      // The residual, stated rather than fixed: a complaint followed by a stack is still named.
+      // The residual, stated rather than fixed: a complaint followed by a stack is still named, and
+      // that widening is bounded by the word list - it covers only the complaints whose text begins
+      // with one of those words, which is why the list stays even though the body rule decides most
+      // of the time.
       // "Cannot log after tests are done..." with a six-space stack under it comes back as a case,
       // and so does an ExperimentalWarning with a stack. Jest prints those complaints with a
       // message or a log line rather than a stack, which is why the body rule skips them; a

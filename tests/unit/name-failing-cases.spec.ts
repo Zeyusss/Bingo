@@ -254,6 +254,28 @@ describe("a complaint is not a case", () => {
     expect(cases[0].file).toBe("tests/unit/seller.spec.ts");
   });
 
+  it("still skips a complaint inside a console block, which is what the word list is left for", () => {
+    // Inside a console block an expectation line ends the block and the bullet above it becomes a
+    // case - so the word list is the only thing that keeps a complaint there from being named. It
+    // is inert everywhere else now, and a later edit could delete it with the suite green unless
+    // this shape is pinned.
+    const log = [
+      "FAIL tests/unit/seller.spec.ts",
+      "  ● Console",
+      "",
+      "  ● error: the fetch failed and the seller was told",
+      "",
+      "    expect(received).toBe(expected)",
+      "",
+      "    Expected: 200",
+      "    Received: 500",
+      "",
+      "Tests:       1 failed, 0 passed, 1 total",
+    ].join("\n");
+    const found = annotationsFor(log, "jest");
+    expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
+  });
+
   it("says the spec failed and names no case rather than guessing one", () => {
     // The honest direction: an output this annotator cannot read costs a reader one look at the
     // log, and a plausible-looking wrong name costs them a search for a case nobody wrote.
