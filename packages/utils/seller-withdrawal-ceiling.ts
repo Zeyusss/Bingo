@@ -224,6 +224,18 @@ export const withdrawalCeiling = (input: {
     // a fact about the seller, and the page prints it beside the headline that sums the same
     // ledger. So the figure stands and the sentence says what is missing: the channel's rules,
     // which cannot be stated until the channel is.
+    //
+    // No control on the withdrawals page reaches this arm, and that is not a reason to remove it.
+    // The picker always selects a live destination (`selected = destinationId ||
+    // liveDestinations[0]?.id`), and with none the field that prints the sentence is suppressed, so
+    // the page passes a string or nothing at all. `retiredDestinations` and `liveDestinations` are
+    // the same list split by `isUnsupportedDestination` and its negation, and `destinationId` is
+    // only written by the picker over live rows - so the one archive control whose handler does not
+    // clear the selection can only be archiving a row the picker never offered. What keeps the arm
+    // is the contract rather than a screen: a selection left unresolvable by a second tab, or by an
+    // admin archiving the row under the seller, would arrive here as a null issuer after a refetch.
+    // Its case in `tests/unit/manual-rail-ceiling-sentence.spec.tsx` calls the function directly for
+    // that reason, and forcing `railChosen` true reds it.
     return {
       ceilingMinor: available,
       availableKnown: true,

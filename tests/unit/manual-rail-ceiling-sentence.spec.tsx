@@ -30,6 +30,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 
 const http = axiosInstance as any;
 
@@ -80,6 +81,7 @@ const renderPage = async () => {
 afterEach(() => {
   cleanup();
   http.get.mockReset();
+  http.delete.mockReset();
 });
 
 describe("a rail the wallet rules do not price", () => {
@@ -117,5 +119,44 @@ describe("a rail the wallet rules do price", () => {
         "You have 0.00 EGP available, and the smallest payout on this channel is 5.00 EGP, so nothing can be asked for yet.",
       ),
     ).toBeTruthy();
+  });
+});
+
+describe("the arm the split preserves", () => {
+  it("still tells a caller with no rail chosen to choose one", () => {
+    // The arm the split keeps. It is not reachable from the withdrawals page - the picker always
+    // selects a live destination, and with none the field is suppressed - but the module has other
+    // callers and this sentence is the one a null issuer answers with. Mutation-checked: forcing
+    // `railChosen` true turns this case red, which is the edit that used to leave every case green.
+    const ceiling = withdrawalCeiling({
+      issuer: null,
+      availableMinor: 1_250_000,
+      remainingTodayMinor: null,
+      remainingThisMonthMinor: null,
+      payableAfter: null,
+    });
+
+    expect(ceiling.sentence).toBe(
+      "You can withdraw up to 12,500.00 EGP right now. Choose where the money should go: the smallest payout and the wallet caps depend on the channel.",
+    );
+    expect(ceiling.binding).toBe("channel");
+    expect(ceiling.minimumMinor).toBe(0);
+  });
+});
+
+describe("the figure the page measures against", () => {
+  it("is the balance on a rail the wallet rules do not price", () => {
+    // The sentence was pinned and the figure was not: zeroing `ceilingMinor` on this arm left every
+    // case green, so a screen could offer 12,500.00 over a button disabled for a ceiling of zero.
+    const ceiling = withdrawalCeiling({
+      issuer: "manual_bank_transfer",
+      availableMinor: 1_250_000,
+      remainingTodayMinor: null,
+      remainingThisMonthMinor: null,
+      payableAfter: null,
+    });
+
+    expect(ceiling.ceilingMinor).toBe(1_250_000);
+    expect(ceiling.refusal).toBe("More than the 12,500.00 EGP available.");
   });
 });
