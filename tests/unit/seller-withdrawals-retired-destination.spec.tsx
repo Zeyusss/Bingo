@@ -146,7 +146,7 @@ it("does not offer a retired destination as a choice, and says at the top that i
   // The reason, in the endpoint's words, on the page rather than behind a submit.
   expect(screen.getByText(RETIRED_SENTENCE)).toBeTruthy();
   // The row is still named, so the seller can see which destination it is.
-  expect(screen.getByText(/Stripe · •••• 4242/)).toBeTruthy();
+  expect(screen.getByText(/Stripe · •••• 4242/, { selector: "p" })).toBeTruthy();
   // And it is not in the select: the only option is the rail that can actually be paid.
   await waitFor(() => expect(optionText()).toContain("Vodafone Cash"));
   expect(optionText()).not.toMatch(/stripe/i);
@@ -162,13 +162,21 @@ it("offers the archive control on the retired row itself, and names that row in 
   renderPage();
 
   await waitFor(() => expect(screen.getByText(/A payout destination you saved is retired/)).toBeTruthy());
-  const retiredRow = screen.getByText(/Stripe · •••• 4242/).closest("li");
+  const retiredRow = screen.getByText(/Stripe · •••• 4242/, { selector: "p" }).closest("li");
   expect(retiredRow).toBeTruthy();
 
   // The control is inside the retired row, not only beside the picker: the picker's own control
   // is there too, for the live destination it has selected.
-  const control = within(retiredRow as HTMLElement).getByText("Archive this destination");
-  expect(screen.getAllByText("Archive this destination").length).toBe(2);
+  const control = within(retiredRow as HTMLElement).getByText("Archive Stripe · •••• 4242");
+  expect(screen.getAllByText(/^Archive /).length).toBe(2);
+
+  // Two archive controls can be on this page at once and they archive different rails. A bare
+  // "Archive this destination" on both read the same while doing different things, and there is
+  // no unarchive route - so each one names the rail it stops.
+  const names = screen.getAllByText(/^Archive /).map((node) => (node.textContent ?? "").trim());
+  expect(names).toContain("Archive Stripe · •••• 4242");
+  expect(names.some((name) => name.includes("Vodafone Cash"))).toBe(true);
+  expect(new Set(names).size).toBe(names.length);
 
   fireEvent.click(control);
   // The same two-step panel, and it names the rail and the last four it is about to stop.

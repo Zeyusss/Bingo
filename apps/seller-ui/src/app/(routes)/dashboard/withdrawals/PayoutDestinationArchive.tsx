@@ -58,15 +58,24 @@ export const PayoutDestinationArchive = ({ destinationId, label, onArchived }: P
 
   if (!confirming) {
     return (
+      // The trigger names the rail it archives. Two of these controls can be on the page at
+      // once - one in the retired block, one beside the picker for the destination the seller
+      // is paid on - and a bare "Archive this destination" read identically on both while
+      // archiving different rails, with no way back: there is no unarchive route. The label is
+      // the same string the confirmation names, so the two halves of one action agree.
+      //
+      // The padding is not decoration. The control measured 165 by 20 CSS px with no padding at
+      // 14px, on the one irreversible action on the page, so it now clears 24 with room to
+      // click without moving the sentence around it.
       <button
         type="button"
         onClick={() => {
           setError(null);
           setConfirming(true);
         }}
-        className="mt-2 text-sm text-gray-600 underline"
+        className="mt-2 inline-flex min-h-6 items-center rounded px-1 py-1 text-sm text-gray-600 underline"
       >
-        Archive this destination
+        Archive {label}
       </button>
     );
   }

@@ -144,7 +144,7 @@ it("keeps the two destination links in one cell, under the picker and beside the
 
   // Both links, one parent, and that parent is a grid cell rather than a wrapper around the grid.
   const archive = Array.from(grid.querySelectorAll("button, [role='button']")).find((node) =>
-    /Archive this destination/.test(node.textContent ?? ""),
+    /^Archive /.test((node.textContent ?? "").trim()),
   );
   expect(archive).toBeTruthy();
   expect(add.parentElement).toBe(archive!.parentElement);

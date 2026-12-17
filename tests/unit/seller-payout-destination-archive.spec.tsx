@@ -47,7 +47,7 @@ describe("archiving a payout destination", () => {
   it("asks first, and names the destination and what archiving does not do", () => {
     const onArchived = setup();
 
-    fireEvent.click(screen.getByRole("button", { name: /archive this destination/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^archive vodafone cash/i }));
 
     // Nothing has been sent by asking.
     expect(http.delete).not.toHaveBeenCalled();
@@ -59,7 +59,7 @@ describe("archiving a payout destination", () => {
   it("archives by id and re-reads rather than rendering the response", async () => {
     const onArchived = setup();
 
-    fireEvent.click(screen.getByRole("button", { name: /archive this destination/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^archive vodafone cash/i }));
     fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
 
     await waitFor(() => expect(http.delete).toHaveBeenCalledWith("/order/api/seller/payout-destinations/dest-1"));
@@ -75,7 +75,7 @@ describe("archiving a payout destination", () => {
     http.delete.mockRejectedValueOnce({ response: { status: 403, data: { code: "REAUTH_REQUIRED" } } });
     const onArchived = setup();
 
-    fireEvent.click(screen.getByRole("button", { name: /archive this destination/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^archive vodafone cash/i }));
     fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
 
     // The exact sentence, not a prefix of it: a matcher loose enough to accept the retired
@@ -102,7 +102,7 @@ describe("archiving a payout destination", () => {
     });
     const onArchived = setup();
 
-    fireEvent.click(screen.getByRole("button", { name: /archive this destination/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^archive vodafone cash/i }));
     fireEvent.click(screen.getByRole("button", { name: /archive it/i }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
@@ -114,11 +114,11 @@ describe("archiving a payout destination", () => {
   it("lets the seller change their mind without a request", () => {
     const onArchived = setup();
 
-    fireEvent.click(screen.getByRole("button", { name: /archive this destination/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^archive vodafone cash/i }));
     fireEvent.click(screen.getByRole("button", { name: /keep it/i }));
 
     expect(http.delete).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: /archive this destination/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^archive vodafone cash/i })).toBeTruthy();
     expect(onArchived).not.toHaveBeenCalled();
   });
 });
