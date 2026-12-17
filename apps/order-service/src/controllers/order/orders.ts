@@ -6262,6 +6262,10 @@ export const getReconciliationQueue = async (
           // before anything is paid.
           refundedMinor: true,
           refundSettledMinor: true,
+          // Row five. An amount owed back is a refund on the record with no committed figure, and
+          // the server's own predicate counts it (hasRefundOnRecord, refund-on-record.ts:26-38).
+          // Without the column the queue read such a row as untouched and offered the close.
+          refundOwedMinor: true,
           needsReconciliationAt: true,
           reconciliationReason: true,
           reconciliationKind: true,

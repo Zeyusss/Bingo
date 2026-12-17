@@ -634,3 +634,36 @@ describe("the sentence that stands where the button was", () => {
     }
   });
 });
+
+it("offers no close on a row whose record says an amount is owed back", async () => {
+  // Row five. The queue classified a row from the committed figure and the decided statuses only,
+  // so an order whose record says 300.00 is owed back - with no committed figure and no status -
+  // read as untouched, and the screen offered the close on a refund the order already states. The
+  // server's own predicate counts the owed amount as a refund on the record
+  // (refund-on-record.ts:26-38, hasRefundOnRecord), which is the rule this screen has to share.
+  respondWith([row({ refundOwedMinor: 30000, refundStatus: null })]);
+  render(<ReconciliationQueuePage />);
+  await screen.findByText(/Nour Hassan/);
+
+  expect(screen.queryByText("Close as refunded")).toBeNull();
+  expect(screen.queryByText("Complete order")).toBeNull();
+  expect(screen.getByText("Refund on record")).toBeTruthy();
+});
+
+it("takes the owed arm on a row that is both owed back and unread", async () => {
+  // The one shape where the ordering is load-bearing: an amount owed back with neither money column
+  // on the payload. #2092's arm answers the absence of every figure with "unknown"; this row does
+  // carry a figure - the amount owed - so it is owed first and the absence arm never sees it.
+  // Without the ordering the row would read as unread and the close would still be withheld, but by
+  // the wrong arm: "unknown" says the figures did not arrive, when the record says money is owed.
+  respondWith([
+    row({ refundOwedMinor: 30000, refundStatus: null, refundedMinor: undefined, refundSettledMinor: undefined }),
+  ]);
+  render(<ReconciliationQueuePage />);
+  await screen.findByText(/Nour Hassan/);
+
+  expect(screen.queryByText("Close as refunded")).toBeNull();
+  expect(screen.queryByText("Complete order")).toBeNull();
+  expect(screen.getByText("Refund on record")).toBeTruthy();
+  expect(screen.queryByText(/figures did not arrive|could not be read/i)).toBeNull();
+});
