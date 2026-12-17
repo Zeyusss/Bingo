@@ -140,8 +140,8 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
             ? `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; refunds and chargebacks of ${formatEgp(stats.refundsTotal)} came out of more than this shop earned here, so the figure is below zero; revenue before fees ${formatEgp(stats?.totalRevenue || 0)}.`
             : `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; the platform fee and recorded chargebacks came out of more than this shop earned here, so the figure is below zero; revenue before fees ${formatEgp(stats?.totalRevenue || 0)}.`
           : stats?.refundsTotal
-            ? `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees: ${formatEgp(stats?.totalRevenue || 0)} of revenue; the platform fee comes off that.`
-            : `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; revenue before fees: ${formatEgp(stats?.totalRevenue || 0)}; the platform fee comes off that.`,
+            ? `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees: ${formatEgp(stats?.totalRevenue || 0)} of revenue; the platform fee comes off that as well.`
+            : `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; revenue before fees: ${formatEgp(stats?.totalRevenue || 0)}; the platform fee and any recorded chargebacks come off that.`,
       // Each statement appears only when it is true of this shop, because a warning every
       // seller sees about a thing that never happened to them is how a real one becomes
       // wallpaper.
@@ -151,6 +151,14 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
         // was never recorded - where null is not zero.
         stats?.unpricedCount
           ? `${stats.unpricedCount} ${stats.unpricedCount === 1 ? "order is" : "orders are"} not in this figure: no fee was recorded, so no earning could be worked out`
+          : "",
+        // What the deduction actually took, named here because this card headlines the figure it
+        // changed. The payments page has carried this line since row 407 and the dashboard did not,
+        // so one screen named the chargebacks behind a lower earnings figure and the other explained
+        // the gap with the platform fee alone. Same words as dashboard/payments/page.tsx: the two
+        // screens describe one deduction, so they cannot word it two ways.
+        (stats?.lossesDeductedTotal || 0) > 0
+          ? `Chargebacks deducted: ${formatEgp(stats?.lossesDeductedTotal ?? 0)}`
           : "",
         // The clamp, said out loud. A loss can exceed what its row has left to absorb for two
         // reasons - it is bigger than the order, or the fee was - so the sentence names the
