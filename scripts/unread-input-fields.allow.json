@@ -1,0 +1,397 @@
+{
+  "comment": "Every entry carries the reason the field is declared and unread, or the reason the walk could not follow the parameter. Entries are keyed by file, enclosing function, parameter and shape - never by line - so an inserted line cannot silently un-declare one, and each carries a count so it cannot quietly grow to cover a second site in the same function.",
+  "unread": [
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "fn": "notifyAdminsAboutPaidOrders",
+      "parameter": "details",
+      "properties": [
+        "total"
+      ],
+      "count": 1,
+      "reason": "The paid-orders notice is built from the order ids, the title and the message; the total is carried because every caller has one to hand, and the notice does not state a figure."
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/shared.ts",
+      "fn": "completeOrders",
+      "parameter": "user",
+      "properties": [
+        "name",
+        "email"
+      ],
+      "count": 2,
+      "reason": "completeOrders identifies the user by id; the name and email arrive with the row and are not part of completing a payment."
+    },
+    {
+      "file": "apps/order-service/src/jobs/order-lifecycle.job.ts",
+      "fn": "queueLostWebhookRefund",
+      "parameter": "logger",
+      "properties": [
+        "info",
+        "error"
+      ],
+      "count": 2,
+      "reason": "The lifecycle job only warns; info and error are in the type so every caller can hand its own logger."
+    },
+    {
+      "file": "apps/order-service/src/jobs/order-notifications.job.ts",
+      "fn": "buildEmail",
+      "parameter": "buyer",
+      "properties": [
+        "email"
+      ],
+      "count": 1,
+      "reason": "The group notice is addressed in the app, not by email; the buyer's email arrives with the row."
+    },
+    {
+      "file": "apps/order-service/src/utils/payment-capture.ts",
+      "fn": "captureStateAtProvider",
+      "parameter": "order",
+      "properties": [
+        "id"
+      ],
+      "count": 1,
+      "reason": "The capture question is about the payment method and the intent; the id is carried because callers pass an order row."
+    },
+    {
+      "file": "apps/order-service/src/utils/stock-reservation.ts",
+      "fn": "giveBackStock",
+      "parameter": "row",
+      "properties": [
+        "id"
+      ],
+      "count": 1,
+      "reason": "The release takes its units as an argument rather than from the row, so the row's quantity is not read."
+    },
+    {
+      "file": "apps/order-service/src/utils/stock-reservation.ts",
+      "fn": "releasePartOfRow",
+      "parameter": "row",
+      "properties": [
+        "quantity"
+      ],
+      "count": 1,
+      "reason": "The release takes its units as an argument rather than from the row, so the row's quantity is not read."
+    },
+    {
+      "file": "packages/utils/order-money.ts",
+      "fn": "recordedFeeMinor",
+      "parameter": "order",
+      "properties": [
+        "total"
+      ],
+      "count": 1,
+      "reason": "The fee reader prices from the platform fee fields; the order's total is not part of that question."
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "fn": "atRiskOf",
+      "parameter": "order",
+      "properties": [
+        "refundedMinor"
+      ],
+      "count": 1,
+      "reason": "Deliberate: the question is what a recorded cap still owes, which has no view on the order's status."
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "fn": "owedAgainstRecordedCapMinor",
+      "parameter": "order",
+      "properties": [
+        "refundStatus"
+      ],
+      "count": 1,
+      "reason": "Deliberate: the question is what a recorded cap still owes, which has no view on the order's status."
+    }
+  ],
+  "unclassified": [
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "fn": "notifyCancellation",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "fn": "alertAdminsRefundNeedsManual",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "fn": "alertAdminsRefundNotRecorded",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/shared.ts",
+      "fn": "completeOrders",
+      "parameter": "options",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/case-escalation.ts",
+      "fn": "escalationClaimWhere",
+      "parameter": "orderCase",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/help-request-answer.ts",
+      "fn": "helpAnswerNotification",
+      "parameter": "input",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/order-cancel-decision.ts",
+      "fn": "payoutProved",
+      "parameter": "orderCase",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/order-cancel-refund-on-record.ts",
+      "fn": "refundOnRecordRefusal",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/order-cancel.ts",
+      "fn": "cancelSafetyArms",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/order-cancel.ts",
+      "fn": "pricesARefund",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/order-cancel.ts",
+      "fn": "cancelRefundPriceArms",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/order-cancel.ts",
+      "fn": "cancelClaimReleaseArms",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/order-cancel.ts",
+      "fn": "cancelClaimReleaseData",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/processRefund.ts",
+      "fn": "refundAtProvider",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/processRefund.ts",
+      "fn": "refundStateAtProvider",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/reconciliation-money.ts",
+      "fn": "refundRecordOutcome",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/reconciliation-money.ts",
+      "fn": "refundOutcome",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/seller-ledger-gap.ts",
+      "fn": "readShopLedgerWithGaps",
+      "parameter": "options",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/seller-ledger-write.ts",
+      "fn": "syncSellerLedgerInTransaction",
+      "parameter": "options",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/seller-ledger-write.ts",
+      "fn": "syncSellerLedgerQuietly",
+      "parameter": "log",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/seller-ledger-write.ts",
+      "fn": "syncSellerLedgerQuietly",
+      "parameter": "options",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/stock-reservation.ts",
+      "fn": "releaseHeldRow",
+      "parameter": "row",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/withdrawal-notify.ts",
+      "fn": "notifyAdminsOfWithdrawalRequest",
+      "parameter": "row",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "apps/order-service/src/utils/withdrawal-notify.ts",
+      "fn": "notifySellerOfWithdrawalDecision",
+      "parameter": "row",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/order-money.ts",
+      "fn": "orderMoneyOf",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/order-money.ts",
+      "fn": "earningsReadingOf",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "fn": "reportedRevenueOf",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "fn": "refundOwedReading",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "fn": "refundStillOwedMinor",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "fn": "refundOwedOf",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/reconciliation-chargeback.ts",
+      "fn": "lostChargebackCloseable",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/reconciliation-chargeback.ts",
+      "fn": "chargebackLossRecorded",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/reconciliation-chargeback.ts",
+      "fn": "chargebackLossIdsToName",
+      "parameter": "prior",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/reconciliation-chargeback.ts",
+      "fn": "handPayoutBlockedByDispute",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/refund-status.ts",
+      "fn": "refundLine",
+      "parameter": "facts",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/seller-payout-destinations.ts",
+      "fn": "coolingSentence",
+      "parameter": "input",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    }
+  ]
+}

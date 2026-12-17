@@ -323,6 +323,27 @@ jobs:
       # run its postinstall here.
       - run: npx prisma generate
 
+      # A money-path input field can be declared, filled by every call site, and read by
+      # nothing, and the compiler cannot see it: removing a field is safe because a reader of
+      # a field that is gone is a compile error, but a field nobody reads is free of any
+      # signal. #1988 removed amountRefundedMinor from raiseRefundedMinorToTotal's input, a
+      # field both call sites filled and nothing had read since #1947 - nothing would have
+      # failed if it had stayed for another year. The walk names those fields; every finding
+      # and every site it cannot follow is declared in scripts/unread-input-fields.allow.json
+      # with its reason, so a new one cannot arrive quietly.
+      #
+      # It sits here rather than beside the other guards because it takes 1.5 seconds and has
+      # nothing to wait for: below the unit suite the same red costs ten minutes of wall clock
+      # before anyone sees it. Its findings are annotated, so the kind of answer - a field
+      # nobody reads, a site the walk could not follow, or a walk that measured nothing - is
+      # on the pull request rather than buried in the log.
+      #
+      # GitHub stops the job at the first failing step, so a red here means the unit suite does
+      # not run in this workflow run at all. Said out loud because a missing unit-suite result
+      # otherwise reads as an unrelated outage.
+      - name: No inline input field is declared and never read
+        run: node scripts/check-unread-input-fields.js
+
       # The unit job needs a real redis-server, and four suites need it, not one:
       #   tests/unit/chat-bus-presence.spec.ts
       #   tests/unit/limiter-redis-integration.spec.ts
