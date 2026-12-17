@@ -1696,12 +1696,17 @@ const WithdrawalsPage = () => {
             <span className="text-sm font-medium text-gray-700">How much</span>
             <div className="mt-1 flex items-center rounded-xl border border-gray-300 bg-white shadow-sm focus-within:border-gray-900">
               <input
-                className="w-full rounded-xl px-3 py-2.5 text-sm text-gray-900 focus:outline-none"
+                className="w-full rounded-xl px-3 py-2.5 text-sm text-gray-900 focus:outline-none disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
                 inputMode="decimal"
                 placeholder="0.00"
                 value={amount}
                 onChange={(event) => setAmount(event.target.value)}
-                disabled={!open}
+                // The picker above says there is nowhere to send the money, and the button below is
+                // dead on the same fact. A field that still takes a figure is then the only control
+                // in the card that responds, so it invites a request this card cannot make. The same
+                // condition as the picker's empty arm, so the two cannot disagree about whether
+                // there is anywhere to send money.
+                disabled={!open || liveDestinations.length === 0}
               />
               <span className="px-3 text-sm text-gray-500">{currency}</span>
             </div>
