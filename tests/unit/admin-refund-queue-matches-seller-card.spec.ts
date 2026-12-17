@@ -19,17 +19,17 @@ import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payme
 
 const queueRows = [
   // cap recorded, part of it settled since the row was queued
-  { total: 500, refundStatus: "pending", refundOwedMinor: 20000, refundSettledMinor: 15000 },
+  { total: 500, refundStatus: "pending", refundedMinor: null, refundUnattributedAt: null, refundOwedMinor: 20000, refundSettledMinor: 15000 },
   // cap recorded, nothing settled
-  { total: 500, refundStatus: "pending", refundOwedMinor: 20000, refundSettledMinor: null },
+  { total: 500, refundStatus: "pending", refundedMinor: null, refundUnattributedAt: null, refundOwedMinor: 20000, refundSettledMinor: null },
   // the same cap on a manual row
-  { total: 300, refundStatus: "manual", refundOwedMinor: 30000, refundSettledMinor: 10000 },
+  { total: 300, refundStatus: "manual", refundedMinor: null, refundUnattributedAt: null, refundOwedMinor: 30000, refundSettledMinor: 10000 },
   // a cap larger than the sale: both clamp to what the buyer actually paid
-  { total: 300, refundStatus: "pending", refundOwedMinor: 50000, refundSettledMinor: null },
+  { total: 300, refundStatus: "pending", refundedMinor: null, refundUnattributedAt: null, refundOwedMinor: 50000, refundSettledMinor: null },
   // a hand refund the provider refused, part settled
-  { total: 500, refundStatus: "manual_pending", refundOwedMinor: 20000, refundSettledMinor: 15000 },
+  { total: 500, refundStatus: "manual_pending", refundedMinor: null, refundUnattributedAt: null, refundOwedMinor: 20000, refundSettledMinor: 15000 },
   // everything already back
-  { total: 500, refundStatus: "manual", refundOwedMinor: 20000, refundSettledMinor: 20000 },
+  { total: 500, refundStatus: "manual", refundedMinor: null, refundUnattributedAt: null, refundOwedMinor: 20000, refundSettledMinor: 20000 },
 ];
 
 describe("the refund queue's figure and the seller card's figure", () => {
@@ -47,6 +47,8 @@ describe("the refund queue's figure and the seller card's figure", () => {
       refundStatus: "pending",
       refundOwedMinor: null,
       refundSettledMinor: null,
+      refundedMinor: null,
+      refundUnattributedAt: null,
     };
     expect(refundOutstanding({ id: "o", ...row })).toBeNull();
     expect(orderPaymentSummary({ status: "Paid", ...row }, false).owed).toBeUndefined();
@@ -59,6 +61,7 @@ describe("the refund queue's figure and the seller card's figure", () => {
       refundedMinor: 50000,
       refundOwedMinor: 20000,
       refundSettledMinor: 50000,
+      refundUnattributedAt: null,
     };
     // The queue says zero rather than "no amount recorded", because the row does
     // carry a cap; the card says nothing at all. Neither offers an amount to send.

@@ -313,6 +313,9 @@ describe("what the debit does to the wallet", () => {
     refundedMinor: 400_00,
     refundStatus: "manual_pending",
     refundUnattributedAt: null,
+    // Stated because the ledger row type requires it. Nothing has settled on this row in the
+    // reading these cases make - the field was absent before, which the fold priced the same.
+    refundSettledMinor: null,
     fundsHeldBy: "platform",
     deliveryStatus: "Delivered",
     deliveredAt: delivered,

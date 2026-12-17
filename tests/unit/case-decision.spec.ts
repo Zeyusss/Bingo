@@ -2740,7 +2740,7 @@ describe("a case whose dispute the bank decided against the shop", () => {
     expect(caseWrite.data.refundReference).toBe(
       "not paid by hand: the bank returned this payment to the buyer through a chargeback, so the case was closed as settled without a hand payout",
     );
-    expect(orderPaymentSummary({ status: "Paid", total: 800, refundStatus: null, refundCaseCloseReason: reason }, true).note).toBe(
+    expect(orderPaymentSummary({ status: "Paid", total: 800, refundStatus: null, refundedMinor: null, refundSettledMinor: null, refundUnattributedAt: null, refundCaseCloseReason: reason }, true).note).toBe(
       "This refund case was recorded as closed after a chargeback. No separate payout is recorded for this case.",
     );
     // The reservation is gone from the order, by the amount the decision reserved.

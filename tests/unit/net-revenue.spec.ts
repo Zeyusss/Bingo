@@ -41,24 +41,24 @@ beforeEach(() => {
 
 describe("netRevenueOf", () => {
   it("keeps an untouched sale at its total", () => {
-    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: null })).toBe(300);
+    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: null })).toBe(300);
   });
 
   it("keeps a partial refund under a status that has not settled", () => {
     // Row 840. "pending" means the provider has not paid it back yet, so nothing
     // has gone back: the amount is a reservation, and subtracting it showed money
     // as returned before anyone sent it. This used to read 225.
-    expect(netRevenueOf({ total: 300, refundedMinor: 7500, refundStatus: "pending" })).toBe(300);
+    expect(netRevenueOf({ total: 300, refundedMinor: 7500, refundStatus: "pending", refundSettledMinor: null, refundUnattributedAt: null })).toBe(300);
   });
 
   it("nets a full refund recorded before the amount column existed to zero", () => {
     // Rows written before refundedMinor carry the status and not the amount; the
     // status is the only record that the money went back.
-    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "refunded" })).toBe(0);
+    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "refunded", refundSettledMinor: null, refundUnattributedAt: null })).toBe(0);
   });
 
   it("keeps full value when a refund was recorded but nothing is confirmed back", () => {
-    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "manual_pending" })).toBe(300);
+    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "manual_pending", refundSettledMinor: null, refundUnattributedAt: null })).toBe(300);
   });
 
   it("does not subtract the whole total the writer reserves on a committed refund", () => {
@@ -66,25 +66,25 @@ describe("netRevenueOf", () => {
     // with the status "pending": that is the reservation a later case decision is
     // capped against, not money that has gone back. Before this case, the chart
     // showed this order at 0 while the buyer still had their money.
-    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "pending" })).toBe(300);
+    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "pending", refundSettledMinor: null, refundUnattributedAt: null })).toBe(300);
   });
 
   it("treats a reserved total under the manual statuses the same way", () => {
-    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "manual" })).toBe(300);
-    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "manual_pending" })).toBe(300);
+    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "manual", refundSettledMinor: null, refundUnattributedAt: null })).toBe(300);
+    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "manual_pending", refundSettledMinor: null, refundUnattributedAt: null })).toBe(300);
   });
 
   it("reads a settled refund above the total as negative, with no clamp", () => {
     // Row 840. Money went out that the shop never took in. Flattening it to zero
     // hides the one anomaly on this page that most needs seeing.
-    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "refunded" })).toBeCloseTo(-0.01, 6);
+    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "refunded", refundSettledMinor: null, refundUnattributedAt: null })).toBeCloseTo(-0.01, 6);
   });
 
   it("keeps an amount above the total under a status that has not settled", () => {
     // Nothing has gone back while the status says it is still in flight, so the
     // order keeps its value whatever the recorded amount says. This used to read
     // 0 through the clamp.
-    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "pending" })).toBe(300);
+    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "pending", refundSettledMinor: null, refundUnattributedAt: null })).toBe(300);
   });
 
   // Row 840, the four cases on an order of total 100. Each one is a figure the
@@ -92,15 +92,15 @@ describe("netRevenueOf", () => {
   it("reads a hand refund decision as money still held, not returned", () => {
     // manual_pending with 40 recorded is a reservation: case-decision writes the
     // amount before anyone sends it.
-    expect(netRevenueOf({ total: 100, refundedMinor: 4000, refundStatus: "manual_pending" })).toBe(100);
+    expect(netRevenueOf({ total: 100, refundedMinor: 4000, refundStatus: "manual_pending", refundSettledMinor: null, refundUnattributedAt: null })).toBe(100);
   });
 
   it("reads a queued refund as held until it settles", () => {
-    expect(netRevenueOf({ total: 100, refundedMinor: 3000, refundStatus: "pending" })).toBe(100);
+    expect(netRevenueOf({ total: 100, refundedMinor: 3000, refundStatus: "pending", refundSettledMinor: null, refundUnattributedAt: null })).toBe(100);
   });
 
   it("reads a chargeback as revenue with the money at risk beside it", () => {
-    expect(netRevenueOf({ total: 100, refundedMinor: null, refundStatus: "disputed" })).toBe(100);
+    expect(netRevenueOf({ total: 100, refundedMinor: null, refundStatus: "disputed", refundSettledMinor: null, refundUnattributedAt: null })).toBe(100);
     expect(atRiskOf({ total: 100, refundedMinor: null })).toBe(100);
     // 40 recorded on a disputed row is the writer's reservation, not money back,
     // so the bank can still take the whole 100.
@@ -115,18 +115,16 @@ describe("netRevenueOf", () => {
         total: 500,
         refundedMinor: null,
         refundStatus: "disputed",
-        chargebackLostMinor: 50000,
-      }),
+        chargebackLostMinor: 50000, refundSettledMinor: null, refundUnattributedAt: null }),
     ).toBe(0);
     expect(
       reportedRevenueOf({
         total: 500,
         refundedMinor: null,
         refundStatus: "disputed",
-        chargebackLostMinor: 20000,
-      }),
+        chargebackLostMinor: 20000, refundSettledMinor: null, refundUnattributedAt: null }),
     ).toBe(300);
-    expect(reportedRevenueOf({ total: 500, refundedMinor: null, refundStatus: "disputed" })).toBe(500);
+    expect(reportedRevenueOf({ total: 500, refundedMinor: null, refundStatus: "disputed", refundSettledMinor: null, refundUnattributedAt: null })).toBe(500);
     // The refund rules already took this row to nothing, and the loss must not take it
     // below: the same money is not counted twice.
     expect(
@@ -134,8 +132,7 @@ describe("netRevenueOf", () => {
         total: 500,
         refundedMinor: 50000,
         refundStatus: "refunded",
-        chargebackLostMinor: 50000,
-      }),
+        chargebackLostMinor: 50000, refundSettledMinor: null, refundUnattributedAt: null }),
     ).toBe(0);
   });
 
@@ -151,6 +148,8 @@ describe("netRevenueOf", () => {
       refundedMinor: 30000,
       refundStatus: "refunded",
       chargebackLostMinor: 10000,
+      refundSettledMinor: null,
+      refundUnattributedAt: null,
     };
     expect(netRevenueOf(settledThenLost)).toBe(200);
     expect(reportedRevenueOf(settledThenLost)).toBe(100);
@@ -166,6 +165,8 @@ describe("netRevenueOf", () => {
       refundedMinor: null,
       refundStatus: "disputed",
       chargebackLostMinor: 50000,
+      refundSettledMinor: null,
+      refundUnattributedAt: null,
     };
     expect(netRevenueOf(lostRow)).toBe(500);
   });
@@ -199,17 +200,17 @@ describe("netRevenueOf", () => {
   });
 
   it("reads an over-refund of 120 on a 100 order as -20", () => {
-    expect(netRevenueOf({ total: 100, refundedMinor: 12000, refundStatus: "refunded" })).toBe(-20);
+    expect(netRevenueOf({ total: 100, refundedMinor: 12000, refundStatus: "refunded", refundSettledMinor: null, refundUnattributedAt: null })).toBe(-20);
   });
 
   it("keeps the exactly-the-total reservation reading as held", () => {
     // The case that already worked, and the one a bare "subtract the amount" rule
     // would break.
-    expect(netRevenueOf({ total: 100, refundedMinor: 10000, refundStatus: "manual_pending" })).toBe(100);
+    expect(netRevenueOf({ total: 100, refundedMinor: 10000, refundStatus: "manual_pending", refundSettledMinor: null, refundUnattributedAt: null })).toBe(100);
   });
 
   it("subtracts the same total once the refund is confirmed", () => {
-    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "refunded" })).toBe(0);
+    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "refunded", refundSettledMinor: null, refundUnattributedAt: null })).toBe(0);
   });
 
   it("counts nothing for a refund the row cannot attribute, rather than the full total", () => {
@@ -220,8 +221,7 @@ describe("netRevenueOf", () => {
         total: 300,
         refundedMinor: null,
         refundStatus: null,
-        refundUnattributedAt: new Date("2026-12-01T00:00:00Z"),
-      }),
+        refundUnattributedAt: new Date("2026-12-01T00:00:00Z"), refundSettledMinor: null }),
     ).toBe(0);
   });
 });

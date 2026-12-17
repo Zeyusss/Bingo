@@ -37,6 +37,7 @@ const order = (overrides: Partial<OrderForLedger> = {}): OrderForLedger => ({
   refundedMinor: null,
   refundStatus: null,
   refundUnattributedAt: null,
+  refundSettledMinor: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
   deliveredAt: new Date("2026-12-01T10:00:00Z"),

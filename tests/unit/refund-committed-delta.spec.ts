@@ -37,13 +37,17 @@ const TOTAL_MINOR = 100_000;
  * forgot to select reads as absent, which is exactly what Prisma would return.
  */
 const txWith = (row: Record<string, any>) => {
-  const state = { row: { ...row }, selects: [] as Record<string, unknown>[] };
+  // The reader side stays typed as the row this spec seeds, so a live row can be handed to the
+  // fold without casting it there. The writer side is deliberately loose: this harness applies
+  // whatever columns a write carries, which is the point of a double.
+  const state = { row: { ...row } as ReturnType<typeof decidedRow>, selects: [] as Record<string, unknown>[] };
+  const writable = state.row as unknown as Record<string, any>;
   const apply = (data: Record<string, any>) => {
     for (const [key, value] of Object.entries(data ?? {})) {
       if (value && typeof value === "object" && "increment" in (value as any)) {
-        state.row[key] = Math.round(Number(state.row[key] ?? 0)) + Number((value as any).increment);
+        writable[key] = Math.round(Number(writable[key] ?? 0)) + Number((value as any).increment);
       } else {
-        state.row[key] = value;
+        writable[key] = value;
       }
     }
   };
@@ -52,7 +56,7 @@ const txWith = (row: Record<string, any>) => {
       findUnique: jest.fn(async ({ select }: any) => {
         state.selects.push(select ?? {});
         const projected: Record<string, any> = {};
-        for (const key of Object.keys(select ?? {})) projected[key] = state.row[key] ?? null;
+        for (const key of Object.keys(select ?? {})) projected[key] = writable[key] ?? null;
         return projected;
       }),
       updateMany: jest.fn(async ({ data }: any) => {
@@ -75,6 +79,7 @@ const decidedRow = (over: Record<string, any> = {}) => ({
   refundSettledMinor: 0,
   refundOwedMinor: 30_000, // the cap the decision wrote
   refundSettledBaseMinor: 0, // nothing had settled when it was taken
+  refundUnattributedAt: null, // the drift marker the fold reads; no drift on this row
   ...over,
 });
 

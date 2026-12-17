@@ -77,6 +77,16 @@ export type PrismaDouble = {
   entries: JournalEntry[];
   /** The live rows. A test asserts these, not the mock's answer. */
   rows: Seed;
+  /**
+   * The live rows of one model, typed as the spec seeded them.
+   *
+   * `rows` is deliberately loose - the double mutates it through a handle that has no idea what
+   * shape a spec seeded, and a generic store breaks those writes (TS2862: a generic can only be
+   * indexed for reading). This is the read side of the same store, so a spec can hand a live row
+   * to a reader that requires fields without casting the row at the call site: the assertion is
+   * here, once, where the only claim it makes is "these are the rows you seeded".
+   */
+  rowsOf: <T extends Row = Row>(model: string) => T[];
   form: "transaction" | "no-transaction";
   /** Everything the double was asked, in order. */
   calls: JournalEntry[];
@@ -808,6 +818,7 @@ export const prismaDouble = (
     journal,
     entries,
     rows,
+    rowsOf: <T extends Row = Row>(model: string) => rows[model] as T[],
     form: withTransaction ? "transaction" : "no-transaction",
     calls: entries,
     setRows: (model: string, next: Row[]) => {

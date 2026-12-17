@@ -25,6 +25,12 @@ const order = (extra: Record<string, unknown> = {}) => ({
   paymentMethod: "card",
   platformFeeMinor: 0,
   platformFeeRecordedAt: recorded,
+  // The fields the fold reads and this fixture never stated. Null is what the fold already
+  // priced for them, so the cases below are unchanged.
+  refundedMinor: null,
+  refundStatus: null,
+  refundSettledMinor: null,
+  refundUnattributedAt: null,
   ...extra,
 });
 

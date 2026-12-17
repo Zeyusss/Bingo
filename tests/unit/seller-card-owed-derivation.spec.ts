@@ -35,8 +35,7 @@ describe("the seller's owed figure on an unsent refund", () => {
         status: "Paid",
         total: 300,
         refundStatus: "pending",
-        refundOwedMinor: 50000,
-      },
+        refundOwedMinor: 50000, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       false,
     );
     expect(summary.owed).toBe(300);
@@ -49,8 +48,7 @@ describe("the seller's owed figure on an unsent refund", () => {
         status: "Paid",
         total: 300,
         refundStatus: "pending",
-        refundOwedMinor: 20000,
-      },
+        refundOwedMinor: 20000, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       false,
     );
     expect(summary.owed).toBe(200);
@@ -63,8 +61,7 @@ describe("the seller's owed figure on an unsent refund", () => {
         total: 300,
         refundStatus: "pending",
         refundOwedMinor: 30000,
-        refundSettledMinor: 10000,
-      },
+        refundSettledMinor: 10000, refundedMinor: null, refundUnattributedAt: null, },
       false,
     );
     expect(summary.owed).toBe(200);
@@ -75,7 +72,7 @@ describe("the seller's owed figure on an unsent refund", () => {
 
   it("keeps the words, not a number, on a row that records no cap", () => {
     const summary = orderPaymentSummary(
-      { status: "Cancelled", total: 300, refundStatus: "pending" },
+      { status: "Cancelled", total: 300, refundStatus: "pending", refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       false,
     );
     expect(summary.owed).toBeUndefined();
@@ -91,7 +88,7 @@ describe("a held refund whose amount nobody recorded", () => {
     // the same mistake the admin queue avoids by returning null
     // (refundOutstanding, apps/admin-ui/src/utils/refund-queue.ts:201-220).
     const summary = orderPaymentSummary(
-      { status: "Paid", total: 300, refundStatus: "manual", refundOwedMinor: null },
+      { status: "Paid", total: 300, refundStatus: "manual", refundOwedMinor: null, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       false,
     );
     expect(summary.owed).toBeUndefined();
@@ -116,6 +113,7 @@ describe("the card's three answers agree with the total's", () => {
         refundOwedMinor: null,
         refundedMinor: 10000,
         refundSettledMinor: 10000,
+        refundUnattributedAt: null,
       },
       false,
     );
@@ -161,8 +159,7 @@ describe("the card's three answers agree with the total's", () => {
         // The base is where the marker stood when the cap was written: the whole cap settled
         // after it, so nothing is still owed.
         refundSettledBaseMinor: 0,
-        refundSettledMinor: 15000,
-      },
+        refundSettledMinor: 15000, refundedMinor: null, refundUnattributedAt: null, },
       false,
     );
     expect(summary.owed).toBeUndefined();
@@ -181,7 +178,7 @@ describe("the card's three answers agree with the total's", () => {
     // The cap survives the pending -> unverified transition untouched (:759-776), so it is a
     // number written before the provider stopped answering, not money to send.
     const summary = orderPaymentSummary(
-      { status: "Paid", total: 300, refundStatus: "unverified", refundOwedMinor: 45000 },
+      { status: "Paid", total: 300, refundStatus: "unverified", refundOwedMinor: 45000, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       false,
     );
     expect(summary.owed).toBeUndefined();
@@ -191,7 +188,7 @@ describe("the card's three answers agree with the total's", () => {
 
   it("says the same on an unverified row with no cap, and never says someone is waiting to send it", () => {
     const summary = orderPaymentSummary(
-      { status: "Paid", total: 300, refundStatus: "unverified", refundOwedMinor: null },
+      { status: "Paid", total: 300, refundStatus: "unverified", refundOwedMinor: null, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       false,
     );
     expect(summary.owed).toBeUndefined();
@@ -204,7 +201,7 @@ describe("the card's three answers agree with the total's", () => {
     // `failed` is the one unpriced state where "could not be sent automatically" is true and a
     // person can act, so it keeps the sentence the manual arm must not use.
     const summary = orderPaymentSummary(
-      { status: "Paid", total: 300, refundStatus: "failed", refundOwedMinor: null },
+      { status: "Paid", total: 300, refundStatus: "failed", refundOwedMinor: null, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       false,
     );
     expect(summary.owed).toBeUndefined();
@@ -216,7 +213,7 @@ describe("the card's three answers agree with the total's", () => {
     // No cap and no provider read: the card knows only that no amount is recorded, and the
     // obligation may already have been released, so it sends the seller to the order.
     const summary = orderPaymentSummary(
-      { status: "Paid", total: 300, refundStatus: "manual", refundOwedMinor: null },
+      { status: "Paid", total: 300, refundStatus: "manual", refundOwedMinor: null, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       false,
     );
     expect(summary.owed).toBeUndefined();
@@ -256,7 +253,7 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
   const closed = { refundCaseCloseReason: "chargeback_closed_without_payout" as const };
 
   it("explains the closed case when the close cleared the order's refund status", () => {
-    const summary = orderPaymentSummary({ status: "Paid", refundStatus: null, total: 500, ...closed }, true);
+    const summary = orderPaymentSummary({ status: "Paid", refundStatus: null, total: 500, ...closed, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, }, true);
     expect(summary.note).toBe(CASE_NOTE);
     expect(summary.statusText).toBe("Paid, case closed after a chargeback");
     expect(summary.tone).toBe("closed");
@@ -269,13 +266,13 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
     // The close can clear the order's status, and a row can keep its status beside the bank's
     // loss. One situation must not read as two, so every arm that carries the case's reason
     // returns the same card.
-    const cleared = orderPaymentSummary({ status: "Paid", refundStatus: null, total: 500, ...closed }, true);
+    const cleared = orderPaymentSummary({ status: "Paid", refundStatus: null, total: 500, ...closed, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, }, true);
     const keptStatus = orderPaymentSummary(
-      { status: "Paid", refundStatus: "manual_pending", total: 500, ...closed },
+      { status: "Paid", refundStatus: "manual_pending", total: 500, ...closed, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       true,
     );
     const withLoss = orderPaymentSummary(
-      { status: "Paid", refundStatus: null, total: 500, chargebackLostAt: "2026-12-12", ...closed },
+      { status: "Paid", refundStatus: null, total: 500, chargebackLostAt: "2026-12-12", ...closed, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       true,
     );
     expect(keptStatus).toEqual(cleared);
@@ -284,7 +281,7 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
 
   it("keeps the no-amount check when the case records no close reason", () => {
     const summary = orderPaymentSummary(
-      { status: "Paid", refundStatus: "manual_pending", total: 500, refundCaseCloseReason: null },
+      { status: "Paid", refundStatus: "manual_pending", total: 500, refundCaseCloseReason: null, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       true,
     );
     expect(summary.note).toBe(NO_CASE_NOTE);
@@ -292,7 +289,7 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
 
   it("keeps the loss arm's own words when the case records no close reason", () => {
     const summary = orderPaymentSummary(
-      { status: "Paid", refundStatus: null, total: 500, chargebackLostAt: "2026-12-12" },
+      { status: "Paid", refundStatus: null, total: 500, chargebackLostAt: "2026-12-12", refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       true,
     );
     expect(summary.statusText).toBe("Paid, chargeback lost");
@@ -311,8 +308,7 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
         refundedMinor: 50000,
         refundSettledMinor: 50000,
         refundSettledBaseMinor: 0,
-        ...closed,
-      },
+        ...closed, refundUnattributedAt: null, },
       true,
     );
     expect(handSettled.statusText).toBe("Refunded in full");
@@ -320,7 +316,7 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
 
     // And a queued refund with a cap is priced too, on the pending arm the earlier test drives.
     const priced = orderPaymentSummary(
-      { status: "Paid", total: 500, refundStatus: "pending", refundOwedMinor: 10000, ...closed },
+      { status: "Paid", total: 500, refundStatus: "pending", refundOwedMinor: 10000, ...closed, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       true,
     );
     expect(priced.owed).toBe(100);
@@ -338,8 +334,7 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
         refundStatus: "pending",
         refundOwedMinor: 10000,
         chargebackLostAt: "2026-12-12",
-        ...closed,
-      },
+        ...closed, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       true,
     );
     expect(pricedLoss.statusText).toBe("Paid, chargeback lost");
@@ -349,11 +344,11 @@ describe("the seller's explanation for a case closed after a chargeback", () => 
 
   it("never explains over a provider answer still being waited for, or over an open dispute", () => {
     const verifying = orderPaymentSummary(
-      { status: "Paid", total: 500, refundStatus: "unverified", ...closed },
+      { status: "Paid", total: 500, refundStatus: "unverified", ...closed, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, },
       true,
     );
     expect(verifying.note).toMatch(/could not be checked with the payment provider/);
-    const disputed = orderPaymentSummary({ status: "Paid", total: 500, refundStatus: "disputed", ...closed }, true);
+    const disputed = orderPaymentSummary({ status: "Paid", total: 500, refundStatus: "disputed", ...closed, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null, }, true);
     expect(disputed.statusText).toBe("Paid, payment disputed");
   });
 });
@@ -367,7 +362,7 @@ describe("a capless refund says where its figure would come from", () => {
   // from, and still puts no number on a row whose own record has none.
   const capless = (refundStatus: string) =>
     orderPaymentSummary(
-      { status: "Paid", total: 300, refundStatus, refundOwedMinor: null },
+      { status: "Paid", total: 300, refundStatus, refundOwedMinor: null, refundedMinor: null, refundUnattributedAt: null, refundSettledMinor: null },
       false,
     );
 

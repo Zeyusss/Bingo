@@ -1449,10 +1449,10 @@ describe("settleManualOrderRefund", () => {
     // What the settled row now reads: half the order came back, not all of it.
     // Without the amount, netRevenueOf returns 0 for a "refunded" row.
     expect(
-      netRevenueOf({ total: 300, refundedMinor: 15000, refundStatus: "refunded" }),
+      netRevenueOf({ total: 300, refundedMinor: 15000, refundStatus: "refunded", refundSettledMinor: null, refundUnattributedAt: null }),
     ).toBe(150);
     expect(
-      netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "refunded" }),
+      netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "refunded", refundSettledMinor: null, refundUnattributedAt: null }),
     ).toBe(0);
   });
 

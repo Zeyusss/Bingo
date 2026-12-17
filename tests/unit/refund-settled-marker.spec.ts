@@ -94,7 +94,9 @@ const install = (row: Record<string, any>) => {
     tx: double.client,
     state: {
       get row() {
-        return double.rows.orders[0];
+        // Typed as the row this spec seeded, so a live row can be handed to a reader that
+        // requires its fields without casting it here.
+        return double.rowsOf<ReturnType<typeof orderRow>>("orders")[0];
       },
     },
   };

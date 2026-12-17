@@ -931,6 +931,11 @@ describe("createPaymentIntent", () => {
       total: 800,
       paymentMethod: "card",
       platformFeeMinor: Number(create.metadata.platformFeeMinor),
+      // The fields the fold reads, stated: null is what it already priced for them.
+      refundedMinor: null,
+      refundStatus: null,
+      refundSettledMinor: null,
+      refundUnattributedAt: null,
     });
     expect(money.platformFee).toBe(100);
     expect(money.sellerEarning).toBe(700);

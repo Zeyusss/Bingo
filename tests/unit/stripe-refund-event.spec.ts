@@ -632,7 +632,7 @@ describe("charge.refunded", () => {
     // And the row those writes leave behind reads as no revenue, which is the read
     // this row is blocking.
     expect(
-      netRevenueOf({ total: 400, refundedMinor: 40000, refundStatus: "refunded" }),
+      netRevenueOf({ total: 400, refundedMinor: 40000, refundStatus: "refunded", refundSettledMinor: null, refundUnattributedAt: null }),
     ).toBe(0);
   });
 

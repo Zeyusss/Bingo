@@ -24,6 +24,8 @@ const partRefundedWithAnotherQueued = {
   refundedMinor: null,
   refundSettledMinor: 15000,
   refundOwedMinor: 20000,
+  // The drift marker the card's row type requires; no drift on this row.
+  refundUnattributedAt: null,
 };
 
 describe("the seller's payment block, on a partly refunded order", () => {
@@ -60,6 +62,7 @@ describe("the seller's payment block, on a partly refunded order", () => {
         refundedMinor: 50000,
         refundSettledMinor: 50000,
         refundOwedMinor: 20000,
+        refundUnattributedAt: null,
       },
       false,
     );
@@ -91,6 +94,7 @@ describe("the seller's payment block, on a partly refunded order", () => {
         refundedMinor: null,
         refundSettledMinor: null,
         refundOwedMinor: 20000,
+        refundUnattributedAt: null,
       },
       false,
     );
