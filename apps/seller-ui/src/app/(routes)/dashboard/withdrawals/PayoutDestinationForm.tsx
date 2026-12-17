@@ -138,9 +138,17 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
       // Not the 201 body: the caller re-reads the list.
       onSaved();
     } catch (caught: any) {
-      // The password prompt answered this refusal when the interceptor replayed the request,
-      // so its own sentence is not repeated as an error under the form.
-      if (!reauthWasDeclined(caught)) {
+      // A declined prompt is an answer, not a failure: the seller dismissed it and no
+      // destination was saved. Silence here left the form exactly as it was with no sentence,
+      // which is indistinguishable from a Save button that does nothing - so the form says
+      // which of the two happened, in the terms of what the seller was doing. It does not
+      // describe the mechanics: the prompt exists because a request was refused, and what the
+      // seller needs is what happened to their destination.
+      if (reauthWasDeclined(caught)) {
+        setError(
+          "Nothing was saved: the password prompt was dismissed. Save the destination again when you can enter the password.",
+        );
+      } else {
         setError(caught?.response?.data?.message ?? "This destination could not be saved.");
       }
     } finally {

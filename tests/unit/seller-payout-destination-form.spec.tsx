@@ -96,7 +96,12 @@ describe("adding a payout destination", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
-  it("says nothing when the password prompt was declined, because nothing was sent", async () => {
+  it("says the password prompt was dismissed when the seller declines it, in the terms of a save", async () => {
+    // The form used to say nothing here, which is indistinguishable from a Save button that
+    // does nothing. The sentence names what the seller was doing - saving a destination - and
+    // is asserted exactly, not by a matcher loose enough to accept the archive panel's wording:
+    // a prefix matcher stays green with any sentence that starts the same way, which is how a
+    // case stops pinning anything.
     declined.mockReturnValue(true);
     http.post.mockRejectedValueOnce({ response: { status: 403, data: { code: "REAUTH_REQUIRED" } } });
     const onSaved = jest.fn();
@@ -104,8 +109,13 @@ describe("adding a payout destination", () => {
     fill({ identifier: "01012345678" });
     submit();
 
-    await waitFor(() => expect(http.post).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() =>
+      expect((screen.getByRole("alert")).textContent).toBe(
+        "Nothing was saved: the password prompt was dismissed. Save the destination again when you can enter the password.",
+      ),
+    );
+    // One request, no retry loop behind a declined prompt, and nothing reported as saved.
+    expect(http.post).toHaveBeenCalledTimes(1);
     expect(onSaved).not.toHaveBeenCalled();
   });
 });
