@@ -1375,7 +1375,9 @@ const WithdrawalsPage = () => {
                   onArchived={() => {
                     queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
                     queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
-                    toast.success("Destination archived. Money already requested keeps going to it.");
+                    toast.success(
+  "Destination archived. You can't undo this, and new withdrawals can't use it. Money already requested still goes to it.",
+);
                   }}
                 />
               </li>
@@ -1543,7 +1545,15 @@ const WithdrawalsPage = () => {
                 <option value="">
                   {savedDestinations.length === 0
                     ? "Add a payout destination first"
-                    : "None of your destinations can receive money"}
+                    : // Short enough to survive a native select at 390: the option is the one
+                      // place on this screen that cannot wrap, and the long form was clipped
+                      // mid-word. Why a rail cannot receive money is stated in the amber block
+                      // above, which does wrap.
+                      // Measured at 390: the select's text box is about 276px wide, "No
+                      // destination can receive money right now" sets 310px and clipped mid-word,
+                      // and this sets 240px. The words are the ruling's, minus the tail it could
+                      // not fit.
+                      "No destination can receive money"}
                 </option>
               ) : null}
               {/* The identity only: the two states are the amber lines under the field, and
@@ -1671,7 +1681,14 @@ const WithdrawalsPage = () => {
             <span className={`mt-1 block text-xs ${tooMuch || belowMinimum ? "text-rose-600" : "text-gray-500"}`}>
               {!open
                 ? "You can enter an amount once withdrawals open."
-                : ceiling.binding === "cooling"
+                : liveDestinations.length === 0 && (availableMinor ?? 0) > 0
+                  ? // A figure the seller cannot act on: there is money to ask for and nothing that
+                    // can receive it. `availableMinor` is the value the "Available balance" headline
+                    // prints above, read here rather than derived a second time, so the headline and
+                    // this decision cannot disagree. With nothing earned the ceiling still prints: the
+                    // headline and the form show the same 0.00, and nothing is wrong.
+                    null
+                  : ceiling.binding === "cooling"
                   ? // The reason and the hour are already stated under the destination field, in
                     // the request route's own words. Repeating that paragraph here would print the
                     // same refusal twice on one screen; what belongs beside the amount is that
@@ -1726,7 +1743,9 @@ const WithdrawalsPage = () => {
                   queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
                   queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
                   setDestinationId("");
-                  toast.success("Destination archived. Money already requested keeps going to it.");
+                  toast.success(
+  "Destination archived. You can't undo this, and new withdrawals can't use it. Money already requested still goes to it.",
+);
                 }}
               />
             ) : null}

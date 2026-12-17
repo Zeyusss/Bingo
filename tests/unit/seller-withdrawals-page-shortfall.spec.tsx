@@ -293,3 +293,17 @@ it("states a hold larger than the shortfall as its own figure, not a slice of it
   expect(shortfall.textContent).not.toContain("200.00 EGP of your earnings is on hold");
   expect(shortfall.textContent).not.toContain("The movements below show");
 });
+
+// The state the suppression is for: money to withdraw and nowhere for it to go. The picker says
+// why, and a ceiling beside it would be a figure the seller cannot act on, over a control that
+// cannot send it. The 0.00 case above is the other side of the same line: with nothing earned the
+// ceiling still prints, because the headline and the form have to show the same figure.
+it("quotes no ceiling when there is money to withdraw and nothing that can receive it", async () => {
+  serve({ availableMinor: 45000, owedMinor: 0 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("450.00 EGP")).toBeTruthy());
+  expect(screen.getByText("Add a payout destination first")).toBeTruthy();
+  expect(screen.queryByText(/You can withdraw up to/)).toBeNull();
+});

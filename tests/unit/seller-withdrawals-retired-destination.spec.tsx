@@ -316,7 +316,7 @@ it("offers nothing to choose when every saved destination is retired", async () 
 
   await waitFor(() => expect(screen.getByText(/A payout destination you saved is retired/)).toBeTruthy());
   // "Add a payout destination first" would be false: there is one, and the reason is above.
-  expect(optionText()).toContain("None of your destinations can receive money");
+  expect(optionText()).toContain("No destination can receive money");
   expect(optionText()).not.toContain("Add a payout destination first");
   // And no account is described, because none is chosen: the unchecked-account sentence used to
   // print over an empty select, asserting an account the seller does not have.
