@@ -10,6 +10,7 @@ import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import AbandonmentFunnel from "./AbandonmentFunnel";
 import { formatEgp } from "@/utils/format-currency";
+import { MISSING_AMOUNT } from "@packages/utils/currency";
 import { formatMoment } from "@packages/utils/date";
 
 interface AbandonedCartItem {
@@ -67,9 +68,18 @@ export default function AbandonedCartsPage() {
     itemsPerPage: 10
   });
 
-  const [stats, setStats] = useState({
+  const [stats, setStats] = useState<{
+    totalCarts: number;
+    // Money, and null until a response carries it. It started at 0, so the card printed
+    // "0.00 EGP" as the value of the abandoned carts before the read answered, and kept printing
+    // it when the stats read failed - a figure about the shop where the truth was a statement
+    // about the request.
+    totalValue: number | null;
+    emailsSent: number;
+    recoveryRate: string;
+  }>({
     totalCarts: 0,
-    totalValue: 0,
+    totalValue: null,
     emailsSent: 0,
     recoveryRate: "0%",
   });
@@ -125,7 +135,7 @@ export default function AbandonedCartsPage() {
       if (statsData.success) {
         setStats({
           totalCarts: statsData.data?.totalCarts || 0,
-          totalValue: statsData.data?.totalValue || 0,
+          totalValue: typeof statsData.data?.totalValue === "number" ? statsData.data.totalValue : null,
           emailsSent: statsData.data?.emailsSent || 0,
           recoveryRate: statsData.data?.recoveryRate || "0%",
         });
@@ -303,7 +313,7 @@ export default function AbandonedCartsPage() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-gray-600">Total Value</p>
-                <p className="text-2xl font-bold text-gray-900">{formatCurrency(stats.totalValue)}</p>
+                <p className="text-2xl font-bold text-gray-900">{stats.totalValue === null ? MISSING_AMOUNT : formatCurrency(stats.totalValue)}</p>
               </div>
               <div className="p-3 bg-green-50 rounded-lg">
                 <TrendingUp className="h-6 w-6 text-green-600" />

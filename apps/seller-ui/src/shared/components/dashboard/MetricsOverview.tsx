@@ -42,6 +42,18 @@ export type WalletReading =
  * rather than as "0 days later" and "1 days later". A reading that arrived without the term says
  * the balance and no term at all, rather than falling back to a default this shop may not have.
  */
+/**
+ * A money figure, or the dash that means there is none.
+ *
+ * Not `formatEgp(value || 0)`: that prints "0.00 EGP" for a figure the read never sent, and the
+ * card cannot tell an absent field from a real zero. Two paths reach it here - a response that
+ * arrived without the field, and a paused read, where useSystemStats is a plain useQuery and
+ * reports isLoading false with no data while the connection is down. Both are a statement about
+ * the request, and a dash is what this currency module uses for a figure that is not there.
+ */
+const figureOrMissing = (value: unknown): string =>
+  typeof value === "number" && Number.isFinite(value) ? formatEgp(value) : MISSING_AMOUNT;
+
 const releaseRuleOf = (days: number): string =>
   days === 0
     ? "Money is released as soon as an order is delivered."
@@ -128,7 +140,7 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       // window, so a bare "Total Revenue" over both invited a reader to compare a month of
       // bars with a lifetime figure and call the gap a defect in the bars.
       title: "Your earnings",
-      value: formatEgp(stats?.earningsTotal || 0),
+      value: figureOrMissing(stats?.earningsTotal),
       // The two supporting rows, named, so the gross figure stays visible without being
       // mistaken for the seller's money - and the deduction named with its amount, because a
       // card whose job is explaining why earnings are less than sales has to say how much came
@@ -137,11 +149,11 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       description:
         (stats?.earningsTotal || 0) < 0
           ? stats?.refundsTotal
-            ? `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; refunds and chargebacks of ${formatEgp(stats.refundsTotal)} came out of more than this shop earned here, so the figure is below zero; revenue before fees ${formatEgp(stats?.totalRevenue || 0)}.`
-            : `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; the platform fee and recorded chargebacks came out of more than this shop earned here, so the figure is below zero; revenue before fees ${formatEgp(stats?.totalRevenue || 0)}.`
+            ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; refunds and chargebacks of ${formatEgp(stats.refundsTotal)} came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
+            : `All time. Sales ${figureOrMissing(stats?.salesTotal)}; the platform fee and recorded chargebacks came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
           : stats?.refundsTotal
-            ? `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees: ${formatEgp(stats?.totalRevenue || 0)} of revenue; the platform fee comes off that as well.`
-            : `All time. Sales ${formatEgp(stats?.salesTotal || 0)}; revenue before fees: ${formatEgp(stats?.totalRevenue || 0)}; the platform fee and any recorded chargebacks come off that.`,
+            ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees: ${figureOrMissing(stats?.totalRevenue)} of revenue; the platform fee comes off that as well.`
+            : `All time. Sales ${figureOrMissing(stats?.salesTotal)}; revenue before fees: ${figureOrMissing(stats?.totalRevenue)}; the platform fee and any recorded chargebacks come off that.`,
       // Each statement appears only when it is true of this shop, because a warning every
       // seller sees about a thing that never happened to them is how a real one becomes
       // wallpaper.

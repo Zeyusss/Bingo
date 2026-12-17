@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import axiosInstance from "../../../utils/axiosInstance";
 import { TrendingDown, TrendingUp, DollarSign, ShoppingCart, Mail, AlertCircle, RefreshCw } from "lucide-react";
 import { formatEgp } from "@/utils/format-currency";
+import { MISSING_AMOUNT } from "@packages/utils/currency";
 
 interface AdminAbandonmentData {
   success: boolean;
@@ -140,9 +141,14 @@ export default function AbandonmentFunnel() {
     emailsSent: data.recovery?.emailsSent ?? 0,
     pendingRecovery: data.recovery?.pendingRecovery ?? 0,
   };
+  // Money, and null when the body did not carry it. `?? 0` here printed "0.00 EGP earned" and
+  // "0.00 EGP lost" as the money the recovered carts did and did not bring in, on a response that
+  // said nothing of the kind: a figure nobody sent, stated as a fact about the shop. The counts
+  // above keep their zero, because a count of an empty set and a missing count are the same fact
+  // about a period; a missing sum is not.
   const revenue = {
-    earned: data.revenue?.earned ?? 0,
-    lost: data.revenue?.lost ?? 0,
+    earned: typeof data.revenue?.earned === "number" ? data.revenue.earned : null,
+    lost: typeof data.revenue?.lost === "number" ? data.revenue.lost : null,
   };
   const last7Days = {
     conversionRate: data.last7Days?.conversionRate ?? 0,
@@ -229,7 +235,7 @@ export default function AbandonmentFunnel() {
             <DollarSign className="h-4 w-4 text-gray-600" />
             <span className="text-xs font-medium text-gray-600">Revenue Earned</span>
           </div>
-          <div className="text-xl font-bold text-gray-900">{formatEgp(revenue.earned)}</div>
+          <div className="text-xl font-bold text-gray-900">{revenue.earned === null ? MISSING_AMOUNT : formatEgp(revenue.earned)}</div>
           <div className="text-xs text-gray-600 mt-1">Orders placed in the last 30 days, net{"\u00A0"}of{"\u00A0"}refunds</div>
         </div>
         <div className="bg-red-50 rounded-lg p-4 border border-red-100">
@@ -237,7 +243,7 @@ export default function AbandonmentFunnel() {
             <DollarSign className="h-4 w-4 text-red-600" />
             <span className="text-xs font-medium text-red-700">Revenue Lost</span>
           </div>
-          <div className="text-xl font-bold text-red-900">{formatEgp(revenue.lost)}</div>
+          <div className="text-xl font-bold text-red-900">{revenue.lost === null ? MISSING_AMOUNT : formatEgp(revenue.lost)}</div>
           <div className="text-xs text-red-600 mt-1">Value of abandoned carts, last{"\u00A0"}30{"\u00A0"}days</div>
         </div>
         <div className="bg-purple-50 rounded-lg p-4 border border-purple-100">
