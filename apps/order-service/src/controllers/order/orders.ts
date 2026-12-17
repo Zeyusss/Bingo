@@ -8244,10 +8244,11 @@ export const cancelOrder = async (
     // money line said the shop had their payment while a person still owed it back, and
     // nothing in the order's log contradicted that.
     //
-    // Only the two arms that leave the money owed name it. A refund the provider settled is
-    // `refund_settled` with the amount that actually moved, and on this order that event is a
-    // case decision's to write: a second writer of it here would add the same money twice in
-    // the fold.
+    // Only the two arms that leave the money owed name it here. The settled arm's
+    // `refund_settled` is written by `raiseRefundedMinorToTotal` below, together with the figure
+    // that event describes, so the log and the column are one write rather than two: this route
+    // used to write the figure absolutely and append nothing, which is why a cancelled order whose
+    // refund the provider had settled folded to `paid`.
     const committedEvent = refundStatus === "manual" || refundStatus === "pending"
       ? ({ refundedMinor }: { refundedMinor: number }): OrderEventInput => ({
         orderId,
@@ -8313,7 +8314,13 @@ export const cancelOrder = async (
       }
       return {
         refundStatus,
-        refundedMinor: totalMinor,
+        // Not the settled arm. That arm's figure is raised by `raiseRefundedMinorToTotal` after
+        // this write, and an absolute figure here is the write that lowers a row a case decision
+        // has already refunded past its total: a case records what the provider actually paid, so
+        // `refundedMinor` can sit above the order's total, and the buyer cancelling afterwards used
+        // to cut it down to the total - the seller's net revenue then read higher than the money
+        // that went back.
+        ...(refundStatus === "refunded" ? {} : { refundedMinor: totalMinor }),
         ...(isCashOnDelivery
           ? { refundNote: "The buyer paid in cash, so a person has to hand the cash back and record it." }
           : {}),
@@ -8365,6 +8372,56 @@ export const cancelOrder = async (
       logger.error(
         `Could not record the refund status of order ${order.id}: ${recordError?.message}. The refund is ${refundStatus ?? "not recorded"} at the provider and the order does not say so.`,
       );
+    }
+
+    // The settled arm's figure, raised rather than assigned, and the event that describes it.
+    //
+    // The refund the provider settled is money that moved, so the column rises by what has not been
+    // counted and the marker rises with it: `raiseRefundedMinorToTotal` re-reads the row inside the
+    // transaction and adds only the difference, which is what keeps a row a case decision has already
+    // refunded past its total from being cut down to the total. The provider's refund id goes with the
+    // raise, so the `refund_settled` event it appends carries the identity of the money and a refund
+    // this order has already counted is refused instead of added twice.
+    if (refundStatus === "refunded" && refundRecorded) {
+      try {
+        const raised = await prisma.$transaction(async (tx: any) =>
+          raiseRefundedMinorToTotal({
+            tx,
+            orderId,
+            totalMinor,
+            paymentIntentId: order.paymentIntentId ?? null,
+            // Two pins, and the second is the one that costs money if it is missing.
+            //
+            // The status is what this route just wrote, so it says the row is still the one this
+            // cancellation settled. The marker is what the door priced from - `refundOnRecord` read
+            // this row before the claim and before the provider round trip, and the provider then
+            // moved the figure the door computed. The raise re-reads the row inside its own
+            // transaction, so without this pin a marker that moved during that round trip is simply
+            // accepted: the send moves 10000, the re-read finds 4000 already settled, and the write
+            // records an increment of 6000 with a `refund_settled` event of 6000. The ledger then
+            // counts less than the provider sent, the marker stays low, and a later refund can ask
+            // for money the buyer already has. Pinned, that write misses and the raise reports a
+            // conflict instead of under-counting it silently.
+            guard: {
+              refundStatus: "refunded",
+              ...sameNumberAsRead("refundSettledMinor", (order as any).refundSettledMinor),
+            },
+            refundIds:
+              typeof (refundResult as any)?.refundId === "string" ? [(refundResult as any).refundId] : undefined,
+          }),
+        );
+        if (!raised.ok) {
+          refundRecorded = false;
+          logger.error(
+            `Order ${order.id}: the refund settled at the provider and the order's refunded figure was not raised, because the row moved under the write. A person has to price it from the payment record.`,
+          );
+        }
+      } catch (raiseError: any) {
+        refundRecorded = false;
+        logger.error(
+          `Order ${order.id}: the refund settled at the provider and raising the order's refunded figure failed: ${raiseError?.message}. A person has to price it from the payment record.`,
+        );
+      }
     }
 
     // A card (or any other provider) order that could not be refunded

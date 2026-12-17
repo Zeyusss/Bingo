@@ -522,7 +522,14 @@ describe("a cancel on an order that has already had money back", () => {
     expect(mockProcessRefund).toHaveBeenCalled();
     const write = refundRecordWrites()[0];
     expect(write.refundStatus).toBe("refunded");
-    // The whole order is the commitment, priced by the function that owns the conversion.
-    expect(write.refundedMinor).toBe(orderTotalMinor(paidCardOrder.total));
+    // The figure is not in the record write any more: the settled arm raises the column with the
+    // money that moved instead of assigning the total, so the whole order is asserted where it is
+    // written - a raise on a row that carries nothing, or an increment on a row that carries part.
+    expect(write.refundedMinor).toBeUndefined();
+    const figure = mdb.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .filter((data: any) => data && data.status === undefined && "refundedMinor" in data)
+      .pop()?.refundedMinor;
+    expect(typeof figure === "number" ? figure : figure?.increment).toBe(orderTotalMinor(paidCardOrder.total));
   });
 });

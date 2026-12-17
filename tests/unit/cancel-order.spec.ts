@@ -259,7 +259,9 @@ describe("cancelOrder", () => {
     tx.orders.updateMany.mockImplementation(async () => { calls.push("claim"); return { count: 1 }; });
     processRefund.mockImplementation(async () => { calls.push("refund"); return { refunded: true, message: "ok" }; });
     await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
-    expect(calls).toEqual(["claim", "refund"]);
+    // The claim, then the refund. The settled arm's raise writes the row again after the refund
+    // answers, so the sequence is pinned where the ordering matters rather than in full.
+    expect(calls.slice(0, 2)).toEqual(["claim", "refund"]);
   });
 
   it("refuses to cancel an order that is already refunding or disputed", async () => {
@@ -955,8 +957,16 @@ describe("cancelOrder", () => {
     refundStateAtProvider.mockResolvedValue("succeeded");
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     expect(res.status).toHaveBeenCalledWith(200);
-    // claimed once, never undone
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    // Three writes now, and none of them is an undo: the claim, the settled arm's raise, and the
+    // projection refresh that follows the raise. The raise carries no status of its own - it is
+    // guarded on the status the claim wrote - so the count moved for a write that states money
+    // rather than a second decision about the order.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(3);
+    // The sibling case's rule: a write with no `status` of its own is not a decision about the
+    // order. Asserting "not Paid" would pass on a write carrying "Cancelled" or "refunded".
+    const statusless = tx.orders.updateMany.mock.calls.filter((call: any) => call[0]?.data?.status === undefined);
+    expect(statusless).toHaveLength(2);
+    expect(tx.orders.updateMany.mock.calls[1][0].data).toHaveProperty("refundedMinor");
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("refunded");
   });
 
@@ -1777,3 +1787,137 @@ describe("a paid cash-on-delivery order whose payment the bank already took back
     expect(committedEvents()).toHaveLength(1);
   });
 });
+
+describe("the refunded figure on a settled cancellation", () => {
+  const figureWrites = () =>
+    [...tx.orders.updateMany.mock.calls, ...db.orders.updateMany.mock.calls]
+      .map((call: any) => call[0]?.data ?? {})
+      .filter((data: any) => "refundedMinor" in data);
+
+  it("does not lower a figure a case decision has already put above the total", async () => {
+    // A case decision records what the provider actually paid, so this row carries 120.00 refunded
+    // against a 100.00 order. The buyer then cancels and the provider settles. The settled arm used
+    // to write the total into the column absolutely, cutting 120 down to 100 - which left the
+    // seller's net revenue reading higher than the money that actually went back.
+    processRefund.mockResolvedValue({
+      refunded: true,
+      pending: false,
+      message: "Stripe refund issued successfully.",
+      refundId: "re_above_total",
+    });
+    tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 12_000,
+      refundStatus: "refunded",
+      refundSettledMinor: 0,
+      refundSettledIds: [],
+      refundFailedIds: [],
+    });
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_above",
+      total: 100,
+      refundedMinor: 12_000,
+      // Nothing settled yet: a case decision reserved the figure without money moving, which is
+      // the shape the cancel door still allows. With the marker set the row is refused at the door
+      // as a refund already on record, and the write this case is about is never reached.
+      refundSettledMinor: 0,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // Asserted as a shape rather than as an absence: a run that wrote nothing at all would pass
+    // "no write sets 12000 to 10000", and writing nothing is not the behaviour. The raise moves the
+    // column by the shortfall, which on this row is zero, and it is the marker that rises.
+    // The record write states the status and no figure: an absolute figure there is the write that
+    // cuts the row, and it happens before the raise re-reads, so the raise's own shape cannot see it.
+    const record = figureWrites().find((data: any) => "refundStatus" in data);
+    expect(record?.refundedMinor).toBeUndefined();
+    const raise = figureWrites().find((data: any) => data.refundedMinor && typeof data.refundedMinor === "object");
+    expect(raise?.refundedMinor).toEqual({ increment: 0 });
+    expect(raise?.refundSettledMinor).toBeDefined();
+  });
+
+  it("raises a figure below the total, and the settled event carries the provider's id", async () => {
+    processRefund.mockResolvedValue({
+      refunded: true,
+      pending: false,
+      message: "Stripe refund issued successfully.",
+      refundId: "re_below_total",
+    });
+    tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 0,
+      refundStatus: "refunded",
+      refundSettledMinor: 0,
+      refundSettledIds: [],
+      refundFailedIds: [],
+    });
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_below",
+      total: 100,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const raise = figureWrites().find((data: any) => data.refundedMinor && typeof data.refundedMinor === "object");
+    expect(raise?.refundedMinor).toEqual({ increment: 10_000 });
+    const settled = tx.order_events.create.mock.calls
+      .map((call: any) => call[0]?.data ?? {})
+      .find((data: any) => data.kind === "refund_settled");
+    expect(settled?.data?.refundKey).toBe("re_below_total");
+  });
+});
+
+  it("refuses to record a figure the provider moved past while the request was out", async () => {
+    // The door priced the request from this row before the claim and before the provider round
+    // trip: nothing settled. The provider then moved the whole 100.00. The raise re-reads the row
+    // inside its own transaction and finds 40.00 of it already settled, so the unpinned version
+    // recorded an increment of 60.00 with a 60.00 event - the ledger counting less than the provider
+    // sent, the marker left low, and a later refund able to ask for money the buyer already has.
+    processRefund.mockResolvedValue({
+      refunded: true,
+      pending: false,
+      message: "Stripe refund issued successfully.",
+      refundId: "re_moved",
+    });
+    db.orders.findUnique.mockResolvedValue({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_moved",
+      total: 100,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    });
+    tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 0,
+      refundStatus: "refunded",
+      refundSettledMinor: 4000,
+      refundSettledIds: [],
+      refundFailedIds: [],
+    });
+    // The database's compare-and-set, modelled rather than assumed: the claim lands, and a raise
+    // whose where names the marker the door read misses because the row no longer carries it. This
+    // is what makes the case measure the guard instead of the mock - with the pin removed, the
+    // where carries only the re-read figure and the write lands, recording the 60.00 under-count.
+    tx.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args?.data?.status !== undefined) return { count: 1 };
+      return JSON.stringify(args?.where ?? {}).includes('"refundSettledMinor":0') ? { count: 0 } : { count: 1 };
+    });
+    const res = makeRes();
+    const next = jest.fn();
+    await cancelOrder({ params: { orderId: oid }, user: { id: "user-1" } } as any, res, next);
+
+    // The cancellation stands - the money did move - and the figure is not recorded silently.
+    const logged = (globalThis as any).__logger.error.mock.calls.map((call: any[]) => String(call[0])).join("\n");
+    expect(logged).toContain("was not raised");
+    // Nothing was appended for the figure this write did not record.
+    const settled = tx.order_events.create.mock.calls
+      .map((call: any) => call[0]?.data ?? {})
+      .filter((data: any) => data.kind === "refund_settled");
+    expect(settled).toHaveLength(0);
+  });
