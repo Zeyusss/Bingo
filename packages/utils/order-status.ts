@@ -265,8 +265,13 @@ export const netRevenueOf = (order: {
   // optional one collapses "the caller did not select this column" into "the row holds nothing"
   // and prices the two the same. A select that misses one is now a compile error at the caller
   // instead of a quiet zero - or, for refundSettledMinor, a partly refunded order reported at
-  // full value. Nothing here changes at runtime: each field is still nullable, and a row that
-  // genuinely holds null still reads as null.
+  // full value. Each field is still nullable, and a row that genuinely holds null still reads as
+  // null. The fold's answer changes for one caller, and it is the caller that states
+  // `refundUnattributedAt`: the admin order page used to omit it and now passes it, so a row
+  // carrying the marker with no committed figure reads 0 where it read the order's full value. A
+  // caller that still omits the field is unaffected, because an absent field is falsy and the
+  // branch below never fires. Nothing printed changes, because that page's own `refundOnRecord`
+  // predicate already keeps such a row from reading as paid.
   total: number | null;
   refundedMinor: number | null;
   refundStatus: string | null;
