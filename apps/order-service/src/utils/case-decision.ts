@@ -1362,6 +1362,8 @@ export const settleManualRefund = async (input: {
       orderId: orderCase.orderId,
       userId: order.userId,
       amountMinor: payoutRecordedMinor,
+      // The stamp the notice writes: the buyer was told, and when.
+      now: new Date(),
     });
   }
   return { ok: true, ...(closedWithoutPayout ? { closedWithoutPayout } : {}) };

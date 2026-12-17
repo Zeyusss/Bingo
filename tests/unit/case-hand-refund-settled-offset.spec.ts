@@ -60,7 +60,7 @@ jest.mock("@packages/libs/prisma", () => {
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
-    orders: { findUnique: jest.fn() },
+    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     order_items: { findMany: jest.fn() },
     case_events: { create: jest.fn(), findMany: jest.fn() },
     notifications: { create: jest.fn() },
@@ -443,6 +443,14 @@ describe("the payout in the order's own log", () => {
   });
 });
 
+// The stamp the notice writes, told apart from every other write to the order: the settle's own
+// claims go through the transaction, and this one goes through the outer client on purpose, because
+// it describes a notice that has already left rather than a step of the settle.
+const stampWrites = () =>
+  db.orders.updateMany.mock.calls
+    .map((call: any[]) => call[0])
+    .filter((args: any) => args?.data && "handPayoutNotifiedAt" in args.data);
+
 describe("the buyer hears that the hand payout was recorded", () => {
   it("tells the buyer the money arrived, in the words the order page prints for a hand payout", async () => {
     readAs(orderRow);
@@ -463,6 +471,26 @@ describe("the buyer hears that the hand payout was recorded", () => {
     // had already settled 200.00 of it, so 100.00 is what a person handed over.
     expect(sent.message).toContain("100.00");
     expect(sent.message).not.toContain("300.00");
+    // And the second fact is stored: the order carries the stamp saying the buyer was told. Before
+    // it, a payout recorded and a notice attempted left the same row, so a buyer who was never told
+    // looked exactly like one who was.
+    expect(stampWrites()).toHaveLength(1);
+    expect(stampWrites()[0].where).toEqual({ id: ORDER_ID });
+    expect(stampWrites()[0].data.handPayoutNotifiedAt).toBeInstanceOf(Date);
+  });
+
+  it("leaves the order unstamped when the notice could not be written", async () => {
+    // The row this stamp is for. The notice is best effort, so the settle still succeeds and the
+    // payout stands; what must not happen is a stamp saying the buyer was told when the write that
+    // would have told them failed. The unstamped payout is the trace.
+    readAs(orderRow);
+    db.notifications.create.mockRejectedValueOnce(new Error("notifications are down"));
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+    expect(stampWrites()).toHaveLength(0);
   });
 
   it("says nothing to the buyer when the bank already took the money back", async () => {
@@ -475,6 +503,7 @@ describe("the buyer hears that the hand payout was recorded", () => {
 
     expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
     expect(db.notifications.create).not.toHaveBeenCalled();
+    expect(stampWrites()).toHaveLength(0);
   });
 
   it("says nothing to the buyer when the close pays nobody", async () => {

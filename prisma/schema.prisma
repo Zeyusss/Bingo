@@ -827,6 +827,21 @@ model orders {
   // "manual_pending" is one notice: the writes that take the status back out of it
   // clear this in the same update, so the next hand refund tells them again.
   refundNotifiedAt        DateTime?
+  // When the buyer was told that a hand payout on this order was recorded, and the record of that
+  // telling was written.
+  //
+  // The buyer's notice is best effort, and until this column there was no trace of whether it went:
+  // the settle stored the payout and the notice left nothing behind, so a buyer who was never told
+  // looked exactly like one who was, and only a log line said otherwise. The stamp is written after
+  // the notice is created, never before it, so it cannot say a buyer was told on the row where the
+  // send failed.
+  //
+  // A missing stamp therefore means the telling was not recorded, which is not the same as nobody
+  // being told: the notice can succeed and this write fail, and the notifier logs that case rather
+  // than calling the buyer unreached. The two questions have two answers - the log line names a buyer
+  // who was not told, and this column names a payout with no record of the telling. Nullable, so
+  // orders settled before it read as "not recorded", which is the truth about them.
+  handPayoutNotifiedAt    DateTime?
   // Why a refund needs a person, in the words that person needs: the provider's
   // refusal, or the reason no automatic refund could be made. Written in the
   // same update that moves refundStatus to manual or manual_pending, so the

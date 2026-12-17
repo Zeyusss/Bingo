@@ -172,21 +172,30 @@ export const notifyAdminsRefundOutcomeUnconfirmed = async (args: {
  *
  * Sent from the same call, after the transaction that records the payout commits: no queue and no
  * job, because a notice dispatched separately is a notice that can be lost while the write stands.
- * It needs no stamp of its own for the same reason the write does not: the settle's own gate refuses
- * a case that is no longer `manual_pending`, so a second call never reaches this line, and a retry
- * inside that function re-runs the transaction rather than the notice.
+ *
+ * It needs no claim of its own against a second send: the settle's own gate refuses a case that is
+ * no longer `manual_pending`, so a second call never reaches this line, and a retry inside that
+ * function re-runs the transaction rather than the notice.
+ *
+ * It does need the trace, which is a different fact from the claim. The settle stores the payout; a
+ * notice attempted and a notice sent look the same from the outside, so a buyer who was never told
+ * left nothing behind but a log line. `orders.handPayoutNotifiedAt` is that second fact, and it is
+ * written after the notice is created rather than claimed before it: a claim would say "the buyer
+ * was told" on the row where the write failed, which is the false record this stamp exists to
+ * prevent. An order with the payout and no stamp is the buyer nobody told.
  *
  * Best effort, like every notice in this file: the money and the case are already recorded when this
  * runs, so a notice that cannot be written is logged rather than raised at an admin who would then
  * pay the buyer a second time.
  */
 export const notifyBuyerHandPayoutRecorded = async (args: {
-  db: NotifyClient;
+  db: NotifyClient & { orders: { updateMany: (args: any) => Promise<any> } };
   orderId: string;
   userId: string | null | undefined;
   amountMinor: number;
+  now: Date;
 }): Promise<boolean> => {
-  const { db, orderId, userId, amountMinor } = args;
+  const { db, orderId, userId, amountMinor, now } = args;
   const logger = createLogger("hand-payout-recorded");
   if (!userId) {
     // The quiet path is the one that leaves a buyer untold, so it is the one that must leave a
@@ -206,11 +215,19 @@ export const notifyBuyerHandPayoutRecorded = async (args: {
       },
     });
     logger.info(`[hand-payout-recorded] Order ${orderId}: told buyer ${userId} that the hand payout was recorded.`);
-    return true;
   } catch (notifyError) {
     logger.error(`[hand-payout-recorded] Failed to tell buyer ${userId} that the hand payout on order ${orderId} was recorded: ${notifyError}`);
     return false;
   }
+  // After the notice, and in its own guard: the buyer has been told at this point, so a stamp that
+  // cannot be written is a missing record rather than a failed notice, and the two must not be
+  // reported as one thing.
+  try {
+    await db.orders.updateMany({ where: { id: orderId }, data: { handPayoutNotifiedAt: now } });
+  } catch (stampError) {
+    logger.error(`[hand-payout-recorded] Order ${orderId}: the buyer was told the hand payout was recorded, but the order could not be stamped with it: ${stampError}`);
+  }
+  return true;
 };
 
 /**
