@@ -137,6 +137,12 @@ describe("the reconciliation queue", () => {
       // the fallback, so the kind has to arrive with the row.
       "reconciliationKind",
       "reconciliationReason",
+      // An amount the order says is owed back. It is a refund on the record with no committed
+      // figure, and without it the screen classified such a row as untouched and offered the
+      // close on money the order already says is owed (row five). It is part of the list this
+      // case pins, not an exception to it: a key added to the select without a line here is a
+      // key nobody decided on.
+      "refundOwedMinor",
       // The money that moved. The screen classifies the row's action from this and names the
       // committed figure beside it: the cap alone offered "Close as refunded" on a reservation,
       // which closes an order as Cancelled on money that never left.

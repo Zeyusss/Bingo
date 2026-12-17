@@ -85,6 +85,9 @@ export type ReconciliationQueueRow = {
   // It is the column the classification below reads, and `refundedMinor` above is not: that one
   // counts what a decision committed, before anything is paid.
   refundSettledMinor?: number | null;
+  // An amount the order says is owed back. A refund on the record with no committed figure, which
+  // is the shape the server's own predicate counts and this screen did not (row five).
+  refundOwedMinor?: number | null;
   needsReconciliationAt: string;
   reconciliationReason?: string | null;
   // Row 1189. Which of the four facts the stamp is, written with it. Absent on rows stamped
@@ -213,6 +216,7 @@ const rowMoney = (
   // seller's card, netRevenueOf and the refund queue all price a row from.
   const settled = Number(row.refundSettledMinor ?? 0);
   const committed = Number(row.refundedMinor ?? 0);
+  const owed = Number(row.refundOwedMinor ?? 0);
   const status = String(row.refundStatus ?? "");
   if (settled > 0) {
     if (total > 0 && settled < total) return "partial";
@@ -221,6 +225,12 @@ const rowMoney = (
   }
   if (committed > 0) return "committed";
   if (REFUND_DECIDED_STATES.includes(status)) return "onRecord";
+  // An amount owed back is a refund on the record even with no committed figure, and the server's
+  // own predicate reads it that way (hasRefundOnRecord, refund-on-record.ts:26-38). It is answered
+  // before the arm below because it is a figure the row carries, while that arm answers the absence
+  // of every figure: a row that is both owed-back and unread gets this one, and the label that is
+  // true of it, "Refund on record", rather than an unknown.
+  if (owed > 0) return "onRecord";
   // The last arm, and the only one the absence changes: with no figure and nothing on the row
   // saying a refund exists, this screen cannot tell a clean order from one whose figures it never
   // received - so it says so instead of offering the completion.
