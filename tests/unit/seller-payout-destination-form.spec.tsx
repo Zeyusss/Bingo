@@ -114,6 +114,15 @@ describe("adding a payout destination", () => {
         "Nothing was saved: the password prompt was dismissed. Save the destination again when you can enter the password.",
       ),
     );
+    // The sentence tells the seller to save again, so the button it names has to be usable.
+    // A stuck busy flag left the control disabled and reading "Saving…" under a sentence
+    // inviting a second try - which no assertion here would have caught.
+    // jest-dom's matchers are not loaded in this suite, so the property is read directly. The
+    // lookup by name is half the assertion: a stuck flag leaves the button reading "Saving…".
+    await waitFor(() => {
+      const save = screen.getByRole("button", { name: /save destination/i }) as HTMLButtonElement;
+      expect(save.disabled).toBe(false);
+    });
     // One request, no retry loop behind a declined prompt, and nothing reported as saved.
     expect(http.post).toHaveBeenCalledTimes(1);
     expect(onSaved).not.toHaveBeenCalled();
