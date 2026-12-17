@@ -390,11 +390,14 @@ describe("a cancel on an order that has already had money back", () => {
     expect(mockProcessRefund).not.toHaveBeenCalled();
   });
 
-  // NaN is pinned as a guard rather than as a shape a row can be in: the ORM refuses to load a row
-  // whose total it cannot read, so this arm cannot be reached from the database today. It is here
-  // so that a change in what the client tolerates does not silently reach the send.
+  // A stored negative total: readable by the client, and it prices no refund. This is the shape the
+  // arm is proved with rather than a NaN, because a row holding a NaN never loads - Prisma refuses the
+  // conversion before any field reaches this code - so a fixture driving one proves what the mock
+  // accepts, not what the door refuses. The other reachable shapes are a stored zero (the case above)
+  // and a total that overflows in piastres, which the door now refuses before the send
+  // (cancel-order.spec.ts drives 2e306 through it).
   it("refuses a total that prices no refund on a row that carries a provider payment", async () => {
-    const res = await runCancel({ ...paidCardOrder, total: NaN });
+    const res = await runCancel({ ...paidCardOrder, total: -250 });
 
     // The shape the guard is for: the figure the send would move is priced from this total, so on
     // a row with a payment intent the door refuses before the claim rather than cancelling with no
@@ -438,21 +441,21 @@ describe("a cancel on an order that has already had money back", () => {
   // card whose intent is not on the record. What it cannot do is price what is owed, because the
   // total does not read. The row goes to a person with no cap rather than reading as nothing owed.
   it("records a hand refund, with no cap, when the total prices no refund and no provider payment is on record", async () => {
-    const res = await runCancel({ ...paidCardOrder, total: NaN, paymentIntentId: null });
+    const res = await runCancel({ ...paidCardOrder, total: -250, paymentIntentId: null });
 
     expect(res.status).toHaveBeenCalledWith(200);
     // Nothing is sent: there is no intent to send against.
     expect(mockProcessRefund).not.toHaveBeenCalled();
     const write = refundRecordWrites()[0];
     expect(write.refundStatus).toBe("manual");
-    // No cap, and the base cleared with it. A cap priced from a total that does not price is not a
-    // figure the queue can show or a settle can send - the reachable shape is an overflow (a total
-    // above 1.7976931348623157e306, whose hundredfold is Infinity), and a stored NaN total never
-    // loads at all, so it cannot reach this code. This fixture drives a NaN through a mock, which is
-    // the shape a client cannot hand over; the overflow is the one a stored row can carry.
+    // No cap, and the base cleared with it. A cap priced from a total that prices nothing is not a
+    // figure the queue can show or a settle can send, and the total here is a stored negative - a
+    // shape a row can actually carry, which a NaN is not: Prisma refuses to load a row whose total it
+    // cannot convert, so no arm in this service ever receives one.
     expect(write.refundOwedMinor).toBeNull();
     expect(write.refundSettledBaseMinor).toBeNull();
-    // Not the NaN the priced arithmetic would have written into refundedMinor either.
+    // Not a figure the priced arithmetic would have written into refundedMinor either: a total that
+    // prices nothing is not a record of a reservation.
     expect(write.refundedMinor).toBeUndefined();
     expect(write.refundNote).toContain("priced from the payment record");
     // A person hears about it, which is the whole point of the status.
@@ -467,7 +470,7 @@ describe("a cancel on an order that has already had money back", () => {
     const res = await runCancel({
       ...paidCardOrder,
       paymentMethod: "Cash on Delivery",
-      total: NaN,
+      total: -250,
       paymentIntentId: null,
     });
 
