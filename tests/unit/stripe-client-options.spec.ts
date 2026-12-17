@@ -5,6 +5,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { STRIPE_MAX_RETRIES, STRIPE_TIMEOUT_MS, stripeClientOptions } from "../../packages/libs/stripe/client";
 import { STRIPE_API_VERSION } from "../../packages/libs/stripe/api-version";
+import { setNodeEnv, unsetNodeEnv } from "../helpers/env";
 
 const saved = { ...process.env };
 afterEach(() => {
@@ -24,7 +25,7 @@ it("points at the stub when a host, port and protocol are set in a test process"
   process.env.STRIPE_API_HOST = "127.0.0.1";
   process.env.STRIPE_API_PORT = "12111";
   process.env.STRIPE_API_PROTOCOL = "http";
-  process.env.NODE_ENV = "test";
+  setNodeEnv("test");
   const options = stripeClientOptions();
   expect(options).toMatchObject({
     apiVersion: STRIPE_API_VERSION,
@@ -38,7 +39,7 @@ it("also allows the override in development", () => {
   process.env.STRIPE_API_HOST = "127.0.0.1";
   process.env.STRIPE_API_PORT = "12111";
   process.env.STRIPE_API_PROTOCOL = "http";
-  process.env.NODE_ENV = "development";
+  setNodeEnv("development");
   expect(stripeClientOptions()).toMatchObject({ host: "127.0.0.1", protocol: "http" });
 });
 
@@ -47,21 +48,21 @@ it("refuses the override unless NODE_ENV says this is not a live process", () =>
   process.env.STRIPE_API_PORT = "12111";
   process.env.STRIPE_API_PROTOCOL = "http";
   for (const env of ["production", "staging", "prod", undefined]) {
-    if (env === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = env;
+    if (env === undefined) unsetNodeEnv();
+    else setNodeEnv(env);
     expect(() => stripeClientOptions()).toThrow(/STRIPE_API_HOST is set while NODE_ENV is/);
   }
 });
 
 it("still uses the real API in production when no host is set", () => {
   delete process.env.STRIPE_API_HOST;
-  process.env.NODE_ENV = "production";
+  setNodeEnv("production");
   expect(stripeClientOptions()).toMatchObject({ apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS });
 });
 
 it("still uses the real API with NODE_ENV unset and no host", () => {
   delete process.env.STRIPE_API_HOST;
-  delete process.env.NODE_ENV;
+  unsetNodeEnv();
   expect(stripeClientOptions()).toMatchObject({ apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS });
 });
 
@@ -154,7 +155,7 @@ it("keeps the bound when the client is pointed at the stub", () => {
   process.env.STRIPE_API_HOST = "127.0.0.1";
   process.env.STRIPE_API_PORT = "12111";
   process.env.STRIPE_API_PROTOCOL = "http";
-  process.env.NODE_ENV = "test";
+  setNodeEnv("test");
   const options = stripeClientOptions();
   expect(options.timeout).toBe(STRIPE_TIMEOUT_MS);
   expect(options.maxNetworkRetries).toBe(STRIPE_MAX_RETRIES);

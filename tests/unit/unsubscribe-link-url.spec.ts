@@ -10,6 +10,7 @@ import {
   publicApiUrl,
   unsubscribeUrlFor,
 } from "@packages/utils/unsubscribe-token";
+import { setEnv, unsetEnv, setNodeEnv } from "../helpers/env";
 
 const ENV_KEYS = ["PUBLIC_API_URL", "NEXT_PUBLIC_SERVER_URL", "EMAIL_UNSUBSCRIBE_SECRET", "NODE_ENV"] as const;
 let saved: Record<string, string | undefined> = {};
@@ -25,8 +26,8 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const key of ENV_KEYS) {
-    if (saved[key] === undefined) delete process.env[key];
-    else process.env[key] = saved[key] as string;
+    if (saved[key] === undefined) unsetEnv(key);
+    else setEnv(key, saved[key] as string);
   }
 });
 
@@ -64,12 +65,12 @@ describe("where the unsubscribe link points", () => {
   });
 
   it("stops a production boot with no public URL", () => {
-    process.env.NODE_ENV = "production";
+    setNodeEnv("production");
     expect(() => assertPublicApiUrlConfigured()).toThrow(/PUBLIC_API_URL/);
   });
 
   it("lets a local run start without one", () => {
-    process.env.NODE_ENV = "development";
+    setNodeEnv("development");
     expect(() => assertPublicApiUrlConfigured()).not.toThrow();
   });
 });

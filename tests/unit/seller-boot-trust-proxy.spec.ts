@@ -27,7 +27,10 @@ const ENTRY = path.join(ROOT, "apps/seller-service/src/main.ts");
 const PRELOAD = path.join(__dirname, "../helpers/seller-boot-preload.js");
 
 const boot = (trustProxy: string | undefined, timeoutMs = 20000) => {
-  const env: NodeJS.ProcessEnv = {
+  // A plain env record, not NodeJS.ProcessEnv: Next's global augmentation makes NODE_ENV
+  // required, and this child is deliberately started without one. The options type still
+  // says ProcessEnv, so the cast is at the call rather than in the literal.
+  const env: Record<string, string | undefined> = {
     PATH: process.env.PATH,
     PORT: "0",
     DATABASE_URL: "mongodb://127.0.0.1:27017/seller-boot-test",
@@ -40,7 +43,7 @@ const boot = (trustProxy: string | undefined, timeoutMs = 20000) => {
     cwd: ROOT,
     encoding: "utf8",
     timeout: timeoutMs,
-    env,
+    env: env as NodeJS.ProcessEnv,
   });
 };
 

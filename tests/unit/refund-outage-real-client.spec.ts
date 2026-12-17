@@ -14,6 +14,7 @@
 // the same override the end-to-end run uses, so the module under test is the one
 // that talks to the socket.
 import http from "node:http";
+import { setNodeEnv } from "../helpers/env";
 
 const KEY = "sk_test_local_stub";
 
@@ -44,7 +45,7 @@ const startStub = async (reply: Reply) => {
 // The module reads the host override and builds its client when it loads, so it
 // is required fresh for each stub.
 const loadRefundModule = (port: number) => {
-  process.env.NODE_ENV = "test";
+  setNodeEnv("test");
   process.env.STRIPE_SECRET_KEY = KEY;
   process.env.STRIPE_API_HOST = "127.0.0.1";
   process.env.STRIPE_API_PORT = String(port);
