@@ -48,20 +48,29 @@ import { caseStanding, noCaseHoldsTheMoney } from "./case-rules";
  *   scalar list over MongoDB (prisma/prisma#24604). An earlier version of this comment claimed
  *   the opposite - that absent and empty were one state - and it was wrong in the direction
  *   that reads as reassurance.
- * - `NOT: { has: disputeId }` matches any row whose list does not carry this dispute, and a
- *   Mongo negation matches documents that do not contain the field at all ($ne includes them).
- *   So this is the arm that reaches the ABSENT rows - written before the field existed, which
- *   are exactly the drained obligations a reinstatement is here to rescue - and it also matches
- *   a list that is present and empty.
+ * - `NOT: { has: disputeId }` matches a row whose list is PRESENT and does not carry this
+ *   dispute. It does not match a row where the field is absent at all: the client ANDs a presence
+ *   guard beside a negation, and the guard is what makes an absent field match nothing. That is
+ *   measured rather than assumed, and measured on this clause rather than one shape over: on
+ *   16 December a real client with logging on generated the presence guard beside this negation
+ *   and excluded the absent row twice over, and packages/libs/mongo/unset.ts is where that shape
+ *   was measured in the tree - a negated where against a collection holding present-false, absent
+ *   and true, returning only the present-false row. The double in refund-obligation-reopen.spec.ts
+ *   models that measurement; it does not establish it, and no spec's own arithmetic can.
+ *   An earlier version of this comment claimed the opposite, that a Mongo negation includes the
+ *   absent rows, and read it as this arm rescuing legacy obligations. It is the reverse: a row
+ *   written before the field existed matches NEITHER arm and this claim does not re-open it.
  *
- * Which arm does the work, measured rather than reasoned: dropping the negation reddens the
- * legacy-row case; dropping `isEmpty` reddens only the shape witness in
- * refund-obligation-reopen.spec.ts, so no behaviour case depends on it and the negation is the
- * arm that does the work. `isEmpty` is the arm that states, in the query, which
- * shape the new rows have. Both are kept
- * - the explicit arm costs nothing and keeps the pair from depending on how a client compiles a
- * negation against an absent field - but nobody should read `isEmpty` as the arm that rescues
- * anything.
+ * So the two arms cover the rows the field exists on, and nothing covers the rows it does not.
+ * Which shapes they reach is evaluated rather than compared in refund-obligation-reopen.spec.ts
+ * ("leaves an obligation row written before the field existed un-re-opened"): present-and-empty
+ * and present-and-carries-another-dispute are selected by the negation, present-and-carries-this-
+ * dispute by neither, absent by neither. `isEmpty` is the explicit arm for rows written since the
+ * field existed - the negation also selects those rows, because `has` is false on an empty list
+ * and the presence guard passes on a field that is present - so no behaviour case depends on
+ * `isEmpty`, and removing it reds only the literal witness in the spec. Both arms are kept for
+ * that explicitness: the query says in words which shape the new rows have, rather than leaving a
+ * reader to work it out from the negation.
  *
  * `isEmpty`, not `isSet: false`: `isSet` is a filter for an optional SCALAR, and Prisma
  * validates the whole where before it touches a document, so `isSet` on an array throws

@@ -53,6 +53,18 @@ const matches = (doc: Record<string, any>, where: any): boolean => {
       if (!list.some((clause) => matches(doc, clause))) return false;
       continue;
     }
+    if (key === "NOT") {
+      // Prisma's client ANDs a presence guard beside a negation, so a negated condition on a field
+      // the document does not carry matches nothing rather than everything. Without the guard this
+      // arm would answer "matches" for every row written before the field existed, which is the
+      // reading the source comment used to carry. The guard here MODELS a pipeline that was
+      // measured on this clause on 16 December on a real client with logging on - it does not
+      // establish it, and this double agreeing with itself would prove nothing.
+      const list = Array.isArray(cond) ? cond : [cond];
+      if (!list.every((clause: any) => Object.keys(clause).every((field) => field in doc))) return false;
+      if (list.some((clause: any) => matches(doc, clause))) return false;
+      continue;
+    }
     if (!fieldMatches(key in doc, doc[key], cond)) return false;
   }
   return true;
@@ -74,6 +86,13 @@ type State = {
   obligation?: { id: string; status: string } | null;
   /** What the re-open claim answers. 1 is "this delivery re-opened it". */
   reopenClaimCount?: number;
+  /**
+   * The obligation row the re-open claim's own `where` is evaluated against, for a case that is
+   * about which row shapes the claim selects rather than about what happens after it selects one.
+   * Supplying it turns the claim from a fixed count into an evaluation; every other case leaves it
+   * out and keeps the count it always had.
+   */
+  claimRow?: Record<string, any>;
   /** What the drain's own claim answers. */
   drainClaimCount?: number;
 };
@@ -102,6 +121,7 @@ const makeDb = (rows: OrderRow[], state: State = {}) => {
       findUnique: jest.fn(async () => state.obligation ?? { id: "ob-1", status: "held" }),
       updateMany: jest.fn(async (args: any) => {
         const isReopen = args?.data?.reopenedByDisputeIds !== undefined;
+        if (isReopen && state.claimRow) return { count: matches(state.claimRow, args?.where) ? 1 : 0 };
         if (isReopen) return { count: state.reopenClaimCount ?? 1 };
         return { count: state.drainClaimCount ?? 1 };
       }),
@@ -164,12 +184,13 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
 
     // One re-open, then exactly one drain of that session.
     expect(reopenClaims(db)).toHaveLength(1);
-    // Both arms. `isEmpty: true` is the rows whose list is present and empty (everything written
-    // since the field existed) and it does not match an absent field (prisma/prisma#24604); the
-    // negation is the rows where the field is absent, and it also matches an empty list. So the
-    // negation is the arm that matches, and isEmpty is the arm that states the new rows' shape -
-    // see the mutation note in the source: dropping the negation reddens a behaviour case, and
-    // dropping isEmpty reddens only the shape witness, no behaviour case.
+    // Both arms, and each covers a shape the other does not. `isEmpty: true` selects a row whose
+    // list is present and empty - everything written since the field existed - and it does not
+    // match an absent field (prisma/prisma#24604). The negation selects a present list that does
+    // not carry this dispute, and it does not match an absent field either: the client ANDs a
+    // presence guard beside the negation, measured on this clause on 16 December. Neither arm
+    // reaches a row written before the field existed; the case below this one evaluates the where
+    // against each shape rather than comparing it, which is where that is pinned.
     //
     // `isEmpty`, not `isSet: false`: the field is `String[] @default([])`, and isSet is a scalar
     // filter that Prisma refuses on an array before it reads a document, so isSet here threw on
@@ -193,6 +214,63 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
     expect(drainClaims(db)[1].data).toMatchObject({ status: "drained", drainOutcome: "drained" });
     expect(r.reopened).toEqual([{ sessionId: "sess-1", outcome: "drained" }]);
     expect(r.skipped).toEqual([]);
+  });
+
+  it("leaves an obligation row written before the field existed un-re-opened - the gap, pinned as a tripwire", async () => {
+    // THIS CASE PINS A GAP, NOT A RULE. The claim's where is evaluated here rather than compared
+    // as a literal, because a literal cannot answer which row shapes the claim selects. One row
+    // per shape the field can be in:
+    //
+    //   - present and empty - every row written since the field existed. `isEmpty: true` matches.
+    //   - present and carrying another dispute - the negation matches, and it is re-opened.
+    //   - present and already carrying THIS dispute - neither arm matches. Redelivery.
+    //   - absent - a row written before the field existed. NEITHER arm matches: the client ANDs a
+    //     presence guard beside the negation, measured on this clause on 16 December.
+    //
+    // The last line is the harm the feature was opened for: a reinstatement on a legacy
+    // obligation does nothing. It is pinned here so that it cannot change quietly, and so that
+    // nobody reads the current behaviour as intended. When the filter shape is fixed so an absent
+    // row is re-opened, this case must be INVERTED - the absent row moves to `reopens: true` - and
+    // that inversion is the proof the fix landed. Do not delete it instead.
+    const shapes: Array<{ shape: string; row: Record<string, any>; reopens: boolean }> = [
+      { shape: "present and empty", row: { sessionId: "sess-1", status: "drained", reopenedByDisputeIds: [] }, reopens: true },
+      {
+        shape: "present, carrying another dispute",
+        row: { sessionId: "sess-1", status: "drained", reopenedByDisputeIds: ["dispute-other"] },
+        reopens: true,
+      },
+      {
+        shape: "present, already carrying this dispute",
+        row: { sessionId: "sess-1", status: "drained", reopenedByDisputeIds: [DISPUTE] },
+        reopens: false,
+      },
+      { shape: "absent", row: { sessionId: "sess-1", status: "drained" }, reopens: false },
+    ];
+
+    for (const { shape, row, reopens } of shapes) {
+      const db = makeDb(
+        [
+          { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+          {
+            id: "o-open",
+            sessionId: "sess-1",
+            status: "pending_payment",
+            refundStatus: null,
+            openCaseId: null,
+            fundsFrozenAt: null,
+          },
+        ],
+        { claimRow: row },
+      );
+
+      const r = await reopenRefundObligationForClearedLoss(db, { orderIds: ["o-paid"], disputeId: DISPUTE });
+
+      // What the caller reports, not how many times the claim was called: the claim is issued for
+      // every session either way, and it is the row count it comes back with that decides whether
+      // anything was re-opened.
+      expect({ shape, reopened: r.reopened.length }).toEqual({ shape, reopened: reopens ? 1 : 0 });
+      expect({ shape, skipped: r.skipped.length }).toEqual({ shape, skipped: reopens ? 0 : 1 });
+    }
   });
 
   it("asks the drain's criteria of the session's orders, and nothing of the cleared order's own status", async () => {
