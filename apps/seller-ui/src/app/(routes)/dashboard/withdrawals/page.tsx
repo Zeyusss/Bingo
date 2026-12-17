@@ -1434,7 +1434,15 @@ const WithdrawalsPage = () => {
                 ? `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing, and ${formatEgp((heldMinor) / 100)} is on hold for an open case on one of your orders. Neither is part of the figure above.`
                 : `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing. It is not part of the figure above.`}
             </p>
-          ) : availableClause ? (
+          ) : availableClause && !wallet.isPending ? (
+            // The clause explains the figure by naming the bucket it does not include. With the read
+            // in flight there is no figure and no buckets, and explainAvailable answers
+            // `pendingReleaseUnread` for an absent pending-release amount - so the card said the amount
+            // "could not be read just now" about a read that had not answered yet. Suppressed by the
+            // query's status rather than by the emptiness of its data, like the three arms beside it.
+            // It prints nothing rather than a waiting sentence: the figure above already shows its
+            // dash, and "Reading your balance…" is what the amount line in the next card says, so a
+            // second copy here would be one sentence twice in one card.
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
               {availableClauseOf(
                 availableClause.bucket,

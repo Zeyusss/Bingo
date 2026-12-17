@@ -84,9 +84,14 @@ it("does not print a zero even when the failure carries no message of its own", 
 
   await waitFor(() => expect(screen.getByText(/Your withdrawals could not be loaded/)).toBeTruthy());
   // No fourth sentence: the headline says the read failed, the paragraph below names the figures the
-  // server could not send, and a sentence between them restated one of the two.
-  expect(screen.queryByText(/Nothing was loaded, so no figure is shown here\./)).toBeNull();
-  expect(screen.queryByText(/We could not load your withdrawals just now\./)).toBeNull();
+  // server could not send, and a sentence between them restated one of the two. The clauses here used
+  // to name two strings the card cannot print - "Nothing was loaded, so no figure is shown here." was
+  // only ever the value of a constant the card renders nowhere, and "We could not load your
+  // withdrawals just now." existed only inside a comment - so both passed without being able to fail.
+  // These two can: the retry advice is printed once and only once (it was printed twice when #2047
+  // shipped), and the waiting arm must not appear on a read that has failed.
+  expect(screen.getAllByText(/Try again in a moment\./)).toHaveLength(1);
+  expect(screen.queryByText(/Reading your balance/)).toBeNull();
   expect(screen.getByText(/These are the figures the server could not send/)).toBeTruthy();
   expect(screen.queryByText(/Available balance/)).toBeNull();
 });
@@ -254,9 +259,12 @@ it("says it is checking the destinations, and does not tell the seller to add on
   expect(screen.queryByText(/Add a payout destination first/)).toBeNull();
 });
 
-// The amount line while the wallet read is in flight: it says what it is doing rather than naming
-// a state the read has not settled. A frame of master with the wallet delayed shows the line
-// printing the balance-unreadable sentence during that window, so the absence is the defect.
+// The amount line while the wallet read is in flight: it says what it is doing rather than naming a
+// state the read has not settled. Measured at master with the wallet delayed, the line printed "You
+// can enter an amount once withdrawals open." - a claim that the gate is closed while the read that
+// would settle it had not answered - so that is the sentence the absence is about. An earlier
+// version of this comment named the balance-unreadable sentence; that sentence only ever existed on
+// the branch the arm was first written on, never on master, and a clause naming it could not fail.
 it("says it is reading the balance, and does not name a failed read, while the wallet read is in flight", async () => {
   http.get.mockImplementation((url: string) => {
     if (url.includes("/wallet")) return new Promise(() => {});
@@ -268,7 +276,7 @@ it("says it is reading the balance, and does not name a failed read, while the w
   renderPage();
 
   await waitFor(() => expect(screen.getByText(/Reading your balance/)).toBeTruthy());
-  expect(screen.queryByText(/We could not read your available balance just now/)).toBeNull();
+  expect(screen.queryByText(/You can enter an amount once withdrawals open/)).toBeNull();
 });
 
 // A paused query is pending without fetching, and that is the state `isLoading` cannot see:
@@ -291,6 +299,25 @@ it("says it is reading, and states nothing about the data, when the queries are 
     // third arm can be dropped by a later edit with nothing to notice. The amount line's arm is
     // not asserted here because it does not exist on this tree: it is #2064's, and it asks isPending.
     expect(screen.queryByText(/Nothing of yours is waiting on us/)).toBeNull();
+  } finally {
+    onlineManager.setOnline(true);
+  }
+});
+
+// The balance card's clause explains the figure by naming the bucket it leaves out, and
+// explainAvailable answers `pendingReleaseUnread` when the pending-release amount is absent - which
+// it is while the read has not answered. So a paused read was reported as an unreadable one: the
+// clause said the amount "could not be read just now" about a read that had not failed. The arm now
+// asks the query's status, and the figure above it already carries the dash that says "waiting".
+it("does not say the amount could not be read while the wallet read is paused", async () => {
+  onlineManager.setOnline(false);
+  try {
+    http.get.mockImplementation(() => new Promise(() => {}));
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId("balance-card")).toBeTruthy());
+    expect(screen.queryByText(/could not be read just now/)).toBeNull();
+    expect(screen.getByTestId("balance-card").textContent).toContain("—");
   } finally {
     onlineManager.setOnline(true);
   }
