@@ -987,6 +987,14 @@ const WithdrawalsPage = () => {
   );
   const selected = destinationId || liveDestinations[0]?.id || "";
   const selectedDestination = liveDestinations.find((row) => row.id === selected) ?? null;
+  // The live rows other than the one being archived. Its own value rather than an inline filter,
+  // because the archive confirmation asks two questions of it - is it empty, and can none of them
+  // be paid yet - and two filters written at the call site are two chances to ask about a
+  // different list.
+  const otherLiveDestinations = useMemo(
+    () => liveDestinations.filter((row) => row.id !== selectedDestination?.id),
+    [liveDestinations, selectedDestination],
+  );
   // What this rail promises and where that promise comes from, read off the destination the
   // select is pointing at rather than the first in the list, so the two sentences under the
   // form describe the destination the request would use.
@@ -1420,6 +1428,19 @@ const WithdrawalsPage = () => {
                   destinationId={row.id}
                   label={`${destinationNameOf(row.type)} · ${row.masked ?? row.identifierMasked ?? ""}`}
                   railName={destinationNameOf(row.type)}
+                  // A retired row can receive nothing, so archiving it leaves the seller with no
+                  // destination at all only when there is no live one left - and with none that can
+                  // receive money yet when the live rows it does have all fail that test. Read off
+                  // the list the server returned, not off a count this page keeps, and the same
+                  // cannotBePaidNow the amber line above counts, so the two surfaces cannot disagree
+                  // about whether a rail can be paid.
+                  leftBehind={
+                    liveDestinations.length === 0
+                      ? "none"
+                      : liveDestinations.every((other) => cannotBePaidNow(other))
+                        ? "unpayable"
+                        : null
+                  }
                   onArchived={() => {
                     queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
                     queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
@@ -1850,6 +1871,19 @@ const WithdrawalsPage = () => {
                 destinationId={selectedDestination.id}
                 label={`${destinationNameOf(selectedDestination.type)} · ${selectedDestination.masked ?? selectedDestination.identifierMasked ?? ""}`}
                 railName={destinationNameOf(selectedDestination.type)}
+                // The last one that can receive money: no other live row is left in the server's
+                // own list. Every other row on this page is either the one being archived or one
+                // that is already out of the list. The second arm is every shape where the rows
+                // left cannot be paid yet - a rail waiting on its account, or one inside its
+                // cooling window. It is cannotBePaidNow, the predicate the amber line above counts,
+                // so this and that line cannot disagree about whether a rail can be paid.
+                leftBehind={
+                  otherLiveDestinations.length === 0
+                    ? "none"
+                    : otherLiveDestinations.every((other) => cannotBePaidNow(other))
+                      ? "unpayable"
+                      : null
+                }
                 onArchived={() => {
                   // Same rule as the create form: re-read rather than render the 200 body.
                   queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });

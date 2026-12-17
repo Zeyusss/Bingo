@@ -322,3 +322,87 @@ it("offers nothing to choose when every saved destination is retired", async () 
   // print over an empty select, asserting an account the seller does not have.
   expect(screen.queryByText(/has not been checked yet/)).toBeNull();
 });
+
+// The sentence the last-destination confirmation carries is about what is left after the write, so
+// it belongs to the list the server sent, not to anything this page counts. Two live rows in the
+// payload: archiving the selected one leaves the other, and the sentence would be false. One live
+// row: it is the last, and the seller reads it before the click.
+it("says the seller is down to their last destination only when the server's list has one left", async () => {
+  const vodafoneName = `${destinationNameOf(vodafoneRow.type)} · ${vodafoneRow.masked}`;
+  const handName = `${destinationNameOf(handTransferRow.type)} · ${handTransferRow.masked}`;
+
+  serve([vodafoneRow, handTransferRow]);
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: `Archive ${vodafoneName}` }));
+  expect(screen.queryByText(/no other payout destination/)).toBeNull();
+  // The confirmation is open, so the absence is about the sentence and not about the panel.
+  expect(screen.getByText(new RegExp(`Archive ${escapeRegExp(vodafoneName)}\\?`))).toBeTruthy();
+
+  cleanup();
+  serve([vodafoneRow]);
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: `Archive ${vodafoneName}` }));
+  expect(
+    screen.getByText(
+      "You have no other payout destination, so after this none can receive your money until you add one.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(`Archive ${handName}`)).toBeNull();
+});
+
+// The shape the reviewer drove on #2085: one payable rail and one that is saved but cannot receive
+// money yet. The picker in front of the seller lists two destinations, so the sentence that says
+// they have no other one is false about their own account - and it points them at adding a third
+// instead of finishing the one they have.
+it("points at the destination they already have when the other one cannot be paid yet", async () => {
+  const vodafoneName = `${destinationNameOf(vodafoneRow.type)} · ${vodafoneRow.masked}`;
+  const payoneerName = `${destinationNameOf(payoneerRow.type)} · ${payoneerRow.masked}`;
+
+  serve([vodafoneRow, payoneerRow]);
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: `Archive ${vodafoneName}` }));
+
+  expect(
+    screen.getByText(
+      "You have no other payout destination that can receive money yet, so after this none can until that one is ready to use.",
+    ),
+  ).toBeTruthy();
+  // The other form is the one that would be false here, and it is not on screen.
+  expect(
+    screen.queryByText(
+      "You have no other payout destination, so after this none can receive your money until you add one.",
+    ),
+  ).toBeNull();
+  // The destination it points at is on the page, which is what makes the sentence true.
+  expect(optionText()).toContain(payoneerName.split(" · ")[0]);
+});
+
+// The cooling shape takes the same sentence. A seller with one working rail and one inside its
+// cooling window, archiving the working one, used to hear nothing at all and then find at
+// withdrawal time that the only rail left could not pay them yet - which is the absence-reads-as-
+// fine defect in the one place a seller cannot undo.
+it("takes the same form for a destination that is cooling, not just one waiting on its account", async () => {
+  const vodafoneName = `${destinationNameOf(vodafoneRow.type)} · ${vodafoneRow.masked}`;
+  const coolingRow = {
+    ...handTransferRow,
+    id: "dest-cooling",
+    masked: "•••• 7777",
+    capability: { state: "live", payable: true, reason: null },
+    payableAfter: new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString(),
+  };
+
+  serve([vodafoneRow, coolingRow]);
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: `Archive ${vodafoneName}` }));
+
+  expect(
+    screen.getByText(
+      "You have no other payout destination that can receive money yet, so after this none can until that one is ready to use.",
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.queryByText(
+      "You have no other payout destination, so after this none can receive your money until you add one.",
+    ),
+  ).toBeNull();
+});

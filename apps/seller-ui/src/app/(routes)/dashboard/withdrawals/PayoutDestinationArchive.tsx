@@ -25,11 +25,25 @@ export type PayoutDestinationArchiveProps = {
    * stacked words, and two rails still differ by their names.
    */
   railName: string;
+  /**
+   * What is left to receive money after this row is archived, as the page reads it from the list
+   * the server returned.
+   *
+   * Three answers, not a boolean, because two different sentences are true here and they send the
+   * seller to two different fixes: nothing else at all, or nothing else that can receive money
+   * *yet* - a row that is saved but not payable, where the fix is to finish setting that one up
+   * rather than to add another. A count this component kept would be one write out of date the
+   * moment the route answered, so it is passed in.
+   */
+  leftBehind: ArchiveLeftBehind;
   /** Called after the route confirms the row is archived. The page re-reads its queries. */
   onArchived: () => void;
 };
 
-export const PayoutDestinationArchive = ({ destinationId, label, railName, onArchived }: PayoutDestinationArchiveProps) => {
+/** What the archive leaves the seller able to be paid on, read off the destinations the server sent. */
+export type ArchiveLeftBehind = "none" | "unpayable" | null;
+
+export const PayoutDestinationArchive = ({ destinationId, label, railName, leftBehind, onArchived }: PayoutDestinationArchiveProps) => {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +106,29 @@ export const PayoutDestinationArchive = ({ destinationId, label, railName, onArc
         Archive {label}? This can't be undone, and no new withdrawal can use it. Any request
         already made to it stays on your requests list, where you can see where it stands.
       </p>
+      {/* The last destination is the one case where archiving leaves the seller with nowhere for
+          their money to go. It is its own line rather than a fourth sentence in the paragraph
+          above: it is a different fact (not what archiving does to this row, but what is left
+          afterwards), and a reader skimming the confirmation should not have to find it inside
+          the sentence about unfinished requests.
+
+          Two forms, because two different things are true. On the second, the picker in front of
+          the seller still lists another destination - it cannot receive money yet - so a sentence
+          saying they have none is false about their own account, and "add one" sends them to the
+          wrong screen. Its remedy clause is deliberately neutral: the shape covers a rail waiting
+          on its account and a rail inside its cooling window, and the specific fix for each is
+          already in the amber line above the picker, which this must not try to repeat. */}
+      {leftBehind === "none" ? (
+        <p className="mt-1 text-sm text-gray-700">
+          You have no other payout destination, so after this none can receive your money until you
+          add one.
+        </p>
+      ) : leftBehind === "unpayable" ? (
+        <p className="mt-1 text-sm text-gray-700">
+          You have no other payout destination that can receive money yet, so after this none can
+          until that one is ready to use.
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 ring-1 ring-red-200">
           {error}
@@ -112,7 +149,16 @@ export const PayoutDestinationArchive = ({ destinationId, label, railName, onArc
         >
           {busy ? "Archiving…" : `Archive ${railName}`}
         </button>
-        <button type="button" onClick={() => setConfirming(false)} className="text-sm text-gray-600">
+        {/* Not dismissible while the request is in flight. The route writes archivedAt and there is
+            no unarchive anywhere in the tree, so a seller who pressed "Keep it" after the write
+            had left would be told they kept a destination that is already gone - the one state on
+            this page where the panel's own control can lie about what happened. */}
+        <button
+          type="button"
+          onClick={() => setConfirming(false)}
+          disabled={busy}
+          className="text-sm text-gray-600 disabled:cursor-not-allowed disabled:opacity-60"
+        >
           Keep it
         </button>
       </div>

@@ -44,8 +44,16 @@ const archiveTrigger = new RegExp(`^archive ${escapeRegExp(RAIL)} `, "i");
 // trigger's and an anchored pattern tells the two states apart.
 const archiveCommit = new RegExp(`^archive ${escapeRegExp(RAIL)}$`, "i");
 
-const setup = (onArchived = jest.fn()) => {
-  render(<PayoutDestinationArchive destinationId="dest-1" label={LABEL} railName={RAIL} onArchived={onArchived} />);
+const setup = (onArchived = jest.fn(), leftBehind: "none" | "unpayable" | null = null) => {
+  render(
+    <PayoutDestinationArchive
+      destinationId="dest-1"
+      label={LABEL}
+      railName={RAIL}
+      leftBehind={leftBehind}
+      onArchived={onArchived}
+    />,
+  );
   return onArchived;
 };
 
@@ -146,5 +154,89 @@ describe("archiving a payout destination", () => {
     expect(http.delete).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: archiveTrigger })).toBeTruthy();
     expect(onArchived).not.toHaveBeenCalled();
+  });
+
+  // The last destination is the one shape where archiving leaves the seller with nowhere for
+  // their money to go, and it is the fact the confirmation must carry. It is its own line under
+  // the three sentences, in these words: the reason is in the sentence - the fact first, then
+  // what follows from it - so it is asserted whole rather than by fragment.
+  it("says what is left afterwards when this is the last destination, on its own line", () => {
+    setup(jest.fn(), "none");
+
+    fireEvent.click(screen.getByRole("button", { name: archiveTrigger }));
+
+    const last = screen.getByText(
+      "You have no other payout destination, so after this none can receive your money until you add one.",
+    );
+    expect(last).toBeTruthy();
+    // Its own paragraph, not a fourth sentence appended to the confirmation: the paragraph above
+    // is one promise about this row, and this is a different fact about what is left.
+    expect(panelParagraph()).not.toContain("no other payout destination");
+    expect(last.textContent).not.toContain("Archive");
+  });
+
+  // The third form, and the reason the prop is not a boolean: another destination is saved and the
+  // picker still lists it, it just cannot receive money yet. One sentence for both shapes told a
+  // seller with a saved Payoneer account that they had no other destination, and sent them to add
+  // one instead of using the one in front of them. The remedy clause is neutral on purpose: the
+  // shape covers a rail waiting on its account and a rail inside its cooling window, and the
+  // specific fix for each is in the amber line above the picker.
+  it("points at the destination they have when none of the others can be paid yet", () => {
+    setup(jest.fn(), "unpayable");
+
+    fireEvent.click(screen.getByRole("button", { name: archiveTrigger }));
+
+    const unpayable = screen.getByText(
+      "You have no other payout destination that can receive money yet, so after this none can until that one is ready to use.",
+    );
+    expect(unpayable).toBeTruthy();
+    // The two forms are different sentences, and the one about having none is not on screen.
+    expect(
+      screen.queryByText(
+        "You have no other payout destination, so after this none can receive your money until you add one.",
+      ),
+    ).toBeNull();
+    // Still its own line, under the confirmation rather than inside it.
+    expect(panelParagraph()).not.toContain("no other payout destination");
+  });
+
+  // The other half of that switch, and the one a seller with two rails reads: the sentence is
+  // about the last one, so on any other row it would be false.
+  it("says nothing about it while another destination can still receive money", () => {
+    setup(jest.fn(), null);
+
+    fireEvent.click(screen.getByRole("button", { name: archiveTrigger }));
+
+    expect(screen.queryByText(/no other payout destination/)).toBeNull();
+    // And the confirmation itself is unchanged by the switch.
+    expect(panelParagraph()).toBe(
+      `Archive ${LABEL}? This can't be undone, and no new withdrawal can use it. ` +
+        "Any request already made to it stays on your requests list, where you can see where it stands.",
+    );
+  });
+
+  // Archiving is one-way and there is no unarchive route, so a seller who dismisses the panel
+  // while the request is in flight is told they kept a destination that is already gone. The
+  // control that says "Keep it" is dead for as long as the write is out.
+  it("cannot be dismissed while the archive is being sent", async () => {
+    let land: (value: unknown) => void = () => {};
+    http.delete.mockReturnValueOnce(new Promise((resolve) => {
+      land = resolve;
+    }));
+    const onArchived = setup();
+
+    fireEvent.click(screen.getByRole("button", { name: archiveTrigger }));
+    fireEvent.click(screen.getByRole("button", { name: archiveCommit }));
+
+    const keep = screen.getByRole("button", { name: /keep it/i }) as HTMLButtonElement;
+    expect(keep.disabled).toBe(true);
+    fireEvent.click(keep);
+    // Still open, and still saying it is sending: the panel did not close on the click.
+    expect(screen.getByRole("button", { name: /archiving/i })).toBeTruthy();
+
+    land({ status: 200, data: { success: true } });
+    await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1));
+    // And once it has landed the panel is gone, so there is no state left to dismiss into.
+    expect(screen.queryByRole("button", { name: /keep it/i })).toBeNull();
   });
 });
