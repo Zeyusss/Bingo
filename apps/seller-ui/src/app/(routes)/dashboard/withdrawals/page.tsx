@@ -1385,7 +1385,7 @@ const WithdrawalsPage = () => {
                     queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
                     queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
                     toast.success(
-  "Destination archived. You can't undo this, and new withdrawals can't use it. Money already requested still goes to it.",
+  "Destination archived. No new withdrawal can use it.",
 );
                   }}
                 />
@@ -1787,7 +1787,7 @@ const WithdrawalsPage = () => {
                   queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });
                   setDestinationId("");
                   toast.success(
-  "Destination archived. You can't undo this, and new withdrawals can't use it. Money already requested still goes to it.",
+  "Destination archived. No new withdrawal can use it.",
 );
                 }}
               />

@@ -4,10 +4,12 @@
 // Archiving a destination from the row that names it.
 //
 // The route was there and nothing called it. What this pins is the two-step control: the
-// confirmation names the destination and says what archiving does not do (money already
-// requested keeps going to it), the request goes to the id, and the page re-reads rather than
-// rendering the response - the same rule the create form follows, because a row rendered from
-// a 200 body is a row that can disagree with the next read.
+// confirmation names the destination, says the act cannot be undone and that no new withdrawal
+// can use it, and points at the requests list for the ones already made - it does not promise
+// that those still pay out, because on the never-checked arm they do not. The request goes to
+// the id, and the page re-reads rather than rendering the response - the same rule the create
+// form follows, because a row rendered from a 200 body is a row that can disagree with the next
+// read.
 //
 // The refusal case is the one worth having: the route refuses while a withdrawal on this
 // destination is unfinished, and the seller must read that sentence here rather than as a
@@ -55,18 +57,27 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+// The confirmation paragraph as one string, whitespace collapsed the way the DOM renders it.
+const panelParagraph = () =>
+  (screen.getByText(/^Archive .*\?/).textContent ?? "").replace(/\s+/g, " ").trim();
+
 describe("archiving a payout destination", () => {
-  it("asks first, and names the destination and what archiving does not do", () => {
+  it("asks first, and states the whole promise before anything is sent", () => {
     const onArchived = setup();
 
     fireEvent.click(screen.getByRole("button", { name: archiveTrigger }));
 
     // Nothing has been sent by asking.
     expect(http.delete).not.toHaveBeenCalled();
-    // The panel names the destination it is about, and the name comes from the same value the
-    // label prop is built from - so this follows a reworded rail rather than pinning it.
-    expect(screen.getByText(new RegExp(`Archive ${escapeRegExp(LABEL)}\\?`))).toBeTruthy();
-    expect(screen.getByText(/Money already requested keeps going to it/)).toBeTruthy();
+    // The whole paragraph, compared as one string with the label interpolated: the three clauses
+    // are one promise and each of them is load-bearing - the destination is named, the act cannot
+    // be undone, no new withdrawal can use it, and the requests already made are pointed at
+    // instead of promised a payout. Fragment assertions let "This can't be undone, and" be deleted
+    // with every case still green, which is the defect the clause was added to fix.
+    expect(panelParagraph()).toBe(
+      `Archive ${LABEL}? This can't be undone, and no new withdrawal can use it. ` +
+        "Any request already made to it stays on your requests list, where you can see where it stands.",
+    );
     expect(onArchived).not.toHaveBeenCalled();
   });
 

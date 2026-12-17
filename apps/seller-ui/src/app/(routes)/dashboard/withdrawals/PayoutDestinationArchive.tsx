@@ -89,8 +89,8 @@ export const PayoutDestinationArchive = ({ destinationId, label, railName, onArc
   return (
     <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50 p-3">
       <p className="text-sm text-gray-700">
-        Archive {label}? Money already requested keeps going to it, and no new withdrawal can use
-        it.
+        Archive {label}? This can't be undone, and no new withdrawal can use it. Any request
+        already made to it stays on your requests list, where you can see where it stands.
       </p>
       {error ? (
         <p role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 ring-1 ring-red-200">
