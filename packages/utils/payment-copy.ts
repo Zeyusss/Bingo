@@ -346,7 +346,11 @@ export const paymentFiguresOf = ({
   totalMajor: number | string | null | undefined;
   /** Whether any money arrived at all, read from the fold when the order has a log. */
   moneyArrived: boolean;
-  /** The row's settled figure, read only when the order has no log. */
+  /**
+   * The row's settled figure: the money that actually moved, `refundSettledMinor`. It wins
+   * wherever it is present; the fold's figure is the fallback for a row written before the
+   * column existed, which has no marker to read.
+   */
   settledMinor?: number | null;
   /** The row's own refund status, read only when the order has no log. */
   refundStatus?: string | null;
@@ -364,10 +368,29 @@ export const paymentFiguresOf = ({
   refundHandPaid?: boolean;
 }): PaymentFigure[] => {
   const totalMinor = toMinorUnits(totalMajor);
-  // The log's figure wins when the order has one, the row's only when it has none: the
-  // column is a projection other writers also set, and a page that picks for itself is
-  // how one row came to print two stories about one payment.
+  // What moved, and what the log recorded as owed back. The row's settled column counts money that
+  // actually moved (`refundSettledMinor`, order-refund-record.ts:237); the fold's `refundedMinor`
+  // adds up what each refund EVENT committed, so on a manual_pending row and on a provider refund
+  // alike it is the figure the buyer was told they would get rather than the figure they got - 300
+  // printed over a settled column of 150.
+  //
+  // So a non-zero column wins and the fold is the fallback. Two reasons the fallback is part of the
+  // fix rather than a nicety. A row written before the column existed carries no marker, and its
+  // status saying the whole refund returned is the only evidence there is. And a column holding 0
+  // is the lag window, not "nothing moved": a refund is recorded on the order before the settled
+  // column is written, so a row can carry 0 for a moment after its log says the money came back -
+  // and printing nothing there tells the buyer nothing returned when it did.
+  const columnSettled =
+    settledMinor !== null && settledMinor !== undefined && Math.round(Number(settledMinor)) > 0;
   const settled = Math.max(
+    0,
+    Math.round(Number(columnSettled ? settledMinor : state ? (state.refundedMinor ?? 0) : 0)),
+  );
+  // The label still asks the question it asked before this fix. Which label sits over the figure is
+  // a copy decision and this cut does not make it: a row whose status and settled figure disagree
+  // about a part keeps "Total Paid" because this value has not moved, while the figure printed
+  // under whichever label is picked is the money that moved (`settled` above).
+  const settledForLabel = Math.max(
     0,
     Math.round(Number(state ? (state.refundedMinor ?? 0) : (settledMinor ?? 0))),
   );
@@ -385,8 +408,9 @@ export const paymentFiguresOf = ({
   // all for a refund recorded on the row.
   const backInFull = refundCameBackInFull(refundView, null, null);
   const rowSettled = Math.max(0, Math.round(Number(settledMinor ?? 0)));
-  // The log's figure still wins where the fold has one: `settled` is non-zero only when the
-  // fold recorded a refund, and the two cannot disagree about a refund both of them saw.
+  // The larger of two records of the same refund: the column where it holds a figure above zero,
+  // and the fold otherwise - including the window where the column has not been written yet, where
+  // the fold's committed figure is the only one there is and is printed until the column catches up.
   const settledBack = Math.max(settled, backInFull ? rowSettled : 0);
 
   // The same predicate the sentence layer calls: the figure arbitrates where there is one, so
@@ -401,7 +425,7 @@ export const paymentFiguresOf = ({
   // settled column is the amount the person has yet to pay, and the money block is the only place the
   // buyer can see it. Without this the block would drop the figure the sentence under it is about.
   const owedHandMinor = refundHandPaid ? rowSettled : 0;
-  const relabel = Boolean(state && settled > 0) || cameBackInFull || owedHandMinor > 0;
+  const relabel = Boolean(state && settledForLabel > 0) || cameBackInFull || owedHandMinor > 0;
   if (relabel) {
     figures[0] = { label: PAYMENT_FIGURE_LABEL.orderTotal, value: formatEgp(totalMajor) };
     // The fold's figure when it has one, the row's owed amount when the fold records nothing - the

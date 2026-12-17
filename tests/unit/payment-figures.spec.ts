@@ -544,3 +544,51 @@ describe("a cash order whose money state is paid", () => {
     ).toBeNull();
   });
 });
+
+describe("the settled column is the money that moved, and it wins over the fold", () => {
+  // Row 1880. The fold's `refundedMinor` adds up what each refund EVENT committed, so on a row
+  // whose refund was recorded but whose money moved by less, it holds the commitment - 300.00
+  // printed over a settled column of 150.00 told the buyer 300 came back when 150 did. The column
+  // is the figure that actually moved (`refundSettledMinor`), so a present column wins.
+  it("takes the column on a hand-paid row, not the commitment the fold added up", () => {
+    const printed = figures(
+      paymentFiguresOf({
+        state: { moneyState: "refund_pending", refundedMinor: 30000 },
+        totalMajor: 5000,
+        moneyArrived: true,
+        refundHandPaid: true,
+        settledMinor: 15000,
+      })
+    );
+    expect(printed).toContain("Refund owed: 150.00 EGP");
+    expect(printed).not.toContain("Refund owed: 300.00 EGP");
+  });
+
+  it("takes the column on a provider refund, where the two disagree the same way", () => {
+    const printed = figures(
+      paymentFiguresOf({
+        state: { moneyState: "partly_refunded", refundedMinor: 30000 },
+        totalMajor: 5000,
+        moneyArrived: true,
+        settledMinor: 15000,
+      })
+    );
+    expect(printed).toContain("Refunded: 150.00 EGP");
+    expect(printed).not.toContain("Refunded: 300.00 EGP");
+  });
+
+  it("keeps the fold's figure on a row that carries no column at all", () => {
+    // The fallback is part of the fix: a row written before the column existed has no marker, and
+    // its fold is the only evidence of the refund. Absent is not zero, so this row is not read as
+    // "nothing moved" - which is what a fix that silenced both figures would have done.
+    const printed = figures(
+      paymentFiguresOf({
+        state: { moneyState: "partly_refunded", refundedMinor: 15000 },
+        totalMajor: 5000,
+        moneyArrived: true,
+        settledMinor: null,
+      })
+    );
+    expect(printed).toContain("Refunded: 150.00 EGP");
+  });
+});

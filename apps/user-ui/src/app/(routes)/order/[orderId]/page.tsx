@@ -950,10 +950,10 @@ const page = () => {
   const refundWord = order
     ? refundWordInsteadOfPaid({ ...order, state: order.state ?? null }, columnPaymentWord)
     : null;
-  // The figures under the sentence come from the fold too: the order's total and the
-  // refund the log added up, so a refund no longer prints above a total that ignores
-  // it. Without a log the column is the whole truth, which is what the module falls
-  // back to.
+  // The figures under the sentence: the order's total, and what came back. The settled column is
+  // the money that moved and it wins wherever it is present; the fold's refunded total is the
+  // fallback for a row written before that column existed. Without a log the column is the whole
+  // truth, which is what the module falls back to.
   const paymentFigures = paymentFiguresOf({
     moneyOutcome,
     // The block reads the refund state as well as the fold: a refund settled on the row never
@@ -964,8 +964,9 @@ const page = () => {
     state: order?.state,
     totalMajor: order?.total,
     moneyArrived,
-    // Read only when the order has no log: with a log the fold's own settled total is
-    // the figure, and the module picks between them so the page does not.
+    // The row's settled column, as every other reader of it takes it. A 0 and an absent column both
+    // fall to the fold's figure below, because the module's test is a column that holds a figure
+    // greater than zero - so this default changes nothing and is here for the type only.
     settledMinor: order?.refundSettledMinor ?? 0,
     refundStatus: order?.refundStatus ?? null,
     // Nothing went through the platform, so nothing is owed back through it. The cash
