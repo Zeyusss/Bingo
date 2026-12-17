@@ -743,6 +743,8 @@ describe("settlePendingRefund", () => {
           // the queue would read "nothing left to refund" on an order that owes
           // everything.
           refundOwedMinor: 100_00,
+          // Priced by the sweep from the row, and recorded as such.
+          refundOwedSource: "cap",
           // The marker this cap is measured from, written with it: nothing has gone
           // back on this order, so the whole cap is still owed (row 1300).
           refundSettledBaseMinor: 0,

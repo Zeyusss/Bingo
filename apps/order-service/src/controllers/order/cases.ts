@@ -2493,7 +2493,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             // The cap and the marker it is measured from land together, or a later settlement is
             // counted against an obligation older than the one this figure was priced for.
             ...(owedMinor !== null
-              ? { refundOwedMinor: owedMinor, refundSettledBaseMinor: settledBaseMinor }
+              ? { refundOwedMinor: owedMinor, refundOwedSource: "person", refundSettledBaseMinor: settledBaseMinor }
               : {}),
             updatedAt: now,
           },

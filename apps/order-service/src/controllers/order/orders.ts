@@ -2762,10 +2762,13 @@ export const createOrder = async (
                     : `${why} A person has to confirm it at the payment provider before this order is settled.`,
               ...(owesNothingYet
                 ? {
+                    // Priced by this route from the row, not chosen by a person, and written
+                    // beside the figure so a cap and its provenance are one statement.
                     refundOwedMinor: Math.max(
                       0,
                       orderMinor - Math.round(Number(order.refundedMinor ?? 0))
                     ),
+                    refundOwedSource: "cap",
                     // The marker this cap is measured from, taken from the same row the
                     // cap's own refundedMinor came from (row 1300). A separate read is a
                     // second instant: a settlement landing between the row load and that
@@ -5385,10 +5388,13 @@ export const resolveDeliveryDispute = async (
                         // the whole order total by every path that commits a
                         // refund, so it cannot answer this on the rows the queue
                         // holds.
+                        // Priced by this route from the row, not chosen by a person, and written
+                        // beside the figure so a cap and its provenance are one statement.
                         refundOwedMinor: Math.max(
                           0,
                           orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
                         ),
+                        refundOwedSource: "cap",
                         // The marker this cap is measured from, from the same row the
                         // cap came from, so both figures are from one instant (row 1300).
                         refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))),
@@ -5594,10 +5600,15 @@ export const resolveDeliveryDispute = async (
                 refundOutcome === "manual"
                   ? refundMessage || "The payment provider did not send this refund."
                   : null,
+              // Priced by this route from the row, not chosen by a person - and absent wherever the
+              // figure is absent, so a row with no cap never claims a source for one. A spread rather
+              // than a conditional value, so the source lands with the figure and a scan reading the
+              // text sees a literal rather than an expression.
               refundOwedMinor:
                 refundOutcome === "refunded"
                   ? null
                   : Math.max(0, orderTotalMinor(order.total) - refundedMinor),
+              ...(refundOutcome === "refunded" ? {} : { refundOwedSource: "cap" }),
               // Written with the cap and cleared with it: a base that outlives its cap
               // prices the next cap against a figure from an older obligation (row 1300).
               // Written with the cap and cleared with it, from the same row the cap came
@@ -8232,10 +8243,13 @@ export const cancelOrder = async (
         // without it every new row lands with no amount recorded. A pending
         // refund carries it too: a pending refund that stops retrying is
         // listed by the queue, and the money is not back either.
+        // Priced by this route from the row, not chosen by a person; absent wherever the figure is,
+        // so a row with no cap never claims a source for one.
         refundOwedMinor:
           refundStatus === "manual" || refundStatus === "pending"
             ? Math.max(0, totalMinor - refundedMinor)
             : null,
+        ...(refundStatus === "manual" || refundStatus === "pending" ? { refundOwedSource: "cap" } : {}),
         // Written with the cap and cleared with it, from the same row the cap came
         // from: a base read separately is a second instant (row 1300).
         refundSettledBaseMinor:

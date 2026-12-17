@@ -2430,8 +2430,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                     refundNote: providerError
                       ? `A hand refund was started and has not been finished: ${providerError}`
                       : "A hand refund was started and has not been finished.",
-                    // The decision's own amount is what the person has to send.
+                    // The decision's own amount is what the person has to send, and it is a
+                    // person's figure: the amount came from the decision, so the row records that
+                    // rather than leaving null to mean both "a person chose this" and "the column
+                    // did not exist".
                     refundOwedMinor: check.amountMinor,
+                    refundOwedSource: "person",
                     // The marker this obligation is measured from, so the queue and the
                     // settle route can tell money that settled after the decision from
                     // money that settled before it (row 1300).

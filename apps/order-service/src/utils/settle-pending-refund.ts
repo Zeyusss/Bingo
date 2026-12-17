@@ -715,7 +715,9 @@ export const settlePendingRefund = async (
         ...(Number.isFinite(totalMinor) ? { refundedMinor: totalMinor } : {}),
         // Why the queue row exists, written with the status that puts it there - or no cap at all,
         // with the base cleared beside it, when there is no figure to write.
+        // The sweep priced this cap from the row; a row with no figure records no source either.
         refundOwedMinor: capPriced ? owedMinor : null,
+        ...(capPriced ? { refundOwedSource: "cap" } : {}),
         // The marker this cap is measured from, written with it.
         refundSettledBaseMinor: capPriced
           ? Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
@@ -1099,7 +1101,9 @@ export const settlePendingRefund = async (
         ...(cash
           ? {
               refundedMinor: orderTotalMinor(order.total),
+              // Priced by this sweep from the row, not chosen by a person.
               refundOwedMinor: owedMinor,
+              refundOwedSource: "cap",
               refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
             }
           : {}),

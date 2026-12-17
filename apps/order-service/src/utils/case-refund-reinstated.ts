@@ -573,6 +573,7 @@ const repriceForClearedLoss = async (
           data: {
             refundStatus: "manual_pending",
             refundOwedMinor: decisionMinor,
+            refundOwedSource: "person",
             refundSettledBaseMinor: settledBaseMinor,
             refundNote: OWED_AGAIN_NOTE,
             refundLastAttemptAt: now,

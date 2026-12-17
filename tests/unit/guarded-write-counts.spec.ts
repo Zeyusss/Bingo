@@ -174,7 +174,7 @@ const SCHEMA = {
     "needsReconciliationAt", "reconciliationReason", "reconciliationKind",
     "reconciliationClearedAt", "reconciliationClearedBy", "reconciliationClearedReason",
     "chargebackLostMinor", "chargebackLostAt", "chargebackDisputeId", "refundAttempts",
-    "refundLastAttemptAt", "refundNotifiedAt", "refundNote", "refundOwedMinor", "sweepAttemptedAt",
+    "refundLastAttemptAt", "refundNotifiedAt", "refundNote", "refundOwedMinor", "refundOwedSource", "sweepAttemptedAt",
     "paidIntentSeenAt", "notifyPendingAt", "notifiedAt", "notifyAttempts", "lastNotifyError",
     "notifyLeaseUntil", "notifyAbandonedAt", "lastPaymentError", "paymentFailureCount",
     "estimatedDeliveryAt", "estimatedDeliverySource", "fundsFrozenAt", "openCaseId",

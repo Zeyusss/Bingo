@@ -533,6 +533,9 @@ describe("a card order cancelled for the buyer", () => {
       // The queue shows the provider's own words and what is still to be sent.
       refundNote: "no payment intent",
       refundOwedMinor: 250_00,
+      // Where the figure came from: this route priced it from the row, so the row records
+      // that rather than leaving null to mean both "a person chose this" and "pre-column".
+      refundOwedSource: "cap",
       // The marker this cap is measured from, from the row the cap came from: this
       // order has nothing back, so the whole cap is owed (row 1300).
       refundSettledBaseMinor: 0,

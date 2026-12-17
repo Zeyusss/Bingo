@@ -860,14 +860,25 @@ model orders {
   // person priced at the full order total and a row a backfill INFERRED to be the
   // full total are byte-identical in `refundOwedMinor`.
   //
-  // "case" means a case recorded the amount; "inferred" means the order total stood
-  // in for one. NULL MEANS TWO THINGS and neither is "a person did not choose this":
-  // a row priced before this column existed, and a row a person priced by hand -
-  // the live writers (cases.ts, orders.ts) set refundOwedMinor and not this column.
-  // So this answers "has the backfill run over this row", and NOT "did a person
-  // choose this figure". A repair selecting the inferred rows must select
-  // { refundOwedSource: "inferred" } and never { not: "case" }, which would sweep up
-  // every hand-priced row and relabel a person's decision as inferred.
+  // Four writers, and each records its own literal:
+  //
+  //   "person"    a person chose the figure - the case decision's amount, a figure an
+  //               operator typed on the case, or that decision reinstated;
+  //   "cap"       the code priced it from the row's own figures - the order total less
+  //               what was refunded - on the cancel door, the dispute route, the sweep
+  //               and the cash arm. Nobody chose it; it is arithmetic over one instant;
+  //   "case"      the backfill read a case's recorded decision amount;
+  //   "inferred"  the backfill stood the order total in for one.
+  //
+  // NULL NOW MEANS ONE THING: the row was priced before this column existed. That was
+  // the whole point of stamping the live writers - while they wrote the figure and not
+  // the source, null covered a person's decision as well as a pre-column row, and a
+  // repair written as { not: "case" } swept up every hand-priced row and relabelled a
+  // person's decision as inferred.
+  //
+  // A repair still selects by the literal it means: { refundOwedSource: "inferred" } for
+  // the rows a backfill guessed, { refundOwedSource: "person" } for the ones a person
+  // chose, and never { not: ... } for either.
   refundOwedSource        String?
   // When the abandonment sweep last looked at this order and left it alone,
   // because its payment intent was still live. Without it the sweep page

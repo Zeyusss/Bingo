@@ -413,7 +413,13 @@ export const cancelOrderClaim = async (
               // price it from the payment record instead.
               ...(queuedCap.owedMinor === null
                 ? {}
-                : { refundOwedMinor: queuedCap.owedMinor, refundSettledBaseMinor: queuedCap.baseMinor }),
+                : {
+                    // Priced by this door from the row, not chosen by a person, written beside the
+                    // figure so the cap and its provenance are one statement.
+                    refundOwedMinor: queuedCap.owedMinor,
+                    refundOwedSource: "cap",
+                    refundSettledBaseMinor: queuedCap.baseMinor,
+                  }),
             }
         : {}),
       ...(options.extraData ?? {}),
