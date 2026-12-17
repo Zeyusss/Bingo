@@ -105,8 +105,12 @@ function annotationsFor(text, flavour) {
         continue;
       }
       // A word list is a cheap early skip and nothing more: it cannot know the next complaint
-      // the runner invents, so the decision below does not rest on it.
-      if (COMPLAINT_SHAPE.test(name)) continue;
+      // the runner invents, so the decision below does not rest on it. It applies only inside a
+      // console block, because a case's own name can begin with one of these words - a real case
+      // called "error path names the seller" was reported as an unnamed file, since the word list
+      // ran before the body check that would have named it. Outside a console block the body rule
+      // already carries the decision.
+      if (inConsole && COMPLAINT_SHAPE.test(name)) continue;
       const body = bodyKind(index);
       if (inConsole) {
         // Inside a console block only an assertion or an error line under the bullet ends the

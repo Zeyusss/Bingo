@@ -232,6 +232,28 @@ describe("a complaint is not a case", () => {
     expect(found.some((item: Found) => /Warning/.test(item.name))).toBe(false);
   });
 
+  it("names a case whose own name begins with a complaint word, when it carries a body", () => {
+    // The word list exists to skip the runner's complaints, and it was applied to every header
+    // before the body check - so a real failing case whose name begins "error:" was reported as an
+    // unnamed file. A case header is a header because jest prints the assertion under it, and that
+    // decision does not depend on what the case is called.
+    const log = [
+      "FAIL tests/unit/seller.spec.ts",
+      "  ● error: names the seller, and not the buyer",
+      "",
+      "    expect(received).toBe(expected)",
+      "",
+      "    Expected: \"seller\"",
+      "    Received: \"buyer\"",
+      "",
+      "Tests:       1 failed, 0 passed, 1 total",
+    ].join("\n");
+    const found = annotationsFor(log, "jest");
+    const cases = found.filter((item: Found) => item.kind === "case");
+    expect(cases.map((item: Found) => item.name)).toEqual(["error: names the seller, and not the buyer"]);
+    expect(cases[0].file).toBe("tests/unit/seller.spec.ts");
+  });
+
   it("says the spec failed and names no case rather than guessing one", () => {
     // The honest direction: an output this annotator cannot read costs a reader one look at the
     // log, and a plausible-looking wrong name costs them a search for a case nobody wrote.
