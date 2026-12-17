@@ -30,7 +30,7 @@ import React from "react";
 import { render, waitFor, cleanup, screen, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
-import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import WithdrawalsPage, { destinationNameOf } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
 
 const http = axiosInstance as any;
 
@@ -81,6 +81,18 @@ const vodafoneRow = {
   remainingTodayMinor: 6000000,
   remainingThisMonthMinor: 20000000,
 };
+
+// The names the page prints, built from the page's own table rather than typed here. The row is
+// found by its label, the control by "Archive " plus that label, and the confirmation by the same
+// pair again - one value each, so a reworded rail name does not red a case about which row a
+// control belongs to. Typing them is what pinned "Stripe" in four places.
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const stripeName = `${destinationNameOf(stripeRow.type)} · ${stripeRow.masked}`;
+const stripeRowLabel = new RegExp(escapeRegExp(stripeName));
+const stripeTrigger = `Archive ${stripeName}`;
+// The panel's own sentence begins with the trigger and goes on to say what archiving does not do,
+// so this one is a pattern over the same value rather than an exact string.
+const stripeConfirmation = new RegExp(escapeRegExp(stripeTrigger));
 
 const handTransferRow = {
   id: "dest-manual",
@@ -146,9 +158,9 @@ it("does not offer a retired destination as a choice, and says at the top that i
   // The reason, in the endpoint's words, on the page rather than behind a submit.
   expect(screen.getByText(RETIRED_SENTENCE)).toBeTruthy();
   // The row is still named, so the seller can see which destination it is.
-  expect(screen.getByText(/Stripe · •••• 4242/, { selector: "p" })).toBeTruthy();
+  expect(screen.getByText(stripeRowLabel, { selector: "p" })).toBeTruthy();
   // And it is not in the select: the only option is the rail that can actually be paid.
-  await waitFor(() => expect(optionText()).toContain("Vodafone Cash"));
+  await waitFor(() => expect(optionText()).toContain(destinationNameOf(vodafoneRow.type)));
   expect(optionText()).not.toMatch(/stripe/i);
 });
 
@@ -162,25 +174,26 @@ it("offers the archive control on the retired row itself, and names that row in 
   renderPage();
 
   await waitFor(() => expect(screen.getByText(/A payout destination you saved is retired/)).toBeTruthy());
-  const retiredRow = screen.getByText(/Stripe · •••• 4242/, { selector: "p" }).closest("li");
+  const retiredRow = screen.getByText(stripeRowLabel, { selector: "p" }).closest("li");
   expect(retiredRow).toBeTruthy();
+
 
   // The control is inside the retired row, not only beside the picker: the picker's own control
   // is there too, for the live destination it has selected.
-  const control = within(retiredRow as HTMLElement).getByText("Archive Stripe · •••• 4242");
+  const control = within(retiredRow as HTMLElement).getByText(stripeTrigger);
   expect(screen.getAllByText(/^Archive /).length).toBe(2);
 
   // Two archive controls can be on this page at once and they archive different rails. A bare
   // "Archive this destination" on both read the same while doing different things, and there is
   // no unarchive route - so each one names the rail it stops.
   const names = screen.getAllByText(/^Archive /).map((node) => (node.textContent ?? "").trim());
-  expect(names).toContain("Archive Stripe · •••• 4242");
-  expect(names.some((name) => name.includes("Vodafone Cash"))).toBe(true);
+  expect(names).toContain(stripeTrigger);
+  expect(names.some((name) => name.includes(destinationNameOf(vodafoneRow.type)))).toBe(true);
   expect(new Set(names).size).toBe(names.length);
 
   fireEvent.click(control);
   // The same two-step panel, and it names the rail and the last four it is about to stop.
-  await waitFor(() => expect(within(retiredRow as HTMLElement).getByText(/Archive Stripe · •••• 4242/)).toBeTruthy());
+  await waitFor(() => expect(within(retiredRow as HTMLElement).getByText(stripeConfirmation)).toBeTruthy());
 });
 
 it("shows the window of the chosen destination, and the source the window was read from", async () => {
@@ -268,7 +281,7 @@ it("leaves the request open when a destination that can be paid is chosen", asyn
 
   renderPage();
 
-  await waitFor(() => expect(optionText()).toContain("Vodafone Cash"));
+  await waitFor(() => expect(optionText()).toContain(destinationNameOf(vodafoneRow.type)));
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "dest-vodafone" } });
   await waitFor(() => expect(screen.getByText("Arrives immediately")).toBeTruthy());
   // The needs-account reason is gone with the selection, and the request is only held by the
