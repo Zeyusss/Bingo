@@ -261,6 +261,43 @@ describe("a seller row this build cannot read", () => {
     expect(blocked.next).not.toHaveBeenCalled();
   });
 
+  it("logs the seller and the unreadable value even when the answer is the restriction", async () => {
+    // The log is the only place support can learn the record is broken as well as the account
+    // blocked. It used to sit below the blocked branch, so the early return suppressed it on
+    // exactly the rows that need both facts - an operator lifted the block and the seller met the
+    // 409 on the next login with nothing in the log to explain it.
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+    db.sellers.findMany
+      .mockRejectedValueOnce(unreadable())
+      .mockResolvedValueOnce([{ ...sellerRow, isBlocked: true }]);
+    compare.mockResolvedValue(true);
+
+    const blocked = await run("seller@example.test", "Correct1!");
+
+    expect(blocked.res.status).toHaveBeenCalledWith(403);
+    const said = logged.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(said).toContain("seller-1");
+    expect(said).toContain("Escalated");
+    expect(said).toContain("answered with the restriction");
+    logged.mockRestore();
+  });
+
+  it("treats a deleted seller the same way, since the row carries both flags", async () => {
+    db.sellers.findMany
+      .mockRejectedValueOnce(unreadable())
+      .mockResolvedValueOnce([{ ...sellerRow, isDeleted: true }]);
+    compare.mockResolvedValue(true);
+
+    const deleted = await run("seller@example.test", "Correct1!");
+
+    expect(deleted.res.status).toHaveBeenCalledWith(403);
+    expect(deleted.res.json).toHaveBeenCalledWith({
+      message: "Your account is currently restricted. Please contact support or the site administration for assistance.",
+      restricted: true,
+    });
+    expect(deleted.res.status).not.toHaveBeenCalledWith(409);
+  });
+
   it("answers as an unknown address when the readable read finds no row", async () => {
     // The first read threw on the enum and the narrow read found nothing, so the throw was not
     // about a row this address owns. Falling through to the 409 would name a record that does not

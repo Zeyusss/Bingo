@@ -586,6 +586,14 @@ const unreadableVerificationStatus = (error: unknown): string | null => {
 };
 
 /**
+ * One refusal, two paths: the ordinary login answers it after the password, and the unreadable-row
+ * path answers the same thing for a blocked row rather than pointing support at a record. The same
+ * string in both places is the point - two copies would drift.
+ */
+const RESTRICTED_REFUSAL =
+  "Your account is currently restricted. Please contact support or the site administration for assistance.";
+
+/**
  * What a seller whose verification record cannot be read is told.
  *
  * The refusal is by name rather than as a 500, because this is a data fault an operator fixes and
@@ -593,11 +601,6 @@ const unreadableVerificationStatus = (error: unknown): string | null => {
  * throws before anything else, so answering from the throw would tell an unauthenticated caller
  * that an address has a seller row.
  */
-// One refusal, two paths: the ordinary login answers it after the password, and the unreadable-row
-// path answers the same thing for a blocked row rather than pointing support at a record.
-const RESTRICTED_REFUSAL =
-  "Your account is currently restricted. Please contact support or the site administration for assistance.";
-
 const UNREADABLE_STATUS_REFUSAL =
   "We can't open your seller account because its verification record needs correcting. Please contact support with the email you signed up with, and they will fix it.";
 
@@ -677,6 +680,20 @@ export const loginSeller = async (
         await recordAccountFailure(address);
         return next(new AuthError("Invalid email or password"));
       }
+      // The id and the value go to the log; the seller hears only what is answered below.
+      // `verificationStatus` cannot be named here - reading it is what fails - so the value comes
+      // from the error, which is the only place it appears.
+      //
+      // Logged before the branch rather than inside the 409 path: a row that is blocked AND
+      // unreadable answers the restriction and returns above the old position, so the one record
+      // that tells support the verification value is also broken never reached the log. An
+      // operator lifted the block and the seller met the 409 on the next login, with nothing in
+      // the log saying why.
+      console.error(
+        `loginSeller: seller ${readableSeller.id} carries a verificationStatus this build cannot read (${unreadable}); ${
+          readableSeller.isBlocked || readableSeller.isDeleted ? "answered with the restriction, and the record still needs a hand correction" : "refused by name, and the record needs a hand correction"
+        }`,
+      );
       // A blocked or deleted account is the true fact, and it outranks a record this build cannot
       // read. The ordinary path answers the restriction after the password, and this row carries
       // the same flags in LOGIN_SELLER_SELECT - so a blocked seller who also has an unreadable
@@ -685,12 +702,6 @@ export const loginSeller = async (
       if (readableSeller.isBlocked || readableSeller.isDeleted) {
         return res.status(403).json({ message: RESTRICTED_REFUSAL, restricted: true });
       }
-      // The id and the value go to the log; the seller hears only that the record needs
-      // correcting and who to ask. `verificationStatus` cannot be named here - reading it is what
-      // fails - so the value comes from the error, which is the only place it appears.
-      console.error(
-        `loginSeller: seller ${readableSeller.id} carries a verificationStatus this build cannot read (${unreadable}); refused by name, and the record needs a hand correction`,
-      );
       return res.status(409).json({
         status: "error",
         message: UNREADABLE_STATUS_REFUSAL,
