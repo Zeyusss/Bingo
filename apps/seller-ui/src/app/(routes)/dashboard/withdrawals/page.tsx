@@ -1492,7 +1492,14 @@ const WithdrawalsPage = () => {
           <Receipt className="h-4 w-4" />
           Money movements
         </div>
-        {statementRows.length === 0 ? (
+        {wallet.isLoading ? (
+          // The arm the balance block above has had all along, and this one did not: the
+          // statement is empty while the read that fills it has not answered, so the empty
+          // sentence below was a claim about the seller's money made without the data that
+          // would settle it. Chosen by the query's status, never by the emptiness of its data -
+          // an empty list means "nothing moved" only once the read has come back.
+          <p className="mt-3 text-sm leading-relaxed text-gray-600">Reading your money movements…</p>
+        ) : statementRows.length === 0 ? (
           <p className="mt-3 text-sm leading-relaxed text-gray-600">
             Nothing has moved yet. An order shows up here once its money is yours, and a payout
             once it has left.
@@ -1572,7 +1579,13 @@ const WithdrawalsPage = () => {
             >
               {liveDestinations.length === 0 ? (
                 <option value="">
-                  {savedDestinations.length === 0
+                  {destinations.isLoading
+                    ? // Same rule as the movements block: the picker's only option used to name a
+                      // state of the seller's shop while the read that would settle it was still
+                      // in flight, and "Add a payout destination first" is an instruction to go and
+                      // do something on the strength of an answer that had not arrived.
+                      "Checking your payout destinations…"
+                    : savedDestinations.length === 0
                     ? hasArchivedDestination
                       ? // 28 characters, inside the 32 this box was measured at: the same select
                         // sets "No destination can receive money" (32) at 240px in a ~276px text

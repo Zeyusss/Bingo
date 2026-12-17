@@ -214,3 +214,42 @@ it("clamps a wait no person would sit through instead of disabling the control f
   expect(shown).toBeLessThanOrEqual(600);
   expect((screen.getByText("Try again") as HTMLButtonElement).disabled).toBe(true);
 });
+
+// A read in flight is not an empty state.
+//
+// Measured at 390 against the built page with one read failing and retrying: for the whole
+// retry window the picker's only option read "Add a payout destination first" and the movements
+// block read "Nothing has moved yet". Both are claims about the seller's shop, made while the
+// read that would settle them had not answered. The balance block above them had the right shape
+// all along - a dash while its read is in flight - so these two cases assert the waiting arm and
+// the absence of the statement, because the absence is the defect.
+const walletAnswered = {
+  wallet: { withdrawalsOpen: true, availableMinor: 1250000, currency: "EGP" },
+  statement: [],
+};
+
+it("says it is reading the movements, and does not say nothing has moved, while the wallet read is in flight", async () => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/wallet")) return new Promise(() => {});
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({ data: { destinations: [], hasArchivedDestinations: false } });
+    }
+    return Promise.resolve({ data: { withdrawals: [] } });
+  });
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Reading your money movements/)).toBeTruthy());
+  expect(screen.queryByText(/Nothing has moved yet/)).toBeNull();
+});
+
+it("says it is checking the destinations, and does not tell the seller to add one, while that read is in flight", async () => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/wallet")) return Promise.resolve({ data: walletAnswered });
+    if (url.includes("/payout-destinations")) return new Promise(() => {});
+    return Promise.resolve({ data: { withdrawals: [] } });
+  });
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Checking your payout destinations/)).toBeTruthy());
+  expect(screen.queryByText(/Add a payout destination first/)).toBeNull();
+});
