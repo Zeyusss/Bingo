@@ -754,18 +754,6 @@ const retryDeadlineOf = (header: unknown, at: number): number | null => {
 // Codes whose failure a retry cannot clear, because the data behind them is what is broken.
 const DEAD_END_CODES = new Set(["WALLET_FIGURES_UNREADABLE", "RECORD_UNREADABLE"]);
 
-/**
- * The string this file carries when a read failed and the server sent no sentence of its own.
- *
- * It is not printed. A failed read with no words has three lines already - the headline, the
- * paragraph naming the figures the server could not send, and the retry - and every version of a
- * fourth sentence was a restatement of one of them: "We could not load your withdrawals just now"
- * repeated the headline, and "Nothing was loaded, so no figure is shown here" repeated the
- * paragraph. It stays as the value `message` carries so nothing downstream reads an empty string,
- * and the card renders it nowhere.
- */
-const WITHDRAWALS_UNREADABLE_FALLBACK =
-  "Nothing was loaded, so no figure is shown here. Try again in a moment.";
 
 /**
  * What the seller should tell support, per dead-end code.
@@ -833,7 +821,10 @@ const readRefusalOf = (
   // fire, and a dead end that arrives without a sentence would print the generic line instead.
   const ownMessage =
     typeof body?.message === "string" && body.message.trim() ? body.message.trim() : null;
-  const message = ownMessage ?? WITHDRAWALS_UNREADABLE_FALLBACK;
+  // Empty rather than a sentence of this file's own: the card is gated on whether the words came
+  // from the server or from the package's dead-end constant, so a fallback here was a string nothing
+  // printed - and a comment claiming it printed for both states was how that stayed invisible.
+  const message = ownMessage ?? "";
   const code = typeof body?.code === "string" && body.code.trim() ? body.code.trim() : null;
   const headers = response?.headers;
   const header =
@@ -1241,7 +1232,7 @@ const WithdrawalsPage = () => {
     // the sentence came from, and it would be told to the reader as a fact about the server.
     const refusal =
       readRefusal ?? {
-        message: WITHDRAWALS_UNREADABLE_FALLBACK,
+        message: "",
         retryDeadline: null,
         code: null,
         deadEnd: false,
