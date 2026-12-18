@@ -533,16 +533,18 @@ describe("a refund the provider failed after it was counted as settled", () => {
     expect(state.row.refundSettledMinor).toBe(20_000);
     expect(state.row.refundFailedIds).toEqual(["re_1"]);
 
-    // The raise that would have counted it is refused, and the figure it would have raised
-    // is untouched. This is the mutation's target: drop the failed-id clause from the raise's
-    // where and the row matches, taking the order to its total over a refund that failed.
+    // The raise that would have counted it is refused, and the refusal names the failure rather
+    // than answering `conflict`: both are a person's answer, but they are not the same fact. The
+    // figure it would have raised is untouched. This is the mutation's target: drop the failed-id
+    // clause from the raise's where and the row matches, taking the order to its total over a
+    // refund that failed.
     const raised = await raiseRefundedMinorToTotal({
       tx,
       orderId: state.row.id,
       totalMinor: 30_000,
       refundIds: ["re_1"],
     });
-    expect(raised).toEqual({ ok: false, reason: "conflict" });
+    expect(raised).toEqual({ ok: false, reason: "already_failed" });
     expect(state.row.refundedMinor).toBe(20_000);
     expect(state.row.refundSettledMinor).toBe(20_000);
   });
