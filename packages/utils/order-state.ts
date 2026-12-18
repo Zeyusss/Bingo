@@ -1190,6 +1190,16 @@ export type OrderStatusContext = {
    * two are compared below in piastres.
    */
   totalMajor?: number | null;
+  /**
+   * The order row's own `deliveryStatus` column, used here as a veto and never as the answer.
+   *
+   * The fold says where the parcel is, and that stays the only thing that decides it. But the
+   * fold's step is built from the log, and a row whose delivery predates the log has a log that
+   * says "Ordered" - a positive answer that is simply wrong about a parcel already delivered.
+   * So the column may not be read as "it arrived"; it may only stop a sentence claiming the
+   * opposite, which is the one claim a buyer reads as an account of their own parcel.
+   */
+  deliveryStatusColumn?: string | null;
   refundMethod?: "card" | "cash" | null;
   /**
    * Whether the refund has been handed to a person to pay, rather than left with the provider.
@@ -1595,7 +1605,23 @@ export const orderStatusView = (
   }
 
   // The delivery fact a refund demoted.
-  if (state.headline === "refunded" && state.deliveryStatus !== "Delivered") {
+  //
+  // Two conditions, and they answer different questions. The fold has to say where the parcel
+  // is - a null step is the fold having no answer at all, and printing "refunded before it was
+  // delivered" over that turns "nothing says it arrived" into "it never arrived". And the row's
+  // own column may veto the claim, because the fold's step comes from the log and a delivery
+  // that predates the log leaves the log saying "Ordered": on the row the live verifier
+  // photographed, the column said Delivered while the log carried no delivered event, and the
+  // buyer was told their refund came back before goods they had in fact received.
+  //
+  // The column is not the source here and does not decide the step: it cannot make the page say
+  // the parcel arrived, it can only stop the page saying it never did.
+  if (
+    state.headline === "refunded" &&
+    state.deliveryStatus != null &&
+    state.deliveryStatus !== "Delivered" &&
+    ctx.deliveryStatusColumn !== "Delivered"
+  ) {
     push(REFUNDED_BEFORE_DELIVERY_LINE);
   }
 

@@ -368,6 +368,27 @@ describe("the sentence under the status line", () => {
     );
   });
 
+  // The row the live verifier photographed: the column says Delivered, the log carries a placed
+  // event and no delivered event, so the fold's step is "Ordered" - a positive answer that is
+  // wrong about a parcel already in the buyer's hands.
+  //
+  // This pair with V11b is the whole proof, and neither half works alone: V11b is the same fold
+  // with no column and the sentence prints, so this case reds if the veto is deleted; this case
+  // is a refunded order that WAS delivered, so it reds if the veto is widened to every refunded
+  // row. The assertion here is the absence.
+  it("V11c a delivered column stops the before-delivery sentence the fold would print", () => {
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "refund_committed"),
+        ev(4, "refund_settled", { data: { amountMinor: 500000, full: true } }),
+      ]),
+      { refundMethod: "cash", deliveryStatusColumn: "Delivered" }
+    );
+    expect(view.label).toBe("Refunded");
+    expect(view.lines).not.toContain(REFUNDED_BEFORE_DELIVERY_LINE);
+  });
+
   // Row 2222. The buyer read one sentence for every cancellation that was not their own, so a
   // shop an operator closed and an order a newer checkout replaced said the same thing. Each
   // cause gets its own whole sentence, and the shape with no cause keeps the plain one.
