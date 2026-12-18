@@ -650,6 +650,25 @@ it("offers no close on a row whose record says an amount is owed back", async ()
   expect(screen.getByText("Refund on record")).toBeTruthy();
 });
 
+it("keeps the decided-status row on the sentence it has, and never states a zero as owed", async () => {
+  // The arm boundary, pinned because nothing held it: widening the owed arm to `owed >= 0` reds
+  // nothing on the cases above and is not harmless. rowMoney reaches this cell from a decided refund
+  // status with no figures at all (page.tsx:227), and the widened arm swallows that row, so the
+  // cell reads "This order records 0.00 EGP as owed back to the buyer" - the same class of false
+  // sentence the owed arm exists to remove, one arm over.
+  //
+  // A guard needs the case that fails when it is loosened, not only the one that passes when the
+  // feature works. Removing the owed arm entirely reds exactly one case above; loosening it reds
+  // this one.
+  respondWith([row({ refundStatus: "refunded" })]);
+  render(<ReconciliationQueuePage />);
+  await screen.findByText(/Nour Hassan/);
+
+  const sentence = screen.getByTestId("action-detail").textContent ?? "";
+  expect(sentence).toMatch(/amount is not recorded here/);
+  expect(sentence).not.toMatch(/0\.00 EGP/);
+});
+
 it("names the figure the record has on an owed row, instead of saying the amount is not recorded", async () => {
   // The sentence half of the case above, which pins only that the close is withheld. On the row the
   // verifier drove, the order records refundOwedMinor 30000 and the row's Total column prints
