@@ -340,13 +340,16 @@ it("counts a profile read with no forwarding header per shop, which is the shape
   expect((await get(base, `/api/get-seller/${quiet}`)).status).toBe(200);
 
   const keys = new Set(incremented);
-  expect(keys).toContain(`ratelimit:${SELLER_SHOP_READ_STORE}:shop:${busy}`);
-  expect(keys).toContain(`ratelimit:${SELLER_SHOP_READ_STORE}:shop:${quiet}`);
-  // The shop bucket never falls back to the address, which is what would rebuild the
-  // ceiling...
+  // One bucket per shop, and each carries the caller that read it: the shop half is what
+  // keeps one shop from spending another's allowance, and the address half is what keeps a
+  // stranger from spending this one's.
+  expect(keys).toContain(`ratelimit:${SELLER_SHOP_READ_STORE}:shop:${busy}:addr:127.0.0.1`);
+  expect(keys).toContain(`ratelimit:${SELLER_SHOP_READ_STORE}:shop:${quiet}:addr:127.0.0.1`);
+  // The shop bucket never falls back to the address alone, which is what would rebuild the
+  // whole-site ceiling this read was changed to escape...
   expect([...keys].some((key) => key.startsWith(`ratelimit:${SELLER_SHOP_READ_STORE}:addr:`))).toBe(false);
-  // ...and the only address-keyed counter on this read is the backstop.
-  expect([...keys].filter((key) => key.endsWith("127.0.0.1"))).toEqual([
+  // ...and the only address-only counter on this read is the backstop.
+  expect([...keys].filter((key) => key.endsWith("127.0.0.1") && !key.includes(":shop:"))).toEqual([
     `ratelimit:${SELLER_SHOP_BACKSTOP_STORE}:127.0.0.1`,
   ]);
 });
@@ -380,13 +383,53 @@ it("bounds a caller that invents a shop segment per request, which the shop key 
   ).toHaveLength(2);
 });
 
-it("keys the shop bucket on the id or slug the route accepts, and on nothing else", () => {
+it("spends one caller's shop allowance without spending another's", async () => {
+  // The defect the shop-only key had: caller A spends shop X's fine allowance and caller
+  // B's first read of X is refused, so a stranger can deny one shop's page for the rest of
+  // the minute. The key is now the shop AND the caller, so A's spending lands in A's bucket.
+  const { server, base } = await boot(
+    [2, 50],
+    DEFAULT_TRUST_PROXY,
+    ["/api/get-seller/:id"],
+    [sellerShopBackstopOptions, sellerShopReadOptions],
+  );
+  open.push(server);
+
+  const shop = "65f1a2b3c4d5e6f7a8b9c0d1";
+  const otherShop = "65f1a2b3c4d5e6f7a8b9c0d2";
+  const callerA = "203.0.113.10";
+  const callerB = "203.0.113.20";
+
+  expect((await get(base, `/api/get-seller/${shop}`, callerA)).status).toBe(200);
+  expect((await get(base, `/api/get-seller/${shop}`, callerA)).status).toBe(200);
+  // The control: A's next read is still refused, so the ceiling itself did not move.
+  expect((await get(base, `/api/get-seller/${shop}`, callerA)).status).toBe(429);
+  // And B's first read of the same shop is served, where the shop-only key refused it.
+  expect((await get(base, `/api/get-seller/${shop}`, callerB)).status).toBe(200);
+  // B spending this shop does not touch another shop's budget.
+  expect((await get(base, `/api/get-seller/${otherShop}`, callerB)).status).toBe(200);
+
+  const keys = new Set(incremented);
+  expect(keys).toContain(`ratelimit:${SELLER_SHOP_READ_STORE}:shop:${shop}:addr:${callerA}`);
+  expect(keys).toContain(`ratelimit:${SELLER_SHOP_READ_STORE}:shop:${shop}:addr:${callerB}`);
+  expect(keys).toContain(`ratelimit:${SELLER_SHOP_READ_STORE}:shop:${otherShop}:addr:${callerB}`);
+});
+
+it("keys the shop bucket on the id or slug the route accepts AND the caller", () => {
   const address = "203.0.113.5";
   // An id, folded to lower case so one shop is one key however the id is typed.
-  expect(shopBucketKey("65f1a2b3c4d5e6f7a8b9c0d1", address)).toBe("shop:65f1a2b3c4d5e6f7a8b9c0d1");
-  expect(shopBucketKey("65F1A2B3C4D5E6F7A8B9C0D1", address)).toBe("shop:65f1a2b3c4d5e6f7a8b9c0d1");
+  expect(shopBucketKey("65f1a2b3c4d5e6f7a8b9c0d1", address)).toBe(
+    "shop:65f1a2b3c4d5e6f7a8b9c0d1:addr:203.0.113.5",
+  );
+  expect(shopBucketKey("65F1A2B3C4D5E6F7A8B9C0D1", address)).toBe(
+    "shop:65f1a2b3c4d5e6f7a8b9c0d1:addr:203.0.113.5",
+  );
   // A slug, which the route accepts as well as an id (controllers/seller/shop.ts:257-262).
-  expect(shopBucketKey("nile-crafts", address)).toBe("shop:nile-crafts");
+  expect(shopBucketKey("nile-crafts", address)).toBe("shop:nile-crafts:addr:203.0.113.5");
+  // Two callers reading one shop are two buckets, and one caller reading two shops is two
+  // more: the shop alone was a key a stranger could spend on a shop they do not own.
+  expect(shopBucketKey("nile-crafts", "203.0.113.9")).toBe("shop:nile-crafts:addr:203.0.113.9");
+  expect(shopBucketKey("nile-crafts", address)).not.toBe(shopBucketKey("nile-crafts", "203.0.113.9"));
   // The predicate is the route's own: a segment getSellerInfo answers 400 for names no
   // shop, so it has no shop to be counted against.
   for (const raw of [

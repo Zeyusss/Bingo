@@ -26,10 +26,16 @@ import { isValidSlug } from "@packages/utils/slug";
  * DEPLOY.md warns about for every address-keyed limiter. So the profile read is
  * counted twice, which is the shape a per-path key needs to be safe at all:
  *
- *   - a fine bucket keyed on the shop segment, id or slug, which is what the route
- *     accepts (controllers/seller/shop.ts:257-262), at 600 a minute: ten page views a
- *     second for one shop, which is five times the 120 this read had before it was
- *     keyed per shop, so a shop whose traffic matters is not lowered by the change.
+ *   - a fine bucket keyed on the shop segment AND the caller's address, at 600 a
+ *     minute: ten page views a second for one shop, which is five times the 120 this
+ *     read had before it was keyed per shop, so a shop whose traffic matters is not
+ *     lowered by the change. The shop segment is the id or slug the route accepts
+ *     (controllers/seller/shop.ts:257-262); the address is there because a key on the
+ *     shop alone is a victim key - a stranger could spend a shop's whole allowance and
+ *     deny its page, which is measured in
+ *     tests/unit/seller-public-read-limiter.spec.ts and was the reason for the change.
+ *     Adding the address costs legitimate traffic nothing, because the storefront's
+ *     server is one address for the whole site and keeps one bucket per shop.
  *   - a coarse bucket keyed on the address, at ten times the fine ceiling, as the
  *     backstop. A fine bucket on its own bounds nobody: the segment is
  *     caller-supplied, so a caller that invents one per request gets a fresh bucket
@@ -96,19 +102,39 @@ export const SELLER_REPORT_REVIEW_MAX = readCeiling(process.env.RATE_LIMIT_SELLE
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
 /**
- * The fine bucket key: the shop the path names, or the caller's address when the
- * segment is neither an id nor a slug.
+ * The fine bucket key: the shop the path names AND the caller's address, or the
+ * caller's address alone when the segment is neither an id nor a slug.
+ *
+ * The shop alone is a victim key. With the key `shop:X`, a stranger's requests spend
+ * shop X's allowance, and at 600 a minute a stranger can deny one shop's page for the
+ * rest of the minute for 600 requests - while the address backstop is set for a busy
+ * storefront and never notices. Keying on the shop and the caller fixes that and costs
+ * legitimate traffic nothing: the storefront's Next server is one address for the whole
+ * site, so it keeps exactly one bucket per shop at 600, and a stranger's requests land
+ * in buckets of their own.
+ *
+ * What this gives up, stated where the ceiling is defined rather than left to be
+ * discovered: per-shop total work is no longer bounded at 600 a minute when several
+ * addresses read one shop. Each caller is bounded by the coarse bucket (6000) and, at
+ * the edge, by the gateway's 200 a minute per address; the shop's own page stays up
+ * for real buyers while a stranger is refused. That is the right way round - a victim
+ * key is a worse failure than a ceiling that several callers can each spend.
  *
  * The predicate is the route's own: getSellerInfo refuses a segment that is neither
- * (controllers/seller/shop.ts:259-262), so a segment that fails here cannot reach a
- * shop and has no shop to be counted against. Folding the id to lower case keeps
- * one shop on one key however the id is typed.
+ * an id nor a slug (controllers/seller/shop.ts:259-262), so a segment that fails here
+ * cannot reach a shop and has no shop to be counted against. Folding the id to lower
+ * case keeps one shop on one key however the id is typed.
  */
 export const shopBucketKey = (segment: unknown, address: string): string => {
   const raw = typeof segment === "string" ? segment : "";
-  if (OBJECT_ID.test(raw)) return `shop:${raw.toLowerCase()}`;
-  if (isValidSlug(raw)) return `shop:${raw}`;
-  return `addr:${address}`;
+  const shop = OBJECT_ID.test(raw)
+    ? `shop:${raw.toLowerCase()}`
+    : isValidSlug(raw)
+      ? `shop:${raw}`
+      : null;
+  // Both halves always: a key that drops the address for a valid segment is the victim
+  // key this function exists to not be.
+  return shop ? `${shop}:addr:${address}` : `addr:${address}`;
 };
 
 const tooMany = (message: string) => ({
@@ -239,11 +265,15 @@ export const sellerShopBackstopOptions = (max: number = SELLER_SHOP_BACKSTOP_MAX
 });
 
 /**
- * The fine bucket for GET /get-seller/:id, keyed on the shop.
+ * The fine bucket for GET /get-seller/:id, keyed on the shop and the caller.
  *
  * `req.params.id` is populated before the chain runs: express matches the route and
  * fills the params for the layer before it calls the middleware in that layer's
  * stack, so the segment is available here.
+ *
+ * The address half is not decoration: without it this bucket is a key a stranger can
+ * spend on a shop they do not own. See `shopBucketKey` for what that costs and what
+ * this gives up in exchange.
  */
 export const sellerShopReadOptions = (max: number = SELLER_SHOP_READ_MAX) => ({
   windowMs: 60 * 1000,
