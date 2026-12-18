@@ -17,8 +17,11 @@
 // made the same mutation red.
 //
 // So: one row per refund fact, each with a status that is not Paid, including the case-status-only
-// shape the admin payload sends. Anyone adding an arm to either side adds a row here with a non-Paid
-// status, or this case goes back to comparing two copies of the same answer.
+// shape the admin payload sends. The number of rows is the number of facts `refundIsOnRecord` reads -
+// seven - and the table is built from that function's list rather than from the facts that came to
+// mind first: the first pass had five, and the two it missed (an owed refund, a lost chargeback) were
+// exactly the ones nobody had thought of. A fact added to the predicate is a row added here, or this
+// case goes back to comparing two copies of the same answer.
 import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 import { orderTotalLabel } from "../../packages/utils/order-total-label";
 
@@ -42,6 +45,11 @@ const rows = [
   { status: "Pending", total: 500, refundedMinor: null, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: "2026-12-10T09:00:00Z" },
   // The shape the admin payload sends when a case decided and wrote no order status at all.
   { status: "Pending", total: 500, refundedMinor: null, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: null, refundCaseStatus: "manual_settled" },
+  // The two facts the first pass of this table missed, because they were the ones I did not think
+  // of rather than the ones the predicate does not read. A refund requested and not sent is a refund
+  // fact; so is a lost chargeback, which is money gone with no refund behind it.
+  { status: "Pending", total: 500, refundedMinor: null, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: null, refundOwedMinor: 30000 },
+  { status: "Pending", total: 500, refundedMinor: null, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: null, chargebackLostAt: "2026-12-10T09:00:00Z" },
 ];
 
 it.each(rows.map((row, index) => [index, row]))(
