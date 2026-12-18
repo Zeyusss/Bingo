@@ -6585,13 +6585,22 @@ export const getRefundsNeedingAttention = async (
     // screen says so rather than saying nothing.
     let ordersWithHistory: Set<string> | null = null;
     try {
-      const seen = await prisma.order_events.findMany({
-        where: { orderId: { in: orders.map((row: any) => row.id) } },
-        select: { orderId: true },
-        distinct: ["orderId"],
-      });
+      // Through `readOrderLog`, not a typed Prisma filter. `order_events.orderId` is
+      // `@db.ObjectId`, so a filter naming the id once casts it to an ObjectId and a row holding a
+      // plain string can never match it - and live orders carry their log under both types, with the
+      // newest fact on some orders existing only under the string. A typed read here would answer
+      // "no history" about an order that has one, which is the one thing this marker must never say.
+      // The helper owns that match (orderLogMatch/orderIdEitherType), so this read cannot drift from
+      // the fold's own.
+      //
+      // `take: 1` per order: presence is the whole question, and the row's payload is not.
+      const seen = await readOrderLog(
+        prisma,
+        orders.map((row: any) => row.id),
+        { take: 1 },
+      );
       ordersWithHistory = new Set(
-        (seen as any[]).map((row) => String(row.orderId)).filter(Boolean),
+        (seen as any[]).map((row) => String(row.orderId ?? "")).filter(Boolean),
       );
     } catch (error) {
       ordersWithHistory = null;
