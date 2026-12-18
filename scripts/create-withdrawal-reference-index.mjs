@@ -61,7 +61,13 @@ const blockingGroups = async () => {
     ],
     cursor: {},
   });
-  return answer?.cursor?.firstBatch ?? [];
+  // An unreadable reply is not an empty list: `?? []` reported a database this run never read as a
+  // collection with nothing blocking, and the named rows are the whole reason the aggregate is here.
+  const batch = answer?.cursor?.firstBatch;
+  if (answer?.ok !== 1 || !Array.isArray(batch)) {
+    throw new Error("the aggregate did not answer with { cursor: { firstBatch: [] }, ok: 1 }");
+  }
+  return batch;
 };
 
 // An id from an aggregate reply as the hex string the rows use: a raw reply does
@@ -143,7 +149,10 @@ main()
     process.exit(code);
   })
   .catch(async (error) => {
-    console.error(error?.message ?? error);
+    // 2, not 1: 1 means the index was refused because rows already share a reference, and a run that
+    // could not read the collection has refused nothing.
+    console.error(`the index step could not read the database: ${String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error)}`);
+    console.error("Nothing was measured: the index is neither created nor refused.");
     await prisma.$disconnect();
-    process.exit(1);
+    process.exit(2);
   });

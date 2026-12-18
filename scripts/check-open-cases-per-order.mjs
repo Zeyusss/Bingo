@@ -50,16 +50,6 @@ const main = async (client = prisma) => {
   return 1;
 };
 
-const run = async (client = prisma) => {
-  try {
-    return await main(client);
-  } catch (error) {
-    console.error(`the check could not read the database: ${String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error)}`);
-    console.error("This is not a clean answer and not a list of orders: nothing was measured.");
-    return 2;
-  }
-};
-
 main()
   .then(async (code) => {
     await prisma.$disconnect();

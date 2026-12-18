@@ -79,7 +79,13 @@ const duplicates = async (collection) => {
     ],
     cursor: { batchSize: 25 },
   });
-  return answer?.cursor?.firstBatch ?? [];
+  // An unreadable reply is not an empty list: `?? []` reported a database this run never read as a
+  // collection with no colliding addresses, and the colliding rows are the whole reason it aggregates.
+  const batch = answer?.cursor?.firstBatch;
+  if (answer?.ok !== 1 || !Array.isArray(batch)) {
+    throw new Error("the aggregate did not answer with { cursor: { firstBatch: [] }, ok: 1 }");
+  }
+  return batch;
 };
 
 const verify = async () => {

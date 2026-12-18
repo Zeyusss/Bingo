@@ -28,6 +28,11 @@ const PRE_CHECKS = [
   "order-event-seq-duplicates.js",
 ];
 
+// The index steps read before they write, and their read fails the same way. They are a separate list
+// because their 1 means something different - the index was refused because the rows are there - but
+// the same rule holds: a run that could not read has refused nothing and created nothing.
+const INDEX_STEPS = ["create-withdrawal-reference-index.mjs", "create-email-normalised-index.mjs"];
+
 describe("a pre-check that cannot read the database", () => {
   it.each(PRE_CHECKS)("%s exits 2, not 1", (script) => {
     const result = spawnSync("node", [join(__dirname, "../../scripts", script)], {
@@ -59,6 +64,51 @@ describe("a pre-check that cannot read the database", () => {
     const source = readFileSync(join(__dirname, "../../scripts/check-shared-payout-references.mjs"), "utf8");
     expect(source).toMatch(/answer\?\.ok !== 1 \|\| !Array\.isArray\(batch\)/);
     expect(source).not.toMatch(/groups = answer\?\.cursor\?\.firstBatch \?\? \[\]/);
+  });
+
+  it.each(INDEX_STEPS)("%s also exits 2 when it cannot read", (script) => {
+    const result = spawnSync("node", [join(__dirname, "../../scripts", script)], {
+      encoding: "utf8",
+      timeout: 30000,
+      env: { ...process.env, DATABASE_URL: REFUSED, ALLOW_UNSUPPORTED_NODE: "1" },
+    });
+    expect(result.status).toBe(2);
+  }, 30000);
+
+  it("refuses an unreadable aggregate reply in both index steps", () => {
+    // `?? []` in either of these reported a database the run never read as a collection with nothing
+    // blocking, and the named rows are the whole reason the aggregate is in the script. A refused
+    // connection throws before any reply, so these arms are asserted from the source and named as
+    // source assertions rather than counted as driven.
+    for (const script of INDEX_STEPS) {
+      const source = readFileSync(join(__dirname, "../../scripts", script), "utf8");
+      expect(source).toMatch(/answer\?\.ok !== 1 \|\| !Array\.isArray\(batch\)/);
+      expect(source).not.toMatch(/return answer\?\.cursor\?\.firstBatch \?\? \[\]/);
+    }
+  });
+
+  it("keeps a finding a finding when the rows under it cannot be listed", () => {
+    // The finding is the key or the column and its count; the rows are the detail. A read that fails
+    // while listing used to throw out of the finding path into the exit-2 arm, whose message says
+    // nothing was measured over a run that measured this. The code stays 1 and the sentence says what
+    // failed, so both scripts carry the try/catch and the hand-read filter.
+    for (const [script, filter] of [
+      ["check-ledger-idempotency-duplicates.mjs", /read them by hand with this filter: idempotencyKey/],
+      ["check-objectid-columns.mjs", /read them by hand with this filter: \$\{column\}/],
+    ] as Array<[string, RegExp]>) {
+      const source = readFileSync(join(__dirname, "../../scripts", script), "utf8");
+      expect(source).toMatch(/the rows could not be listed/);
+      expect(source).toMatch(filter);
+    }
+  });
+
+  it("leaves the open-case check one error arm, not two", () => {
+    // #2105 left a `run()` wrapper in this file that nothing called: the CLI path had already moved
+    // onto main() and its own catch, so the file carried a second, dead failure arm. Nothing pinned
+    // that, which is why it survived a review and a mutation. One arm, and it is the one main() has.
+    const source = readFileSync(join(__dirname, "../../scripts/check-open-cases-per-order.mjs"), "utf8");
+    expect(source).not.toMatch(/const run = async/);
+    expect(source).toMatch(/main\(\)\n {2}\.then/);
   });
 
   it("keeps the finding arm at 1 in every one of them", () => {

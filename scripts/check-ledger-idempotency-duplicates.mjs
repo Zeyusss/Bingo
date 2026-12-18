@@ -152,7 +152,19 @@ const main = async () => {
       `${keyed.length} idempotency ${keysWord} written more than once. Each one is money: read the rows and decide which is the movement before the push.`,
     );
     for (const group of keyed.slice(0, KEYS_LISTED)) {
-      const rows = await rowsForKey(group.key);
+      // The finding is the key and its count, which are already in hand; the rows are the detail. A
+      // read that fails here used to throw out of the finding path and exit 2, whose message says
+      // nothing was measured over a run that measured this - so the key is printed either way and the
+      // failure is said beside it.
+      let rows;
+      try {
+        rows = await rowsForKey(group.key);
+      } catch (error) {
+        const reason = String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error);
+        console.error(`  key ${group.key}  ${group.rows} rows - the rows could not be listed (${reason.slice(0, 200)})`);
+        console.error(`    read them by hand with this filter: idempotencyKey, then the amount and the account on each row`);
+        continue;
+      }
       console.error(`  key ${group.key}  ${group.rows} rows`);
       for (const row of rows.slice(0, ROWS_PER_KEY)) console.error(`    ${line(row)}`);
       if (group.rows > ROWS_PER_KEY) {

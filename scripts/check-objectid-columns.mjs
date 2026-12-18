@@ -88,8 +88,17 @@ const main = async () => {
     failed += 1;
     const described = wrong.map((entry) => `${entry.n} ${readable(entry._id)}`).join(", ");
     console.error(`${collection}.${column}: ${total} rows, and ${described} - a read that filters on this column misses every row that is not an objectId, and answers cleanly while doing it.`);
-    for (const row of await offending(collection, column, label)) {
-      console.error(`  _id ${readable(row._id)}  ${column} ${readable(row[column])}  ${label} ${readable(row[label])}`);
+    // The counts above are the finding; the rows are the detail. A read that fails here used to throw
+    // out of the finding path and exit 2, whose message says nothing was measured over a run that
+    // measured this column - so the column is reported either way and the failed listing is said beside
+    // it, with the filter to read the rows by hand.
+    try {
+      for (const row of await offending(collection, column, label)) {
+        console.error(`  _id ${readable(row._id)}  ${column} ${readable(row[column])}  ${label} ${readable(row[label])}`);
+      }
+    } catch (error) {
+      const reason = String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error);
+      console.error(`  the rows could not be listed (${reason.slice(0, 200)}); read them by hand with this filter: ${column}`);
     }
     const wrongTotal = wrong.reduce((sum, entry) => sum + Number(entry.n ?? 0), 0);
     if (wrongTotal > SAMPLE) console.error(`  ... and ${wrongTotal - SAMPLE} more.`);
