@@ -23,7 +23,6 @@ const mockRedis = { get: jest.fn(), set: jest.fn(), del: jest.fn(), ttl: jest.fn
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis }));
 
 jest.mock("@packages/libs/prisma", () => {
-  let versionSeq = 2;
   const client: any = {
     // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
     // the member is a TypeError rather than a silent empty answer.
@@ -57,11 +56,10 @@ jest.mock("@packages/libs/prisma", () => {
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
     // The event writer advances the row's own version with a raw command and refuses an answer
-    // that holds none, so the double answers a version that moves.
-    $runCommandRaw: jest.fn(async () => {
-      versionSeq += 1;
-      return { value: { stateVersion: versionSeq }, ok: 1 };
-    }),
+    // that holds none. The rows this file models carry no stateVersion, so the writer computes 1
+    // and the pipeline's answer for a row with no version is 1 - a counter that climbed past the
+    // read made the first write of the one case that appends look like another writer's move.
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
   };
   client.$transaction = (fn: any) => fn(client);
   return { __esModule: true, default: client };

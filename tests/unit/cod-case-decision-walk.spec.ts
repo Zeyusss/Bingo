@@ -41,6 +41,12 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: { create: jest.fn(), findFirst: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
+  // The counter lives as long as this file's mocked client, so a suite that resets it per case gets
+  // the answer each case's own row implies rather than a number left by the case before it: the rows
+  // here carry no stateVersion, so every case's write lands on 1.
+  (tx as any).__resetVersion = () => {
+    stateVersion = 0;
+  };
   (tx as any).$runCommandRaw = jest.fn(async (command: any) => {
     if (command?.findAndModify === "orders") return { value: { stateVersion: ++stateVersion }, ok: 1 };
     if (command?.updates) return { n: 1, nModified: 1, ok: 1 };
@@ -115,6 +121,7 @@ beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
   resetRawCommandDoubles();
+  prisma.__tx.__resetVersion();
   jest.clearAllMocks();
   // The release reads the order's holding cases through the both-types reader: no other case
   // on any order unless a case says otherwise.

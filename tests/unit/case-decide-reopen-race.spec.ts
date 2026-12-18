@@ -495,6 +495,10 @@ it("gives a reopened case's second reversal its own event id, so it is not dropp
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, reopenedAt });
   prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 1000 });
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 1000, refundStatus: null });
+  // The second decision is a second transaction, and the row it reads has no version in this
+  // fixture: the double's store is put back where that read says the row is, rather than carrying
+  // the number the first decision left - which no read here models.
+  resetRawCommandDoubles();
 
   const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
   expect(second).toMatchObject({ ok: true, refundStatus: "refunded" });

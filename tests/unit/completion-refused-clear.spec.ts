@@ -81,9 +81,13 @@ import { clearReconciliation } from "../../apps/order-service/src/controllers/or
 // 2, and a second write in the same case lands on the next number. Keyed by the order the command
 // names, so two orders in one case do not share a number.
 const orderVersions = new Map<string, number>();
+// The row these fixtures carry holds version 1 until a write moves it, so a case that clears twice
+// reads the number its first clear landed on rather than 1 again - which is what the server does,
+// and what keeps the second reply from looking like another writer's move.
+const rowVersionOf = (orderId: unknown) => orderVersions.get(String(orderId)) ?? 1;
 const versionMove = (command: any) => {
   const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
-  const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+  const next = rowVersionOf(orderId) + 1;
   orderVersions.set(String(orderId), next);
   return { value: { stateVersion: next }, ok: 1 };
 };
@@ -96,7 +100,7 @@ const txClient = {
   // statement in this transaction.
   $runCommandRaw: jest.fn(async (command: any) => (command?.findAndModify ? versionMove(command) : { cursor: { firstBatch: [] }, ok: 1 })),
   order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-  orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
+  orders: { updateMany: jest.fn() , findUnique: jest.fn(async (args: any) => ({ stateVersion: rowVersionOf(args?.where?.id) })) },
   reconciliation_work_items: { updateMany: jest.fn() },
   // The audit row is part of this commit (row 1247), so it is written through the
   // transaction handle rather than the untransacted client.

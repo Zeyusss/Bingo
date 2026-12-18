@@ -28,7 +28,10 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
 const tx = {
-  $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+  // The row these fixtures hand the read carries no stateVersion, and this suite appends twice in
+    // one case (the cancel, then the undo), so the write has to answer the number the read implies
+    // on both: 1, the answer for a row with no version.
+    $runCommandRaw: require("../helpers/raw-command").versionlessRawCommandDouble(),
   order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

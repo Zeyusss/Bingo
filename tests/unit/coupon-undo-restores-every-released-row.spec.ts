@@ -44,7 +44,10 @@ const tx = {
   // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
   order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []) },
   ledger_entries: { findFirst: jest.fn(async () => null) },
-  $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+  // The row these fixtures hand the read carries no stateVersion, and this suite appends twice in
+    // one case (the cancel, then the undo), so the write has to answer the number the read implies
+    // on both: 1, the answer for a row with no version.
+    $runCommandRaw: require("../helpers/raw-command").versionlessRawCommandDouble(),
   order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

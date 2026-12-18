@@ -71,6 +71,29 @@ export const resetRawCommandDoubles = () => {
   }
 };
 
+/**
+ * A double for a suite whose row read answers no version at all.
+ *
+ * Some suites model the order with a fixture that carries no `stateVersion`, and their
+ * `findUnique` answers that fixture or `null`. The writer reads such a row as one with no version,
+ * computes 1, and the pipeline's own answer for a row with no version is 1 - so the reply that
+ * agrees with the read is 1 on every write, not a number that climbs. A store here would climb past
+ * a read that never moves, and the guard would refuse the second write of any case that appends
+ * twice in one transaction.
+ *
+ * This is not the versionless-row shape the writer exists to remove: that one is about the row the
+ * write lands on, and it is covered by `rawCommandDouble`'s own store and by prisma-double. This is
+ * only a read that does not model a version, answered by a write that agrees with it.
+ */
+export const versionlessRawCommandDouble = () => {
+  const double: any = jest.fn(async (command: any) => {
+    if (command?.findAndModify) return { value: { stateVersion: 1 }, ok: 1 };
+    if (command?.updates) return updated;
+    return readAnswer;
+  });
+  return double;
+};
+
 export const rawCommandDouble = (seed: Record<string, number> = {}) => {
   const versions = new Map<string, number>(Object.entries(seed));
   stores.push({ versions, seed: { ...seed } });
