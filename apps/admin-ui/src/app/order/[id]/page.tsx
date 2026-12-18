@@ -1,6 +1,7 @@
 'use client'
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
+import { orderTotalLabel } from "@packages/utils/order-total-label";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
@@ -499,7 +500,7 @@ const Page = () => {
                 {/* The line holds the order's total, so that is what it is called
                     until the money has arrived. "Total Paid" over a pending cash
                     order told support the money was in when it was not. */}
-                <span className='font-semibold text-gray-300'>{paid ? 'Total Paid:' : 'Order total:'}</span>
+                <span className='font-semibold text-gray-300'>{orderTotalLabel(order ?? {}, order?.status === 'Paid' && !moneyCameBack)}</span>
                 <span className='font-bold text-blue-400'>{formatEgp(order.total)}</span>
               </div>
               {(refundOnRecord || refundCaseWord || refundPayerWord) && (

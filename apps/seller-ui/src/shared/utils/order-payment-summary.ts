@@ -28,6 +28,7 @@
 // "Refunds still to send", "At risk"), because a seller who reads 150.00 EGP owed on
 // the payments page should not meet a different name for it on the order.
 import { netRevenueOf, orderStatusLabel, refundOwedReading } from "@packages/utils/order-status";
+import { orderTotalLabel } from "@packages/utils/order-total-label";
 import { ORDER_HEADLINE_LABEL, type DerivedOrderState } from "@packages/utils/order-state";
 import { CASE_REFUND_CLOSE_REASON, type CaseRefundCloseReason } from "@packages/utils/case-refund-close-reason";
 import { formatEgp } from "@packages/utils/currency";
@@ -523,6 +524,9 @@ export const orderPaymentSummary = (
   return {
     statusText: status,
     tone: paid ? "paid" : "attention",
-    totalLabel: paid ? "Total Paid:" : "Order total:",
+    // The one arm with no refund fact is the one that has to ask, and it asks the shared rule rather
+    // than restating it: the admin order page reads the same function, and a rule stated twice is
+    // how the two consoles came to disagree about the same order in the first place.
+    totalLabel: orderTotalLabel(order, paid),
   };
 };

@@ -68,8 +68,8 @@ const renderHeader = async (orderBody: any) => {
 
 it("names both refund facts when the order carries a status and the money", async () => {
   await renderHeader(order({ refundStatus: "refunded", refundedMinor: 8000 }));
-  expect(screen.getByText("Order total:")).toBeTruthy();
-  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Order total:")).toBeNull();
   expect(screen.getByText("Refund:")).toBeTruthy();
   expect(screen.getByText("Refunded:")).toBeTruthy();
   // A commitment with nothing settled says so: the figure alone would claim 80.00 came back.
@@ -90,8 +90,8 @@ it("prints the order's stored status under a label that is not a payment claim",
 it("still draws the refund row when the money is on the order and the status is not", async () => {
   // The shape a case decision leaves: a committed figure, no order refund status.
   await renderHeader(order({ refundedMinor: 8000 }));
-  expect(screen.getByText("Order total:")).toBeTruthy();
-  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Order total:")).toBeNull();
   expect(screen.getByText("Refund:")).toBeTruthy();
   // The order records the money and not the state word. The state line reads the figure instead of
   // denying it: "state not recorded" sat directly above "80.00 EGP committed", a word saying nothing
@@ -125,7 +125,7 @@ it("still calls a fully settled refund settled when both figures agree", async (
 
 it("says no money is recorded when the order carries a status and no figure", async () => {
   await renderHeader(order({ refundStatus: "refunded", refundedMinor: 0 }));
-  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
   expect(screen.getByText("Refund:")).toBeTruthy();
   expect(screen.getByText("None recorded on the order")).toBeTruthy();
 });
@@ -146,8 +146,8 @@ it("does not call an order paid when money moved with no amount recorded", async
   // counts that order as no revenue at all, so the card's own verdict has to read it or the
   // two answer one question two ways - the shape the settled marker already fixed.
   await renderHeader(order({ refundUnattributedAt: "2026-12-10T09:00:00Z" }));
-  expect(screen.getByText("Order total:")).toBeTruthy();
-  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Order total:")).toBeNull();
   expect(screen.getByText("Refund:")).toBeTruthy();
   expect(screen.getByText("state not recorded")).toBeTruthy();
   expect(screen.getByText("None recorded on the order")).toBeTruthy();
@@ -159,8 +159,8 @@ it("names the case when the case is the only evidence the order has", async () =
   // all here and call the order "Total Paid", while the panel below it said the refund
   // could not be priced. The word names where the evidence is and claims nothing more.
   await renderHeader(order({ refundCaseStatus: "refunded" }));
-  expect(screen.getByText("Order total:")).toBeTruthy();
-  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Order total:")).toBeNull();
   expect(screen.getByText("Refund:")).toBeTruthy();
   expect(screen.getByText("Refund issued (case on this order)")).toBeTruthy();
   // The case says nothing about a figure, and the row does not invent one.
@@ -189,8 +189,12 @@ it("draws no refund row when the case decided nothing was refunded", async () =>
 // it were the only one.
 it.each([...REFUND_STATES].filter((state) => state !== "manual_settled"))("draws the case's row for the real state %s", async (state) => {
   await renderHeader(order({ refundCaseStatus: state }));
-  expect(screen.getByText("Order total:")).toBeTruthy();
-  expect(screen.queryByText("Total Paid:")).toBeNull();
+  // The label answers "was this order ever paid?", and a case state is the case saying a refund
+  // happened or was asked for - so it reads "Total Paid:" whatever the order's own columns hold.
+  // This is the one place the admin and seller labels used to disagree: admin asked "is it still
+  // paid?" and printed "Order total:" over a row whose case row said a refund was issued.
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Order total:")).toBeNull();
   expect(screen.getByText(`${refundLabelFor(state)} (case on this order)`)).toBeTruthy();
 });
 
@@ -325,8 +329,8 @@ it("does not call an order paid when its money settled without a status", async 
   // ways. The row says which figure it is printing, because "Refunded" alone would read as
   // the commitment.
   await renderHeader(order({ refundSettledMinor: 8000 }));
-  expect(screen.getByText("Order total:")).toBeTruthy();
-  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Order total:")).toBeNull();
   // The settled figure is evidence, so the row is drawn: a card that prices a figure it
   // refuses to acknowledge is the defect one level down.
   expect(screen.getByText("Refund:")).toBeTruthy();
