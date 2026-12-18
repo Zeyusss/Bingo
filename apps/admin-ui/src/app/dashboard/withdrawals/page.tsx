@@ -5,6 +5,7 @@ import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state"
 import { toast } from "react-hot-toast";
 import { CheckCircle2, ChevronRight, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { CONFIRM_UNKNOWN_MESSAGE } from "../../../utils/write-outcome";
 import { formatEgp } from "@packages/utils/currency";
 import {
   settlementChoiceHelper,
@@ -345,7 +346,11 @@ const WithdrawalsQueuePage = () => {
       queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-paid-queue"] });
     },
     onError: (error: any) => {
-      const message = error?.response?.data?.message ?? "Nothing was changed.";
+      // No response at all means no evidence: this route can answer after it committed, because the
+      // decision is written before the response is built from the row it returns. The server's own
+      // words when it sent any, and the unknown state when it sent none - not a claim that nothing
+      // was changed, which is the one thing this client cannot know here.
+      const message = error?.response?.data?.message ?? CONFIRM_UNKNOWN_MESSAGE;
       setDecideError(message);
       toast.error(message);
     },

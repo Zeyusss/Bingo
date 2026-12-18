@@ -17,6 +17,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { CONFIRM_UNKNOWN_MESSAGE } from "../../../utils/write-outcome";
 
 type StoredValue = { value?: unknown; absent?: boolean; error?: string };
 
@@ -108,7 +109,11 @@ const UnreadableCasesPanel = () => {
       setRefusals((was) => ({
         ...was,
         [incident.id]:
-          err?.response?.data?.message || "The repair was not recorded. Nothing has been changed.",
+          // The repair may have committed with the reply lost: with no response there is nothing to
+          // read, so the fallback cannot claim nothing was changed. The two READ sentences in this
+          // file and in cases/page.tsx are a different case and keep their claim, because a read that
+          // failed wrote nothing.
+          err?.response?.data?.message || CONFIRM_UNKNOWN_MESSAGE,
       }));
     } finally {
       setBusy(null);

@@ -748,3 +748,41 @@ it("takes the owed arm on a row that is both owed back and unread", async () => 
   expect(screen.getByText("Refund on record")).toBeTruthy();
   expect(screen.queryByText(/figures did not arrive|could not be read/i)).toBeNull();
 });
+
+// The write paths. Every API response carries a message, so the caller's fallback only runs when
+// there is NO response at all - a network failure, a timeout, a body from something that is not the
+// API. That is exactly where the client has no evidence, and where the write may have committed
+// with the reply lost. "Nothing was changed" was the one claim it could not support.
+const FULL_ROW = { id: "ord_01HZX9CONFIRM", refundStatus: "refunded", refundedMinor: 48700, refundSettledMinor: 48700 };
+
+it("says it could not confirm the close was recorded when the reply never came back", async () => {
+  respondWith([row(FULL_ROW)]);
+  jest.spyOn(window, "prompt").mockReturnValue("refund settled with the provider");
+  http.post.mockRejectedValue(Object.assign(new Error("Network Error"), { response: undefined }));
+  render(<ReconciliationQueuePage />);
+
+  await waitFor(() => expect(screen.getByText("Close as refunded")).toBeTruthy());
+  fireEvent.click(screen.getByText("Close as refunded"));
+
+  await waitFor(() => expect(screen.getByText(/We could not confirm this was recorded/)).toBeTruthy());
+  expect(screen.queryByText(/Nothing was changed/)).toBeNull();
+});
+
+it("shows the route's own words on a 409 rather than the unknown fallback", async () => {
+  respondWith([row(FULL_ROW)]);
+  jest.spyOn(window, "prompt").mockReturnValue("refund settled with the provider");
+  http.post.mockRejectedValue(
+    Object.assign(new Error("409"), {
+      response: { status: 409, data: { message: "The units are still gone, so the order was not completed." } },
+    }),
+  );
+  render(<ReconciliationQueuePage />);
+
+  await waitFor(() => expect(screen.getByText("Close as refunded")).toBeTruthy());
+  fireEvent.click(screen.getByText("Close as refunded"));
+
+  await waitFor(() =>
+    expect(screen.getByText(/The units are still gone, so the order was not completed\./)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/We could not confirm this was recorded/)).toBeNull();
+});

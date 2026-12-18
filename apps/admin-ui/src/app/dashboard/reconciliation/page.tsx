@@ -37,6 +37,7 @@ import {
 } from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { CONFIRM_UNKNOWN_MESSAGE, REFRESH_AFTER_WRITE_MESSAGE } from "../../../utils/write-outcome";
 
 const PAGE_SIZE = 20;
 
@@ -457,6 +458,7 @@ const ReconciliationQueuePage = () => {
     setClearing(row.id);
     setClearError("");
     setNotice("");
+    let recorded = false;
     try {
       const res = await axiosInstance.post(
         `/order/api/admin-clear-reconciliation/${row.id}`,
@@ -469,19 +471,26 @@ const ReconciliationQueuePage = () => {
             ? "The order was closed as refunded and the reconciliation stamp cleared."
             : "Order completed and the reconciliation stamp cleared.")
       );
-      await load(page);
+      recorded = true;
     } catch (err: any) {
       // The 409s are the useful answers here - units still gone, the order moved
       // on, no buyer recorded, no stamp left - so the route's own words are what
-      // the operator sees.
-      setClearError(
-        err?.response?.data?.message ||
-          (kind === "close"
-            ? "The order could not be closed. Nothing was changed; reload before trying again."
-            : "The order could not be completed. Nothing was changed; reload before trying again.")
-      );
+      // the operator sees. With no response at all there are no words to show, and
+      // this write may have committed with the reply lost, so the fallback cannot
+      // say nothing was changed.
+      setClearError(err?.response?.data?.message || CONFIRM_UNKNOWN_MESSAGE);
     } finally {
       setClearing("");
+    }
+    // Outside the write's try on purpose. The refresh used to sit inside it, so a load that failed
+    // after a successful close landed in the same catch and reported an unrecorded write over a
+    // change that had happened. Two honest states: the write is not in doubt here, the list is.
+    if (recorded) {
+      try {
+        await load(page);
+      } catch {
+        setClearError(REFRESH_AFTER_WRITE_MESSAGE);
+      }
     }
   };
 
@@ -552,6 +561,7 @@ const ReconciliationQueuePage = () => {
     }
     const reason = chargeback.reason.trim();
     setClearing(row.id);
+    let recorded = false;
     setChargebackError("");
     setClearError("");
     setNotice("");
@@ -573,17 +583,24 @@ const ReconciliationQueuePage = () => {
             : "The chargeback loss was recorded on the order and the reconciliation stamp cleared.")
       );
       setChargeback(null);
-      await load(page);
+      recorded = true;
     } catch (err: any) {
       // The panel stays open on a refusal, with the figure still in the field: the
-      // message says nothing was written, so the person can correct what the server
-      // refused rather than retyping the whole thing.
-      setChargebackError(
-        err?.response?.data?.message ||
-          "The chargeback loss could not be recorded. Nothing was changed; reload before trying again."
-      );
+      // route's own words say what it refused, so the person can correct that rather
+      // than retyping the whole thing. With no response there are no words, and this
+      // write may have committed with the reply lost.
+      setChargebackError(err?.response?.data?.message || CONFIRM_UNKNOWN_MESSAGE);
     } finally {
       setClearing("");
+    }
+    // Same split as the clear above, for the same reason: a failed refresh after a recorded loss is
+    // a refresh failure, not an unrecorded write.
+    if (recorded) {
+      try {
+        await load(page);
+      } catch {
+        setChargebackError(REFRESH_AFTER_WRITE_MESSAGE);
+      }
     }
   };
 
