@@ -1862,6 +1862,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   let providerOutcome: "refused" | "not_sent" | "unknown" | null = null;
   let providerName: string | null = null;
   let providerReference: string | undefined;
+  // The provider's own handle for the refund, kept apart from `providerReference` because that
+  // one is also written with the platform's own marker for a lost chargeback. Only a refund the
+  // provider actually answered carries an id, and only an id can be matched against the order's
+  // refundSettledIds when the refund later fails.
+  let providerRefundId: string | null = null;
   let providerError: string | null = null;
   // Set inside the transaction when the lost-chargeback close cannot release the
   // reservation it found; the refusal is returned after the rollback. A box rather
@@ -1956,6 +1961,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         idempotencyKey: refundKey,
       });
       providerReference = result.reference;
+      providerRefundId = result.reference ?? null;
       // The answer, not the fact that the call returned. processRefund throws for a refund Stripe
       // answered failed or canceled, and the wrapper turns that answer into a result, so a returned
       // result can be a refusal and a throw is left meaning only "nobody knows".
@@ -2221,6 +2227,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               orderId: existing.orderId,
               amountMinor: check.amountMinor,
               orderTotalMinor: orderTotalMinorOf(order.total),
+              // The provider's own handle, and the payment it sits on, so this money is counted
+              // by identity rather than by amount. Without them the id arm below was unreachable
+              // from every caller, and a refund that later failed could not be released: the
+              // failure carries the provider's id and the row held nothing to match it against.
+              refundId: providerRefundId,
+              paymentIntentId: order.paymentIntentId ?? null,
               // THIS IS THE ONE PLACE THE CAP DOES NOT REFUSE, and it must stay
               // that way. A card refund has already left by the time this
               // transaction runs, and refusing to record it would leave real money
@@ -2751,6 +2763,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               amountMinor: check.amountMinor,
               orderTotalMinor: orderTotalMinorOf(order.total),
               moneyMoved: true,
+              // The same identity as the arm above: this is the retry of the same decision, and a
+              // retry that recorded the money without its id would leave the failure arm unable to
+              // find it.
+              refundId: providerRefundId,
+              paymentIntentId: order.paymentIntentId ?? null,
             });
             // The write that moves the money writes the row that says so. Without this the
             // order sat at the committed figure with no status naming it, and every reader -

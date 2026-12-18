@@ -811,8 +811,10 @@ export const recordRefundedMinor = async (input: {
    */
   moneyMoved?: boolean;
   /**
-   * The provider refund this record counts. Only the settle caller passes one; a decision or
-   * a manual clear has no provider refund behind it and must not name one.
+   * The provider refund this record counts, when the caller holds one. The case decision passes
+   * the provider's own handle for the refund it just asked for; a manual clear and a cash
+   * reservation have no provider refund behind them and pass nothing, because naming one would
+   * record an identity that nothing else on the row could match.
    */
   refundId?: string | null;
   /**
@@ -1397,6 +1399,15 @@ export const withRefundedMinor = async <T>(input: {
   amountMinor: number;
   orderTotalMinor: number;
   moneyMoved?: boolean;
+  /**
+   * The provider's handle for the refund this write counts, and the payment it sits on, for a
+   * caller that holds them. The clear and the reservation have neither - nothing moved through
+   * a provider on either - so they pass nothing, and `recordRefundedMinor` records the movement
+   * without an id. A caller that does hold them must pass them: the id is what a later failure
+   * matches on to take the money back off the marker.
+   */
+  refundId?: string | null;
+  paymentIntentId?: string | null;
   attempts?: number;
   /**
    * A condition that must still hold inside the transaction, checked before the
@@ -1427,6 +1438,8 @@ export const withRefundedMinor = async <T>(input: {
           amountMinor: input.amountMinor,
           orderTotalMinor: input.orderTotalMinor,
           moneyMoved: input.moneyMoved,
+          refundId: input.refundId ?? null,
+          paymentIntentId: input.paymentIntentId ?? null,
         });
         if (!recorded.ok) return recorded;
         const result = await input.write(tx, recorded.refundedTotal);

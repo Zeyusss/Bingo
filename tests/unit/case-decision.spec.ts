@@ -163,6 +163,17 @@ jest.mock(
 // fixture; only the call itself is observed. Same shape as guarded-write-counts and
 // stripe-refund-event, and for the same reason: the in-transaction writer is the contract,
 // and the quiet belt writes the same key afterwards, so nothing else distinguishes them.
+// The writer, wrapped so a case can read the identity the decision hands it. It delegates to the
+// real one, because what the writer does with an id is proved in refund-counted-by-identity.spec.ts
+// over a real row; what this file needs is the argument, which nothing else can see.
+jest.mock("../../apps/order-service/src/utils/order-refund-record", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/order-refund-record");
+  return {
+    ...actual,
+    recordRefundedMinor: jest.fn((...args: any[]) => (actual.recordRefundedMinor as any)(...args)),
+  };
+});
+
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
   const actual = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write");
   return {
@@ -4108,5 +4119,49 @@ describe("two decisions on the same generation send the provider the same key", 
     expect(new Set(keys).size).toBe(1);
     expect(keys[0]).toBe("case-refund-case-1");
     expect(second).toBeTruthy();
+  });
+});
+
+// The money a decision counts has to carry the provider's own name, or a failure cannot take it
+// back. The writer has always had an arm for an id it is handed; no caller passed one, and the
+// doc comment claimed the settle caller did. This is the one case that can tell the difference
+// between the two strings the decision holds: the provider's handle for the refund it just asked
+// for, and the platform's own marker for a lost chargeback, which is not a refund at all.
+describe("the identity a decision hands the refund writer", () => {
+  it("passes the provider's own refund id and the payment, not the case's marker", async () => {
+    const { recordRefundedMinor } = require("../../apps/order-service/src/utils/order-refund-record");
+    const { CASE_CHARGEBACK_DECISION_REFERENCE } = require("@packages/utils/case-refund-close-reason");
+    recordRefundedMinor.mockClear();
+    provider(async () => ({
+      provider: "stripe",
+      refunded: true,
+      pending: false,
+      reference: "re_provider_1",
+      message: "refunded",
+    }));
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_identity",
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true, refundStatus: "refunded" });
+    const recorded = recordRefundedMinor.mock.calls.map((call: any[]) => call[0]).filter((args: any) => args?.refundId !== undefined);
+    expect(recorded).toHaveLength(1);
+    // The provider's handle, and the payment it sits on - the two names a failure matches on.
+    expect(recorded[0]).toMatchObject({ refundId: "re_provider_1", paymentIntentId: "pi_identity" });
+    // Not the platform's lost-chargeback marker, which is the string the case writes when the bank
+    // returned the buyer's money: no failure could ever match it, and passing it would have put a
+    // name on the row that means nothing.
+    expect(recorded[0].refundId).not.toBe(CASE_CHARGEBACK_DECISION_REFERENCE);
+    // And the case's own reference is untouched: it still records what the provider answered.
+    const caseWrite = prisma.__tx.order_cases.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data && "refundReference" in args.data);
+    expect(caseWrite.data.refundReference).toBe("re_provider_1");
   });
 });
