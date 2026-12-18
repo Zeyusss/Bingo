@@ -110,6 +110,8 @@ import prisma from "@packages/libs/prisma";
 
 import router from "../../apps/order-service/src/routes/order.routes";
 import { sessionFor } from "../helpers/csrf-session";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 const db = prisma as any;
 const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
@@ -154,6 +156,9 @@ const cancel = (body: any = { reason: "buyer asked on WhatsApp" }, headers: Reco
   });
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
   db.orders.findUnique.mockResolvedValue(paidOrder());

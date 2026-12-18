@@ -29,6 +29,8 @@
 // What the seller-ledger writer does with the settlement is proved in its own
 // specs; here it is a double, so the only reads of the order row are this route's.
 
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 const orderEventRows: any[] = [];
 
 jest.mock("@packages/libs/prisma", () => {
@@ -204,6 +206,9 @@ const settlementEvents = () =>
     .filter((data: any) => data && data.kind === "refund_settled");
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   orderEventRows.length = 0;
   // The release reads the order's holding cases through the both-types reader: no other case

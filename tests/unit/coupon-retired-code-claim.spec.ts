@@ -3,6 +3,8 @@
 // text is renamed to `deleted:<id>`, so the text the order carries answers to nothing. The
 // claim the checkout wrote is then the only thing that links the order to the code, and these
 // pin that the completion resolves the use through it rather than through the old text.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock(
   "stripe",
   () => {
@@ -84,6 +86,9 @@ const complete = (candidate: any) =>
   completeOrders([candidate], buyer, { status: "Paid", paymentIntentId: "pi_1" }, "Credit Card");
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.$transaction.mockImplementation((work: any) => work(db));
   db.orders.updateMany.mockResolvedValue({ count: 1 });

@@ -11,6 +11,8 @@
 // The write's filter is evaluated here against a row store instead of being asserted as a
 // shape, because the guard is a behaviour: a row that moved must refuse, and the only way
 // to show that is to move it.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("node-cron", () => ({
   __esModule: true,
@@ -225,6 +227,9 @@ const queuedRow = (over: Record<string, any> = {}) => ({
 });
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.orders.findMany.mockResolvedValue([]);
   db.orders.count.mockResolvedValue(0);

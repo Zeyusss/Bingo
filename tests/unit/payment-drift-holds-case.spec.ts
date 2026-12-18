@@ -10,6 +10,8 @@
 // decision off a row whose payment has money returned that no row describes pays the buyer money
 // the provider may already have sent back. This file pins the payment-level hold, so the guard
 // reads the payment row rather than a copy of the fact stamped onto each order.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
@@ -153,6 +155,9 @@ const settlementDebits = () =>
     .filter((data: any) => data && data.entryType === "cod_settlement");
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
   db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));

@@ -8,6 +8,8 @@
 // card decision the provider call has already happened, so the money it moved is
 // recorded in a fresh transaction under the key it computed - and a duplicate-key
 // conflict there is the answer ("the winner recorded it"), not an error.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: jest.fn(async () => {}),
   // The reversal now commits inside the decision's own transaction, so the module is
@@ -134,6 +136,9 @@ const res = () => {
 const duplicateKey = () => Object.assign(new Error("E11000 duplicate key"), { code: "P2002" });
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 0 });

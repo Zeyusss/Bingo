@@ -9,6 +9,8 @@
 // These pin the writer: the kind, the key that makes it one fact rather than two, the two
 // shapes of key - the dispute's own id when the order has one, the close when it does not -
 // and which client carried the append.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("@packages/libs/prisma", () => {
   // Two clients, because the real one is two: the base client the route reads with outside
   // the transaction, and the transaction client its callback is handed. The append has to
@@ -137,6 +139,9 @@ const statusOf = (res: any) => (res.status.mock.calls.length ? res.status.mock.c
 const appended = () => tx.order_events.create.mock.calls.map((c: any[]) => c[0].data);
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.order_events.findUnique.mockResolvedValue(null);

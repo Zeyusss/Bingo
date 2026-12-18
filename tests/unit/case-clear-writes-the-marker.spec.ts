@@ -39,6 +39,8 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import prisma from "@packages/libs/prisma";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { clearUnattributedRefund } from "../../apps/order-service/src/controllers/order";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 const db = prisma as any;
 const tx = db.__tx;
@@ -102,6 +104,9 @@ const promotionLands = (where: any, status: string | null | undefined) =>
   });
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.order_cases.findUnique.mockResolvedValue({ id: "case-1", orderId: "order-1" });
   readAs(row());

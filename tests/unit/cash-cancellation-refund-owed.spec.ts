@@ -14,6 +14,12 @@
 // resolveDeliveryDispute, 599 cancelOrder, 600 the recovery stamp, 601 the three
 // writes in runOrderNotifications, 602 the recovery "already handled" mark, 603
 // the receipt-reminder rollback.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
+beforeEach(() => {
+  resetRawCommandDoubles();
+});
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("node-cron", () => ({
   __esModule: true,

@@ -5,6 +5,8 @@
 // the row into a sale. Scoped to that one reason: every other stamped row is money the
 // platform already holds and completes exactly as before, which is the regression this
 // file's last two cases exist for.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -145,6 +147,9 @@ const call = async (body: Record<string, any> = { reason: "Checked the bank and 
 const messageOf = (res: any) => String(res.json.mock.calls[0]?.[0]?.message ?? "");
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   // clearAllMocks clears calls, not implementations, so a case that names its own reading
   // would hand it to every case after it. Re-install the derived default, which reads

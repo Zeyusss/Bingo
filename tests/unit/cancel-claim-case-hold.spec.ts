@@ -131,6 +131,11 @@ import { sessionFor } from "../helpers/csrf-session";
 import { cancelOrderClaim } from "../../apps/order-service/src/utils/order-cancel";
 import { caseOrderHeldMessage, caseOrderRefusal } from "../../apps/order-service/src/utils/case-order-filters";
 import { setFundsFrozen } from "../../apps/order-service/src/utils/case-decision";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
+beforeEach(() => {
+  resetRawCommandDoubles();
+});
 
 const db = prisma as any;
 const oid = "64b7f0f0f0f0f0f0f0f0f0f0";

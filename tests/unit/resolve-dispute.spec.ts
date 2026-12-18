@@ -1,4 +1,6 @@
 // The seller is a party to a delivery dispute, so only an admin can decide it.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -108,6 +110,9 @@ const run = async (resolution: any, order: any = disputed) => {
 };
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);

@@ -7,6 +7,8 @@
 // for everyone else while the new door still works. The second block below is that guard, and
 // its mutation is the point of it: make the ordinary cancel path stop checking
 // isCancellableDeliveryStatus and it reds.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -127,6 +129,9 @@ const close = async (role: "seller" | "admin" | "user", over: Record<string, any
 };
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   delete ORDERS[oid];
   // clearAllMocks empties the module-level fakes' implementations in this setup, so the shop

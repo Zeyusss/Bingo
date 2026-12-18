@@ -11,6 +11,8 @@
 // mapping turns that answer into manual_pending. If the label and the provider
 // ever drift, this file goes red where case-decision.spec.ts stays green, which
 // is the whole reason to write it twice.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
@@ -110,6 +112,9 @@ const cashOrderRow = {
 };
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   // The release reads the order's holding cases through the both-types reader: no other case
   // on any order unless a case says otherwise.

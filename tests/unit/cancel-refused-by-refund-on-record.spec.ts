@@ -110,6 +110,11 @@ import prisma from "@packages/libs/prisma";
 import { cancelOrder } from "../../apps/order-service/src/controllers/order/orders";
 import { CANCEL_REFUSED_BY_REFUND_ON_RECORD } from "../../apps/order-service/src/utils/order-cancel-refund-on-record";
 import { orderTotalMinor } from "../../apps/order-service/src/utils/order-refund-record";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
+beforeEach(() => {
+  resetRawCommandDoubles();
+});
 
 const mdb = prisma as any;
 

@@ -71,6 +71,8 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 import prisma from "@packages/libs/prisma";
 
 import { cancelOrder } from "../../apps/order-service/src/controllers/order";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 const db = prisma as any;
 const logger = (globalThis as any).__logger;
@@ -88,6 +90,9 @@ const makeRes = () => {
 let redemptionsInTheUndo: Map<string, any>;
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   redemptionsInTheUndo = new Map();
   // The guard reads by the derived key now, so the arms it passes are where the coupon

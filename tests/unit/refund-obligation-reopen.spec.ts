@@ -13,6 +13,12 @@
 //
 // It throws on a clause it does not model, so a query that grows a filter this double cannot
 // read fails loudly instead of matching by accident.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
+beforeEach(() => {
+  resetRawCommandDoubles();
+});
+
 import { reopenRefundObligationForClearedLoss } from "../../apps/order-service/src/utils/refund-obligation-reopen";
 
 const DISPUTE = "dp_1";

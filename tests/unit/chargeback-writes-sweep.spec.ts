@@ -11,6 +11,8 @@
 // clause shapes are pinned in tests/unit/optional-column-filters.spec.ts and the semantics
 // are measured against a real replica set in
 // tests/integration/chargeback-decision-writes-sweep.spec.ts.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 const mockLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   __esModule: true,
@@ -98,6 +100,9 @@ const markerWrite = () =>
     .find((args: any) => args?.data && "ordersWrittenAt" in args.data);
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.chargeback_disputes.findMany.mockResolvedValue([]);
   db.chargeback_disputes.count.mockResolvedValue(0);

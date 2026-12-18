@@ -1,6 +1,8 @@
 // A refund made in the Stripe dashboard moved real money and left the order
 // saying Paid, so the shipping guard let the goods out. These checks pin what
 // the event does to the order and who is told.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -165,6 +167,9 @@ const order = {
 };
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   // Every state write claims one row and reads back the seq it landed on.
   db.orders.updateMany.mockResolvedValue({ count: 1 });

@@ -11,6 +11,8 @@
 // difference from the clean payout being one trailing space on the case's stored status. On
 // unpatched code the first case fails on the refusal it gets instead of a payout.
 
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
@@ -147,6 +149,9 @@ const caseWrites = () =>
   db.__tx.order_cases.update.mock.calls.map(([args]: any[]) => args?.data).filter(Boolean);
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   // The release reads the order's holding cases through the both-types reader: no other case
   // on any order unless a case says otherwise.

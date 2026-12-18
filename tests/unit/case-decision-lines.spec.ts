@@ -5,6 +5,8 @@
 // The read that spends these allocations is proved in case-refunded-line-caps; this
 // file is about what the decision writes, because a card is only as right as the
 // record underneath it.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("@packages/libs/prisma", () => {
   const orderEventRows: any[] = [];
   const tx = {
@@ -122,6 +124,9 @@ const decisionEvent = () => {
 };
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });

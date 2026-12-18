@@ -117,6 +117,9 @@ const call = (query: any = {}) => {
 const body = (res: any) => res.json.mock.calls[0][0];
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.orders.findMany.mockResolvedValue([]);
   db.orders.count.mockResolvedValue(0);
@@ -716,6 +719,8 @@ import {
   settleConfirmText,
   type RefundQueueRow,
 } from "../../apps/admin-ui/src/utils/refund-queue";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 
 // Walk a rendered element tree for the buttons that carry a click handler. The

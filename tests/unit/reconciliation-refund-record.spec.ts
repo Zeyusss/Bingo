@@ -12,6 +12,8 @@
 // assert the guard as well as the fields: an amount another writer moved in
 // between makes this write match nothing and the admin is told to reload, rather
 // than this one assigning a number over it.
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -110,6 +112,9 @@ const call = async () => {
 const closeWrite = () => db.orders.updateMany.mock.calls[0][0];
 
 beforeEach(() => {
+  // The raw command's store lives as long as this file's mocked client, so it starts each case
+  // where that case's row is: the writer refuses a reply that is not the number its own read computed.
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   refundStateAtProvider.mockResolvedValue("none");
   db.users.findUnique.mockResolvedValue({ id: "buyer-1", name: "Buyer", email: "b@example.com" });
