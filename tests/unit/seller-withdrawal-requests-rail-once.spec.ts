@@ -32,15 +32,19 @@ it("leaves a mask that does not begin with the token exactly as stored", () => {
   expect(requestMaskWithoutRail(null, "vodafone •••• 5678")).toBe("vodafone •••• 5678");
 });
 
-// The trap the row named, measured rather than assumed. A mask frozen from an older vocabulary can
-// lead with a word the current enum no longer uses: the live rows carry "stripe •••• 4242" while the
-// enum's type for that rail is "stripe_connect". The rule compares the type token, so this mask is
-// returned unchanged and the line still reads "Stripe Connect · stripe •••• 4242".
-//
-// This case records the gap rather than accepting it silently: if the decision is to strip a token
-// that is a leading segment of the type, this expectation is the one that changes.
-it("leaves a mask whose leading word is an older name for the same rail", () => {
-  expect(requestMaskWithoutRail("stripe_connect", "stripe •••• 4242")).toBe("stripe •••• 4242");
+// The trap the row named, and the decision it forced. A mask frozen from an older vocabulary leads
+// with a word the current enum no longer uses: the live rows carry "stripe" before the bullets while
+// the enum's type for that rail is "stripe_connect". So the rule matches the type OR its first
+// underscore-separated segment - the name is the first segment, the rest is the qualifier - and
+// nothing wider: with any segment, a mask beginning "cash" on vodafone_cash would lose a word that is
+// half a name rather than one.
+it("takes an older name for the same rail off the front, by the type's first segment", () => {
+  expect(requestMaskWithoutRail("stripe_connect", "stripe \u2022\u2022\u2022\u2022 4242")).toBe("\u2022\u2022\u2022\u2022 4242");
+  expect(requestMaskWithoutRail("vodafone_cash", "vodafone \u2022\u2022\u2022\u2022 5678")).toBe("\u2022\u2022\u2022\u2022 5678");
+  // The qualifier alone is not the name, and stripping it would be editing the record.
+  expect(requestMaskWithoutRail("vodafone_cash", "cash \u2022\u2022\u2022\u2022 1234")).toBe("cash \u2022\u2022\u2022\u2022 1234");
+  // A leading word that matches nothing in the type - the retired-rail case - stays exactly as stored.
+  expect(requestMaskWithoutRail("stripe_connect", "paypal \u2022\u2022\u2022\u2022 4242")).toBe("paypal \u2022\u2022\u2022\u2022 4242");
 });
 
 it("renders the row's rail once, which is the line the seller reads", () => {
