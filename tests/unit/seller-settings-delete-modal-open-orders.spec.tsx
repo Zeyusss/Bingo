@@ -35,8 +35,16 @@ import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import SettingsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/settings/page";
 
-// The refusal's own words, copied from apps/seller-service/src/controllers/seller/shop.ts. A test
-// that accepted its own paraphrase would pass while the real sentence changed.
+// This is NOT the route's sentence and must not be made into it.
+//
+// shop.ts:57 says "This shop still has open orders. Deliver or cancel them before deleting the
+// shop." - a fact, because the route has just checked. This modal cannot check: useSeller reads no
+// order query, so the page knows nothing about this shop's orders. What it can say before the
+// seller spends a date and a typed confirmation is the rule that will apply if it applies.
+//
+// Two sentences, two jobs, and they can drift - so the authority is stated: when the route refuses,
+// its sentence is the one to believe, because it is the one that knows. This line only ever says
+// what will happen, never what has.
 const OPEN_ORDERS_SENTENCE =
   "A shop with open orders cannot be deleted. If yours still has any, deliver or cancel them before the date you choose.";
 

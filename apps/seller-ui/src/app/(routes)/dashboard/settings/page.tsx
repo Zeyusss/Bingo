@@ -97,10 +97,14 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
                   {/* The rule the delete route enforces, said before the seller chooses a date
                       rather than as a refusal after it. This page holds no open-order count -
                       useSeller answers the seller record and the screen reads no order query - so
-                      the modal cannot say how many open orders this shop has, and a sentence
-                      claiming any would be a guess about someone's shop. It can say the rule, in
-                      the refusal's own words, and it is the same sentence the toast carries when
-                      the route does refuse, so the two cannot describe different conditions. */}
+                      the modal cannot say how many open orders this shop has, and it cannot say
+                      whether this shop has any.
+
+                      So this is not the route's sentence and must not become it. shop.ts:57 says
+                      "This shop still has open orders..." - a fact, because the route has just
+                      checked. This line states the rule that will apply if it applies. Two
+                      sentences, two jobs: the route's is authoritative when it speaks, because it
+                      is the one that knows, and this one only ever says what will happen. */}
                   <p className="mt-2 text-sm text-red-700">
                     A shop with open orders cannot be deleted. If yours still has any, deliver or
                     cancel them before the date you choose.
