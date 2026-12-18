@@ -658,3 +658,54 @@ describe("readMoneyState", () => {
     await expect(readMoneyState(api, { id: "pi_1", status: "succeeded", latest_charge: "ch_1" })).rejects.toThrow();
   });
 });
+
+// The one reason in this queue where the held money may be a completed sale. The standing
+// instruction every other arm carries - refund it - is wrong here in both directions, so this
+// reason names which figure is larger and says what that means instead.
+describe("the capture-mismatch notice", () => {
+  const mismatch = (amountMinor: number) =>
+    record({ reason: "captured_amount_mismatch", amountMinor, orderIds: ["order-1", "order-2"] });
+
+  it("names the excess that has no order behind it, and never says to refund it", async () => {
+    const cache = makeCache();
+    queueWith(cache, mismatch(27500));
+    const db = makeDb();
+    db.orders.findMany.mockResolvedValue([{ total: 100 }, { total: 50 }]);
+
+    await run(cache, db, makeApi(intentWith({ ...heldCharge, amount: 27500, amount_captured: 27500 })));
+
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("captured 275.00 EGP");
+    expect(notice.message).toContain("150.00 EGP the orders on this session total");
+    expect(notice.message).toContain("the excess has no order behind it");
+    expect(notice.message).toContain("may be a sale that completed");
+    // The instruction that would pay back a completed sale, or the shop's own money.
+    expect(notice.message).not.toContain("refund it");
+  });
+
+  it("names the orders that exceed the capture, on the same reason", async () => {
+    const cache = makeCache();
+    queueWith(cache, mismatch(15000));
+    const db = makeDb();
+    db.orders.findMany.mockResolvedValue([{ total: 200 }, { total: 75 }]);
+
+    await run(cache, db, makeApi(intentWith({ ...heldCharge, amount: 15000, amount_captured: 15000 })));
+
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("orders on this session total 275.00 EGP");
+    expect(notice.message).toContain("more than the 150.00 EGP the provider captured");
+    expect(notice.message).toContain("paid less than its orders record");
+    expect(notice.message).not.toContain("refund it");
+  });
+
+  it("keeps the standing instruction on every other reason", async () => {
+    const cache = makeCache();
+    queueWith(cache, record({ kind: "case-refund-reprice-missed", reason: "case_refund_reprice_missed" }));
+    const db = makeDb();
+
+    await run(cache, db, makeApi(intentWith(heldCharge)));
+
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("Check the payment in Stripe and refund it, or record why it stands.");
+  });
+});

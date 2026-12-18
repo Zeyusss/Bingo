@@ -1754,6 +1754,53 @@ export const createOrder = async (
         completableOrders.push(order);
       }
 
+      // What the provider captured, against what the whole session's orders say they cost. Both
+      // figures are already in hand: the intent is the event's own object and `orders` is the list
+      // this arm split a moment ago.
+      //
+      // The sum is over `orders`, never over `completableOrders`. This arm does not write every order
+      // it read - a short-stock order is stranded and refunded below, an order whose claim was lost
+      // is another, and an order the read missed is not in the list at all - so a capture that
+      // exceeds the completed total is the ordinary outcome of a session that did not complete whole,
+      // not a disagreement. The replaced-session arm compares this same array for a different reason
+      // (there every order is being closed), so the reasoning does not carry over: the array is right
+      // here because it is the whole session, not because it is what gets written.
+      //
+      // Nothing is corrected. The capture is the money that moved and these orders keep it; a
+      // disagreement is logged with both figures and queued through the instrument the rest of this
+      // file uses, so the escalation reaches a person instead of a log nobody reads.
+      const capturedMinor = Number(
+        (paymentIntent as any).amount_received ?? (paymentIntent as any).amount,
+      );
+      const sessionOrdersMinor = Math.round(
+        orders.reduce((sum: number, order: any) => sum + Number(order.total ?? 0), 0) * 100,
+      );
+      if (
+        orders.length > 0 &&
+        Number.isFinite(capturedMinor) &&
+        capturedMinor > 0 &&
+        sessionOrdersMinor !== capturedMinor
+      ) {
+        logger.error(
+          `Payment ${paymentIntent.id} (session ${sessionId}) captured ${capturedMinor} minor units, but its ${orders.length} order(s) total ${sessionOrdersMinor}: the money is the provider's and the difference needs a person`
+        );
+        try {
+          await recordReconciliation({
+            eventId: event.id,
+            intentId: paymentIntent.id,
+            sessionId,
+            kind: "payment captured an amount the session's orders do not total (ordinary capture)",
+            reason: "captured_amount_mismatch",
+            amountMinor: capturedMinor,
+            orderIds: orders.map((order: any) => order.id),
+          });
+        } catch (queueError: any) {
+          logger.error(
+            `Could not queue payment ${paymentIntent.id} for reconciliation: ${queueError?.message}`
+          );
+        }
+      }
+
       let completedOrders: Array<any> = [];
       try {
         if (completableOrders.length > 0) {
