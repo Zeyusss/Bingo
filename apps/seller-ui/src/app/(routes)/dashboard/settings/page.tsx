@@ -94,6 +94,17 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
                     <li>Your seller account is blocked</li>
                     <li>Your order history, customer records and shop images are kept</li>
                   </ul>
+                  {/* The rule the delete route enforces, said before the seller chooses a date
+                      rather than as a refusal after it. This page holds no open-order count -
+                      useSeller answers the seller record and the screen reads no order query - so
+                      the modal cannot say how many open orders this shop has, and a sentence
+                      claiming any would be a guess about someone's shop. It can say the rule, in
+                      the refusal's own words, and it is the same sentence the toast carries when
+                      the route does refuse, so the two cannot describe different conditions. */}
+                  <p className="mt-2 text-sm text-red-700">
+                    A shop with open orders cannot be deleted. If yours still has any, deliver or
+                    cancel them before the date you choose.
+                  </p>
                 </div>
               </div>
             </div>
