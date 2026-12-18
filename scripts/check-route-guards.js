@@ -167,10 +167,138 @@ const LIMITER_FACTORIES = new Set([
   "refreshLimiterOptions",
 ]);
 
-const carriesLimiter = (route) =>
-  (route.middleware ?? []).some(
-    (name) => LIMITER_NAME.test(name) || LIMITER_FACTORIES.has(name),
-  );
+// What makes a limiter-shaped name a limiter: it is bound to something that builds one.
+// Two bindings count - a local `const x = rateLimit({...})` (or one of the factories this
+// file knows), and an import from a module whose path says it builds limiters. The name
+// alone does not, and that is the point: `const noLimiter = (_req, _res, next) => next()`
+// is shaped like a limiter, limits nothing, and passed every rule below while it counted
+// as one. A name that is a claim and not the thing it claims is reported by rule 6a.
+const LIMITER_FACTORY_CALL =
+  /^(?:rateLimit|expressRateLimit|createRateLimiter|createAdminWriteLimiter|create[A-Za-z]*Limiter)$/;
+const LIMITER_MODULE = /(?:^|\/)[^"']*(?:limiter|rate-?limit)/i;
+const limiterBindingCache = new Map();
+
+// A name bound to a chooser rather than to a factory: an arrow that picks between two real
+// limiters by role. It limits - through one of two buckets - so it counts as a limiter, and
+// the entry says which two, so the check verifies the claim instead of trusting the name.
+const LIMITER_CHOOSERS = [
+  {
+    name: "caseReadRateLimiter",
+    chooses: ["caseAdminReadRateLimiter", "caseBuyerReadRateLimiter"],
+    reason:
+      "apps/order-service/src/routes/order.routes.ts: one bucket for an admin reading the case and one for the buyer who owns it, chosen on the caller's role. The route is limited either way; the choice is which allowance it spends.",
+  },
+];
+
+function limiterBindings(root, file) {
+  const key = `${root}::${file}`;
+  const cached = limiterBindingCache.get(key);
+  if (cached) return cached;
+  const names = new Set();
+  let src = "";
+  try {
+    src = stripForFile(file, fs.readFileSync(path.join(root, file), "utf8"));
+  } catch {
+    src = "";
+  }
+  for (const m of src.matchAll(/(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (LIMITER_FACTORY_CALL.test(m[2]) || LIMITER_FACTORIES.has(m[2])) names.add(m[1]);
+  }
+  for (const m of src.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)) {
+    if (!LIMITER_MODULE.test(m[2])) continue;
+    for (const part of m[1].split(",")) {
+      const piece = part.trim().split(/\s+as\s+/);
+      const local = (piece[1] || piece[0] || "").trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(local)) names.add(local);
+    }
+  }
+  for (const chooser of LIMITER_CHOOSERS) {
+    if (!chooser.chooses.every((half) => names.has(half))) continue;
+    if (new RegExp(`const\\s+${chooser.name}\\s*(?::[^=]+)?=`).test(src)) names.add(chooser.name);
+  }
+  limiterBindingCache.set(key, names);
+  return names;
+}
+
+// `bound` is the binding index for the route's file. Rules that read real routes pass it,
+// so a name bound to nothing does not count as a limiter; the call with no index answers
+// the narrower question "is this limiter-shaped", which is what the spec's direct calls ask.
+const carriesLimiter = (route, bound = null) =>
+  (route.middleware ?? []).some((name) => {
+    const base = name.split("(")[0].trim();
+    if (!(LIMITER_NAME.test(base) || LIMITER_FACTORIES.has(base))) return false;
+    if (!bound) return true;
+    return LIMITER_FACTORIES.has(base) || LIMITER_FACTORY_CALL.test(base) || bound.has(base);
+  });
+
+// Limiters that run in front of the route's identity guard. A limiter there cannot see the
+// account the guard sets - the guard has not run yet - so its key is the client address by
+// construction, which is sometimes the right design and is never something to arrive at by
+// accident. Each name is here with the reason the address is the right key, in the
+// limiter's own words where it has them; a new one in front of a guard is a violation
+// until it is registered, and an entry whose limiter no longer runs there is stale.
+//
+// This does not claim any limiter is account-keyed. The key lives behind a helper in
+// another file (adminWriteKey, accountKey, perIpAndRoute, ADMIN_CASE_LIMIT.key), and a
+// checker that guessed at it would be making a claim it cannot read.
+const LIMITER_BEFORE_GUARD = [
+  {
+    name: "blogAuthenticatedRateLimiter",
+    reason:
+      'The limiter\'s own comment: "Per-user would be the better key, but the limiter is the first handler on every route on purpose, so it counts unauthenticated hits too - moving it behind the auth guard would put it behind the thing it protects." (apps/blog-service/src/middleware/rateLimiter.ts.) One address is one bucket for the service, deliberately.',
+  },
+  // The seven inline limiters below have no name to register: the limiter is the object on the
+  // registration, so the registration is what the entry names. Each is the address bucket of a
+  // two-bucket door - the address in front of the guards, the account behind them - which is why
+  // the entry is by route rather than by name.
+  {
+    method: "POST",
+    path: "/order/api/seller/help-requests/:id/answer",
+    reason:
+      "The address bucket of a two-bucket door: the one in front of the guards counts the address, which is the only thing there is to count before anyone is authenticated, and the one behind the role guard counts the account with the CSRF check between them.",
+  },
+  {
+    method: "POST",
+    path: "/order/api/admin/seller-withdrawals/:id/verify-account",
+    reason:
+      "Its own bucket because it is its own action - an admin checking three accounts before approving one must not eat the decision route's clicks - and it runs in front of the guards, keyed on the address, because a limiter behind the auth guard is behind the thing it protects and the analysis that decides whether a route is rate-limited only counts a limiter in front of the authorization it guards.",
+  },
+  {
+    method: "POST",
+    path: "/order/api/seller/close-uncollected-cod/:orderId",
+    reason:
+      "The address bucket of the close-cash door: it bounds unauthenticated load on a route about to read an order for whoever asks, and it is the limiter the static analysis needs to see ahead of the authorization check. The account bucket behind the role guard reads req.user, and in front of the guard it would be this same address bucket.",
+  },
+  {
+    method: "POST",
+    path: "/order/api/admin-close-uncollected-cod/:orderId",
+    reason:
+      "The admin half of the close-cash door, the same two buckets the seller route carries: address in front of the guards, account behind the role check, with the CSRF check between them.",
+  },
+  {
+    method: "GET",
+    path: "/order/api/admin-reconciliation-work-items",
+    reason:
+      "The reconciliation door's address bucket: in front of the guards it bounds unauthenticated load on a read of the queue, and the account bucket behind the role guard reads req.user.",
+  },
+  {
+    method: "POST",
+    path: "/order/api/admin-reconciliation-work-items/:id/take",
+    reason:
+      "The reconciliation door's address bucket on the take route: in front of the guards it bounds unauthenticated load, and the account bucket sits behind the role guard and the CSRF check.",
+  },
+  {
+    method: "POST",
+    path: "/order/api/admin-reconciliation-work-items/:id/decide",
+    reason:
+      "The reconciliation door's address bucket on the decide route: in front of the guards it bounds unauthenticated load, and the account bucket sits behind the role guard and the CSRF check.",
+  },
+  {
+    name: "reviewWriteRateLimiter",
+    reason:
+      "The three review writes share one counter, so the delete-then-create pair that changes a review spends one allowance rather than two (apps/product-service/src/middleware/rateLimiter.ts), and it sits first so a script that never authenticates is counted on the route it is aiming at. The product-service limiter keys on the client address by construction (ipKeyGenerator over req.ip).",
+  },
+];
 
 // The writes a GET must not make quietly: a row created, changed or removed, or a
 // cache key set or dropped. Selects are not in here - a GET that only reads is
@@ -2354,6 +2482,7 @@ function checkRouteGuards(
   limiterBaseline = LIMITER_BASELINE,
   edgeMounts = gatewayLimiterMounts(root),
   auditRegister = UNAUDITED_SELLER_WRITES,
+  beforeGuard = LIMITER_BEFORE_GUARD,
 ) {
   const { routes, violations, bases } = collectRoutes(root);
   const usedAllow = new Set();
@@ -2647,7 +2776,7 @@ function checkRouteGuards(
       (entry) => entry.method === route.method && entry.path === route.path,
     );
     if (at >= 0) usedLimiterExemption.add(at);
-    if (carriesLimiter(route)) {
+    if (carriesLimiter(route, limiterBindings(root, route.file))) {
       if (at >= 0) {
         violations.push({
           rule: "stale-limiter-exemption",
@@ -2679,7 +2808,7 @@ function checkRouteGuards(
     const at = limiterBaseline.findIndex(
       (entry) => entry.method === route.method && entry.path === route.path,
     );
-    if (carriesLimiter(route)) {
+    if (carriesLimiter(route, limiterBindings(root, route.file))) {
       if (at >= 0) {
         violations.push({
           rule: "stale-read-limiter-exemption",
@@ -2739,6 +2868,72 @@ function checkRouteGuards(
         message: `${entry.method} ${entry.path} is in LIMITER_BASELINE but no rule needs this exemption any more; either the route is gone, or it no longer reaches the database on a read, or it carries a limiter of its own now - check which, then delete the entry`,
       });
     }
+  });
+
+  // 6a. A limiter-shaped name is a claim, and a claim is not the thing it claims.
+  //     `noLimiter` passed the shape test and limits nothing, so the route beside it was
+  //     unlimited and read as limited. A name counts as a limiter only when it is bound to
+  //     something that builds one - a local call of the factory, or an import from a module
+  //     that builds them - which is the standard the CSRF names are already held to above
+  //     (CSRF_BINDING: the name alone is not a check). A name bound to nothing is reported
+  //     here, and it also stops counting in carriesLimiter, so rules 6 and 7 judge the route
+  //     as the unlimited route it is.
+  for (const route of routes) {
+    const bound = limiterBindings(root, route.file);
+    for (const name of route.middleware ?? []) {
+      const base = name.split("(")[0].trim();
+      if (!LIMITER_NAME.test(base)) continue;
+      if (LIMITER_FACTORIES.has(base) || LIMITER_FACTORY_CALL.test(base) || bound.has(base)) continue;
+      violations.push({
+        rule: "limiter-is-a-name",
+        route,
+        message: `${route.method} ${route.path} carries ${base}, whose name is a limiter's and whose body may be anything: it is bound to no limiter factory in ${route.file} and imported from no limiter module. Bind it to the factory that builds one (const ${base} = rateLimit({...}), or createRateLimiter({...})) or import it from the module that does, because a name is not a limiter`,
+      });
+    }
+  }
+
+  // 6b. A limiter that runs in front of the route's identity guard cannot see the account
+  //     the guard sets, so it keys on the client address by construction. Sometimes that is
+  //     the design - the blog limiter is the first handler on purpose - and it is never
+  //     something to arrive at by accident. Every limiter in front of a guard is named in
+  //     LIMITER_BEFORE_GUARD with the reason, so a new one has to be argued for rather than
+  //     inherited, and an entry whose limiter has moved behind the guard is a stale record.
+  const usedBeforeGuard = new Set();
+  for (const route of routes) {
+    const bound = limiterBindings(root, route.file);
+    const middleware = route.middleware ?? [];
+    const guardAt = middleware.findIndex((name) => Boolean(GUARDS[name]));
+    if (guardAt < 0) continue;
+    for (const name of middleware.slice(0, guardAt)) {
+      const base = name.split("(")[0].trim();
+      if (!(LIMITER_NAME.test(base) || LIMITER_FACTORIES.has(base))) continue;
+      if (!LIMITER_FACTORIES.has(base) && !LIMITER_FACTORY_CALL.test(base) && !bound.has(base)) continue; // 6a's
+      const at = beforeGuard.findIndex((entry) =>
+        entry.name ? entry.name === base : entry.method === route.method && entry.path === route.path,
+      );
+      if (at >= 0) {
+        usedBeforeGuard.add(at);
+        continue;
+      }
+      violations.push({
+        rule: "limiter-before-account",
+        route,
+        message: `${route.method} ${route.path} runs ${base} before its ${middleware[guardAt]} guard, so the limiter cannot key on the account that guard sets and counts the client address instead; move it behind the guard, or add ${base} to LIMITER_BEFORE_GUARD with the reason the address is the right key on these routes`,
+      });
+    }
+  }
+  // Only where the register is the one this check ships with, or where a caller passed its own:
+  // a fixture tree holds one or two routes, so every real entry would read as stale there. That
+  // is the same reason LIMITER_STANDALONE's own dead-entry rule runs against the real tree only.
+  const deadBeforeGuard = root === ROOT || beforeGuard !== LIMITER_BEFORE_GUARD;
+  beforeGuard.forEach((entry, index) => {
+    if (!deadBeforeGuard) return;
+    if (usedBeforeGuard.has(index)) return;
+    violations.push({
+      rule: "dead-before-guard-entry",
+      route: { method: "", path: "", file: "LIMITER_BEFORE_GUARD", line: 0 },
+      message: `${entry.name || `${entry.method} ${entry.path}`} is in LIMITER_BEFORE_GUARD but no route runs ${entry.name ? "it" : "an inline limiter on it"} in front of an identity guard any more; either it moved behind the guard, which is what the entry records, or the limiter is gone - check which, then delete the entry`,
+    });
   });
 
   // 7. Every state-changing route on the seller mount leaves an audit row, or sits
@@ -2905,6 +3100,8 @@ module.exports = {
   CSRF_NO_COOKIE_WRITES,
   BASIS_WAIVERS,
   carriesLimiter,
+  limiterBindings,
+  LIMITER_BEFORE_GUARD,
   gatewayLimiterMounts,
   limiterBucketProblems,
   wrapperBody,

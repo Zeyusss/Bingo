@@ -1,0 +1,10 @@
+// The same limiter behind the identity guard, where it can key on the account.
+import express, {Router} from "express";
+import { probeRateLimiter } from "../middleware/rateLimiter";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+
+const router: Router = express.Router();
+
+router.post("/limiter-order-probe", isAuthenticated, probeRateLimiter, createThing);
+
+export default router;

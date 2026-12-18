@@ -29,6 +29,7 @@ import {
   handlerSourceOf,
   wrapperBody,
   LIMITER_GROUPS,
+  LIMITER_BEFORE_GUARD,
   LIMITER_BASELINE,
   carriesAudit,
   UNAUDITED_SELLER_WRITES,
@@ -88,6 +89,83 @@ const fixtureRules = (name: string) => fixtureViolations(name).map((v) => v.rule
 // route files are read by the checker now, so a write added there without one
 // fails here rather than shipping the gap. Removing a file from that list is the
 // way this coverage would quietly disappear, so it is asserted.
+describe("a limiter is a thing, not a name", () => {
+  // Two defects, one family. A limiter-shaped name was credited as a limiter, so
+  // `const noLimiter = (_req, _res, next) => next()` on a write route satisfied the
+  // limiter rules while limiting nothing; and a limiter in front of the identity guard
+  // was credited as the route's rate bound, though it cannot see the account that guard
+  // sets and counts the address instead. Both are the same question - a name where a
+  // property belongs - and each case below reds when its own rule is removed.
+  const rulesOf = (name: string, beforeGuard?: unknown[]) =>
+    checkRouteGuards(fixture(name), [], [], undefined, undefined, beforeGuard as any).violations.map(
+      (v: { rule: string }) => v.rule,
+    );
+
+  it("refuses a limiter-shaped name that is bound to nothing", () => {
+    const rules = rulesOf("limiter-name-only");
+    expect(rules).toContain("limiter-is-a-name");
+    // The substantive half: the name stopped counting, so the route is judged as the
+    // unlimited write it is. A case that only saw the naming rule would pass on a
+    // checker that reported the name and still credited it.
+    expect(rules).toContain("missing-limiter");
+  });
+
+  it("passes the same name, in the same place, when it is bound to the factory", () => {
+    // Nothing differs between this tree and the one above except the binding, so the
+    // rule is measured against the binding rather than against the name.
+    expect(rulesOf("limiter-name-bound")).toEqual([]);
+  });
+
+  it("refuses a limiter that runs in front of the identity guard", () => {
+    expect(rulesOf("limiter-before-guard")).toContain("limiter-before-account");
+  });
+
+  it("passes the same limiter behind the guard (positive control)", () => {
+    expect(rulesOf("limiter-after-guard")).toEqual([]);
+  });
+
+  it("passes a limiter in front of the guard when the register names it and says why", () => {
+    // The register is the decision. A rule that could not be satisfied by a reasoned
+    // entry would be a rule someone turns off instead of arguing with.
+    expect(
+      rulesOf("limiter-before-guard", [
+        { name: "probeRateLimiter", reason: "a probe limiter registered for this case" },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("fails a register entry whose limiter no longer runs in front of a guard", () => {
+    // The entry records that running in front is a decision. Once the limiter moves
+    // behind the guard the record is stale, and a stale record is how a reason outlives
+    // the shape it was written for.
+    expect(
+      rulesOf("limiter-after-guard", [
+        { name: "probeRateLimiter", reason: "a probe limiter registered for this case" },
+      ]),
+    ).toContain("dead-before-guard-entry");
+  });
+
+  it("fails a method-and-path entry whose route no longer carries a limiter there", () => {
+    // The register has two key spaces: a limiter name, and a method plus path for the seven
+    // inline limiters that have no name. A route deleted or re-pathed is the method-and-path
+    // entry's staleness, and it has to red the way a removed limiter reds a name entry -
+    // otherwise those seven entries are the half of the register nothing keeps honest.
+    expect(
+      rulesOf("limiter-before-guard", [
+        { method: "POST", path: "/order/api/gone", reason: "a probe entry for a route that is not here" },
+      ]),
+    ).toContain("dead-before-guard-entry");
+  });
+
+  it("holds every real entry to a reason", () => {
+    for (const entry of LIMITER_BEFORE_GUARD) {
+      expect(typeof entry.reason).toBe("string");
+      expect(entry.reason.length).toBeGreaterThan(40);
+      expect(entry.name || (entry.method && entry.path)).toBeTruthy();
+    }
+  });
+});
+
 describe("the services row 484 brought under the CSRF rule", () => {
   const scoped = () => {
     const source = fs.readFileSync(

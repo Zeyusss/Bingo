@@ -1,0 +1,11 @@
+// A real limiter, imported from the module that builds it, in front of the identity
+// guard: it cannot see the account the guard sets, so it counts the address.
+import express, {Router} from "express";
+import { probeRateLimiter } from "../middleware/rateLimiter";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+
+const router: Router = express.Router();
+
+router.post("/limiter-order-probe", probeRateLimiter, isAuthenticated, createThing);
+
+export default router;
