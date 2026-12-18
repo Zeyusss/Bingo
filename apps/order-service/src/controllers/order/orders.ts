@@ -6572,6 +6572,31 @@ export const getRefundsNeedingAttention = async (
       prisma.orders.count({ where }),
     ]);
 
+    // Whether each row's order has any history at all.
+    //
+    // One read for the page rather than one per row, and it is a presence question, not a log read:
+    // the queue only needs to know whether the order has written anything, and the rows it is asked
+    // about are the page's.
+    //
+    // Three answers, not two. A read that can return nothing has to say which nothing it returned -
+    // an empty set here means "this order has no events", and a failed read means "we do not know",
+    // and a marker that went quiet on a database hiccup would be worse than no marker, because the
+    // person would then trust the row. So a failure answers null for every row on the page and the
+    // screen says so rather than saying nothing.
+    let ordersWithHistory: Set<string> | null = null;
+    try {
+      const seen = await prisma.order_events.findMany({
+        where: { orderId: { in: orders.map((row: any) => row.id) } },
+        select: { orderId: true },
+        distinct: ["orderId"],
+      });
+      ordersWithHistory = new Set(
+        (seen as any[]).map((row) => String(row.orderId)).filter(Boolean),
+      );
+    } catch (error) {
+      ordersWithHistory = null;
+    }
+
     res.status(200).json({
       success: true,
       // Which rows a person can actually settle, decided here rather than in the
@@ -6655,6 +6680,15 @@ export const getRefundsNeedingAttention = async (
         // with this sentence (case-decision.ts:448, :928, :1622), and a queue that composed its own
         // would give one state two vocabularies. The same shape as handPayoutBlocked above.
         providerCheckNote: needsProviderCheck ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : null,
+        // Whether this order has any history on record, which the row cannot tell from anything else
+        // it carries. An order created through the app always writes order_placed, so a row with no
+        // events at all did not come through the app - a seed, a hand insert or a restored dump. The
+        // queue still shows it, because hiding a row that holds money is the worse failure, and the
+        // marker tells the person this is not a row the system can account for.
+        //
+        // null is "could not tell": the presence read failed, and the screen says that rather than
+        // letting the row look ordinary.
+        historyMissing: ordersWithHistory === null ? null : !ordersWithHistory.has(String(order.id)),
         };
       }),
       currentPage: page,
