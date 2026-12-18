@@ -63,3 +63,19 @@ it("leaves a row whose mask is already just the account", () => {
     "Vodafone Cash \u00b7 \u2022\u2022\u2022\u2022 9999",
   );
 });
+
+// The shape the live rows actually carry, and the reason the case-fold matters: the four duplicated
+// rows are methodType "vodafone_cash" with a mask frozen as "Vodafone ****5678" - capital V, and
+// ASCII asterisks rather than the U+2022 bullets the current stack writes. Two mask formats from two
+// fixture eras, and the strip must not care which: it matches the name, not the punctuation.
+//
+// "vodafone_cash" is also not a value in DESTINATION_TYPES (the enum's live word is "vodafone"), so
+// the display name falls back to the type with its underscores spaced. The row reads
+// "vodafone cash <middot> ****5678": the rail named once, in the fallback's words.
+it("strips the capitalised older name on a type outside the enum, whatever the mask's punctuation", () => {
+  expect(requestMaskWithoutRail("vodafone_cash", "Vodafone ****5678")).toBe("****5678");
+  expect(requestMaskWithoutRail("vodafone_cash", "Vodafone \u2022\u2022\u2022\u2022 5678")).toBe("\u2022\u2022\u2022\u2022 5678");
+  expect(cell({ methodType: "vodafone_cash", methodMasked: "Vodafone ****5678" })).toBe(
+    "vodafone cash \u00b7 ****5678",
+  );
+});
