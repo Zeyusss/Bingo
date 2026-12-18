@@ -104,13 +104,21 @@ type State = {
 };
 
 const makeDb = (rows: OrderRow[], state: State = {}) => {
+  // One store for the version move, read by the row read as well as answered by the write. A case
+  // that appends twice to one order reads the number its first append left, which is what the server
+  // does; a row read pinned at 0 while the store climbed made the second reply look like another
+  // writer's move.
+  const raw = require("../helpers/raw-command").rawCommandDouble();
   const db: any = {
     orders: {
       findMany: jest.fn(async (args: any) =>
         rows.filter((row) => matches(row, args?.where)).map((row) => pick(row, args?.select)),
       ),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-      findUnique: jest.fn().mockResolvedValue({ sessionId: "sess-1", stateVersion: 0 }),
+      findUnique: jest.fn(async (args: any) => ({
+        sessionId: "sess-1",
+        stateVersion: raw.versions.get(String(args?.where?.id)) ?? 0,
+      })),
     },
     order_cases: {
       findMany: jest.fn(async (args: any) => {
@@ -132,7 +140,7 @@ const makeDb = (rows: OrderRow[], state: State = {}) => {
         return { count: state.drainClaimCount ?? 1 };
       }),
     },
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    $runCommandRaw: raw,
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.

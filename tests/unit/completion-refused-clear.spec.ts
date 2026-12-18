@@ -150,6 +150,10 @@ beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
   resetRawCommandDoubles();
+  // This file answers the version move itself, from a map of its own, so the helper's reset does not
+  // reach it: without this the map keeps climbing across cases while each case's row read starts again
+  // at 1, and the writer refuses a reply past the number it computed.
+  orderVersions.clear();
   jest.clearAllMocks();
   // clearAllMocks clears calls, not implementations, so a case that names its own reading
   // would hand it to every case after it. Re-install the derived default, which reads

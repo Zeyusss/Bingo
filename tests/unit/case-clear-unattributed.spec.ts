@@ -19,7 +19,11 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: jest.fn(async () => []),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
-    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
+    // The write on these fixtures lands on 1: the row they carry has no stateVersion, so the
+    // writer reads it as a row with no version and computes 1 - and the pipeline's own answer for
+    // such a row is 1. Answering 2 told it the row had moved past the number it computed, which is
+    // the shape the guard refuses.
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 } })),
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn() },

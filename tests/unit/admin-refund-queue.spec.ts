@@ -27,7 +27,10 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: jest.fn(async () => []),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
-    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
+    // The write on these fixtures lands on 1: the rows this file hands the read carry no
+    // stateVersion, so the writer computes 1 and the pipeline answers 1 for a row with no version.
+    // A flat 2 told it the row had moved past the number it computed, which the guard refuses.
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 } })),
   };
   // The settle route writes the order and the ledger row in one transaction. The
   // flag is set only after the callback resolves, so a case can assert that the
