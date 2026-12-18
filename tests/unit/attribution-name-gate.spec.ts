@@ -93,7 +93,21 @@ function commit(dir: string, subject: string, body?: string): string {
 
 type Run = { status: number; stderr: string };
 
+// The pulls the origin carries, brought up to the lane's tip before the identity half reads them.
+// A pull's head is the tip of its branch, so the commits this lane has made are the commits that
+// pull adds - which is what membership asks. A fixture whose refs pointed anywhere else would be a
+// pull that does not contain the commit its number names, and the identity half would refuse a
+// commit this file's cases are not about.
+function publishPulls(dir: string): void {
+  try {
+    git(dir, "push", "--quiet", "--force", "origin", ...PULL_NUMBERS.map((number) => `HEAD:refs/pull/${number}/head`));
+  } catch {
+    // A fixture with no origin is a fixture about something else; the gate reports that itself.
+  }
+}
+
 function run(dir: string, args: string[]): Run {
+  publishPulls(dir);
   const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: "utf8", env: env() });
   return { status: result.status ?? -1, stderr: result.stderr ?? "" };
 }
