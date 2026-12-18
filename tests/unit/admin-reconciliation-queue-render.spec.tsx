@@ -650,6 +650,25 @@ it("offers no close on a row whose record says an amount is owed back", async ()
   expect(screen.getByText("Refund on record")).toBeTruthy();
 });
 
+it("names the figure the record has on an owed row, instead of saying the amount is not recorded", async () => {
+  // The sentence half of the case above, which pins only that the close is withheld. On the row the
+  // verifier drove, the order records refundOwedMinor 30000 and the row's Total column prints
+  // 300.00 EGP, and the cell beside it said "the amount is not recorded here" - true of the
+  // committed figure, which is absent, and false of the owed one, which the row carries. A reader
+  // who sees a figure and a sentence denying one reads the screen as broken.
+  //
+  // The refusal itself is not in question: the clear route closes only when the provider confirms
+  // the whole order came back (reconciliation.ts, `refund.kind === "refunded_in_full"`), so the
+  // clause about the whole order is the route's own condition and stays.
+  respondWith([row({ refundOwedMinor: 30000, refundStatus: null })]);
+  render(<ReconciliationQueuePage />);
+  await screen.findByText(/Nour Hassan/);
+
+  const sentence = screen.getByTestId("action-detail").textContent ?? "";
+  expect(sentence).toMatch(/300\.00/);
+  expect(sentence).not.toMatch(/amount is not recorded here/);
+});
+
 it("takes the owed arm on a row that is both owed back and unread", async () => {
   // The one shape where the ordering is load-bearing: an amount owed back with neither money column
   // on the payload. #2092's arm answers the absence of every figure with "unknown"; this row does

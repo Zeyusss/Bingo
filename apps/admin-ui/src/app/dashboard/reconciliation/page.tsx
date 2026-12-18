@@ -280,10 +280,26 @@ const committedRefusal = (row: ReconciliationQueueRow) => {
   // would be the same lie one layer down.
   return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled. Closing from this screen would record money as returned that has not moved, so the control is not offered here. The case on the order page is where a refund is decided and recorded.`;
 };
-const onRecordRefusal = (row: ReconciliationQueueRow) =>
-  isDisputed(row)
-    ? "The buyer's bank has this payment under a dispute, so a close is refused while the payment provider has not confirmed the money came back in full. Recording an amount here would not change that."
-    : "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
+const onRecordRefusal = (row: ReconciliationQueueRow) => {
+  if (isDisputed(row)) {
+    return "The buyer's bank has this payment under a dispute, so a close is refused while the payment provider has not confirmed the money came back in full. Recording an amount here would not change that.";
+  }
+  // The owed arm carries a figure, and the sentence below named the one figure such a row does NOT
+  // have. rowMoney reaches this arm from refundOwedMinor as well as from a decided status
+  // (refund-on-record.ts, hasRefundOnRecord), so a row whose order records 30000 as owed back read
+  // "the amount is not recorded here" while its Total column printed 300.00 EGP beside it. It names
+  // the figure the row has instead, and says which one is missing, because the two are different
+  // facts: money owed back, and money settled.
+  //
+  // What it does not change is the refusal. The clear route closes only when the provider confirms
+  // the whole order came back (reconciliation.ts, `refund.kind === "refunded_in_full"`), so the
+  // last clause is the route's own condition rather than this file's summary of it.
+  const owed = Number(row.refundOwedMinor ?? 0);
+  if (owed > 0) {
+    return `This order records ${money(owed / 100)} as owed back to the buyer. The settled figure is not recorded here, so a close is refused until the whole order is back.`;
+  }
+  return "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
+};
 
 // What a lost-claim row says about itself, as one paragraph.
 //
