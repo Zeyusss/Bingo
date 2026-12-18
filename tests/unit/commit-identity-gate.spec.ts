@@ -150,7 +150,42 @@ function commitAs(dir: string, person: Person, message: string, parents: string[
 
 type Run = { status: number; stdout: string; stderr: string };
 
-function check(dir: string, args: string[], event: Record<string, string> = {}, payload?: unknown): Run {
+// The pulls a lane's origin carries, brought up to the lane's tip before the gate runs. A pull's
+// head is the tip of its branch, so the commits this lane has made are the commits that pull adds -
+// which is the fact membership asks about, and the reason a fixture whose refs pointed anywhere
+// else would measure the wrong thing. A case that needs a pull NOT to contain a commit publishes
+// that pull itself and passes `publish: false`.
+function publishPulls(dir: string): void {
+  try {
+    git(dir, "push", "--quiet", "--force", "origin", ...PULL_NUMBERS.map((number) => `HEAD:refs/pull/${number}/head`));
+  } catch {
+    // A fixture without an origin is a fixture about something else, and the gate reports that.
+  }
+}
+
+// A `git` that answers everything except `merge-base`, which it fails with 128 - git being unable
+// to answer, not the answer "not an ancestor". A case about a gate that cannot check needs a git
+// that cannot check, and no repository state makes `merge-base` fail on objects it just read.
+function gitThatCannotAnswer(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit-identity-git-"));
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const shim = path.join(dir, "git");
+  fs.writeFileSync(
+    shim,
+    `#!/bin/sh\ncase "$*" in *merge-base*) echo "fatal: unable to read tree object" >&2; exit 128;; esac\nexec "${real}" "$@"\n`,
+  );
+  fs.chmodSync(shim, 0o755);
+  return dir;
+}
+
+function check(
+  dir: string,
+  args: string[],
+  event: Record<string, string> = {},
+  payload?: unknown,
+  options: { publish?: boolean } = {},
+): Run {
+  if (options.publish !== false) publishPulls(dir);
   const extra: Record<string, string> = { ...event };
   if (payload === undefined) {
     extra.GITHUB_EVENT_PATH = "";
@@ -320,6 +355,82 @@ describe("the number in a subject is checked against a pull, not only against a 
     const run = check(dir, [`${base}..HEAD`]);
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("cannot read the pull refs from origin");
+  });
+});
+
+describe("a number that names a pull is not a commit that belongs to it", () => {
+  // The defect: `refs/pull/<n>/head` existing was read as the number being real, and a number is
+  // real to a reader only if the commit in front of them is one the pull adds. A lane wrote (#2137)
+  // into a subject before its own pull existed; #2137 was another lane's open pull, the ref was
+  // there, and the gate passed a commit that pull has never contained. Membership is the fact that
+  // separates the two, and `git merge-base --is-ancestor` is what answers it.
+  it("refuses a commit the named pull does not contain, though its ref is there", () => {
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut that borrowed a number (#7)");
+    // The pull exists and the ref is there - but its head is the base, so the cut is not one of
+    // the commits that pull adds. Published here rather than by the fixture, which puts every pull
+    // at the lane's tip.
+    git(dir, "push", "--quiet", "--force", "origin", `${base}:refs/pull/7/head`);
+
+    const run = check(dir, [], {}, undefined, { publish: false });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("subject names pull #7");
+    expect(run.stderr).toContain("is not one of its commits");
+    // Existence is not what refused it: a case that passed on that refusal would not measure
+    // membership at all.
+    expect(run.stderr).not.toContain("this repository has no pull #7");
+  });
+
+  it("passes the same commit when the pull's head contains it", () => {
+    // The other half, so the case above cannot pass on a gate that refuses every commit: same
+    // subject, same commit, and the only thing that changed is where pull #7's head points.
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut that borrowed a number (#7)");
+    const run = check(dir, [`${base}..HEAD`]);
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+
+  it("exits 2 when git cannot answer the membership question, rather than blaming the commit", () => {
+    // `merge-base --is-ancestor` exits 1 for "not an ancestor" and 128 when git cannot answer at
+    // all. Reading every throw as not-contained turned a git that could not answer into a refusal
+    // naming the commit, which sends whoever reads it looking for a mistake that is not there.
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut that borrowed a number (#7)");
+    // The shape that would be refused if git could answer: the ref is there and the commit is not
+    // in it. What this case measures is that git's failure is not reported as that refusal.
+    git(dir, "push", "--quiet", "--force", "origin", `${base}:refs/pull/7/head`);
+    const shim = gitThatCannotAnswer();
+    const run = check(dir, [`${base}..HEAD`], { PATH: `${shim}:${process.env.PATH || ""}` }, undefined, {
+      publish: false,
+    });
+
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("could not read whether");
+    expect(run.stderr).toContain("is in pull #7");
+    expect(run.stderr).toContain("unable to read tree object");
+    // The two answers must not be confusable: a membership refusal here would be the gate
+    // blaming the commit for git's failure.
+    expect(run.stderr).not.toContain("is not one of its commits");
+  });
+
+  it("prints the count with the base it was counted against on the same line", () => {
+    // "3 of 4 commit(s) refused" is the same sentence whatever the range held, and the base sat on
+    // a line above that a reader had to scroll back to - or, on a landing whose range comes from
+    // the event, was never printed. The count and its base travel together.
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut with no number on it");
+    const run = check(dir, [`${base}..HEAD`]);
+    expect(run.status).toBe(1);
+    const line = run.stderr.split("\n").find((text) => text.includes("commit(s) in")) || "";
+    expect(line).toContain("1 of 1 commit(s)");
+    expect(line).toContain("refused");
+    expect(line).toContain("counted against");
+    expect(line).toContain(base.slice(0, 8));
   });
 });
 

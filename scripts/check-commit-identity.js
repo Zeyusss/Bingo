@@ -156,9 +156,12 @@ function expectedPull(explicit) {
 // because the answer is one fact per number and the round trip is the cost.
 //
 // `refs/pull/<n>/head` is what GitHub keeps for every pull it has opened, including after the
-// branch is deleted and the pull is closed, so its absence is the number naming nothing. The
-// caller refuses rather than passing when this cannot be read: a made-up number is exactly the
-// shape that gets through when the check quietly gives up.
+// branch is deleted and the pull is closed, so its absence is the number naming nothing. This is
+// existence and nothing more: a ref that is there says the pull exists, not that any commit in
+// this range belongs to it - `pullsThatContain` below is the second half, and until it was added
+// this comment's claim was read as if it covered both. The caller refuses rather than passing when
+// this cannot be read: a made-up number is exactly the shape that gets through when the check
+// quietly gives up.
 function pullsThatExist(numbers) {
   const refs = numbers.map((number) => `refs/pull/${number}/head`);
   try {
@@ -176,6 +179,67 @@ function pullsThatExist(numbers) {
   } catch (error) {
     return { error: String((error && error.message) || error).split("\n")[0].trim() };
   }
+}
+
+// Which of those pulls actually contain these commits.
+//
+// A number that names a pull is not the same as a commit that belongs to it, and that difference
+// is what let a borrowed number through: a lane wrote (#2137) into a subject before its own pull
+// existed, #2137 was another lane's open pull, `refs/pull/2137/head` was there, and the existence
+// check passed on a commit that pull has never contained. Membership is the fact that separates
+// them, and it is answerable from the ref the existence check already asks for.
+//
+// `git merge-base --is-ancestor <commit> <pull head>` is the question: a pull's head is the tip of
+// its branch, so every commit the pull adds is an ancestor of it. One fetch per named pull, into a
+// namespace of this gate's own so a lane's own refs are never touched.
+//
+// It is asked where the range is NOT one pull: on a pull request the range is the pull's own
+// commits and the number has already been held against it, so there is nothing left for membership
+// to add. Everywhere else - a landing, a push whose event named no pull - the range can carry any
+// number at all, and this is the only thing that ties it to the pull it claims.
+function pullsThatContain(numbers, commits) {
+  const heads = new Map();
+  for (const number of numbers) {
+    const local = `refs/gate/pull-${number}`;
+    try {
+      execFileSync("git", ["fetch", "--quiet", "--no-tags", "origin", `refs/pull/${number}/head:${local}`], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: FETCH_TIMEOUT_MS,
+      });
+      heads.set(number, git(["rev-parse", "--verify", `${local}^{commit}`]));
+    } catch (error) {
+      return { error: `refs/pull/${number}/head could not be fetched: ${String((error && error.message) || error).split("\n")[0].trim()}` };
+    }
+  }
+  const outside = new Map();
+  for (const commit of commits) {
+    for (const [number, head] of heads) {
+      try {
+        execFileSync("git", ["merge-base", "--is-ancestor", commit.sha, head], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (error) {
+        // `merge-base --is-ancestor` exits 1 for the answer this asks for - not an ancestor - and
+        // any other status is git failing to answer at all: a missing object, a bad ref, a fetch
+        // that did not bring what it said it did. Reading every throw as "not contained" turned a
+        // git that could not answer into a refusal naming the commit, which sends a reader looking
+        // for a mistake in a commit that has none. A gate that cannot answer says so and exits 2.
+        if (error && error.status === 1) {
+          const list = outside.get(commit.sha) ?? [];
+          list.push(number);
+          outside.set(commit.sha, list);
+        } else {
+          const reason = String((error && (error.stderr || error.message)) || error).split("\n")[0].trim();
+          return {
+            error: `the gate could not read whether ${commit.sha.slice(0, 8)} is in pull #${number}: ${reason}`,
+          };
+        }
+      }
+    }
+  }
+  return { outside };
 }
 
 // The commits this CI event owns. Every way it can fail exits 2 and says which ref or
@@ -306,6 +370,18 @@ if (baseRef) {
     console.log(`check-commit-identity: counting against ${baseRef} at ${where}`);
   }
 }
+
+// The count is printed with the base it was counted against, on the same line. "3 of 4 commit(s)
+// refused" is the same sentence whether the range held four commits or four hundred, and the base
+// was on a line above that a reader had to scroll back to - or, on a landing where the range comes
+// from the event, was never printed at all.
+const countedAgainst = (() => {
+  const left = range.includes("..") ? range.split("..")[0].trim() : "";
+  if (!left) return "the whole history this range reaches, which has no base to name";
+  const sha = shaOf(left);
+  if (!sha) return `${left}, which cannot be resolved here, so the count names no base commit`;
+  return `${left} at ${sha.slice(0, 8)} (${describeRef(left, sha)})`;
+})();
 
 let out;
 try {
@@ -448,6 +524,22 @@ if (referenced.length > 0) {
   existing = existence.found;
 }
 
+// Membership, where the range is not one pull's own commits: the numbers that exist are then the
+// only candidates, and the question is whether this range's commits are in them. On a pull request
+// or a merge branch the range is the pull's own, and the number has already been held against it.
+let containing = null;
+if (!expected && existing && existing.size > 0) {
+  const membership = pullsThatContain([...existing].sort((a, b) => a - b), judged);
+  if (membership.error) {
+    console.error(
+      `check-commit-identity: ${membership.error}, so it cannot tell membership from a number that merely ` +
+        "exists. A gate that could not check is not a gate that passed: it exits 2.",
+    );
+    process.exit(2);
+  }
+  containing = membership.outside;
+}
+
 // Whitespace is the failure this message exists for. `git am` collapses the two spaces in
 // "Zeyad  Ali" to one, `git log` still reads as two at a glance, and a lane concludes the
 // gate is wrong instead of the commit - two lanes spent a morning on exactly that, and one
@@ -485,6 +577,14 @@ for (const commit of judged) {
           `number has to be the pull's own, not one that merely looks like it`,
       );
     }
+    const outside = containing && containing.get(commit.sha);
+    if (outside && outside.includes(number)) {
+      problems.push(
+        `subject names pull #${number}, and ${commit.sha.slice(0, 8)} is not one of its commits - ` +
+          `refs/pull/${number}/head exists, so the number names a pull, but this commit is not an ancestor of ` +
+          `that head and the pull has never contained it`,
+      );
+    }
     if (existing && !existing.has(number)) {
       problems.push(
         `subject names pull #${number}, and this repository has no pull #${number} - refs/pull/${number}/head ` +
@@ -511,7 +611,9 @@ for (const commit of judged) {
 }
 
 if (failures.length > 0) {
-  console.error(`check-commit-identity: ${failures.length} of ${judged.length} commit(s) in ${range} refused`);
+  console.error(
+    `check-commit-identity: ${failures.length} of ${judged.length} commit(s) in ${range} refused, counted against ${countedAgainst}`,
+  );
   for (const failure of failures) {
     console.error(`  ${failure.sha.slice(0, 8)} ${failure.subject}`);
     for (const problem of failure.problems) console.error(`    - ${problem}`);
@@ -543,5 +645,5 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`check-commit-identity: ${judged.length} commit(s) in ${range} ok`);
+console.log(`check-commit-identity: ${judged.length} commit(s) in ${range} ok, counted against ${countedAgainst}`);
 process.exit(0);
