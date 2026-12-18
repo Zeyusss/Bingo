@@ -18,13 +18,21 @@ jest.mock("@packages/libs/prisma", () => {
   };
   return {
   __esModule: true,
+  // Exposed so a case can put the row back where it starts: the writer refuses a reply that is not
+  // the number its own read computed, and this store outlives every case in the file.
+  __orderVersions: orderVersions,
   default: {
     orders: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
       updateMany: jest.fn(),
       // The event writer reads the row before it claims it, to fold its state snapshot.
-      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1, stateProjection: null }),
+      // The row follows its own writes: the writer refuses a reply that is not the number its own
+      // read computed, and a row double pinned at 1 answers the same number on a second write.
+      findUnique: jest.fn(async (args: any) => ({
+        stateVersion: orderVersions.get(String(args?.where?.id ?? "order")) ?? 1,
+        stateProjection: null,
+      })),
     },
     // The dispute open is a fact on the order's own log now, so the double needs the model
     // the writer reaches for: without it the writer throws by name rather than the case
@@ -152,7 +160,11 @@ const order = {
   shop: { sellerId: "seller-1" },
 };
 
+const versionsOf = () => (require("@packages/libs/prisma") as any).__orderVersions as Map<string, number>;
+
 beforeEach(() => {
+  resetRawCommandDoubles();
+  versionsOf().clear();
   jest.clearAllMocks();
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
@@ -233,6 +245,8 @@ import {
   DISPUTE_RECONCILIATION_REASON,
   disputeStampWhere,
 } from "@packages/utils/reconciliation-reason";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 import { chargebackWinClearData } from "@packages/utils/reconciliation-chargeback";
 
 // Row 1189. The two clears below are queries, so what they mean is which rows they match.

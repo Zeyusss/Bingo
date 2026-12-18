@@ -46,8 +46,24 @@ const readAnswer = { cursor: { firstBatch: [] }, ok: 1 };
  * `store` is the map the double answers from, exposed so a suite can assert what it was asked to do
  * without re-deriving it from the writer's return value.
  */
+const stores: Array<Map<string, number>> = [];
+
+/**
+ * Clear every store this helper has handed out.
+ *
+ * The store is a number per order, and it lives as long as the double does - which, in a suite
+ * that builds its client once in a `jest.mock` factory, is the whole file. The writer now refuses a
+ * reply that is not the number its own read computed, so a store that keeps climbing across tests
+ * while each test's row double starts again at the row it models answers a version that row never
+ * reached. One call in the suite's own `beforeEach` puts the double back where the row is.
+ */
+export const resetRawCommandDoubles = () => {
+  for (const store of stores) store.clear();
+};
+
 export const rawCommandDouble = (seed: Record<string, number> = {}) => {
   const versions = new Map<string, number>(Object.entries(seed));
+  stores.push(versions);
   const orderIdOf = (command: any): string | null => {
     const id = command?.query?._id;
     if (typeof id === "string") return id;

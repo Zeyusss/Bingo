@@ -17,6 +17,9 @@ jest.mock("@packages/libs/prisma", () => {
   };
   return {
   __esModule: true,
+  // Exposed so a case can put the row back where it starts: the writer refuses a reply that is not
+  // the number its own read computed, and this store outlives every case in the file.
+  __orderVersions: orderVersions,
   default: {
     $runCommandRaw: jest.fn(async (command: any) => versionMove(command)),
     order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
@@ -54,6 +57,8 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 const db = prisma as any;
 const cache = redis as any;
@@ -91,12 +96,20 @@ const run = async () => {
   return { res };
 };
 
+const versionsOf = () => (require("@packages/libs/prisma") as any).__orderVersions as Map<string, number>;
+
 beforeEach(() => {
+  resetRawCommandDoubles();
+  versionsOf().clear();
   jest.clearAllMocks();
   // Every state write claims one row and reads back the seq it landed on.
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   if (!db.orders.findUnique?.mockResolvedValue) {
-    db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
+    // The row follows its own writes, the way the server's does: the store above is the version this
+    // order has reached, so a second write in one case reads the number the first landed on.
+    db.orders.findUnique = jest.fn(async (args: any) => ({
+      stateVersion: versionsOf().get(String(args?.where?.id ?? "order")) ?? 1,
+    }));
   }
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");

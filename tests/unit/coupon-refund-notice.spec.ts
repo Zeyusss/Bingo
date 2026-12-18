@@ -48,11 +48,14 @@ import prisma from "@packages/libs/prisma";
 import { sendEmail } from "@packages/mail";
 import { refundLineFor } from "@packages/utils/refund-copy";
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 const db = prisma as any;
 const mail = sendEmail as any;
 
 beforeEach(() => {
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   db.orders.findMany.mockResolvedValue([
     { id: "o1", total: 90, status: "pending_payment", paymentMethod: "Credit Card", items: [{ productId: "p1", quantity: 1 }] },

@@ -12,8 +12,12 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: {
       findMany: jest.fn(),
       updateMany: jest.fn(),
-      // The read-back that turns the claim into the event's seq.
-      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
+      // The read-back that turns the claim into the event's seq. The row follows its own writes:
+      // the writer refuses a reply that is not the number its own read computed, and this store
+      // outlives every case in the file.
+      findUnique: jest.fn(async (args: any) => ({
+        stateVersion: orderVersions.get(String(args?.where?.id ?? "order")) ?? 1,
+      })),
     },
     products: { updateMany: jest.fn() },
     // The give-back on the tracked path is one raw pipeline write on the product.
@@ -46,6 +50,8 @@ import prisma from "@packages/libs/prisma";
 (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import redis from "@packages/libs/redis";
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order/checkout";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 // The version the order's row moves to, kept per order: the row carries 1, so the write lands on
 // 2, and a second write in the same case lands on the next number. Keyed by the order the command
@@ -91,6 +97,8 @@ const run = async () => {
 };
 
 beforeEach(() => {
+  resetRawCommandDoubles();
+  orderVersions.clear();
   jest.clearAllMocks();
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.products.updateMany.mockResolvedValue({ count: 1 });

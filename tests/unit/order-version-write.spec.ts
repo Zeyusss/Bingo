@@ -20,7 +20,11 @@ const projection = { where: { id: orderId }, data: { deliveryStatus: "Packed" } 
 
 const fakeDb = (options: { raw?: jest.Mock } = {}) => {
   const orders = {
-    findUnique: jest.fn(async () => ({ stateVersion: null, stateProjection: null, lastEventAt: null })),
+    findUnique: jest.fn(async () => ({
+      stateVersion: null as number | null,
+      stateProjection: null,
+      lastEventAt: null,
+    })),
     updateMany: jest.fn(async () => ({ count: 1 })),
   };
   const orderEvents = {
@@ -89,14 +93,30 @@ describe("the number the version write reports back", () => {
     await expect(advanceVersion(db, orderId, 9)).rejects.toThrow(/answered 2, below the 9/);
   });
 
-  it("passes a row that is ahead of the caller and reports the number in the reply", async () => {
-    // The row is at 12 and the caller computed 5, so the write lands on 13. The number returned has to
-    // be 13: returning 5 would be this function reporting its own arithmetic instead of the row. The
-    // seed is the point - a double that answered the caller's number could not tell the two apart.
+  it("refuses a row that is ahead of the caller, because the number it computed is one the log holds", async () => {
+    // The row is at 12 and the caller computed 5, so the write lands on 13. A reply above the caller's
+    // number means another writer moved this order between the read and the write and took a number in
+    // the log at or past the caller's, so committing would append a second event under a seq the log
+    // already holds. The reply is the only place inside the transaction where that is visible.
     const raw = rawCommandDouble({ [orderId]: 12 });
     const { db } = fakeDb({ raw });
 
-    await expect(advanceVersion(db, orderId, 5)).resolves.toBe(13);
+    await expect(advanceVersion(db, orderId, 5)).rejects.toThrow(/answered 13, past the 5/);
+  });
+
+  it("refuses the append whose number another writer took between its read and its write", async () => {
+    // The row is at 5 when this writer reads it, so the event is going to carry 6. Between that read
+    // and its write another writer moved the row to 6 and its event took seq 6; the pipeline lands on
+    // 7. Committing would put a second seq 6 in the log, which is the duplicate the projection cannot
+    // resolve - it reads `orderBy seq desc take 1` and either row may answer.
+    const raw = rawCommandDouble({ [orderId]: 6 });
+    const { db, orders, orderEvents } = fakeDb({ raw });
+    orders.findUnique.mockResolvedValue({ stateVersion: 5, stateProjection: null, lastEventAt: null });
+
+    await expect(recordOrderEvent(db, event, projection)).rejects.toThrow(/answered 7, past the 6/);
+    // Nothing is appended: the refusal comes before the event row, and in production the transaction
+    // it runs in goes with it.
+    expect(orderEvents.create).not.toHaveBeenCalled();
   });
 
   it("passes the ordinary case, where the write lands on the number the caller computed", async () => {

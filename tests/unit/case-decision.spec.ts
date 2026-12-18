@@ -9,6 +9,8 @@ import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order
 
 import { stripeWebhookOrderPaymentMethod } from "../helpers/stripe-order-payment-method";
 import { walletBalanceOf } from "../../packages/utils/seller-ledger";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 // A real ObjectId string: `getCase` refuses an order id the driver could not parse, and a
 // fixture id that is not one would be testing the refusal instead of the case.
@@ -239,6 +241,7 @@ const orderWriteCount = (statusCount: number) => async (args: any) =>
 const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
 
 beforeEach(() => {
+  resetRawCommandDoubles();
   jest.clearAllMocks();
   // No other case on any order unless a case says otherwise.
   prisma.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
@@ -934,7 +937,10 @@ describe("a cash refund holds its amount from the decision", () => {
       data: expect.objectContaining({ refundedMinor: 80_00 }),
     });
 
-    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    // The row after the decision's append: the version that write landed on, so this append takes the
+    // next number rather than the same one. The writer refuses a reply that is not the number its own
+    // read computed, so a row double pinned without it fails the second write.
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, stateVersion: 1 });
     prisma.order_cases.findUnique.mockResolvedValue({
       ...openCase,
       status: "decided",
@@ -2006,9 +2012,11 @@ describe("a refunding decision refuses money that already moved outside the case
     });
     expect(first).toMatchObject({ ok: true });
 
-    // the second case read the order before the first one's write landed
+    // the second case read the order's money before the first one's write landed - the lag this
+    // case is about. The version is not lagged with it: the row it reads is the row the first
+    // append moved, so its own append takes the next number rather than duplicating the first's.
     prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, id: "case-2" });
-    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 300_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 300_00, stateVersion: 1 });
     const second = await decideCase({
       caseId: "case-2",
       actorId: "admin-1",

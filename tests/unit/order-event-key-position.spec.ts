@@ -11,6 +11,11 @@ import fs from "fs";
 import path from "path";
 import { cancelOrderClaim } from "../../apps/order-service/src/utils/order-cancel";
 import { positionedDiscriminator } from "../../apps/order-service/src/utils/order-events";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
+beforeEach(() => {
+  resetRawCommandDoubles();
+});
 
 const ROOT = path.join(__dirname, "..", "..");
 
@@ -20,10 +25,16 @@ const liveTx = (row: any) => {
   // The version the order's row moves to: the row carries 1, so the write lands on 2, and a second
   // write in the same case lands on the next number. Keyed by the order the command names.
   const orderVersions = new Map<string, number>();
+  const rowsById = new Map<string, any>();
   const versionMove = (command: any) => {
     const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
-    const next = (orderVersions.get(String(orderId)) ?? 1) + 1;
+    const next = (orderVersions.get(String(orderId)) ?? Number(rowsById.get(String(orderId))?.stateVersion ?? 0)) + 1;
     orderVersions.set(String(orderId), next);
+    // The row follows the write, once: the typed claim does not set `stateVersion` on this path, so
+    // this raw move is the only thing that moves it. Bumping it in both places counted one write
+    // twice, and the writer's guard caught the arithmetic rather than a race.
+    const live = rowsById.get(String(orderId));
+    if (live) live.stateVersion = next;
     return { value: { stateVersion: next }, ok: 1 };
   };
   const tx = {
@@ -52,7 +63,7 @@ const liveTx = (row: any) => {
         // The claim's own guard, evaluated against the row as it stands.
         if (args?.where?.status !== undefined && args.where.status !== row.status) return { count: 0 };
         Object.assign(row, args.data);
-        row.stateVersion = Number(row.stateVersion ?? 0) + 1;
+        rowsById.set(String(row.id), row);
         return { count: 1 };
       },
     },

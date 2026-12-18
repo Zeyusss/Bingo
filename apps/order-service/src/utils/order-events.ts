@@ -246,9 +246,12 @@ const healPin = (where: Record<string, any>, lastEventAt: Date | null | undefine
  * the write holding 1. It runs on the server in one statement, so the increment stays atomic and no
  * read-then-write window appears where there was none.
  *
- * The filter is the row's own `_id` and nothing else - the caller's claim has already matched this row inside the same
- * transaction, and re-encoding that claim as a raw Mongo filter here would be a second reading of
- * one query, which is the class of defect this file keeps collecting.
+ * The filter is the row's own `_id` and nothing else, because the version is the one thing this
+ * filter cannot carry: `stateVersion` is a required `Int`, a row holding BSON null decodes to the
+ * schema default `0`, and `0` matches no document - the same limit the heal pin is written around
+ * above. So the race is refused on the reply rather than in the filter: the pipeline moves the row
+ * this call claimed, and a reply that is not the number the caller computed is the only evidence
+ * inside this transaction that another writer moved the row first.
  */
 export const advanceVersion = async (db: any, orderId: string, expected: number): Promise<number> => {
   const client = db as { $runCommandRaw?: (command: any) => PromiseLike<any> };
@@ -291,13 +294,32 @@ export const advanceVersion = async (db: any, orderId: string, expected: number)
   // caller a version the row does not hold, which is the same class of mistake as the empty
   // `{ value: {} }` - a number nobody read reported as a write that landed.
   //
-  // Above is not refused, and cannot be: a row already ahead of this caller lands ahead of it, and the
-  // number to report is the one in the reply, not the one computed here.
   if (landedVersion < expected) {
     throw new Error(
       `order ${orderId}: the version write answered ${landedVersion}, below the ${expected} this call ` +
         `computed, so the reply is not the row this write landed on - refusing to report a version the ` +
         `row does not hold`,
+    );
+  }
+  // Above is refused too, and this is the arm that keeps the log's chain intact. The caller's number
+  // comes from the row it read at the top of this transaction, and the pipeline moves that row by
+  // one - so on every path where nothing moved in between, the reply is exactly the caller's number.
+  // A reply above it means another writer moved this order between that read and this write, and that
+  // writer took the caller's number in the log: committing would append a second event under a seq
+  // the log already holds. The projection reads `orderBy seq desc take 1`, so the chain's head is
+  // whichever of the two rows that order returns, and the nightly read reports the break.
+  //
+  // The claim cannot prevent it. `stateVersion` is a required `Int`, a row holding BSON null decodes
+  // to the schema default `0`, and `stateVersion: 0` matches no document - so there is no version
+  // predicate the claim could carry, which is the same limit the heal pin is written around above.
+  // The reply is therefore the only place the race is visible inside this transaction, and refusing
+  // it aborts the transaction rather than committing a duplicate: the loser's order write, its
+  // snapshot and its event row all go with it, and the winner's log is untouched.
+  if (landedVersion > expected) {
+    throw new Error(
+      `order ${orderId}: the version write answered ${landedVersion}, past the ${expected} this call ` +
+        `computed - another writer moved this order between the read and this write, so this event's ` +
+        `number is one the log now holds; refusing to commit a duplicate seq`,
     );
   }
   return landedVersion;

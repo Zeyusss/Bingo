@@ -20,7 +20,12 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       // The writer reads the row before the claim, to fold its state snapshot.
-      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1, stateProjection: null }),
+      // The row follows its own writes: the writer refuses a reply that is not the number its own
+      // read computed, and this store outlives every case in the file.
+      findUnique: jest.fn(async (args: any) => ({
+        stateVersion: orderVersions.get(String(args?.where?.id ?? "order")) ?? 1,
+        stateProjection: null,
+      })),
     },
     products: { findUnique: jest.fn(), updateMany: jest.fn() },
     stock_reservations: {
@@ -65,6 +70,8 @@ import prisma from "@packages/libs/prisma";
 (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { sendEmail } from "@packages/mail";
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 // The version the order's row moves to, kept per order: the row carries 1, so the write lands on
 // 2, and a second write in the same case lands on the next number. Keyed by the order the command
@@ -81,11 +88,15 @@ const db = prisma as any;
 const mail = sendEmail as any;
 
 beforeEach(() => {
+  resetRawCommandDoubles();
+  orderVersions.clear();
   jest.clearAllMocks();
   // Every state write claims one row and reads back the seq it landed on.
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   if (!db.orders.findUnique?.mockResolvedValue) {
-    db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
+    db.orders.findUnique = jest.fn(async (args: any) => ({
+      stateVersion: orderVersions.get(String(args?.where?.id ?? "order")) ?? 1,
+    }));
   }
   db.orders.findMany.mockResolvedValue([
     { id: "o1", total: 120, status: "pending_payment", items: [{ productId: "p1", quantity: 2 }] },

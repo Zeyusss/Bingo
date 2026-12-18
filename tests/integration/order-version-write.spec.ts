@@ -170,14 +170,22 @@ describe("the number the version write answers", () => {
     await expect(events.advanceVersion(emptyReply, id(), 1)).rejects.toThrow(/holding no version/);
   });
 
-  it("answers the row's own version, not the number the caller passed", async () => {
-    // A row already at 5, and a caller that computed 1. The write lands on 6, so the answer is 6:
-    // `return expected` answers 1 here and a hardcoded `return 1` answers 1 too, which is why this
-    // is the case that tells a reply-reading write from a number-echoing one.
+  it("refuses the write when the row is already past the caller's number, instead of answering it", async () => {
+    // A row already at 5 and a caller that computed 1: another writer moved this order after the
+    // caller read it, and took a number the log now holds. The write would land on 6 while the
+    // caller's event row carries 1, and the projection reads `orderBy seq desc take 1` - so the
+    // chain's head becomes whichever of the two rows that order returns. The refusal is what makes
+    // the caller's transaction abort, and that abort is where the duplicate is stopped.
     //
-    // It also states the decision on a row that is ahead of the caller: the write passes, the row
-    // comes out consistent, and the caller is given the number the row actually holds rather than
-    // the one it expected. Nothing is refused for being ahead.
+    // This case used to assert the opposite, and its comment said so in as many words: "the write
+    // passes, the row comes out consistent ... Nothing is refused for being ahead." That was the
+    // decision before the duplicate seq was measured on a replica set; a row ahead of the caller is
+    // exactly the shape in which the caller's number is already in the log.
+    //
+    // The assertion also pins the fact that distinguishes a refusal from an answer: the pipeline
+    // has moved the row by the time the reply is read, so the row reads 6 here and the call throws.
+    // In production the caller's transaction rolls that move back with the rest of its work; this
+    // direct call has no transaction around it, which is why the row is asserted rather than assumed.
     const rowId = id();
     await db.$runCommandRaw({
       insert: "orders",
@@ -189,7 +197,7 @@ describe("the number the version write answers", () => {
       }],
     });
     try {
-      expect(await events.advanceVersion(db, rowId, 1)).toBe(6);
+      await expect(events.advanceVersion(db, rowId, 1)).rejects.toThrow(/answered 6, past the 1/);
       expect(await storedVersion(rowId)).toBe(6);
     } finally {
       await db.$runCommandRaw({ delete: "orders", deletes: [{ q: { _id: { $oid: rowId } }, limit: 0 }] });

@@ -140,10 +140,17 @@ const call = async (req: any) => {
   return { res, next };
 };
 
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 const originalEnableCod = process.env.ENABLE_COD;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The raw command's store lives as long as this file's mocked client, so it has to start each
+  // case where that case's row is: the writer now refuses a reply that is not the number its own
+  // read computed, and a store left climbing from the previous case answers a version this case's
+  // row never reached.
+  resetRawCommandDoubles();
   delete process.env.ENABLE_COD;
   mockedRedis.get.mockResolvedValue(JSON.stringify(session));
   mockedRedis.del.mockResolvedValue(1);

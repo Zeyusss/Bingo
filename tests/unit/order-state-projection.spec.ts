@@ -216,6 +216,11 @@ const writerDb = (row: any, log: any[] = []) => {
     const orderId = command?.query?._id?.$oid ?? command?.query?._id ?? "order";
     const next = (orderVersions.get(String(orderId)) ?? Number(row.stateVersion ?? 0)) + 1;
     orderVersions.set(String(orderId), next);
+    // The row follows the write, once. The typed claim above does not set `stateVersion` on this
+    // path - the case below asserts that - so this raw move is the only thing that moves it, which
+    // is what the server does. Bumping it in both places counted one write twice, and the writer's
+    // guard caught the arithmetic rather than a race.
+    row.stateVersion = next;
     return { value: { stateVersion: next }, ok: 1 };
   };
   const db = {
@@ -236,7 +241,6 @@ const writerDb = (row: any, log: any[] = []) => {
           ([key, value]: any) => (row as any)[key] === value,
         );
         if (!matches) return { count: 0 };
-        row.stateVersion += 1;
         row.stateProjection = args.data.stateProjection;
         return { count: 1 };
       }),

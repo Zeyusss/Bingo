@@ -63,7 +63,11 @@ jest.mock("@packages/libs/prisma", () => ({
       // this build cannot read folds its events rather than starting from the identity.
       findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
-      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
+      // The row follows its own writes: the writer refuses a reply that is not the number its own
+      // read computed, and this store outlives every case in the file.
+      findUnique: jest.fn(async (args: any) => ({
+        stateVersion: orderVersions.get(String(args?.where?.id ?? "order")) ?? 1,
+      })),
       create: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -120,6 +124,8 @@ import { createPaymentSession } from "../../apps/order-service/src/controllers/o
 import * as stockReservation from "../../apps/order-service/src/utils/stock-reservation";
 import { resolveCartFromDb } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
+const { resetRawCommandDoubles } = require("../helpers/raw-command");
+
 
 // The version the order's row moves to, kept per order: the row carries 1, so the write lands on
 // 2, and a second write in the same case lands on the next number. Keyed by the order the command
@@ -160,11 +166,15 @@ const call = async (cartOverride?: any[], extraBody: Record<string, any> = {}) =
 };
 
 beforeEach(() => {
+  resetRawCommandDoubles();
+  orderVersions.clear();
   jest.clearAllMocks();
   // Every state write claims one row and reads back the seq it landed on.
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   if (!db.orders.findUnique?.mockResolvedValue) {
-    db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
+    db.orders.findUnique = jest.fn(async (args: any) => ({
+      stateVersion: orderVersions.get(String(args?.where?.id ?? "order")) ?? 1,
+    }));
   }
   db.$transaction.mockImplementation((work: any) => work(db));
   db.address.findFirst.mockResolvedValue({ id: "0123456789abcdef01234567", name: "Z", street: "1" });
