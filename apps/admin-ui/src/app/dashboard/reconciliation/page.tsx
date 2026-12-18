@@ -280,7 +280,11 @@ const committedRefusal = (row: ReconciliationQueueRow) => {
   // would be the same lie one layer down.
   return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled. Closing from this screen would record money as returned that has not moved, so the control is not offered here. The case on the order page is where a refund is decided and recorded.`;
 };
-const onRecordRefusal = (row: ReconciliationQueueRow) => {
+// What a close would do, said once. The absence that holds it is stated by whichever sentence is
+// more precise - the row's own stamped reason when it has one, this cell's own arm when it does not -
+// so the line under the control never says it twice.
+const CONSEQUENCE = "A close is refused until the whole order is back.";
+const onRecordRefusal = (row: ReconciliationQueueRow, reasonPrinted: boolean) => {
   if (isDisputed(row)) {
     return "The buyer's bank has this payment under a dispute, so a close is refused while the payment provider has not confirmed the money came back in full. Recording an amount here would not change that.";
   }
@@ -307,12 +311,23 @@ const onRecordRefusal = (row: ReconciliationQueueRow) => {
     // The absent thing is the total to compare the settled figure against, so that is what the
     // sentence says.
     const alsoOwed = owed > 0 ? ` and ${money(owed / 100)} as owed back` : "";
-    return `This order records ${money(settled / 100)} as settled back to the buyer${alsoOwed}. This row carries no order total to compare it against, so a close is refused until the whole order is back.`;
+    const figures = `This order records ${money(settled / 100)} as settled back to the buyer${alsoOwed}.`;
+    return reasonPrinted
+      ? `${figures} ${CONSEQUENCE}`
+      : `${figures} This row carries no order total to compare it against, so a close is refused until the whole order is back.`;
   }
   if (owed > 0) {
-    return `This order records ${money(owed / 100)} as owed back to the buyer. The settled figure is not recorded here, so a close is refused until the whole order is back.`;
+    const figures = `This order records ${money(owed / 100)} as owed back to the buyer.`;
+    return reasonPrinted
+      ? `${figures} ${CONSEQUENCE}`
+      : `${figures} The settled figure is not recorded here, so a close is refused until the whole order is back.`;
   }
-  return "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
+  // The absence is in the row's own reason beside this line when there is one, so the line keeps
+  // the consequence and drops the repeat. Measured: the reason and this sentence stated the same
+  // absence four lines apart, on one row.
+  return reasonPrinted
+    ? CONSEQUENCE
+    : "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
 };
 
 // What a lost-claim row says about itself, as one paragraph.
@@ -1006,7 +1021,7 @@ const ReconciliationQueuePage = () => {
                             <p
                               data-testid="action-detail"
                               className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
-                              {onRecordRefusal(row)}
+                              {onRecordRefusal(row, Boolean(ownReason(row)))}
                             </p>
                           </div>
                         ) : decisionOwedOnExpiryQueue(row) ? (

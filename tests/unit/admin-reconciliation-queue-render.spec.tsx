@@ -650,6 +650,27 @@ it("offers no close on a row whose record says an amount is owed back", async ()
   expect(screen.getByText("Refund on record")).toBeTruthy();
 });
 
+it("states the absent total once, in the row's reason beside the control, not again under it", async () => {
+  // The row's own stamped reason is the more precise sentence of the two and it is printed beside
+  // the control, so the sub-line must not say the same absence again. Measured on the frame: the
+  // reason "A refund settled on this order and the record carries no total to compare it against."
+  // sat four lines above "This row carries no order total to compare it against", on one row, in one
+  // cell. Same shape as the decided-status arm, where the absence is stated twice as well.
+  //
+  // The sub-line keeps the two things only it can say: the figures the row carries, and the
+  // consequence for the close.
+  const reason = "A refund settled on this order and the record carries no total to compare it against.";
+  respondWith([row({ total: 0, refundSettledMinor: 10000, reconciliationReason: reason })]);
+  render(<ReconciliationQueuePage />);
+  await screen.findByText(/Nour Hassan/);
+
+  expect(screen.getAllByText(/to compare it against/)).toHaveLength(1);
+  const details = screen.getAllByTestId("action-detail");
+  const subline = details[details.length - 1].textContent ?? "";
+  expect(subline).toMatch(/100\.00/);
+  expect(subline).toMatch(/close is refused until the whole order is back/);
+});
+
 it("names the settled figure on a row that has one and no total, instead of denying it", async () => {
   // The second shape rowMoney sends to this cell: a settled figure with no order total to compare it
   // against (page.tsx:216-221). That row carries money by definition - settled > 0 is what puts it
