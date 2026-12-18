@@ -37,7 +37,7 @@ import {
 } from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
-import { CONFIRM_UNKNOWN_MESSAGE, REFRESH_AFTER_WRITE_MESSAGE } from "../../../utils/write-outcome";
+import { CONFIRM_UNKNOWN_MESSAGE } from "../../../utils/write-outcome";
 
 const PAGE_SIZE = 20;
 
@@ -485,13 +485,9 @@ const ReconciliationQueuePage = () => {
     // Outside the write's try on purpose. The refresh used to sit inside it, so a load that failed
     // after a successful close landed in the same catch and reported an unrecorded write over a
     // change that had happened. Two honest states: the write is not in doubt here, the list is.
-    if (recorded) {
-      try {
-        await load(page);
-      } catch {
-        setClearError(REFRESH_AFTER_WRITE_MESSAGE);
-      }
-    }
+    // `load` reports its own failure on the page's error line, so a refresh that fails here says the
+    // list could not be read - it does not fall back into the write's catch and deny the write.
+    if (recorded) await load(page);
   };
 
   // The third outcome: the chargeback was lost, so the money is the bank's and there
@@ -595,13 +591,7 @@ const ReconciliationQueuePage = () => {
     }
     // Same split as the clear above, for the same reason: a failed refresh after a recorded loss is
     // a refresh failure, not an unrecorded write.
-    if (recorded) {
-      try {
-        await load(page);
-      } catch {
-        setChargebackError(REFRESH_AFTER_WRITE_MESSAGE);
-      }
-    }
+    if (recorded) await load(page);
   };
 
   // The id is what an admin needs to paste into another system; six characters is

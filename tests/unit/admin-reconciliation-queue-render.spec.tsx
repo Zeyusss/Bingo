@@ -786,3 +786,63 @@ it("shows the route's own words on a 409 rather than the unknown fallback", asyn
   );
   expect(screen.queryByText(/We could not confirm this was recorded/)).toBeNull();
 });
+
+// The structure, not the sentence. Site 1's try used to wrap the refresh as well as the write, so a
+// load that failed after a successful close landed in the write's catch and denied a change that
+// had happened. A case that only drives a rejected write passes either way, because both shapes
+// reach the same catch - so this one drives a write that RETURNS and a refresh that then fails.
+it("keeps the write's notice when the refresh after it fails", async () => {
+  respondWith([row(FULL_ROW)]);
+  jest.spyOn(window, "prompt").mockReturnValue("refund settled with the provider");
+  http.post.mockResolvedValue({ data: { success: true, message: "The order was closed as refunded and the reconciliation stamp cleared." } });
+  render(<ReconciliationQueuePage />);
+
+  await waitFor(() => expect(screen.getByText("Close as refunded")).toBeTruthy());
+  http.get.mockRejectedValue(new Error("Network Error"));
+  fireEvent.click(screen.getByText("Close as refunded"));
+
+  await waitFor(() =>
+    expect(screen.getByText(/The order was closed as refunded and the reconciliation stamp cleared\./)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/We could not confirm this was recorded/)).toBeNull();
+  expect(screen.queryByText(/Nothing was changed/)).toBeNull();
+});
+
+// Site 2 is separate code with its own try and its own refresh, so site 1's cases say nothing about
+// it. A case per site, not a case for the shared constant.
+const LOST_CHARGEBACK_ROW = () =>
+  row({ status: "Paid", refundStatus: "disputed", reconciliationReason: DISPUTE_RECONCILIATION_REASON });
+
+it("says it could not confirm the chargeback loss was recorded when the reply never came back", async () => {
+  respondWith([LOST_CHARGEBACK_ROW()]);
+  http.post.mockRejectedValue(Object.assign(new Error("Network Error"), { response: undefined }));
+  render(<ReconciliationQueuePage />);
+
+  fireEvent.click(await waitFor(() => screen.getByText("Record chargeback loss")));
+  fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "487" } });
+  fireEvent.change(screen.getByLabelText(/Why is this order being closed/), {
+    target: { value: "Stripe shows the dispute closed as lost" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
+
+  await waitFor(() => expect(screen.getByText(/We could not confirm this was recorded/)).toBeTruthy());
+  expect(screen.queryByText(/Nothing was changed/)).toBeNull();
+});
+
+it("keeps the chargeback notice when the refresh after it fails", async () => {
+  respondWith([LOST_CHARGEBACK_ROW()]);
+  http.post.mockResolvedValue({ data: { success: true, message: "The chargeback loss is recorded." } });
+  render(<ReconciliationQueuePage />);
+
+  fireEvent.click(await waitFor(() => screen.getByText("Record chargeback loss")));
+  fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "487" } });
+  fireEvent.change(screen.getByLabelText(/Why is this order being closed/), {
+    target: { value: "Stripe shows the dispute closed as lost" },
+  });
+  http.get.mockRejectedValue(new Error("Network Error"));
+  fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
+
+  await waitFor(() => expect(screen.getByText(/The chargeback loss is recorded\./)).toBeTruthy());
+  expect(screen.queryByText(/We could not confirm this was recorded/)).toBeNull();
+  expect(screen.queryByText(/Nothing was changed/)).toBeNull();
+});

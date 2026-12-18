@@ -16,7 +16,3 @@
  */
 export const CONFIRM_UNKNOWN_MESSAGE =
   "We could not confirm this was recorded. Reload and check before trying again.";
-
-/** A refresh that failed after the write returned. The write is not in doubt; the list is. */
-export const REFRESH_AFTER_WRITE_MESSAGE =
-  "That was recorded, but the list could not be refreshed. Reload to see it.";
