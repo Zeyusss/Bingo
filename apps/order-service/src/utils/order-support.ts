@@ -317,10 +317,16 @@ export async function readBuyerOrderSupport(
   // which the schema keeps stored so the buyer is shown the same moment every time; the
   // rule's own answer wins only when it has one, exactly as the help route reads it.
   const eligibility = ask ? caseEligibility({ order, helpRequest: ask, returnWindowDays, now: new Date() }) : null;
+  // The refusal the case-open route would answer, in its own words. Read here rather than
+  // re-derived on the page: the page's arm used to name one cause for six, and the sentence it
+  // printed was true of exactly one of them. `null` when there is no refusal - an order the
+  // window itself closes is the page's arm, because the deadline is the page's to compute.
+  const refusal = helpRequestRefusal(order);
   return {
     action,
     caseState: null,
     reportedAt: null,
+    reasonSentence: refusal,
     closesAt: windowSpent ? null : caseWindowClosesAtForOrder(order, returnWindowDays)?.toISOString() ?? null,
     refundLimitAt: windowSpent ? null : refundLimitAtForOrder(order)?.toISOString() ?? null,
     sellerNotifiedAt: windowSpent ? null : ask?.sellerNotifiedAt?.toISOString() ?? null,

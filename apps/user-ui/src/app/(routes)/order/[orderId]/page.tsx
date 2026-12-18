@@ -931,6 +931,9 @@ const page = () => {
   // "Delivered". What the buyer can do in this state is ask the seller - the not-received
   // case is refused without a delivery date (cases.ts:893) - so the block says the date and
   // offers that, rather than a deadline with a button the route would refuse.
+  // Whether the window is what closed the case route, which is the page's arm to name: the deadline
+  // is the page's to compute, and the server's refusal is about the order's own state instead.
+  const caseWindowClosed = Boolean(caseClosesAt) && new Date(String(caseClosesAt)).getTime() < Date.now();
   const canMessageSeller =
     !hasSupportLink &&
     supportAction !== "unknown" &&
@@ -1125,7 +1128,7 @@ const page = () => {
               once a request exists, and the form draws its own while it is open, so the
               buyer reads one date and never two. Never on an unknown read: the date the
               server could not send is not a date this page may invent. */}
-          {!helpForm && !hasSupportLink && supportAction !== "unknown" && !canMessageSeller && caseDeadlineLine}
+          {!helpForm && !hasSupportLink && supportAction !== "unknown" && (!canMessageSeller || caseWindowClosed) && caseDeadlineLine}
           {!helpForm && canMessageSeller && (
             <>
               {sellerDeadlineLine}
@@ -1136,13 +1139,20 @@ const page = () => {
               >
                 Message the seller
               </button>
-              {/* Why this is a message and not a case: the not-received case is refused until
-                  the order has a delivery date, and a button that opens a refusal is the thing
-                  this block exists not to do. */}
-              <p className="w-full text-xs text-gray-500">
-                A case cannot open until this order has a delivery date, so the seller is who to
-                ask about it.
-              </p>
+              {/* Why this is a message and not a case. The sentence is the refusal's own when the
+                  service sends one - cancelled, disputed, owed, refunded - so the words and the
+                  route that would refuse come from one function. When the window is what closed it
+                  the deadline line above has already said so and this adds nothing. The
+                  delivery-date sentence is the arm that has no date at all, which is the one state
+                  it was ever true in and the one it was written for. */}
+              {support.reasonSentence ? (
+                <p className="w-full text-xs text-gray-500">{support.reasonSentence}</p>
+              ) : caseWindowClosed ? null : (
+                <p className="w-full text-xs text-gray-500">
+                  A case cannot open until this order has a delivery date, so the seller is who to
+                  ask about it.
+                </p>
+              )}
             </>
           )}
         </div>

@@ -83,3 +83,28 @@ it("treats a decided case with no request as a case, not an invitation to report
   const support = await read();
   expect(support.action).not.toBe("report");
 });
+
+// The refusal, in the words of the function that would refuse the case.
+//
+// The page's "message the seller" arm used to name one cause for six and printed the
+// delivery-date sentence on states that had a delivery date. It cannot tell them apart on its
+// own: the payload carried no reason, so the sentence and the route that refuses came from two
+// different places. These cases are the payload's half of that fix.
+describe("the refusal the payload carries", () => {
+  it("carries the cancelled sentence for a cancelled order", async () => {
+    const support = await readBuyerOrderSupport(
+      { ...order, status: "Cancelled" } as any,
+      { deliveryStatus: "Cancelled", problemOpen: false } as any,
+      14,
+      false,
+    );
+    expect(support.reasonSentence).toBe("This order was cancelled, so there is nothing to claim for.");
+  });
+
+  it("carries nothing when there is no refusal to report", async () => {
+    const support = await read();
+    // Absent rather than an empty string: the page reads a missing field as "nothing to say",
+    // which is also what a build that predates the field sends.
+    expect(support.reasonSentence ?? null).toBeNull();
+  });
+});

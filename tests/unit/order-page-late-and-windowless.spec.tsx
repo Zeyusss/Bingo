@@ -78,6 +78,9 @@ const answer = (orderRow: Record<string, any>, help: Record<string, any> = {}) =
       action, closesAt: help.closesAt ?? null, refundLimitAt: help.refundLimitAt ?? null,
       sellerNotifiedAt: help.helpRequest?.sellerNotifiedAt ?? null,
       caseUnlockedAt: help.helpRequest?.caseUnlockedAt ?? null,
+      // Absent unless a case asks for it, which is the shape a build that predates the field
+      // sends: the page has to work either way, so the default here is the old behaviour.
+      ...(help.reasonSentence === undefined ? {} : { reasonSentence: help.reasonSentence }),
     } } } };
   });
 };
@@ -435,5 +438,78 @@ describe("a legacy order the fold cannot answer", () => {
     expect(block.textContent).toContain("It has left the shop.");
     expect(block.textContent).not.toContain("from before we started keeping its history");
     expect(screen.getByTestId("status-late").textContent).toContain("with the carrier");
+  });
+});
+
+// The arm that offers "Message the seller" prints a sentence about why it is not a case. It used
+// to print one sentence on a condition with no delivery-date term in it, so five of the six states
+// that reach it were told something false - and on the closed window it replaced the deadline line
+// that would have told the buyer their window had shut.
+//
+// The refusal now comes from the service, in the words of the function that would refuse the case.
+// These cases are one per reason that can arrive, the absence a build without the field sends, and
+// the window arm, which stays the page's because the deadline is the page's to compute.
+describe("the reason a case cannot open, said in its own words", () => {
+  const LIMIT = new Date(Date.now() + 40 * DAY).toISOString();
+  const windowless = (help: Record<string, any> = {}) =>
+    answer(order({ deliveryStatus: "Ordered", estimatedDeliveryAt: null }), {
+      closesAt: null,
+      refundLimitAt: LIMIT,
+      ...help,
+    });
+
+  const CASES: [string, string][] = [
+    ["cancelled", "This order was cancelled, so there is nothing to claim for."],
+    ["disputed", "This order is being disputed with the bank, so a case cannot open on it."],
+    ["owed", "This order has a refund still to be paid by hand, so a case cannot open on it."],
+    ["refunded", "This order has already been refunded, so there is nothing left to claim."],
+  ];
+
+  it.each(CASES)("prints the service's own sentence for %s", async (_reason, sentence) => {
+    windowless({ reasonSentence: sentence });
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByText(sentence)).toBeTruthy());
+    // And not the sentence that was true of only one of the six arms.
+    expect(screen.queryByText(/cannot open until this order has a delivery date/)).toBeNull();
+  });
+
+  it("falls back to the delivery-date sentence when the service sends no reason", async () => {
+    // The absence case, and the one state the old sentence was ever true in: no date at all.
+    // It is also what a page deployed against a build that predates the field does, so this is
+    // the deploy-order guard rather than a case about this cut.
+    windowless();
+    render(<OrderPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/cannot open until this order has a delivery date/)).toBeTruthy(),
+    );
+  });
+
+  it("keeps the deadline line on a closed window, and says nothing about a delivery date", async () => {
+    answer(order({ deliveryStatus: "Ordered", estimatedDeliveryAt: null }), {
+      closesAt: new Date(Date.now() - 4 * DAY).toISOString(),
+      refundLimitAt: LIMIT,
+    });
+    render(<OrderPage />);
+
+    // The line that tells the buyer their window has shut, which the false sentence replaced.
+    await waitFor(() => expect(screen.getByText(/The last day to open one was/)).toBeTruthy());
+    expect(screen.queryByText(/cannot open until this order has a delivery date/)).toBeNull();
+  });
+
+  it("still prints a refusal the service sends beside a closed window", async () => {
+    // Two deciders on one screen, and it is stated rather than tidied: the window is the page's
+    // because the deadline is, and the order's own state is the service's. Both are true here.
+    const sentence = "This order was cancelled, so there is nothing to claim for.";
+    answer(order({ deliveryStatus: "Ordered", estimatedDeliveryAt: null }), {
+      closesAt: new Date(Date.now() - 4 * DAY).toISOString(),
+      refundLimitAt: LIMIT,
+      reasonSentence: sentence,
+    });
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByText(/The last day to open one was/)).toBeTruthy());
+    expect(screen.getByText(sentence)).toBeTruthy();
   });
 });

@@ -29,9 +29,25 @@ export type BuyerOrderSupport = Readonly<{
    */
   caseState: BuyerCaseState | null;
   reportedAt: string | null;
+  /**
+   * The refusal the case-open route would answer, in its words, when one applies.
+   *
+   * The order page used to decide for itself why a case could not open, from a condition that had
+   * no term in common with the reasons: it printed "a case cannot open until this order has a
+   * delivery date" on every arm, including the ones that had a delivery date printed two lines
+   * above it. The refusal and the sentence now come from the one function that refuses the case,
+   * so a new reason reaches the buyer without the page knowing it exists.
+   *
+   * Optional on purpose: the page and the service deploy separately, and a page that required this
+   * would break against a build that does not send it. Absent reads as "no refusal to report",
+   * which is the behaviour the page had before the field existed.
+   */
+  reasonSentence?: string | null;
 }>;
 
 export const EMPTY_BUYER_SUPPORT = {
   closesAt: null, refundLimitAt: null, sellerNotifiedAt: null, caseUnlockedAt: null,
   caseState: null, reportedAt: null,
+  // Absent rather than null: a build that predates the field and a build that has no refusal
+  // both read as "nothing to say", and only the second one is a fact this payload knows.
 } as const;
