@@ -20,7 +20,15 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findFirst: jest.fn(), aggregateRaw: jest.fn() },
     case_events: { findMany: jest.fn(async () => []) },
     shops: { findUnique: jest.fn(async () => null) },
-    orders: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []) },
+    // The reserved-refund hold reads the shop's order ids through the raw pipeline first (both id
+    // types) and then the orders by id. A double with only findMany answers no ids, the hold reads
+    // zero, and the guard this case is about never fires - the panel fails the read instead of
+    // painting the guard's sentence.
+    orders: {
+      findUnique: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      aggregateRaw: jest.fn(async () => []),
+    },
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
     withdrawal_requests: { findMany: jest.fn(async () => []) },
   };
