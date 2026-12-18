@@ -106,7 +106,7 @@ it("prints what is still owed on the money block, not what came back", async () 
   expect(money).not.toContain("Refund owed 30.00 EGP");
 });
 
-it("states one owed figure on the screen, and the finish line states the same one", async () => {
+it("states the owed figure once, and the finish line carries the promise without it", async () => {
   route(row);
   render(<OrderPage />);
   await screen.findByTestId("status-block");
@@ -116,15 +116,36 @@ it("states one owed figure on the screen, and the finish line states the same on
     .filter((line) => line.startsWith("Refund owed "))
     .map((line) => line.replace("Refund owed ", ""));
   expect(blockOwed).toHaveLength(1);
+  expect(blockOwed[0]).toBe("50.00 EGP");
 
   const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
-  const finish = /We are finishing your refund: ([0-9,.]+ EGP) of the ([0-9,.]+ EGP) is still to be paid to you/.exec(page);
-  expect(finish).not.toBeNull();
-  // One figure for what is owed, said twice at most - the block and the sentence - and never two
-  // different ones. This is the defect: 30.00 in the block, 50.00 in the sentence.
-  expect(blockOwed[0]).toBe(finish![1]);
-  expect(blockOwed[0]).toBe("50.00 EGP");
+  // The sentence keeps the promise and drops the arithmetic the block already printed: the block's
+  // owed figure IS this sentence's figure - committed less settled - so printing both stated one
+  // number twice, four lines apart.
+  expect(page).toContain("We are finishing your refund. It is still to be paid to you.");
+  expect(page).not.toMatch(/We are finishing your refund:[^.]*50\.00 EGP/);
   // The settled figure is not printed as owed anywhere on the page, in any wording.
   expect(page).not.toContain("Refund owed 30.00 EGP");
   expect(page).not.toMatch(/owed[^.]{0,20}30\.00 EGP/);
+});
+
+it("keeps the figure in the sentence when the block prints no owed line", async () => {
+  // The other half of the rule: a pending refund with no hand payout has no "Refund owed" row, so
+  // the sentence is the only place the money is stated and must keep its number.
+  route({
+    ...row,
+    refundStatus: "pending",
+    refundedMinor: 8000,
+    refundSettledMinor: 0,
+    orderHeadline: undefined,
+    state: { ...row.state, moneyState: "refund_pending", refundedMinor: 0 },
+  });
+  render(<OrderPage />);
+  await screen.findByTestId("status-block");
+
+  const money = paragraphs("money-block");
+  expect(money.some((line) => line.startsWith("Refund owed "))).toBe(false);
+
+  const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
+  expect(page).toMatch(/We are finishing your refund: 80\.00 EGP is still to be paid to you\./);
 });

@@ -75,5 +75,15 @@ export function readHeadlineForOrder(
   // The row's own delivery column, for the one case the fold cannot answer: an order placed
   // before the log existed. It is not a second reading of the status - the fold wins wherever
   // it speaks - it is the only reading left on a row with no history.
-  return orderHeadlineForScreen(state, refundFacts, cancellation, { deliveryStatus: order.deliveryStatus ?? null });
+  return orderHeadlineForScreen(state, refundFacts, cancellation, {
+    deliveryStatus: order.deliveryStatus ?? null,
+    // The window the fold cannot carry, and it is NOT the `handPaid` argument above: that one is a
+    // `cod_settlement` ledger row, the fact the cash clause names its rail from, and a row can be
+    // hand-pending with no ledger row yet because the payout has not been recorded. The fact the
+    // sentence is selected by is the row's own status, which the fold never sees: a hand payout the
+    // queue is paying reads `manual_pending` there while the log still says `refund_pending`.
+    // Two facts, two names - passing the ledger one here would leave this row reading the provider
+    // sentence and would put the hand sentence on a cash order whose refund is with the provider.
+    refundHandPaid: order.refundStatus === "manual_pending",
+  });
 }

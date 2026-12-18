@@ -45,6 +45,10 @@ import { LEGACY_RECORD_SENTENCE, ORDER_HEADLINE_UNAVAILABLE } from "@packages/ut
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { CHARGEBACK_LOST_LINE, refundLineFor } from "@packages/utils/refund-copy";
 
+// The hand words, as the copy module writes them.
+const HAND_OWED =
+  "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
+
 const db = prisma as any;
 
 const makeRes = () => {
@@ -361,4 +365,48 @@ it("counts a delivered row whose log only holds a refund as completed", async ()
   // The row itself names the money - the refund outranks the step, which is the headline's own
   // precedence - while the strip counts the life. Two different questions, one row.
   expect(listed.orderHeadline.label).toBe("Refund issued");
+});
+
+it("says a person pays it, on both screens, when the row is hand-pending", async () => {
+  const row = () => orderRow({
+    status: "Paid",
+    total: 80,
+    refundStatus: "manual_pending",
+    refundedMinor: 8000,
+    refundSettledMinor: 0,
+  });
+  const committed = {
+    orderId: OID,
+    seq: 2,
+    kind: "refund_committed",
+    actorType: "admin",
+    at: new Date("2026-12-02T10:00:00Z"),
+    data: { amountMinor: 8000, window: "manual_pending" },
+  };
+
+  const listed = await listOnce(row(), [placedEvent, committed]);
+  const page = await detailOnce(row(), [placedEvent, committed]);
+
+  expect(listed.orderHeadline.sentence).toBe(HAND_OWED);
+  expect(page.orderHeadline.sentence).toBe(HAND_OWED);
+  expect(listed.orderHeadline.label).toBe("Refund by hand");
+  expect(listed.orderHeadline.sentence).not.toContain("still watching it");
+});
+
+it("keeps the provider sentence on both screens when nothing says a person pays it", async () => {
+  const row = () => orderRow({ status: "Paid", total: 80, refundStatus: "pending", refundSettledMinor: 0 });
+  const committed = {
+    orderId: OID,
+    seq: 2,
+    kind: "refund_committed",
+    actorType: "admin",
+    at: new Date("2026-12-02T10:00:00Z"),
+    data: { amountMinor: 8000, window: "manual_pending" },
+  };
+
+  const listed = await listOnce(row(), [placedEvent, committed]);
+  const page = await detailOnce(row(), [placedEvent, committed]);
+
+  expect(listed.orderHeadline.sentence).toContain("still watching it");
+  expect(page.orderHeadline.sentence).toContain("still watching it");
 });

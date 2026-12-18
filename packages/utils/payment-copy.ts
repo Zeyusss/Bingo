@@ -305,12 +305,17 @@ const OUTSTANDING_LABEL_BY_REFUND_STATUS: Partial<Record<string, string>> = {
  * order's money is not back.
  *
  * The outstanding figure is `total - settled` and not the decision's own amount, and
- * that is deliberate: the buyer's payload carries no committed or reserved figure
- * (ORDER_BUYER_REFUND_VIEW in the order service sends the settled amount and says why),
- * so a case that decided a partial refund would print the decision's number here as if
- * it were the whole order's. `total - settled` is the one figure the page can compute
- * from what it is given, and the label says what it is rather than what a reader might
- * wish it were.
+ * that is deliberate: it answers a different question from the commitment. `total - settled`
+ * is how much of the ORDER the row has not recorded as returned; a decision's amount is how
+ * much of it the platform has agreed to send. On a case capped below the total the two differ
+ * by money nobody is going to send, and that remainder is the fact this label exists for - the
+ * buyer can see the promise is smaller than the order, which is the difference between a
+ * partial decision and a slow one.
+ *
+ * This paragraph used to justify the subtraction by the buyer's payload carrying no committed
+ * figure. That was true until the figure reached the buyer's page (#2100, and the block prints
+ * it as `refundOwed` on the hand arm), so the reason is now the one above rather than the one
+ * about the payload: the two labels are two quantities, and the block needs both.
  */
 export const paymentFiguresOf = ({
   state,

@@ -779,6 +779,41 @@ export const refundViewOf = (
         };
       }
     }
+    // A hand payout queued on an order whose log still reads `refund_pending`. The fold has one
+    // money state for both windows - a refund the provider is completing and a refund the queue
+    // has taken over - so the status resolved above is "pending" and the sentence under it
+    // promises a provider check nobody is making on this row. The fact that separates them is the
+    // row's own `refundStatus`, which the log never sees and the caller passes as
+    // `refundHandPaid`. The words are the hand states' own, from `refundLineFor`: nothing new is
+    // written here, and the label moves with them, because "Refund pending" over a payout a person
+    // makes is the same wrong claim one line up.
+    if (opts.refundHandPaid === true && status === "pending") {
+      // Part of the money already back, the rest to be paid by hand: the same shape the hand states
+      // answer above, reached from the fold's `refund_pending` instead of from the row's own word.
+      // The whole-order sentence would say all of it is still owed over a figure that says some of
+      // it came back, which is the contradiction the arm above exists to remove.
+      const part = partAlreadyBack(order);
+      if (part) {
+        return {
+          kind: "status",
+          status: "manual_pending",
+          label: refundLabelFor("manual_pending"),
+          line: handRefundOverPartialLine(
+            part.settledMinor > 0 ? formatEgp(part.settledMinor / 100) : null,
+            formatEgp(part.totalMinor / 100),
+          ),
+          caveat: failureCaveat(order, "manual_pending"),
+          stateLine: PART_REFUND_HAND_STATE_SENTENCE,
+        };
+      }
+      return {
+        kind: "status",
+        status: "manual_pending",
+        label: refundLabelFor("manual_pending"),
+        line: refundLineFor("manual_pending"),
+        caveat: failureCaveat(order, "manual_pending"),
+      };
+    }
     return {
       kind: "status",
       status,

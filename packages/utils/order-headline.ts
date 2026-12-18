@@ -72,8 +72,17 @@ export function orderHeadlineForScreen(
   state: DerivedOrderState | null,
   facts: RefundFacts,
   cancellation: Pick<OrderStatusContext, "cancelledBy" | "cancelledCause" | "cancelledRefunded"> = {},
-  /** The row's own delivery column, read only where the fold has nothing to say. */
-  record: { deliveryStatus?: string | null } = {},
+  /**
+   * The facts about this row that the fold cannot carry, so the caller passes them.
+   *
+   * `deliveryStatus` is the row's own column, read only where the fold has nothing to say.
+   * `refundHandPaid` is the window the fold has one state for: a refund the provider is completing
+   * and a refund the queue has taken over both read `refund_pending`, and only the row's own
+   * `refundStatus` says which. It reaches `refundViewOf`, which chooses the sentence, and the state
+   * view, which chooses the money line, so the headline and the line under it cannot describe one
+   * payout differently.
+   */
+  record: { deliveryStatus?: string | null; refundHandPaid?: boolean } = {},
 ): OrderHeadlineView {
   const cashOnDelivery = isCashOnDelivery(facts.paymentMethod);
   const moneyOutcome = moneyOutcomeOf({
@@ -87,7 +96,10 @@ export function orderHeadlineForScreen(
   const refundStatus = facts.refundStatus === "manual_settled" || facts.refundStatus === "failed"
     ? null
     : facts.refundStatus;
-  const refund = refundViewOf({ ...facts, refundStatus, state }, { moneyOutcome });
+  const refund = refundViewOf(
+    { ...facts, refundStatus, state },
+    { moneyOutcome, refundHandPaid: record.refundHandPaid === true },
+  );
   const replacesRefusal = (refund.kind === "partial" || refund.kind === "settled") && refund.replacesRefusal;
   const ordinary = state && orderStatusView(state, {
     ...cancellation,
@@ -100,6 +112,9 @@ export function orderHeadlineForScreen(
     refundAmountReplacesRefusal: replacesRefusal,
     refundMethod: facts.refundMethod,
     refundSweepStopped: facts.refundSweepStopped,
+    // The same fact the refund reader above takes, so the sentence and the money line under it
+    // answer the same window.
+    refundHandPaid: record.refundHandPaid === true,
     totalMajor: facts.total,
   });
   // A refund is about the payment, not what ended the order. Keep the cause

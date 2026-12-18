@@ -167,3 +167,36 @@ describe("a shop whose orders are keyed two ways", () => {
     expect(res.body.pagination.total).toBe(2);
   });
 });
+
+// The seller's list is the third surface that prints the buyer's refund sentence (getSellerOrders
+// builds it from the same reader as the buyer's list and the order's own page). The fold has one
+// money state for a refund with the provider and a refund a person is paying, so a hand-pending row
+// read the provider sentence here too until the row's own status reached the reader.
+const HAND_OWED =
+  "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
+
+describe("a seller's row whose refund a person is paying", () => {
+  beforeEach(() => {
+    db.orders.aggregateRaw.mockResolvedValue([{ _id: { $oid: "o-hand" } }]);
+    db.orders.findMany.mockResolvedValue([
+      { ...order("o-hand", "string"), total: 80, refundStatus: "manual_pending", refundedMinor: 8000, refundSettledMinor: 0 },
+    ]);
+    db.orders.count.mockResolvedValue(1);
+    db.order_events.findMany.mockResolvedValue([
+      { orderId: "o-hand", seq: 1, kind: "placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: { paymentTerms: "prepaid" } },
+      { orderId: "o-hand", seq: 2, kind: "refund_committed", actorType: "admin", at: new Date("2026-12-02T10:00:00Z"), data: { amountMinor: 8000, window: "manual_pending" } },
+    ]);
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.ledger_entries.findMany.mockResolvedValue([]);
+  });
+
+  it("prints the hand sentence, not the provider one", async () => {
+    const { res, next } = await call();
+
+    expect(next).not.toHaveBeenCalled();
+    const row = res.body.orders[0];
+    expect(row.orderHeadline.sentence).toBe(HAND_OWED);
+    expect(row.orderHeadline.label).toBe("Refund by hand");
+    expect(row.orderHeadline.sentence).not.toContain("still watching it");
+  });
+});

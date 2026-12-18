@@ -1,6 +1,7 @@
 import {
   UNVERIFIED_CASE_HOLD,
   UNVERIFIED_DISPUTE_STAMP,
+  handRefundOverPartialLine,
   partialRefundNote,
   partialRefundSentence,
   partialRefundWithoutAmount,
@@ -1278,7 +1279,18 @@ const moneyLineOf = (
       // sweep keeps watching the row and a person takes it over if it cannot confirm - describes a
       // queue this row is already past. The hand-payout sentence says the money is still owed and how
       // it travels, which is the fact a buyer can act on.
-      if (ctx.refundHandPaid) return [refundLineFor("manual_pending")];
+      if (ctx.refundHandPaid) {
+        // Part of the money already back, the rest to be paid by hand. The whole-order sentence
+        // says all of it is still owed, which the fold's settled figure contradicts - and this line
+        // prints under a headline whose own sentence already names the part, so the two would
+        // disagree about one payment on one screen. The part sentence is the reader's own
+        // (refund-status.ts, the hand arm), reached here from the fold rather than the row.
+        const movedMinor = Math.max(0, Math.round(Number(state.refundedMinor || 0)));
+        if (movedMinor > 0 && totalMinor !== null && totalMinor > 0 && movedMinor < totalMinor) {
+          return [handRefundOverPartialLine(formatEgp(movedMinor / 100), formatEgp(totalMinor / 100))];
+        }
+        return [refundLineFor("manual_pending")];
+      }
       return [refundLineFor("pending")];
     }
     case "refund_manual":
