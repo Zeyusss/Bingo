@@ -230,6 +230,18 @@ export function providerSent(order: RefundQueueRow): boolean {
   return order.refundStatus === "refunded";
 }
 
+/**
+ * Whether the reason above already says the row's own hand-started note.
+ *
+ * The case-owned row states the hand obligation in its reason, so printing the note underneath it
+ * would say the same fact twice - and it is the note's imperative ("Record where the money went")
+ * that invites a control the row does not have. Only this arm folds the note in: on a
+ * manual_pending row with money still owed the note is the instruction, and it stays.
+ */
+export function reasonStatesTheHandNote(order: RefundQueueRow): boolean {
+  return Boolean(order.refundNote) && Boolean(order.settleThroughCase) && providerSent(order);
+}
+
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {
   // First, before any invitation: a row a chargeback already took back must not
@@ -256,7 +268,17 @@ export function refundReason(order: RefundQueueRow): string {
   // to the manual_pending arm below, which has the sentence for an amount the record does not carry
   // (row 2786) and the still-owed one when a figure was recorded (row 2790).
   if (order.settleThroughCase && providerSent(order)) {
-    return "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it.";
+    // One sentence, not two. On these rows the provider has sent the money AND a person began a
+    // hand payout that the case decided as the remainder - two facts about one live obligation, not
+    // a stale record, which is why the note is folded in here rather than deleted from the order.
+    // Printed separately the pair pointed in opposite directions and the single control then chose
+    // for the reader without saying why. The action named is the one the row actually has: the
+    // control opens the case, and `canSettle` is false on these rows (only "manual" or a stuck
+    // "pending" is settleable), so an instruction to record where the money went invited a control
+    // that is not there.
+    return order.refundNote
+      ? "The payment provider has already sent the refund on this order, and the rest it still owes was decided by hand and has not been finished. Open the case to settle it."
+      : "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it.";
   }
   // The field first, because it says which job this is without reading a note. The
   // status switch below stays for a row that arrives without it.

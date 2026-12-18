@@ -222,3 +222,55 @@ it("gives a failed settlement its own line, and leaves the read's box alone", as
   expect(screen.queryByText(/The refund queue could not be read/)).toBeNull();
   expect(screen.getByText("ORD-1044")).toBeTruthy();
 });
+
+// The case-owned row: the provider has sent the refund AND a person began a hand payout the case
+// decided as the remainder. Two facts about one live obligation, and the row has one control - the
+// one that opens the case. Printed as two sentences the pair pointed in opposite directions and the
+// note's imperative ("Record where the money went") invited a control that is not on the row,
+// because canSettle is false on these. Property: one sentence, naming both facts and the action the
+// row actually offers, with no second imperative line.
+const HAND_NOTE = "A hand refund was started and has not been finished. Record where the money went.";
+
+it("says the provider sent it and the hand payout is unfinished in one sentence that names the case", async () => {
+  get.mockResolvedValue(payload([
+    row({
+      orderNumber: "ORD-1123",
+      refundStatus: "refunded",
+      refundSettledMinor: 20000,
+      refundOwedMinor: 0,
+      settleThroughCase: true,
+      canSettle: false,
+      refundNote: HAND_NOTE,
+    }),
+  ]));
+  render(React.createElement(RefundsNeedingAttentionPage));
+  await screen.findByText("ORD-1123");
+
+  const text = (document.body.textContent || "").replace(/\s+/g, " ");
+  expect(text).toContain(
+    "The payment provider has already sent the refund on this order, and the rest it still owes was decided by hand and has not been finished. Open the case to settle it.",
+  );
+  expect(screen.queryByText(/A hand refund was started and has not been finished/)).toBeNull();
+  expect(text).not.toContain("Record where the money went");
+});
+
+// The control: the same note on a row whose money is still owed and whose case has not decided it.
+// There the note IS the instruction, so a fix that suppressed it everywhere would pass the case
+// above and be wrong here.
+it("keeps the hand instruction on a manual_pending row that still owes money", async () => {
+  get.mockResolvedValue(payload([
+    row({
+      orderNumber: "ORD-9001",
+      refundStatus: "manual_pending",
+      refundSettledMinor: 0,
+      refundOwedMinor: 20000,
+      settleThroughCase: false,
+      canSettle: true,
+      refundNote: HAND_NOTE,
+    }),
+  ]));
+  render(React.createElement(RefundsNeedingAttentionPage));
+  await screen.findByText("ORD-9001");
+
+  expect(screen.getByText(/Record where the money went/)).toBeTruthy();
+});
