@@ -200,3 +200,21 @@ it("names the case in the alert, because an interruption has to say which row it
   // into the polite status line, which would make a refusal quiet.
   expect(alert.getAttribute("role")).toBe("alert");
 });
+
+// Site 4 of the failed-write cut. The repair's own catch: with no response at all there is nothing
+// to read, and the repair may have committed with the reply lost, so the fallback cannot claim
+// nothing was changed. Every API response carries a message, so this shape is the only one that
+// reaches the fallback - a 500 with a body would pass for the wrong reason.
+it("says it could not confirm the repair when the reply never came back", async () => {
+  http.post.mockRejectedValue(Object.assign(new Error("Network Error"), { response: undefined }));
+  const { findByText, getByText } = render(React.createElement(UnreadableCasesPanel));
+
+  await findByText("case-1");
+  fireEvent.change(getByText("What was done").querySelector("input") as HTMLInputElement, {
+    target: { value: "restored the id from the opening request" },
+  });
+  fireEvent.click(getByText("Record the repair"));
+
+  expect(await findByText(/We could not confirm this was recorded/)).toBeTruthy();
+  expect(() => getByText(/Nothing has been changed/)).toThrow();
+});

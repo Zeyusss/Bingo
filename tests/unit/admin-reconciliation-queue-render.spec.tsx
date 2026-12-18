@@ -846,3 +846,15 @@ it("keeps the chargeback notice when the refresh after it fails", async () => {
   expect(screen.queryByText(/We could not confirm this was recorded/)).toBeNull();
   expect(screen.queryByText(/Nothing was changed/)).toBeNull();
 });
+
+// The premise the split rests on, pinned because nothing else says it: `load` catches its own
+// failure and returns, so it cannot reject. The split keeps the write and the refresh as separate
+// states on that premise; a refactor that let `load` throw would re-open the false sentence with
+// nothing red, unless this case is here.
+it("survives a failed load without throwing, which is the premise the split rests on", async () => {
+  http.get.mockRejectedValue(new Error("Network Error"));
+  render(<ReconciliationQueuePage />);
+  await waitFor(() =>
+    expect(screen.getByText(/The reconciliation queue could not be read/)).toBeTruthy(),
+  );
+});

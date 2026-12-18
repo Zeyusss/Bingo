@@ -1,14 +1,6 @@
 {
   "entries": {
     "apps/admin-ui/src/app/dashboard/reconciliation/page.tsx::clear::phrase": {
-      "count": 2,
-      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
-    },
-    "apps/admin-ui/src/app/dashboard/reconciliation/page.tsx::recordChargebackLoss::phrase": {
-      "count": 1,
-      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
-    },
-    "apps/admin-ui/src/app/dashboard/withdrawals/page.tsx::WithdrawalsQueuePage::phrase": {
       "count": 1,
       "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
     },
@@ -179,6 +171,14 @@
     "packages/utils/write-conflict.ts::(top level)::phrase": {
       "count": 1,
       "reason": "a code comment quoting the sentence it discusses, not a sentence a person reads"
+    },
+    "apps/admin-ui/src/app/dashboard/cases/UnreadableCasesPanel.tsx::note::phrase": {
+      "count": 1,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
+    "apps/admin-ui/src/utils/write-outcome.ts::(top level)::phrase": {
+      "count": 1,
+      "reason": "the shared write-outcome sentence: it says the client could not confirm the write, which is the one claim every caller can support"
     }
   }
 }
