@@ -406,3 +406,47 @@ it("takes the same form for a destination that is cooling, not just one waiting 
     ),
   ).toBeNull();
 });
+
+// A retired row leaves the seller's view once it is archived.
+//
+// The retired block shows a rail the seller can never be paid on again, and the archive control on
+// that row is the only thing that takes it out of their sight. Nothing proved the row actually
+// went: the control's own spec stops at the DELETE, and the panel's spec stops at the callback. If
+// the re-read did not drop the row - or the block read a list the archive does not touch - the
+// seller would archive a dead rail and keep looking at it, with the control gone or offering the
+// same act again.
+it("takes the archived retired row out of the seller's view", async () => {
+  let served = [stripeRow, vodafoneRow];
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/seller/wallet")) {
+      return Promise.resolve({
+        data: {
+          success: true,
+          statement: [],
+          wallet: { currency: "EGP", withdrawalsOpen: true, availableMinor: 45000, owedMinor: 0, pendingRequestMinor: 0 },
+        },
+      });
+    }
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({ data: { success: true, destinations: served, rails: [], coolingMinutes: 1440 } });
+    }
+    return Promise.resolve({ data: { success: true, withdrawals: [] } });
+  });
+  http.delete.mockImplementation(() => {
+    // The route archives rather than deletes, and the list filters archived rows out - so what the
+    // seller's next read returns is the list without this row.
+    served = served.filter((row) => row.id !== stripeRow.id);
+    return Promise.resolve({ data: { success: true } });
+  });
+
+  renderPage();
+  await waitFor(() => expect(screen.getByText(/A payout destination you saved is retired/)).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: `Archive ${stripeName}` }));
+  fireEvent.click(screen.getByRole("button", { name: `Archive ${destinationNameOf(stripeRow.type)}` }));
+
+  await waitFor(() => expect(screen.queryByText(/A payout destination you saved is retired/)).toBeNull());
+  expect(screen.queryByText(stripeRowLabel)).toBeNull();
+  // The live row is untouched, which is the control: the block went because the row went, not
+  // because the page dropped every destination.
+  expect(optionText()).toContain(destinationNameOf(vodafoneRow.type));
+});
