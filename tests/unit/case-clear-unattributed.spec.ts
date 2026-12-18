@@ -185,6 +185,27 @@ describe("recording what the order still owes, on the same clear", () => {
     expect(note).toContain("still owes");
   });
 
+  it("moves the money and leaves the refund status alone, because no word is true for this row", async () => {
+    // The attribution records money that moved on an order whose case may still be open, in an amount
+    // that may be part of the total - and every word in the vocabulary claims something else:
+    // `refunded` says the whole order came back, `pending` says a refund is still coming,
+    // `manual_settled` says a person paid (and row 2617 is why that word is spent: two closes write
+    // it while paying nobody). A false summary in the column other readers treat as authoritative is
+    // worse than an absent one, because the absent one is visible.
+    //
+    // So this pins the deliberate gap rather than a fix. What the status should mean is the split
+    // row's question - todo-01MA4HWS47SR3H21KKQGWS5DH8 - and this case does not settle it.
+    tx.case_events.create.mockResolvedValue({ id: "evt-status" });
+    const res = await run({ amountMinor: 20_00 });
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const clear = tx.orders.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.data?.refundUnattributedAt === null,
+    );
+    expect(clear).toBeTruthy();
+    expect(clear[0].data).not.toHaveProperty("refundStatus");
+  });
+
   it("does not print a zero as a figure when the clear attributes nothing", async () => {
     // "0.00 EGP of it is added" is the sentence this note was extended to stop printing on a clear
     // that recorded a figure, because a zero in a timeline reads as a fact about the money. A clear
