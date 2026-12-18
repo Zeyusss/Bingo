@@ -30,6 +30,7 @@ jest.mock("react-hot-toast", () => ({
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { UPSTREAM_UNREACHABLE_CODE } from "@packages/utils/http/retry-policy";
 import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
 
 const http = axiosInstance as any;
@@ -367,4 +368,49 @@ it("does not say the amount could not be read while the wallet read is paused", 
   } finally {
     onlineManager.setOnline(true);
   }
+});
+
+// A pin, not a drive, and the body of this cut says the same thing: this case is green the day it
+// is written. It does not catch a defect that exists at this head, and nothing in it failed first.
+//
+// Its subject is the sentence a seller reads about their own money when order-service is gone. The
+// gateway is what answers that in the outage the withdrawals row was measured on: a 502 carrying
+// its own refusal body, from makeProxyErrorHandler (apps/api-gateway/src/proxy-errors.ts). This spec
+// already drove a 429 with a body and a bare network error with no response, so a refusal in words
+// and the absence of any answer were both pinned; the gateway's own 502 was not, and it is the one
+// the real outage produces. A change that let this body fall through to the empty-state arms would
+// print "Nothing has moved yet", "Add a payout destination first" and "You can enter an amount once
+// withdrawals open" over a dead service, and this case is what would go red.
+//
+// What it is not: evidence that the page was ever broken in this shape. It never went red for it,
+// so it proves the shape is pinned, not that it was repaired.
+it("prints the gateway's own 502 refusal, not an empty state, when order-service cannot be reached", async () => {
+  http.get.mockImplementation(() =>
+    Promise.reject(
+      Object.assign(new Error("Request failed with status code 502"), {
+        response: {
+          status: 502,
+          data: {
+            status: "error",
+            code: UPSTREAM_UNREACHABLE_CODE,
+            message:
+              "The server could not be reached, so this page could not be loaded. Try again in a moment.",
+          },
+          headers: {},
+        },
+      }),
+    ),
+  );
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Your withdrawals could not be loaded/)).toBeTruthy());
+  // The gateway's sentence, not one of this file's own: it is the only account of what happened.
+  expect(
+    screen.getByText(/The server could not be reached, so this page could not be loaded/),
+  ).toBeTruthy();
+  // And none of the three statements about the seller's account that a failed read cannot support.
+  expect(screen.queryByText(/Nothing has moved yet/)).toBeNull();
+  expect(screen.queryByText(/Add a payout destination first/)).toBeNull();
+  expect(screen.queryByText(/You can enter an amount once withdrawals open/)).toBeNull();
+  expect(screen.queryByText(/Available balance/)).toBeNull();
 });
