@@ -52,7 +52,13 @@ const main = async () => {
       ],
       cursor: {},
     });
-    groups = answer?.cursor?.firstBatch ?? [];
+    // An unreadable answer is not an empty one: `?? []` here reported a database it never
+    // read as a collection with nothing to repair.
+    const batch = answer?.cursor?.firstBatch;
+    if (answer?.ok !== 1 || !Array.isArray(batch)) {
+      throw new Error("the aggregate did not answer with { cursor: { firstBatch: [] }, ok: 1 }");
+    }
+    groups = batch;
   } catch (error) {
     if (String(error?.message ?? error).includes("ns does not exist")) {
       console.log("withdrawal_requests has never been written; the index will build.");
@@ -117,7 +123,8 @@ main()
     process.exit(code);
   })
   .catch(async (error) => {
-    console.error(error?.message ?? error);
+    console.error(`the check could not read the database: ${String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error)}`);
+    console.error("This is not a clean answer and not a list of shops: nothing was measured.");
     await prisma.$disconnect();
-    process.exit(1);
+    process.exit(2);
   });

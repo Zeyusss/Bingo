@@ -8,14 +8,16 @@
 //
 // Exit 0 means the index will build. Exit 1 lists the orders with more than one
 // open case; a person decides which case is the real one and closes the other
-// before the index is created. It reads only.
+// before the index is created. Exit 2 means the check could not read the database
+// at all, which is not a clean answer and not a list of orders: a run that measured
+// nothing must not report that an index will build. It reads only.
 import { PrismaClient } from "@prisma/client";
 
 const OPEN = ["open", "awaiting_seller"];
 const prisma = new PrismaClient();
 
-const main = async () => {
-  const cases = await prisma.order_cases.findMany({
+const main = async (client = prisma) => {
+  const cases = await client.order_cases.findMany({
     where: { status: { in: OPEN } },
     select: { id: true, orderId: true, helpRequestId: true, status: true, openedAt: true },
     orderBy: { openedAt: "asc" },
@@ -48,13 +50,24 @@ const main = async () => {
   return 1;
 };
 
+const run = async (client = prisma) => {
+  try {
+    return await main(client);
+  } catch (error) {
+    console.error(`the check could not read the database: ${String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error)}`);
+    console.error("This is not a clean answer and not a list of orders: nothing was measured.");
+    return 2;
+  }
+};
+
 main()
   .then(async (code) => {
     await prisma.$disconnect();
     process.exit(code);
   })
   .catch(async (error) => {
-    console.error(error?.message ?? error);
+    console.error(`the check could not read the database: ${String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error)}`);
+    console.error("This is not a clean answer and not a list of orders: nothing was measured.");
     await prisma.$disconnect();
-    process.exit(1);
+    process.exit(2);
   });

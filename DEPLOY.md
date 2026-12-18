@@ -173,6 +173,8 @@ The unique indexes below fail to build if old data already breaks them. Run this
        node scripts/check-open-cases-per-order.mjs      # must exit 0; otherwise it lists the orders that block it
        node scripts/create-open-case-index.mjs
 
+   Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean.
+
    Both scripts take their connection from `DATABASE_URL` in the environment. They accept no argument and no flag for a URL, so a run without it set falls back to whatever the Prisma client defaults to on that host - the wrong database, or none:
 
        DATABASE_URL='mongodb://...' node scripts/check-open-cases-per-order.mjs
@@ -184,12 +186,16 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
        node scripts/check-ledger-idempotency-duplicates.mjs      # must exit 0; otherwise it lists the keys and their rows
 
+   Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean. A run that exits 2 has not listed any keys, so nothing is safe to build yet.
+
    A duplicate here is money, not a formatting problem: either one movement was recorded twice or two movements were given one key, and which of those it is decides whether the shop was paid once or twice. Read the rows it prints - the key, the entry type and direction, the amount, the order, the shop and when each row was written - and keep the row that matches the payment. Deleting a row to make the check pass can remove the record of money that really moved. Run the check again before the push: an empty answer means the index will build. A database written before the field existed is the other state it reports: two or more rows with no key at all, which MongoDB indexes as null, collide with each other rather than in pairs, and none of them is the duplicate to keep - they need keys or removal before the push. A single row with no key does not stop the build: the check warns that the index will build and says to give that row a key, because a second one would stop it.
 
 7. The rail's reference, `withdrawal_requests (shopId, payoutReference)` unique over the rows that carry a reference. Prisma cannot declare a partial index, so a script creates it instead of the push - and a plain `@@unique([shopId, payoutReference])` is not the same guard: MongoDB indexes a missing field as null, so every unpaid request of a shop would collide with the next one and a shop could hold exactly one request that is not paid. MongoDB refuses to build the index while one shop already has two requests carrying one reference, and a refused build leaves the release half applied. The check first:
 
        node scripts/check-shared-payout-references.mjs      # must exit 0; otherwise it lists the groups that block it
        node scripts/create-withdrawal-reference-index.mjs
+
+   Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean. It also exits 2 when the aggregate's answer cannot be read, because an unreadable answer is not a collection with nothing to repair.
 
    A shared reference is money: either one transfer was recorded on two requests, or one transfer covered two requests and only one of them was ever recorded. Read the rows the check prints before touching them, and keep the row the rail actually paid - deleting a row to make the check pass can remove the record of money that moved. Running the create twice is safe.
 
@@ -225,6 +231,8 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
        node scripts/check-objectid-columns.mjs      # must exit 0; otherwise it names each column and the rows in it
 
+   Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean.
+
    After any hand-seed or restore, run it before the next deploy - that is the moment a row arrives that no writer in this app produced.
 
    When it does name rows, `migrate-string-objectids.mjs` makes them agree with the schema: it reports first, converts on `--apply` with each original value recorded in `objectid_migration_backups`, puts them back on `--revert`, and leaves alone any row whose referenced document does not exist - a dangling string made well-typed is worse than one that is obviously wrong.
@@ -254,7 +262,7 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
        node scripts/order-event-seq-duplicates.js      # must exit 0; otherwise it lists the pairs
 
-   Exit 1 lists each duplicate pair with the row ids and kinds, and a person decides which row is the real event: the repair is not to delete one, because the kinds are money facts and a fold that loses one states a different order. Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean. It takes `DATABASE_URL` from the environment like the checks above, writes nothing, and sends one aggregation: group by `{orderId, seq}` and keep the pairs holding more than one row.
+   Exit 1 lists duplicate pairs with their row ids and kinds - up to a hundred of them, and the run says when it stopped at the cap - and a person decides which row is the real event: the repair is not to delete one, because the kinds are money facts and a fold that loses one states a different order. Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean. It takes `DATABASE_URL` from the environment like the checks above, writes nothing, and sends one aggregation: group by `{orderId, seq}` and keep the pairs holding more than one row.
 
    It has to run against the deployment's own database - the one holding real rows - because a scan of an empty or local collection answers 0 and says nothing about the data the index would be built over. No connection string lives in this repository: whoever holds the deployment's `DATABASE_URL` runs it, the same way the checks above are run.
 

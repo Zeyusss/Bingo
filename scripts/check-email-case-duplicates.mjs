@@ -197,13 +197,18 @@ const describe = (collection, found) => {
 
 const main = async () => {
   let problems = 0;
+  // A collection the scan could not read is not a finding, it is a hole in the answer: the rows it
+  // holds may include the collision this run exists to catch. It is counted separately so the exit
+  // code can say "not measured" rather than "measured, and here is what I found" - the two used to
+  // share the code 1, which sent a reader to repair rows the run never saw.
+  let unreadable = 0;
   for (const collection of COLLECTIONS) {
     let found;
     try {
       found = await scan(collection);
     } catch (error) {
       console.error(`${collection}: could not be read - ${String(error?.message ?? error)}`);
-      problems += 1;
+      unreadable += 1;
       continue;
     }
     const described = describe(collection, found);
@@ -211,6 +216,18 @@ const main = async () => {
     problems += described.problems;
   }
 
+  if (unreadable > 0) {
+    if (problems > 0) {
+      console.log(
+        `INCOMPLETE: ${problems} finding(s) in the collections that could be read, and ${unreadable} collection(s) that could not be. Repair the findings above, then run this again: the collections that could not be read may hold more.`,
+      );
+    } else {
+      console.log(
+        `INCOMPLETE: ${unreadable} collection(s) could not be read, so this run measured nothing about them.`,
+      );
+    }
+    return 2;
+  }
   if (problems === 0) {
     console.log(
       "ok: every stored address is already its own normalised form and no two collapse to one compared value, so the lookup finds every row.",

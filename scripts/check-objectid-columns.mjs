@@ -109,7 +109,10 @@ main()
     process.exit(code);
   })
   .catch(async (error) => {
-    console.error(error?.message ?? error);
+    // 2, not 1: 1 means rows were found that need repair, and a run that could not read the
+    // collection has found nothing.
+    console.error(`the check could not read the database: ${String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error)}`);
+    console.error("This is not a clean answer and not a list of rows: nothing was measured.");
     await prisma.$disconnect();
-    process.exit(1);
+    process.exit(2);
   });
