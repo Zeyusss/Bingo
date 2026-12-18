@@ -4281,7 +4281,7 @@ type ItemFor<A extends OrderAudience> = ByAudience<
 >[A];
 
 type RefundFor<A extends OrderAudience> = ByAudience<
-  typeof ORDER_BUYER_REFUND_VIEW,
+  typeof ORDER_BUYER_REFUND_VIEW & typeof ORDER_BUYER_REFUND_COMMITMENT_VIEW,
   typeof ORDER_SELLER_REFUND_VIEW,
   typeof ORDER_ADMIN_CHARGEBACK_LOSS_VIEW & typeof ORDER_ADMIN_REFUND_VIEW & typeof ORDER_ADMIN_RECEIPT_VIEW
 >[A];
@@ -4453,6 +4453,28 @@ const ORDER_ADMIN_REFUND_VIEW = {
 const ORDER_BUYER_REFUND_VIEW = { refundSettledMinor: true } as const;
 
 /**
+ * The buyer's detail carries the committed figure as well, and that is a reversal of the
+ * paragraph above - so the reason goes here rather than in a commit nobody reads again.
+ *
+ * The settled column answers "how much of this came back". It cannot answer the question the
+ * page asks one line later: how much of the committed refund is STILL to be paid. That is
+ * committed less settled, and with the settled figure alone the remainder came out null and
+ * the block printed no owed line at all. The live stack measured it on a hand-pending row the
+ * app's own routes wrote: 8000 in the column, 3000 settled, and no line on the buyer's screen;
+ * injecting the committed figure into the same response made it print "Refund owed 50.00 EGP"
+ * and the finish line above it.
+ *
+ * What does NOT change is the rule the settled figure exists for. Nothing on the buyer's page
+ * states a commitment as money returned: the page prints this figure only inside the sentence
+ * that names it as still to be paid, and the settled column remains the one that answers what
+ * came back. The field is the input to a subtraction, not a second answer to the first question.
+ *
+ * Detail only. The list row computes no remainder, so the figure would ride on a response that
+ * reads nothing - which is the shape this file's views exist to prevent.
+ */
+const ORDER_BUYER_REFUND_COMMITMENT_VIEW = { refundedMinor: true } as const;
+
+/**
  * The refund sweep's three guards, for the buyer's own detail and list rows.
  *
  * Select-only, and it exists because both of those screens print a sentence the guards
@@ -4478,7 +4500,7 @@ const ORDER_BUYER_REFUND_GUARD_VIEW = {
  */
 export const orderDetailLineView = <A extends OrderAudience>(audience: A): DetailLineFor<A> => ({
   ...orderLineView(audience),
-  ...(audience === "buyer" ? ORDER_BUYER_REFUND_VIEW : {}),
+  ...(audience === "buyer" ? { ...ORDER_BUYER_REFUND_VIEW, ...ORDER_BUYER_REFUND_COMMITMENT_VIEW } : {}),
   // The buyer's own receipt confirmation, and the reason it is sent: their page has to tell a
   // delivered cash order whose cash is still owed from one whose cash is already accounted for,
   // and the only record of that on a row with no log is this column. The two receipt writers

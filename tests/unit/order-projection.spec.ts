@@ -255,12 +255,15 @@ const BUYER_KEYS = [
 //
 // A partial refund leaves the order reading Paid with no refundStatus, so the buyer's
 // page has nothing to describe the money that came back and printed a total and silence.
-// The figure it is given is the SETTLED amount - money that actually moved - and not
-// refundedMinor, which counts a decision's commitment from the moment the decision is
-// made: handed that one, the page would say money came back before any had. It is a
-// separate list rather than a member of BUYER_KEYS because STAFF_KEYS is derived from
-// BUYER_KEYS and the admin's detail deliberately does not carry it.
-const BUYER_REFUND_KEYS = ["refundSettledMinor"];
+// The figure it is given for what came back is the SETTLED amount, money that actually
+// moved, and never refundedMinor on its own: handed that one as the answer, the page would
+// say money came back before any had. The committed figure rides beside it because the
+// page's owed line is committed less settled, and with the settled column alone that
+// subtraction has no first term - the live stack measured a hand-pending row carrying 8000
+// committed and 3000 settled, and the block printed no owed figure. It is a separate list
+// rather than a member of BUYER_KEYS because STAFF_KEYS is derived from BUYER_KEYS and the
+// admin's detail deliberately does not carry the settled one through that path.
+const BUYER_REFUND_KEYS = ["refundSettledMinor", "refundedMinor"];
 // The buyer's own receipt confirmation. Their page reads it as a boolean gate - whether the
 // cash on a delivered cash-on-delivery order is still owed - and never renders the timestamp,
 // so it is the buyer's field and not a staff one. It is sent rather than derived because on a
@@ -522,7 +525,10 @@ describe("the order a buyer gets", () => {
       "refundNote",
       "refundAttempts",
       "refundOwedMinor",
-      "refundedMinor",
+      // `refundedMinor` is NOT in this list any more: the buyer's detail carries it as the
+      // first term of the owed line (committed less settled). It is still not a figure the
+      // page states as money returned, and the list still does not carry it - the case
+      // below pins both.
       "paymentIntentId",
       "shopId",
       "userId",
@@ -737,10 +743,15 @@ describe("the order a seller gets", () => {
   // the seller gets the whole list, and the admin keeps the committed one. Deleting this
   // case instead would let the next patch hand the buyer refundedMinor - the field that
   // counts a commitment as money already moved - with nothing to stop it.
-  it("gives the buyer the settled figure and no other refund figure, and hands the admin the two the card prices from", async () => {
+  it("gives the buyer the settled figure and the commitment its owed line subtracts, and no other refund figure", async () => {
     const buyer = await runDetail("user");
     expect(buyer).toHaveProperty("refundSettledMinor");
-    for (const key of SELLER_REFUND_KEYS.filter((key) => key !== "refundSettledMinor")) {
+    // The commitment travels to the buyer's DETAIL because the owed line is committed less
+    // settled; without it the remainder is null and the block prints nothing, which is what
+    // the live stack measured. The figures below it - the owed cap and the settled base the
+    // seller's own arithmetic uses - stay the seller's.
+    expect(buyer).toHaveProperty("refundedMinor");
+    for (const key of SELLER_REFUND_KEYS.filter((key) => key !== "refundSettledMinor" && key !== "refundedMinor")) {
       expect(buyer).not.toHaveProperty(key);
     }
 
@@ -1259,7 +1270,10 @@ describe("the seller's order list", () => {
       "refundNote",
       "refundAttempts",
       "refundOwedMinor",
-      "refundedMinor",
+      // `refundedMinor` is NOT in this list any more: the buyer's detail carries it as the
+      // first term of the owed line (committed less settled). It is still not a figure the
+      // page states as money returned, and the list still does not carry it - the case
+      // below pins both.
       "paymentIntentId",
       "shopId",
       "userId",

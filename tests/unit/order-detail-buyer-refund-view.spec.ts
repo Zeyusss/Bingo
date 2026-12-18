@@ -2,10 +2,13 @@
 //
 // The buyer's page can only say that part of an order came back if the payload carries
 // a figure for it, and until this view existed the buyer's detail carried no refund
-// amount at all - the seller's view held every one of them. The figure that goes to the
-// buyer is the SETTLED amount, money that actually moved, and only that one: the
-// committed figure can be non-zero while a payout is still pending, and the rest of the
-// seller's view is the shop's business, not the buyer's.
+// amount at all - the seller's view held every one of them. The buyer's detail now carries
+// two figures: the SETTLED amount, money that actually moved, which answers "what came
+// back", and the committed one, because the page's owed line is committed less settled and
+// with the settled column alone that subtraction has no first term - the live stack
+// measured a hand-pending row carrying 8000 committed and 3000 settled, and the block
+// printed no owed figure. The committed figure does not ride on the list, which computes no
+// remainder, and the rest of the seller's view is still the shop's business.
 // The controller's module graph reaches the database client and the queue clients at
 // import time; none of the readers below touch them.
 jest.mock("@packages/libs/prisma", () => {
@@ -56,12 +59,25 @@ it("gives no staff list the buyer's figure, so the audience is not decoration", 
 
 it("keeps the seller's other refund figures away from the buyer", () => {
   const buyer = orderDetailLineView("buyer") as Record<string, unknown>;
-  for (const field of SELLER_ONLY) {
+  // Every one of them but the commitment, which the buyer's detail carries for the reason
+  // the case below states. These four are the shop's own arithmetic and nothing on the
+  // buyer's page reads them.
+  for (const field of SELLER_ONLY.filter((key) => key !== "refundedMinor")) {
     expect(buyer[field]).toBeUndefined();
   }
-  // The committed figure in particular: it counts a decision's reservation, so a
-  // pending payout would read on the buyer's page as money already returned.
-  expect(buyer.refundedMinor).toBeUndefined();
+});
+
+it("gives the buyer's detail the committed figure the owed line subtracts from, and not the list", () => {
+  // The page's owed line is committed less settled. With only the settled column the
+  // remainder is null and the block prints no owed figure at all, which is what the live
+  // stack found on a hand-pending row carrying 8000 in the column and 3000 settled: the arm
+  // #2094 added was right and starved of its input. This is the payload half of that fix.
+  const detail = orderDetailLineView("buyer") as Record<string, unknown>;
+  expect(detail.refundedMinor).toBe(true);
+  // The select and the response are the same view, so the query asks for it too.
+  expect(orderDetailSelect("buyer").refundedMinor).toBe(true);
+  // The list row computes no remainder, so the figure does not ride there.
+  expect(orderListSelect("buyer") as Record<string, unknown>).not.toHaveProperty("refundedMinor");
 });
 
 it("gives the admin the figure its verdict is priced from, and keeps the seller's private extras off it", () => {
@@ -94,8 +110,10 @@ it("gives the admin the figure its verdict is priced from, and keeps the seller'
 // gate reports as an error - so the erasure cannot return quietly in either direction.
 it("types the buyer's figure in, and the other audiences' fields out", () => {
   const settled: true = orderDetailSelect("buyer").refundSettledMinor;
+  const committed: true = orderDetailSelect("buyer").refundedMinor;
   const disputed: true = orderDetailSelect("buyer").deliveryDisputedAt;
   expect(settled).toBe(true);
+  expect(committed).toBe(true);
   expect(disputed).toBe(true);
   // The seller's select carries the dispute stamp now, in the type as in the select: the cash
   // door's answer is computed from it, so the seller's screen cannot offer a door the route
