@@ -1,7 +1,7 @@
 "use client";
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { readStateOf } from "@packages/utils/query-read-state";
+import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state";
 import { toast } from "react-hot-toast";
 import { CheckCircle2, ChevronRight, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
@@ -462,6 +462,14 @@ const WithdrawalsQueuePage = () => {
     emptyRows,
   );
   const tableState = showingPaid ? paidState : queueState;
+  // The staleness half of the same predicate, which neither read on this page asked. The label under
+  // the column is the server's own read time carried in the payload, so it does not move when a
+  // refetch pauses: with data on screen and the refetch paused, the figures read as current.
+  const tableIsStale = readStateIsStale(
+    showingPaid
+      ? { data: paidQueue.data, fetchStatus: paidQueue.fetchStatus }
+      : { data: queue.data, fetchStatus: queue.fetchStatus },
+  );
   const tableBusy = tableState === "reading";
   const tableFailed = tableState === "failed";
   const tablePaused = tableState === "paused";
@@ -623,7 +631,13 @@ const WithdrawalsQueuePage = () => {
                   "250.00 EGP" across two lines on the figure an admin pays against. */}
               <TableHead className="w-[168px]">
                 <div>After this request</div>
-                {figuresAsOfLabel ? (
+                {tableIsStale ? (
+                  // A paused refetch behind figures already on screen. The payload's own read time
+                  // is true but it is not the whole fact: nothing has re-read these figures since.
+                  <div className="text-xs font-normal whitespace-nowrap text-gray-400">
+                    as of the last read
+                  </div>
+                ) : figuresAsOfLabel ? (
                   <div className="text-xs font-normal whitespace-nowrap text-gray-400">
                     as of {figuresAsOfLabel}
                   </div>

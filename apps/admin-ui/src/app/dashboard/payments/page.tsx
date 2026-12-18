@@ -1,7 +1,7 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { readStateOf } from "@packages/utils/query-read-state";
+import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
@@ -189,6 +189,11 @@ const PaymentsPage = () => {
     { isPending, isLoading, isError, fetchStatus, data },
     (payload) => Array.isArray((payload as any)?.orders) && (payload as any).orders.length === 0,
   );
+  // The other half of the predicate, which this page did not ask. `readStateOf` answers "settled"
+  // whenever data is present, whatever the fetch is doing, so a figure on screen with a paused
+  // refetch behind it was printed as current with nothing saying when it was read. The seller's
+  // payments page asks both questions and says "as of the last read"; this is the same answer here.
+  const readIsStale = readStateIsStale({ data, fetchStatus });
   // A page can sit past the end when the data behind it shrinks - the sweep
   // soft-deletes rows, or a filter in another tab moved them - and the pager
   // then says "Page 3 of 2" until something is touched. Step back to the last
@@ -216,7 +221,7 @@ const PaymentsPage = () => {
                 : "payments could not be read"
               : `${safeData.total ?? orders.length} ${
                   (safeData.total ?? orders.length) === 1 ? "payment" : "payments"
-                }`}
+                }${readIsStale ? " as of the last read" : ""}`}
           </div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
