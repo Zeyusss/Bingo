@@ -41,6 +41,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
   default: { get: (...args: any[]) => getMock(...args) },
 }));
 
+import { formatDay } from "@packages/utils/date";
 import { deriveOrderState } from "@packages/utils/order-state";
 import { orderHeadlineForScreen } from "@packages/utils/order-headline";
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
@@ -72,8 +73,8 @@ const paidParcel = (kind: "ordered" | "packed" | "shipped", estimatedDeliveryAt:
 const answer = (orderRow: Record<string, any>, help: Record<string, any> = {}) => {
   getMock.mockImplementation(async (url: string) => {
     if (url.includes("help-request")) throw Object.assign(new Error("Case bucket limited"), { response: { status: 429 } });
-    const action = help.openCase || help.helpRequest?.caseOpenedAt ? "view_case" : help.helpRequest ? "view_request"
-      : ["Shipped", "Out for Delivery", "Delivered"].includes(orderRow.deliveryStatus) ? "report" : "none";
+    const action = help.action ?? (help.openCase || help.helpRequest?.caseOpenedAt ? "view_case" : help.helpRequest ? "view_request"
+      : ["Shipped", "Out for Delivery", "Delivered"].includes(orderRow.deliveryStatus) ? "report" : "none");
     return { data: { order: { ...orderRow, orderSupport: {
       action, closesAt: help.closesAt ?? null, refundLimitAt: help.refundLimitAt ?? null,
       sellerNotifiedAt: help.helpRequest?.sellerNotifiedAt ?? null,
@@ -511,5 +512,69 @@ describe("the reason a case cannot open, said in its own words", () => {
 
     await waitFor(() => expect(screen.getByText(/The last day to open one was/)).toBeTruthy());
     expect(screen.getByText(sentence)).toBeTruthy();
+  });
+});
+
+// The last of the causes that reach the message-the-seller arm: an order that carries a delivery
+// date. The sentence there said the order had no delivery date, four lines under a line printing
+// one, and the arm was left in place because the only case over it builds a row with no estimate.
+// Two more arms reach the same sentence and are answered here as well: the 180-day refund limit,
+// which is a second clock the page never tested, and a delivery problem the buyer already
+// reported, which the banner below states in full.
+describe("the reason a case cannot open when the row has a date, or a clock has run out", () => {
+  const LIMIT = new Date(Date.now() + 40 * DAY).toISOString();
+  const promise = new Date(Date.now() + 3 * DAY).toISOString();
+
+  it("names the date the row has instead of saying it has none", async () => {
+    answer(paidParcel("ordered", promise), { closesAt: null, refundLimitAt: LIMIT });
+    render(<OrderPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/opens 48 hours after you message the seller, or on/)).toBeTruthy(),
+    );
+    const sentence = screen.getByText(/opens 48 hours after you message the seller, or on/).textContent ?? "";
+    // The date, in the words the delivery line above prints it in, and the rule's own two halves.
+    expect(sentence).toContain(formatDay(promise));
+    expect(sentence).toContain("whichever is later");
+    // The claim the page contradicted four lines up is gone.
+    expect(screen.queryByText(/cannot open until this order has a delivery date/)).toBeNull();
+    // And the line it contradicted is still there, so the two now agree.
+    expect(screen.getByText(/Estimated delivery:/)).toBeTruthy();
+  });
+
+  it("says the 180-day limit is what closed it when the return window never opened", async () => {
+    // The clock the page did not test: no closesAt to compute, and a limit that has gone by. The
+    // case route refuses on past_refund_limit here, so the delivery-date sentence was false and
+    // the deadline line that names the date was never drawn.
+    answer(order({ deliveryStatus: "Ordered", estimatedDeliveryAt: null }), {
+      closesAt: null,
+      refundLimitAt: new Date(Date.now() - 4 * DAY).toISOString(),
+    });
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByText(/A case could be opened until/)).toBeTruthy());
+    expect(screen.queryByText(/cannot open until this order has a delivery date/)).toBeNull();
+    expect(screen.queryByText(/opens 48 hours after you message the seller/)).toBeNull();
+  });
+
+  it("leaves a reported delivery problem to the banner, rather than naming a date it has", async () => {
+    answer(
+      order({
+        paymentMethod: "Cash on Delivery",
+        status: "Pending",
+        deliveryStatus: "Delivered",
+        deliveryDisputedAt: new Date().toISOString(),
+        estimatedDeliveryAt: promise,
+      }),
+      // The service's action for this row: mayReport is false on a reported delivery dispute.
+      { action: "none", closesAt: null, refundLimitAt: LIMIT },
+    );
+    render(<OrderPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/You reported a problem with this delivery/)).toBeTruthy(),
+    );
+    expect(screen.queryByText(/cannot open until this order has a delivery date/)).toBeNull();
+    expect(screen.queryByText(/opens 48 hours after you message the seller/)).toBeNull();
   });
 });
