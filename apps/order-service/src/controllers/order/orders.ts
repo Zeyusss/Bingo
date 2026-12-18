@@ -1345,6 +1345,41 @@ export const createOrder = async (
             Number.isFinite(intentMinor) && intentMinor > 0
               ? intentMinor / 100
               : orders.reduce((sum: number, order: any) => sum + Number(order.total ?? 0), 0);
+          // What Stripe took, against what the orders on this session say they cost. Both figures are
+          // already here and nothing compared them: the refund uses the provider's number because that
+          // is the money that moved, and the order sum was only ever the fallback for an event that
+          // carries no amount. A disagreement is not this handler's to settle, and it does not touch
+          // `amount` - the provider's figure keeps moving the money - so it is logged and queued for a
+          // person instead of being corrected. The belt is for a capture that recorded one total and
+          // orders that record another, which is invisible today on every surface.
+          const ordersMinor = Math.round(
+            orders.reduce((sum: number, order: any) => sum + Number(order.total ?? 0), 0) * 100,
+          );
+          if (
+            orders.length > 0 &&
+            Number.isFinite(intentMinor) &&
+            intentMinor > 0 &&
+            ordersMinor !== intentMinor
+          ) {
+            logger.error(
+              `Payment ${paymentIntent.id} (session ${sessionId}) captured ${intentMinor} minor units, but its ${orders.length} order(s) total ${ordersMinor}: the refund follows the provider and the difference needs a person`
+            );
+            try {
+              await recordReconciliation({
+                eventId: event.id,
+                intentId: paymentIntent.id,
+                sessionId,
+                kind: "payment captured an amount the session's orders do not total (replaced session)",
+                reason: "captured_amount_mismatch",
+                amountMinor: intentMinor,
+                orderIds: orders.map((order: any) => order.id),
+              });
+            } catch (queueError: any) {
+              logger.error(
+                `Could not queue payment ${paymentIntent.id} for reconciliation: ${queueError?.message}`
+              );
+            }
+          }
           // Each order is claimed on its own current status; only the run that
           // wins releases stock, and only for an order still holding it.
           const releasedItems: Array<{ productId: string; quantity: number }> = [];

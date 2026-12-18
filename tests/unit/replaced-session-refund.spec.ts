@@ -12,7 +12,7 @@ jest.mock("stripe", () => {
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hget: jest.fn(), hset: jest.fn() },
 }));
 
 import { unset } from "@packages/libs/mongo/unset";
@@ -83,6 +83,7 @@ const NOTHING_SETTLED_ELSEWHERE = {
 };
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import redis from "@packages/libs/redis";
+import { RECONCILIATION_QUEUE_KEY } from "../../apps/order-service/src/utils/reconciliation-queue";
 import prisma from "@packages/libs/prisma";
 import { sendEmail } from "@packages/mail";
 import { createOrder } from "../../apps/order-service/src/controllers/order";
@@ -408,5 +409,60 @@ describe("what the replaced-session close writes about the money", () => {
       expect(w.data).not.toHaveProperty("refundSettledMinor");
       expect(w.data).not.toHaveProperty("refundSettledAt");
     });
+  });
+});
+
+// The belt row: the provider's captured figure and the session's order totals were both in hand
+// and never compared. The refund keeps using the provider's number - that is the money that moved
+// - so a disagreement is not corrected here; it is logged and queued for a person, which is the
+// only thing that was missing.
+describe("what the provider captured against what the session's orders total", () => {
+  const withCaptured = (amountReceived: number) =>
+    constructEvent.mockReturnValue({
+      id: "evt_1",
+      type: "payment_intent.succeeded",
+      data: {
+        object: {
+          id: "pi_1",
+          amount_received: amountReceived,
+          metadata: { sessionId: "session-1", userId: "user-1" },
+        },
+      },
+    });
+
+  it("queues a person when the capture and the orders disagree, and still refunds the provider's figure", async () => {
+    // pending 200 + abandoned 50 = 250.00 EGP, against a capture of 275.00.
+    withCaptured(27500);
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    const { res } = await run();
+
+    expect(cache.hset).toHaveBeenCalledTimes(1);
+    const [key, field, raw] = (cache.hset as jest.Mock).mock.calls[0];
+    expect(key).toBe(RECONCILIATION_QUEUE_KEY);
+    expect(field).toBe("evt_1");
+    const record = JSON.parse(raw);
+    expect(record.kind).toContain("do not total");
+    expect(record.reason).toBe("captured_amount_mismatch");
+    expect(record.amountMinor).toBe(27500);
+    expect(record.orderIds).toEqual(["order-p", "order-a"]);
+    // The money still moves on the provider's figure: the belt records, it does not correct.
+    expect(processRefund).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("stays quiet when the capture and the orders agree", async () => {
+    withCaptured(25000);
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    const { res } = await run();
+
+    expect(cache.hset).not.toHaveBeenCalled();
+    expect(processRefund).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 });
