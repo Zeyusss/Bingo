@@ -6,8 +6,10 @@
 // Nothing in the buyer's app read the case endpoints before this page, so a
 // buyer whose refund needed a case had no screen to open one from and no screen
 // to see it on. What this pins is the words: each state says only what the state
-// machine does, and no case state offers the buyer a button, because there is
-// nothing the buyer can do in one.
+// machine does. A case state offers exactly one thing, the note field, and only
+// where the route accepts a note - open, awaiting the seller, and decided with the
+// money still in play. On a closed case the field is absent rather than explaining
+// itself, because the route refuses there.
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({
@@ -38,6 +40,15 @@ import CasePage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/case/p
 import { refundLineFor } from "@packages/utils/refund-copy";
 
 const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+// The one control a case state may carry. A button that offered a decision, a reopen or a
+// refund would be a promise this screen cannot keep, so the assertion names the button that
+// exists rather than counting that none does.
+const expectOnlyTheNoteButton = () => {
+  const buttons = screen.queryAllByRole("button");
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].textContent).toBe("Add to case");
+};
 
 const ASK = {
   helpRequest: { id: "h1", createdAt: "2026-12-01T10:00:00Z" },
@@ -213,7 +224,7 @@ it("says the seller has 48 hours to decide while the case waits on them", async 
       )
     ).toBeTruthy()
   );
-  expect(screen.queryByRole("button")).toBeNull();
+  expectOnlyTheNoteButton();
 });
 
 it("says an admin looks before anything is decided while the case is open", async () => {
@@ -226,7 +237,7 @@ it("says an admin looks before anything is decided while the case is open", asyn
       screen.getByText("Your case is open. An admin will look at it before anything is decided.")
     ).toBeTruthy()
   );
-  expect(screen.queryByRole("button")).toBeNull();
+  expectOnlyTheNoteButton();
 });
 
 it("says a decided case has been decided, and promises nothing about money", async () => {
@@ -237,7 +248,9 @@ it("says a decided case has been decided, and promises nothing about money", asy
   await waitFor(() => expect(screen.getByText("Your case has been decided.")).toBeTruthy());
   // No amount, no refund promise, no window: the decision screen says what happened.
   expect(screen.queryByText(/refund/i)).toBeNull();
-  expect(screen.queryByRole("button")).toBeNull();
+  // Decided is still a state a note may be added in - the money has not settled, so what the
+  // buyer knows can still change an outcome - and the button is the note's, not a decision's.
+  expectOnlyTheNoteButton();
 });
 
 it("says only an admin can reopen a closed case", async () => {
@@ -251,7 +264,10 @@ it("says only an admin can reopen a closed case", async () => {
       screen.getByText("Your case has been decided. This case is closed. Only an admin can reopen it.")
     ).toBeTruthy()
   );
+  // The note field is absent rather than disabled: the route refuses a note on a closed case,
+  // and a box that accepts words nobody will read is worse than no box.
   expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByLabelText("Add something to this case")).toBeNull();
 });
 
 it("names the decision, without an amount or a date", async () => {

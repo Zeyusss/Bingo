@@ -5,8 +5,10 @@
 // Before this page the buyer had no surface at all: the ask route, the case
 // route and the eligibility rules were all real, and nothing in the buyer's app
 // called them. Every sentence here is the state machine's own - no promised
-// window, no promised outcome, and no button in a case state, because there is
-// nothing the buyer can do in one.
+// window and no promised outcome. There is exactly one thing a buyer can do once a case
+// exists: add a note to it (ruled 18 Dec). The field is drawn only in the states the route
+// accepts a note in, so its label is true wherever it renders rather than explaining itself
+// where it is not.
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import {
@@ -29,6 +31,9 @@ import {
   noRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+// The same minimum the route refuses under, so the counter here and the refusal there are one rule.
+import { CASE_NOTE_MIN_CHARS } from "@packages/utils/case-note";
+import { CASE_NOTE_ACCEPTING_STATUSES } from "@packages/utils/case-status";
 // The zone the buyer lives in, named once for the whole app rather than here.
 import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
 import { Loader2 } from "lucide-react";
@@ -204,6 +209,11 @@ const page = () => {
 
   const [help, setHelp] = useState<HelpState | null>(null);
   const [orderCase, setOrderCase] = useState<any>(null);
+  // The case's own log, as the case read returns it: the buyer's notes are entries on it,
+  // so the page shows what the buyer wrote from the read it already made.
+  const [caseEvents, setCaseEvents] = useState<any[]>([]);
+  const [noteText, setNoteText] = useState("");
+  const [noteSending, setNoteSending] = useState(false);
   // The ledger's answer about who paid this case's refund, from the case route's response root - not
   // from the case document, which does not carry it. `undefined` is a read that did not answer, and it
   // is not the same as "nobody paid".
@@ -294,6 +304,7 @@ const page = () => {
             const caseRes = await axiosInstance.get(`/order/api/cases/${orderId}`);
             if (!cancelled) {
               setOrderCase(caseRes.data?.case ?? null);
+              setCaseEvents(Array.isArray(caseRes.data?.events) ? caseRes.data.events : []);
               setHandPayoutRecorded(caseHandPayoutAnswer(caseRes.data));
             }
           } catch (error: any) {
@@ -329,6 +340,12 @@ const page = () => {
   // The order's refund status, and the case's own when the order has none: a cash
   // order never gets one from refundStatusOf, and for cash the money is settled by
   // hand, so its state matters more rather than less.
+  // The buyer's own entries on the case log, and whether this state takes another one. Both
+  // come from what the case read returned, so a page opened before a decision still shows the
+  // field until the read that follows the decision says otherwise.
+  const buyerNotes = (caseEvents ?? []).filter((event: any) => event?.kind === "buyer_note");
+  const noteAccepting = (CASE_NOTE_ACCEPTING_STATUSES as readonly string[]).includes(String(orderCase?.status ?? ""));
+
   const caseRefundStatus = orderCase?.refundStatus;
   const refundState: RefundStatus | null =
     (order ? refundStatusOf(order) : null) ??
@@ -422,6 +439,27 @@ const page = () => {
       }
     } finally {
       setUploadingPhoto(false);
+    }
+  };
+
+  // A note on the case the buyer already has. The route refuses a closed case with its own
+  // sentence, and this page does not draw the field there, so the refusal a buyer reads is
+  // the route's rather than one written here and kept in step by hand.
+  const addNote = async () => {
+    const text = noteText.trim();
+    if (!text || noteSending) return;
+    try {
+      setNoteSending(true);
+      const res = await axiosInstance.post(`/order/api/cases/${orderId}/note`, { message: text });
+      setCaseEvents(Array.isArray(res.data?.events) ? res.data.events : []);
+      setNoteText("");
+      toast.success("Added to your case.");
+    } catch (error: any) {
+      if (!(error as any)?.__timeoutToastShown) {
+        toast.error(error?.response?.data?.message || "That note could not be added. Try again.");
+      }
+    } finally {
+      setNoteSending(false);
     }
   };
 
@@ -527,6 +565,50 @@ const page = () => {
           ) : null}
           {orderCase.openedAt ? (
             <p className="mt-2 text-xs text-gray-500">Opened on {dateWords(orderCase.openedAt)}.</p>
+          ) : null}
+          {buyerNotes.length ? (
+            <div className="mt-4 border-t border-gray-100 pt-3">
+              <p className="text-xs font-medium text-gray-600">What you added to this case</p>
+              {buyerNotes.map((note: any, index: number) => (
+                <p key={note.id ?? index} className="mt-2 text-sm text-gray-800 whitespace-pre-line">
+                  {note.note}
+                  {note.at ? <span className="ml-2 text-xs text-gray-500">{dateWords(note.at)}</span> : null}
+                </p>
+              ))}
+            </div>
+          ) : null}
+          {noteAccepting ? (
+            <div className="mt-4 border-t border-gray-100 pt-3">
+              <label htmlFor="case-note" className="text-sm font-medium text-gray-800">
+                Add something to this case
+              </label>
+              {/* True in every state the field is drawn in: open, awaiting the seller, and
+                  decided with the money still in play. It names what the note is, not what
+                  the case will do with it. */}
+              <p className="mt-1 text-xs text-gray-600">
+                Anything you add here goes on the case itself, and the seller and our team see it.
+              </p>
+              <textarea
+                id="case-note"
+                value={noteText}
+                onChange={(event) => setNoteText(event.target.value)}
+                rows={3}
+                className="mt-2 w-full rounded-md border border-gray-300 p-2 text-sm"
+              />
+              <div className="mt-2 flex items-center justify-between">
+                <span className="text-xs text-gray-500">
+                  {noteText.trim().length}/{CASE_NOTE_MIN_CHARS}
+                </span>
+                <button
+                  type="button"
+                  onClick={addNote}
+                  disabled={noteSending || noteText.trim().length < CASE_NOTE_MIN_CHARS}
+                  className="rounded-md bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50"
+                >
+                  {noteSending ? "Adding..." : "Add to case"}
+                </button>
+              </div>
+            </div>
           ) : null}
         </div>
       ) : !help?.helpRequest ? (

@@ -190,6 +190,11 @@ export const eventWords = (
       return "The funds release was recorded";
     case "completion_refused":
       return "The order could not be completed";
+    // The buyer's own sentence on a case they already had. It is not a status change and
+    // nothing acts on it automatically, so the line says who wrote it and nothing more -
+    // an operator reads the note itself for what it says.
+    case "buyer_note":
+      return "The buyer added a note";
     default:
       return kind ? kind.replace(/_/g, " ") : "An entry with no kind";
   }

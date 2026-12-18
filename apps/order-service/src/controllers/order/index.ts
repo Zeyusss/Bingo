@@ -35,6 +35,7 @@ export { resendOrderConfirmation } from "./order-confirmation";
 export { getSellerAbandonmentAnalytics } from "./analytics";
 export { getAdminAbandonmentAnalytics } from "./analytics";
 export {
+  addBuyerCaseNote,
   createHelpRequest,
   getHelpRequest,
   listSellerHelpRequests,

@@ -40,6 +40,7 @@ import {
   resolveDeliveryDispute,
   resendOrderConfirmation,
   adminCancelOrder,
+  addBuyerCaseNote,
   createHelpRequest,
   getHelpRequest,
   listSellerHelpRequests,
@@ -317,6 +318,10 @@ export const caseReadRateLimiter = (req: any, res: any, next: any) =>
 // The unreadable cases the sweep reported, above `/cases/:orderId`: registered after it, the word
 // would be read as an order id and the route never reached.
 router.get("/cases/unreadable", isAuthenticated, isAdmin, caseAdminRateLimiter, listUnreadableCases);
+// The buyer's one write on a case that already exists: a note appended to its log, with no
+// status change and no money field. It refuses on a closed case, because a note nobody reads
+// is worse than a refusal that says where the buyer stands.
+router.post("/cases/:orderId/note", isAuthenticated, hasUserAccount, userCsrf, caseBuyerRateLimiter, addBuyerCaseNote);
 router.get("/cases/:orderId", isAuthenticated, caseReadRateLimiter, getCase);
 router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
 // The only exit from that list: a repair the module verifies before it records. There is no

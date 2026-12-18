@@ -33,6 +33,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT, CASE_NOTE_TOO_SHORT_TO_OPEN } from "@packages/utils/case-note";
+import { CASE_NOTE_ACCEPTING_STATUSES } from "@packages/utils/case-status";
 import {
   isStoredCasePhotoPath,
   signedCasePhotoUrl,
@@ -1244,6 +1245,93 @@ const byOpenedAtAsc = (a: { openedAt?: Date | string | null }, b: { openedAt?: D
 /** Newest decision first, for the arm that refuses over a question already answered. */
 const byDecidedAtDesc = (a: { decidedAt?: Date | string | null }, b: { decidedAt?: Date | string | null }) =>
   (b.decidedAt ? new Date(b.decidedAt).getTime() : 0) - (a.decidedAt ? new Date(a.decidedAt).getTime() : 0);
+
+/** What a buyer is told when the case they want to add to is closed. */
+export const CASE_NOTE_CLOSED =
+  "This case is closed, so a note added now would not be read by anyone. Nothing on your side reopens a case; message the seller from the order page if something has changed.";
+
+/**
+ * What a buyer is told when the case is live but not taking notes: it is in front of a person.
+ *
+ * `awaiting_admin` is the state two live rows carry and nothing in the tree writes, and the
+ * buyer's own payload shows it as "with our team". A note there would land mid-decision, so the
+ * route refuses - but it must not borrow the closed sentence to do it. That sentence says nobody
+ * will read the case, and in this state somebody is reading it right now: the buyer would be told
+ * their case is finished at the moment it is being decided.
+ */
+export const CASE_NOTE_WITH_TEAM =
+  "This case is with our team right now, and they are reading it as it stands. A note added while they are deciding is not how to add to it; message the seller from the order page if something has changed.";
+
+/**
+ * The sentence for the state that refused, never for the fact of a refusal.
+ *
+ * Two states refuse and they mean opposite things: closed is finished, and a note there is a dead
+ * letter; a case with the team is live, and a note there would land in the middle of a decision.
+ * One sentence cannot say both without being false on one of them, which is how the closed words
+ * came to be printed on a case an admin was reading.
+ */
+export const caseNoteRefusal = (status: string): string =>
+  status === "closed" ? CASE_NOTE_CLOSED : CASE_NOTE_WITH_TEAM;
+
+/**
+ * A buyer adding a fact to the case they already have (ruled 18 Dec).
+ *
+ * The route that opens a case refuses a second one on the same order, and that refusal is
+ * right: the refund cap, the reservation count and the ledger attribution all read the case
+ * count, so a second case reopens the pooling problems the money code guards against. What
+ * was missing was the other half - a buyer who learns something after opening a case had
+ * nowhere to put it, and the only remaining path was the seller chat, which is not the case
+ * and leaves no record on it.
+ *
+ * So this appends one entry to the case's own log, with no status write and no money field.
+ * The row is the whole record: `case_events` is append-only, and every reader of a case -
+ * the operator's panel, the seller's answer screen - already reads that table.
+ */
+export const addBuyerCaseNote = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = (req as any).user?.id;
+    const orderId = String(req.params.orderId);
+    if (!/^[0-9a-f]{24}$/i.test(orderId)) {
+      return sendApiError(res, 400, "That is not an order id.");
+    }
+    const text = String(req.body?.message ?? "").trim();
+    // The same minimum the case-open route and the form's counter use, from one constant, so
+    // a note that is too short to answer is refused here rather than read as a shrug.
+    if (text.length < CASE_NOTE_MIN_CHARS) return sendApiError(res, 400, CASE_NOTE_TOO_SHORT);
+
+    const order = await ownedOrder(orderId, String(userId));
+    if (!order) return sendApiError(res, 404, "Order not found.");
+
+    // Both types, for the reason the open route carries: six live rows hold a plain string
+    // orderId, and a typed read would answer "no case" about a case that exists.
+    const caseId = await findOrderCaseId(orderId);
+    if (!caseId) return sendApiError(res, 404, "No case is open for this order.");
+    const orderCase = await prisma.order_cases.findFirst({ where: { id: caseId } });
+    if (!orderCase) return sendApiError(res, 404, "No case is open for this order.");
+
+    const status = String((orderCase as any).status ?? "");
+    if (!(CASE_NOTE_ACCEPTING_STATUSES as readonly string[]).includes(status)) {
+      return sendApiError(res, 409, caseNoteRefusal(status));
+    }
+
+    await prisma.case_events.create({
+      data: {
+        caseId,
+        actorType: "buyer",
+        actorId: String(userId),
+        kind: "buyer_note",
+        note: text,
+      },
+    });
+
+    // The log as it now stands, in the shape the case read returns, so the page can show the
+    // note it just wrote without a second round trip guessing whether it landed.
+    const events = await prisma.case_events.findMany({ where: { caseId }, orderBy: { at: "asc" } });
+    return res.status(201).json({ events });
+  } catch (error: any) {
+    return next(error);
+  }
+};
 
 /** One case with its log. The buyer sees their own, the seller their shop's, an admin any. */
 export const getCase = async (req: Request, res: Response, next: NextFunction) => {

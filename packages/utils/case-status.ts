@@ -16,3 +16,17 @@
  */
 export const CASE_STATUSES = ["open", "awaiting_seller", "decided", "closed"] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
+
+/**
+ * The states a buyer may still add a note to a case in.
+ *
+ * `decided` is on the list on purpose: a decided case whose money has not settled is still
+ * live, and "it arrived damaged after all" or "the amount was wrong" is information an
+ * operator can still act on. `closed` is off it because a note there is a dead letter -
+ * nobody reads that case again, nothing acts on it, and a box that accepted the words would
+ * have told the buyer they had done something.
+ *
+ * The route refuses from this list and the page draws the field from it, so the box the
+ * buyer sees and the refusal they would get cannot disagree.
+ */
+export const CASE_NOTE_ACCEPTING_STATUSES = ["open", "awaiting_seller", "decided"] as const;

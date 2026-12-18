@@ -1,0 +1,177 @@
+// A buyer with an open case can add a fact to it, and cannot use that to get a second case.
+//
+// The route that opens a case answers 409 to a second request on an order that already has
+// one, and that refusal is right: the refund cap, the reservation count and the ledger
+// attribution all read the case count. What was missing was the other half - a buyer who
+// learned something after opening a case had nowhere to put it. This cut appends one entry
+// to the case's own log, with no status write and no money field, and refuses on a closed
+// case, where a note would be a dead letter.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn(), del: jest.fn() } }));
+jest.mock("@packages/libs/prisma", () => {
+  const prisma: any = {
+    orders: { findUnique: jest.fn() },
+    order_cases: {
+      aggregateRaw: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
+    case_events: { create: jest.fn(), findMany: jest.fn() },
+    help_requests: { create: jest.fn() },
+  };
+  return { __esModule: true, default: prisma };
+});
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { addBuyerCaseNote, createHelpRequest } from "../../apps/order-service/src/controllers/order";
+
+const db = prisma as any;
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const ORDER_ID = "6512f3a1b2c3d4e5f6071829";
+const CASE_ID = "6512f3a1b2c3d4e5f6071830";
+
+// The order the buyer owns, and the case id the both-types read answers for it.
+const ownOrderWithCase = (status: string) => {
+  db.orders.findUnique.mockResolvedValue({ id: ORDER_ID, userId: "buyer-1", isDeleted: false, shopId: "shop-1" });
+  db.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: CASE_ID } }]);
+  db.order_cases.findFirst.mockResolvedValue({ id: CASE_ID, orderId: ORDER_ID, status, openedAt: new Date("2026-12-10T09:00:00Z") });
+};
+
+const post = async (message: string) => {
+  const res = makeRes();
+  // Three arguments: the handler answers through res and never calls next.
+  await addBuyerCaseNote({ params: { orderId: ORDER_ID }, body: { message }, user: { id: "buyer-1" } } as any, res, jest.fn());
+  return res;
+};
+
+const note = "The courier said the box was already crushed when he picked it up.";
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.case_events.create.mockResolvedValue({ id: "event-1" });
+  db.case_events.findMany.mockResolvedValue([]);
+});
+
+describe("a buyer's note on the case they already have", () => {
+  it("appends one entry to the case log, buyer-authored", async () => {
+    ownOrderWithCase("open");
+
+    const res = await post(note);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(db.case_events.create).toHaveBeenCalledTimes(1);
+    const data = db.case_events.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ caseId: CASE_ID, actorType: "buyer", actorId: "buyer-1", kind: "buyer_note", note });
+  });
+
+  it("returns the log with the note on it, so the page can show what it just wrote", async () => {
+    ownOrderWithCase("awaiting_seller");
+    const written = { id: "event-1", caseId: CASE_ID, actorType: "buyer", kind: "buyer_note", note };
+    db.case_events.findMany.mockResolvedValue([{ id: "event-0", kind: "opened", actorType: "buyer" }, written]);
+
+    const res = await post(note);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(res.json).toHaveBeenCalledWith({ events: [{ id: "event-0", kind: "opened", actorType: "buyer" }, written] });
+  });
+
+  it("writes no status and no money field, so nothing about the case moves", async () => {
+    ownOrderWithCase("decided");
+
+    await post(note);
+
+    // The whole of the write: no fromStatus, no toStatus, no amount, no reason. A note that
+    // carried any of them would be a decision wearing a note's kind.
+    const data = db.case_events.create.mock.calls[0][0].data;
+    expect(data.fromStatus).toBeUndefined();
+    expect(data.toStatus).toBeUndefined();
+    expect(data.amountMinor).toBeUndefined();
+    expect(data.reasonCode).toBeUndefined();
+    // And the case row itself is never written.
+    expect(db.order_cases.update).not.toHaveBeenCalled();
+    expect(db.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+
+  // Two states refuse and they mean opposite things, so each arm gets its own case: a closed case
+  // is finished and a note there is a dead letter; a case in front of a person is live, and the
+  // closed sentence printed on it would tell a buyer their case was over while it was being read.
+  it("refuses on a closed case with the closed sentence, and writes nothing", async () => {
+    ownOrderWithCase("closed");
+
+    const res = await post(note);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ status: "error" });
+    expect(String(res.json.mock.calls[0][0].message)).toContain("closed");
+    expect(String(res.json.mock.calls[0][0].message)).not.toContain("with our team");
+    expect(db.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a case the team is holding with the sentence that state deserves", async () => {
+    // `awaiting_admin` is the live state two rows carry and nothing in the tree writes; the buyer's
+    // own payload shows it as "with our team". It refuses - a note would land mid-decision - and it
+    // must say so rather than borrow the closed words.
+    ownOrderWithCase("awaiting_admin");
+
+    const res = await post(note);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = String(res.json.mock.calls[0][0].message);
+    expect(message).toContain("with our team");
+    expect(message).not.toContain("closed");
+    expect(db.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a note shorter than the case-open minimum, before any read of the case", async () => {
+    ownOrderWithCase("open");
+
+    const res = await post("too short");
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(db.order_cases.aggregateRaw).not.toHaveBeenCalled();
+    expect(db.case_events.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("the second-case refusal the note must not become a back door to", () => {
+  it("still answers 409 to a second help request on an order with an open case", async () => {
+    // The ask route: owned order, no eligibility refusal, then an open case on the order.
+    db.orders.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      userId: "buyer-1",
+      isDeleted: false,
+      shopId: "shop-1",
+      total: 500,
+      paymentMethod: "card",
+      status: "delivered",
+      deliveredAt: new Date("2026-12-10T09:00:00Z"),
+      estimatedDeliveryAt: new Date("2026-12-09T09:00:00Z"),
+      createdAt: new Date("2026-12-01T09:00:00Z"),
+    });
+    db.order_cases.findFirst.mockResolvedValue({ id: CASE_ID, orderId: ORDER_ID, status: "open" });
+    db.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: CASE_ID } }]);
+
+    const res = makeRes();
+    await createHelpRequest(
+      { params: {}, body: { orderId: ORDER_ID, type: "damaged", message: note }, user: { id: "buyer-1" } } as any,
+      res,
+      jest.fn(),
+    );
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(db.help_requests.create).not.toHaveBeenCalled();
+  });
+});
