@@ -297,6 +297,24 @@ const verdict = ({ changed, errors }) => {
   return { added: scoped, scoped, outside: errors.length - scoped.length };
 };
 
+// What this run knows, in one line. Errors in files this branch did not change are counted, never
+// compared, and the run exits 0 on them: that debt predates the branch and failing on it would block
+// every pull request. What the run may not do is describe itself as clean while it holds errors it
+// never looked at - a line that reads as a pass is how a real TS2339 in a changed file's neighbour
+// got signed.
+//
+// The two scripts differ here, deliberately. `typecheck-changed-specs.js` compiles only the changed
+// specs and what they import, so a file outside its changed set is a file a changed spec reaches and
+// it says so. This script compiles whole projects, so an unchanged file's errors may have nothing to
+// do with the change, and telling "imported by a changed file" from "elsewhere in the project" needs
+// the program's module graph - its own row, not this one.
+const verdictLine = ({ projectCount, outside }) => {
+  if (outside > 0) {
+    return `no error in a changed file; ${outside} error(s) in files this branch did not change were not compared`;
+  }
+  return `clean: ${projectCount} project(s), no error in a changed file`;
+};
+
 const tscBin = () => {
   try {
     return path.join(path.dirname(require.resolve("typescript/package.json")), "bin", "tsc");
@@ -362,10 +380,8 @@ const main = () => {
     outside += result.outside;
     findings.push(...result.added);
   }
-  if (outside > 0) console.log(`${outside} error(s) in files this branch did not change were not compared`);
-
   if (findings.length === 0) {
-    console.log(`clean: ${chosen.length} project(s), no error in a changed file`);
+    console.log(verdictLine({ projectCount: chosen.length, outside }));
     return 0;
   }
   for (const entry of findings) {
@@ -384,4 +400,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { changedPaths, projectsFor, describeSet, verdict, plan, ownerOf, reExportedByIndex, compilerDidNotFinish, CannotRun };
+module.exports = { changedPaths, projectsFor, describeSet, verdict, verdictLine, plan, ownerOf, reExportedByIndex, compilerDidNotFinish, CannotRun };

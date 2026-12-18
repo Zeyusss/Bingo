@@ -17,12 +17,33 @@ const {
   projectsFor,
   describeSet,
   verdict,
+  verdictLine,
   plan,
   CannotRun,
 } = require("../../scripts/typecheck-changed-apps");
 
 describe("typecheck-changed-apps", () => {
   const projects = plan();
+
+  it("never describes a run with an outside error as clean, because that reads as a pass", () => {
+    // Row 2949: the outside count printed on its own line and "clean: ..." printed under it, so a
+    // run holding an error it never compared described itself as a pass. The count stays out of the
+    // exit code - that debt predates the branch - but it may not be absent from the verdict.
+    const errors = [
+      { file: "apps/admin-ui/src/app/dashboard/refunds/RefundsTable.tsx", code: "TS9999", message: "in the changed file" },
+      { file: "apps/admin-ui/src/app/dashboard/elsewhere.tsx", code: "TS2339", message: "in a file this branch did not change" },
+    ];
+    const { added, outside } = verdict({ changed: ["apps/admin-ui/src/app/dashboard/refunds/RefundsTable.tsx"], errors });
+    expect(added).toHaveLength(1);
+    expect(outside).toBe(1);
+
+    const printed = verdictLine({ projectCount: 1, outside });
+    expect(printed).not.toContain("clean");
+    expect(printed).toContain("no error in a changed file");
+    expect(printed).toContain("1 error(s) in files this branch did not change were not compared");
+
+    expect(verdictLine({ projectCount: 1, outside: 0 })).toContain("clean:");
+  });
 
   it("picks the one app a change belongs to", () => {
     const chosen = projectsFor(["apps/admin-ui/src/utils/refund-queue.ts"], projects);

@@ -186,6 +186,25 @@ const loadBaseline = () => {
   }
 };
 
+// What this run knows, in one line, and never more than it knows.
+//
+// The config below compiles exactly the changed specs and what they import, so a file "outside the
+// changed set" here is a file one of those specs reaches: its errors are not another branch's debt,
+// they are the reason the changed spec's own type-check cannot be trusted. They are still not
+// compared - the baseline covers the ones that predate the branch - and the run still exits 0,
+// because failing on that debt would block every pull request. What it may not do is call itself
+// clean: a run whose only errors were in an imported file read as a pass, and that is how a cut
+// carrying a real TS2339 in the page its spec imports was signed.
+const verdictLine = ({ changedCount, scopedCount, outside }) => {
+  const compared = scopedCount === 0
+    ? "no error in a changed file"
+    : `${scopedCount} error(s) in changed file(s), every one recorded by the baseline`;
+  if (outside > 0) {
+    return `${compared}; ${outside} error(s) in file(s) the changed specs import were not compared`;
+  }
+  return `clean: ${changedCount} spec file(s), ${scopedCount === 0 ? "no error reported" : `${scopedCount} error(s) reported, every one recorded by the baseline`}`;
+};
+
 const argument = (name, fallback) => {
   const at = process.argv.indexOf(`--${name}`);
   return at >= 0 && process.argv[at + 1] ? process.argv[at + 1] : fallback;
@@ -223,14 +242,11 @@ const main = () => {
 
   const { added, scoped, outside } = verdict({ changed, errors, baseline: loadBaseline() });
 
-  // Errors in files this branch did not touch are counted, never compared - the same
-  // stance the whole-tree check takes about files outside the spec scopes. Printed so
-  // the number is visible rather than silently dropped.
-  if (outside > 0) console.log(`${outside} error(s) outside the changed files were not compared`);
-
+  // Errors in files the changed specs import are counted, never compared - the same stance the
+  // whole-tree check takes about files outside the spec scopes. The verdict line carries the count
+  // so the number is visible rather than silently dropped, and so the run cannot read as a pass.
   if (added.length === 0) {
-    const reported = scoped.length === 0 ? "no error reported" : `${scoped.length} error(s) reported, every one recorded by the baseline`;
-    console.log(`clean: ${changed.length} spec file(s), ${reported}`);
+    console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside }));
     return 0;
   }
   for (const entry of added) {
@@ -251,4 +267,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { changedSpecs, verdict, IS_SPEC, CannotRun, compilerDidNotFinish };
+module.exports = { changedSpecs, verdict, verdictLine, IS_SPEC, CannotRun, compilerDidNotFinish };

@@ -14,7 +14,7 @@ import fs from "fs";
 import path from "path";
 import { spawnSync } from "child_process";
 
-const { verdict, changedSpecs, IS_SPEC, compilerDidNotFinish } = require("../../scripts/typecheck-changed-specs");
+const { verdict, verdictLine, changedSpecs, IS_SPEC, compilerDidNotFinish } = require("../../scripts/typecheck-changed-specs");
 const { parseErrors } = require("../../scripts/typecheck-specs");
 
 type BaselineEntry = { file: string; code: string; message: string; count: number };
@@ -51,6 +51,27 @@ describe("typecheck-changed-specs", () => {
     const mixed = verdict({ changed: [CHANGED], errors: [...sameError, ...alsoRecorded], baseline: BASELINE });
     expect(mixed.added).toEqual([{ file: CHANGED, code: "TS9999", message: "a message the baseline has never seen" }]);
     expect(mixed.scoped).toHaveLength(2);
+  });
+
+  it("never describes a run with an outside error as clean, because that reads as a pass", () => {
+    // The defect row 2949: the outside count printed on its own line, then "clean: ..." under it.
+    // A cut carrying a real TS2339 in the page its spec imports was signed off a run that said
+    // clean, because the error was in a file the branch did not change and the verdict never
+    // mentioned it. This config compiles the changed specs AND what they import, so that error is
+    // the reason the spec's own type-check cannot be trusted - and the line has to say so.
+    const elsewhere = BASELINE.errors.find((entry: BaselineEntry) => entry.file === UNTOUCHED);
+    const errors = parse(line(elsewhere.file, elsewhere.code, elsewhere.message));
+    const { added, scoped, outside } = verdict({ changed: [CHANGED], errors, baseline: BASELINE });
+    expect(added).toEqual([]);
+    expect(outside).toBe(1);
+
+    const printed = verdictLine({ changedCount: 1, scopedCount: scoped.length, outside });
+    expect(printed).not.toContain("clean");
+    expect(printed).toContain("no error in a changed file");
+    expect(printed).toContain("1 error(s) in file(s) the changed specs import were not compared");
+
+    // And a run with nothing outside still says clean, so the word keeps its meaning.
+    expect(verdictLine({ changedCount: 1, scopedCount: 0, outside: 0 })).toContain("clean:");
   });
 
   it("drops an error in a file the branch did not change, and counts it", () => {
