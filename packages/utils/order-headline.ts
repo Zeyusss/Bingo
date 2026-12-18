@@ -115,6 +115,9 @@ export function orderHeadlineForScreen(
     // The same fact the refund reader above takes, so the sentence and the money line under it
     // answer the same window.
     refundHandPaid: record.refundHandPaid === true,
+    // The row's own column, passed for the one thing the fold cannot do: veto the before-delivery
+    // sentence when the column says the parcel was delivered. It never chooses the step.
+    deliveryStatusColumn: record.deliveryStatus ?? null,
     totalMajor: facts.total,
   });
   // A refund is about the payment, not what ended the order. Keep the cause

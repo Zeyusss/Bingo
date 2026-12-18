@@ -703,6 +703,12 @@ const page = () => {
         // carry it - the guards are columns the log never sees - so the sentence that says
         // "we will try again" is chosen from it in the state module.
         refundSweepStopped: order.refundSweepStopped ?? null,
+        // The row's own column, and only ever a veto: the fold's step comes from the log, and a
+        // delivery that predates the log leaves the log saying "Ordered" - the row the live
+        // verifier photographed, where the column said Delivered and the buyer was told their
+        // refund came back before goods they had. The server's headline takes the same column
+        // (order-headline.ts:120); without this line the page builds its own view and never asks.
+        deliveryStatusColumn: order.deliveryStatus ?? null,
       })
     : null;
   // The service's common headline wins. The old view still supplies the detail lines
