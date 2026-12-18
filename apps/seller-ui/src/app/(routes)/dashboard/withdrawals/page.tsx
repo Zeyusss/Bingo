@@ -410,14 +410,20 @@ export const requestMaskWithoutRail = (
   if (!stored || !type) return stored;
   const lowered = stored.toLowerCase();
   const token = type.toLowerCase();
-  if (!lowered.startsWith(token)) return stored;
-  // The character after the token has to be a separator: a space, a dot, a middot, a dash or a
-  // colon. Anything else means the mask starts with a longer word that merely shares the prefix.
-  const next = stored.charAt(type.length);
-  if (!/[\s.\u00b7\u2022\-:]/.test(next)) return stored;
-  // Strip the token and the separator after it - but never the bullet, which is the mask itself:
-  // "vodafone•••• 5678" loses the word and keeps every dot.
-  return stored.slice(type.length).replace(/^[\s.\u00b7\-:]+/, "");
+  // Two spellings of one rail's name, and only two: the type itself, and its FIRST underscore-separated
+  // segment - `stripe` for `stripe_connect`, `vodafone` for `vodafone_cash`. The first segment is the
+  // boundary because it is the name and the rest is the qualifier: with any segment, a mask beginning
+  // "cash 1234" on `vodafone_cash` would lose its word, and "cash" is half a name rather than one.
+  const names = [token, token.split("_")[0]].filter(Boolean);
+  const matched = names.find((candidate) => {
+    if (!lowered.startsWith(candidate)) return false;
+    // A separator has to follow, so a mask that merely shares the letters ("stripey ...") is left alone.
+    return /[\s.\u00b7\u2022\-:]/.test(stored.charAt(candidate.length));
+  });
+  if (!matched) return stored;
+  // Strip the name and the separator after it - but never the bullet, which is the mask itself:
+  // "vodafone" followed by bullets loses the word and keeps every dot.
+  return stored.slice(matched.length).replace(/^[\s.\u00b7\-:]+/, "");
 };
 
 export const cannotBePaidYet = (row: { capability?: Destination["capability"] }): boolean =>
