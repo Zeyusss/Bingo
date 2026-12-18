@@ -12,6 +12,8 @@
 import { advanceVersion, recordOrderEvent } from "../../apps/order-service/src/utils/order-events";
 import { rawCommandDouble } from "../helpers/raw-command";
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const orderId = "65f1a2b3c4d5e6f708192a3b";
 const at = new Date("2026-12-01T10:00:00Z");
 
@@ -32,7 +34,7 @@ const fakeDb = (options: { raw?: jest.Mock } = {}) => {
     findMany: jest.fn(async () => []),
     create: jest.fn(async (args: any) => args?.data ?? {}),
   };
-  const db: any = { orders, order_events: orderEvents };
+  const db: any = asTransactionHandle({ orders, order_events: orderEvents });
   if (options.raw) db.$runCommandRaw = options.raw;
   return { db, orders, orderEvents };
 };

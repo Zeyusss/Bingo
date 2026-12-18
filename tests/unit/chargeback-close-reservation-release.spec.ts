@@ -20,6 +20,8 @@
 // nulled - falls back to the order's total (200.00), which is more than `refundedMinor`
 // carries, so the release reports nothing to release and the reservation stays. That is
 // the case that reds if this ever moves to a post-write read.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -242,7 +244,7 @@ const closeOnce = async (
   const row = { ...order, ...(options.txRow ?? {}) };
   const tx = makeTx(row, options);
   (prisma.orders.findUnique as jest.Mock).mockResolvedValue(order);
-  (prisma.$transaction as jest.Mock).mockImplementation(async (fn: any) => fn(tx));
+  (prisma.$transaction as jest.Mock).mockImplementation(async (fn: any) => fn(asTransactionHandle(tx)));
   (prisma.shops.findUnique as jest.Mock).mockResolvedValue({ sellerId: "seller-1" });
   (prisma.notifications.create as jest.Mock).mockClear();
   refundStateAtProvider.mockResolvedValue("none");

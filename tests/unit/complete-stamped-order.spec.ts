@@ -9,6 +9,8 @@
 // These drive the real completeOrders with a mocked prisma, so what is pinned is
 // the claim it actually writes - the where, the data, and the stock it takes -
 // not a mock's agreement.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("stripe", () => {
@@ -74,7 +76,7 @@ beforeEach(() => {
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
   resetRawCommandDoubles();
   jest.clearAllMocks();
-  db.$transaction.mockImplementation((work: any) => work(db));
+  db.$transaction.mockImplementation((work: any) => work(transactionView(db)));
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.stock_reservations.findFirst.mockResolvedValue(null);

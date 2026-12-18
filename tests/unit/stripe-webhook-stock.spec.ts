@@ -1,4 +1,6 @@
 // The card payment webhook when stock runs out after the customer paid.
+import { asTransactionHandle, transactionView } from "../helpers/interactive-transaction-fixture";
+
 const constructEvent = jest.fn();
 
 jest.mock("stripe", () => {
@@ -72,7 +74,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import { sendEmail } from "@packages/mail";
 import { createOrder } from "../../apps/order-service/src/controllers/order";
 
@@ -128,7 +130,7 @@ beforeEach(() => {
   cache.set.mockResolvedValue("OK");
   db.orders.findMany.mockResolvedValue([order]);
   db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
-  db.$transaction.mockImplementation((work: any) => work(db));
+  db.$transaction.mockImplementation((work: any) => work(transactionView(db)));
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.discount_codes.findUnique.mockResolvedValue(null);
   db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
@@ -449,7 +451,7 @@ describe("payment_intent.succeeded webhook", () => {
       // The checkout held a use for this session; the payment converts it.
       coupon_claims: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
-    db.$transaction.mockImplementation((work: any) => work(tx));
+    db.$transaction.mockImplementation((work: any) => work(asTransactionHandle(tx)));
     db.discount_codes.findUnique.mockResolvedValue({ id: "code-1" });
     db.orders.findMany.mockResolvedValue([{ ...order, couponCode: "SAVE10", discountAmount: 20 }]);
 

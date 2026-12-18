@@ -1,5 +1,7 @@
 // Seller delivery updates: COD turns Paid on delivery, cancelled orders stay
 // cancelled, shop ownership enforced, lost races answer 409.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 jest.mock("@packages/libs/prisma", () => ({
@@ -25,7 +27,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import { updateDeliveryStatus } from "../../apps/order-service/src/controllers/order";
 
 const db = prisma as any;

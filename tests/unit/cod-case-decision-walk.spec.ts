@@ -11,6 +11,8 @@
 // mapping turns that answer into manual_pending. If the label and the provider
 // ever drift, this file goes red where case-decision.spec.ts stays green, which
 // is the whole reason to write it twice.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("@packages/libs/prisma", () => {
@@ -39,7 +41,7 @@ jest.mock("@packages/libs/prisma", () => {
     notifications: { create: jest.fn() },
     shops: { findUnique: jest.fn() },
     ledger_entries: { create: jest.fn(), findFirst: jest.fn() },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   // The counter lives as long as this file's mocked client, so a suite that resets it per case gets
   // the answer each case's own row implies rather than a number left by the case before it: the rows
@@ -126,7 +128,7 @@ beforeEach(() => {
   // The release reads the order's holding cases through the both-types reader: no other case
   // on any order unless a case says otherwise.
   prisma.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
-  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(prisma.__tx)));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.orders.findUnique.mockResolvedValue({ ...cashOrderRow });
   prisma.order_items.findMany.mockResolvedValue([

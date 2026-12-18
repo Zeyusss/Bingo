@@ -1,5 +1,7 @@
 // A seller blocked or deleted between checkout start and payment must not end
 // up with a paid order nobody can fulfil: the buyer is refunded and told.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -53,7 +55,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import redis from "@packages/libs/redis";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";

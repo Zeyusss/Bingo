@@ -5,6 +5,8 @@
 // the row into a sale. Scoped to that one reason: every other stamped row is money the
 // platform already holds and completes exactly as before, which is the regression this
 // file's last two cases exist for.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -172,7 +174,7 @@ beforeEach(() => {
   db.products.findUnique.mockResolvedValue({ id: "p1" });
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
   db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, value: { stateVersion: 1 }, cursor: { firstBatch: [] } });
-  db.$transaction.mockImplementation(async (fn: any) => fn(txClient));
+  db.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(txClient)));
   txClient.orders.updateMany.mockResolvedValue({ count: 1 });
   // No expiry row for these fixtures unless a case says so: a case that expects a close sets the
   // count itself, so the default cannot let one pass without a row to close.
@@ -268,7 +270,7 @@ describe("clearing a row whose completion was refused", () => {
       db.products.findUnique.mockResolvedValue({ id: "p1" });
       db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
       db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, value: { stateVersion: 1 }, cursor: { firstBatch: [] } });
-      db.$transaction.mockImplementation(async (fn: any) => fn(txClient));
+      db.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(txClient)));
       completeOrders.mockImplementation(async (orders: any[]) => orders);
 
       const { res } = await call();

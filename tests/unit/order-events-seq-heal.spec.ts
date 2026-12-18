@@ -18,13 +18,15 @@ import { recordOrderEvent, recordOrderEventOnly, SEQ_HEALED_KIND } from "../../a
 import { summariseReplayFindings } from "../../apps/order-service/src/utils/order-events-replay";
 import { rawCommandDouble } from "../helpers/raw-command";
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const writer = (log: { seq: number }[], version: number | null, lastEventAt: Date | null = null) => {
   const created: any[] = [];
   const updates: any[] = [];
   // One number per order: the row carries `version`, so the write lands on the next one, and the
   // writer compares its reply against the row it claimed.
   const orderVersions = new Map<string, number>();
-  const db: any = {
+  const db: any = asTransactionHandle({
     orders: {
       // The select is honoured, because it is the thing being measured: a double that returned
       // every field whatever was asked for kept this case green with the select reverted, which
@@ -57,7 +59,7 @@ const writer = (log: { seq: number }[], version: number | null, lastEventAt: Dat
         return args.data;
       },
     },
-  };
+  });
   return { db, created, updates };
 };
 
@@ -184,7 +186,7 @@ it("writes through a claim that is actually applied to the row it will match", a
       }
       return row[key] === want;
     });
-  const db: any = {
+  const db: any = asTransactionHandle({
     orders: {
       findUnique: async () => ({ stateVersion: row.stateVersion ?? null, stateProjection: null }),
       updateMany: async (args: any) => {
@@ -209,7 +211,7 @@ it("writes through a claim that is actually applied to the row it will match", a
         return args.data;
       },
     },
-  };
+  });
 
   const out = await append(db);
 
@@ -271,7 +273,7 @@ it("misses rather than overwrites when the row's lastEventAt moved between the r
     Object.entries(where).every(([key, want]) =>
       want === null ? row[key] === null || row[key] === undefined : +row[key] === +want || row[key] === want,
     );
-  const db: any = {
+  const db: any = asTransactionHandle({
     orders: {
       findUnique: async () => ({ stateVersion: 0, stateProjection: null, lastEventAt: readAt }),
       updateMany: async (args: any) => {
@@ -291,7 +293,7 @@ it("misses rather than overwrites when the row's lastEventAt moved between the r
         return args.data;
       },
     },
-  };
+  });
 
   const out = await append(db);
 
@@ -345,7 +347,7 @@ const stored = (row: { id: string; deliveryStatus?: string; lastEventAt?: Date |
   };
   const updates: any[] = [];
   const created: any[] = [];
-  const db: any = {
+  const db: any = asTransactionHandle({
     orders: {
       findUnique: async () => ({
         stateVersion: 1,
@@ -367,7 +369,7 @@ const stored = (row: { id: string; deliveryStatus?: string; lastEventAt?: Date |
         return args.data;
       },
     },
-  };
+  });
   db.orders.__row = doc;
   return { db, updates, created };
 };
@@ -454,7 +456,7 @@ it("the double itself refuses a pin the row does not satisfy (its own fidelity)"
 const creationWriter = (log: { seq: number }[], version: number | null, lastEventAt: Date | null | undefined) => {
   const created: any[] = [];
   const updates: any[] = [];
-  const db: any = {
+  const db: any = asTransactionHandle({
     orders: {
       // The select is honoured, because it is the thing being measured: a double that returned
       // every field whatever was asked for kept this case green with the select reverted, which
@@ -481,7 +483,7 @@ const creationWriter = (log: { seq: number }[], version: number | null, lastEven
         return args.data;
       },
     },
-  };
+  });
   return { db, created, updates };
 };
 

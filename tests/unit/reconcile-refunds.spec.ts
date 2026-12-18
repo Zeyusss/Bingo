@@ -6,6 +6,8 @@ import {
   refundedSettledTitle,
 } from "../../packages/utils/refund-copy";
 import { refundLine } from "../../apps/user-ui/src/shared/refund-status";
+
+import { transactionView } from "../helpers/interactive-transaction-fixture";
 // and then left: the buyer was told it "will be settled shortly" while nothing
 // retried. These tests pin the settle step: retry only when the provider
 // definitely has no refund, never when the state is unknown, and tell the buyer
@@ -173,7 +175,7 @@ const makeDeps = (overrides: any = {}) => {
   };
   // One commit for the status and the reversal: the transaction hands the same tables
   // back, so what the callback writes is what these assertions read.
-  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
+  prisma.$transaction = jest.fn(async (fn: any) => fn(transactionView(prisma)));
   return {
     prisma,
     refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
@@ -1505,7 +1507,7 @@ describe("the unverified transition commits as one unit", () => {
       inTransaction = true;
       events.push("begin");
       try {
-        return await fn(deps.prisma);
+        return await fn(transactionView(deps.prisma));
       } finally {
         events.push("end");
         inTransaction = false;

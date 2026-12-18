@@ -15,6 +15,8 @@
 // This file is a proof and not a pin: on unpatched code the row pays, and the first
 // case below fails on the payout it records.
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
@@ -42,7 +44,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn() },
     users: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
@@ -162,7 +164,7 @@ beforeEach(() => {
   // The release reads the order's holding cases through the both-types reader: no other case
   // on any order unless a case says otherwise.
   db.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
-  db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));
+  db.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(db.__tx)));
   db.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
   db.orders.findUnique.mockResolvedValue({ ...clearedButUnmarked });
   readAs(clearedButUnmarked);

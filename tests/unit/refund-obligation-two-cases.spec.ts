@@ -10,6 +10,8 @@
 import { caseStanding } from "../../apps/order-service/src/utils/case-rules";
 import { drainRefundObligation } from "../../apps/order-service/src/utils/refund-obligations";
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 type Row = Record<string, any>;
 
 // Mongo semantics for the shapes this query uses: a field that was never written
@@ -49,7 +51,7 @@ it("closes only the order no case holds, and leaves the obligation for the other
   const caseRows: Record<string, boolean> = { o1: true, o2: true };
   const closed: string[] = [];
 
-  const tx = {
+  const tx = asTransactionHandle({
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
@@ -96,7 +98,7 @@ it("closes only the order no case holds, and leaves the obligation for the other
         return { count: 1 };
       }),
     },
-  };
+  });
 
   const first = await drainRefundObligation(tx, { orderId: "o1", caseId: "case-1", outcome: "no_refund" });
 
@@ -144,7 +146,7 @@ it("closes an order whose only case was closed without a decision (row 726)", as
     { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
   ];
   const closed: string[] = [];
-  const tx = {
+  const tx = asTransactionHandle({
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
@@ -182,7 +184,7 @@ it("closes an order whose only case was closed without a decision (row 726)", as
       findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
-  };
+  });
   await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
 
   // The order is closed *and queued for its refund*. The id alone would be satisfied by the
@@ -208,7 +210,7 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
     { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
   ];
   const closed: string[] = [];
-  const tx = {
+  const tx = asTransactionHandle({
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
@@ -245,7 +247,7 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
       findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
-  };
+  });
 
   const result = await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-8" });
 
@@ -309,7 +311,7 @@ it("holds a session whose only case is in a status nobody has classified (row 72
   ];
   const closed: string[] = [];
   const stamps: any[] = [];
-  const tx = {
+  const tx = asTransactionHandle({
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
@@ -350,7 +352,7 @@ it("holds a session whose only case is in a status nobody has classified (row 72
         return { count: 1 };
       }),
     },
-  };
+  });
 
   const result = await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
 

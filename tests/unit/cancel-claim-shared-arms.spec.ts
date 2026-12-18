@@ -1,3 +1,5 @@
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 // The cancellation claim's shared arms are an invariant, not a default.
 //
 // `cancelOrderClaim` cancels an order on behalf of four doors: the buyer's route, the
@@ -33,7 +35,7 @@ const order = {
 
 const claimWith = async (options: Record<string, any>) => {
   const calls: any[] = [];
-  const tx = {
+  const tx = asTransactionHandle({
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "order-1": 1 }),
     order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
@@ -45,7 +47,7 @@ const claimWith = async (options: Record<string, any>) => {
     },
 
   order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
-  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
+  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },});
   const result = await cancelOrderClaim(tx, order as any, [], {
     unitsAlreadyReturned: true,
     ...options,

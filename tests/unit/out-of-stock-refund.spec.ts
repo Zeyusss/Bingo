@@ -2,6 +2,8 @@
 // pending payment, and one the lifecycle cron had already abandoned but Stripe
 // charged anyway. Looking only for pending_payment in the abandoned case found
 // nothing to close, so no refundStatus was written and the buyer never heard.
+import { asTransactionHandle, transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/prisma", () => {
   // The drain runs inside prisma.$transaction, so the double needs one. By default
@@ -53,7 +55,7 @@ jest.mock("@packages/libs/prisma", () => {
     // in the same document write that puts the units back.
     $runCommandRaw: jest.fn(),
   };
-  client.$transaction = jest.fn(async (fn: any) => fn(client));
+  client.$transaction = jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
 });
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -67,7 +69,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import { sendEmail } from "@packages/mail";
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
@@ -124,7 +126,7 @@ beforeEach(() => {
   // default, and the obligation writes answer the claim and the stamp.
   db.refund_obligations.updateMany.mockReset().mockResolvedValue({ count: 1 });
   db.orders.updateMany.mockReset().mockResolvedValue({ count: 1 });
-  db.$transaction.mockReset().mockImplementation(async (fn: any) => fn(db));
+  db.$transaction.mockReset().mockImplementation(async (fn: any) => fn(transactionView(db)));
   processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
 });
 
@@ -394,7 +396,7 @@ describe("handlePaidOrderCannotComplete", () => {
     db.$transaction.mockImplementation(async (fn: any) => {
       const before = JSON.stringify(obligation);
       try {
-        return await fn(tx);
+        return await fn(asTransactionHandle(tx));
       } catch (error) {
         for (const key of Object.keys(obligation)) delete obligation[key];
         Object.assign(obligation, JSON.parse(before));

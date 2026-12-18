@@ -61,7 +61,7 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 1636: the reinstatement arm re-opens the session's refund obligation, which reads
     // the cases opened on the eligible orders and claims the obligation row. Both are on the
     // double so the arm can run rather than fail into its catch and record a missed re-open.
-    $transaction: jest.fn((fn: any) => fn(db)),
+    $transaction: jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(db))),
     order_cases: { findMany: jest.fn().mockResolvedValue([]) },
     refund_obligations: { updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },

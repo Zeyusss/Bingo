@@ -1,3 +1,4 @@
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 // Row 1599: a lost-chargeback close whose compare-and-set misses must not commit the
 // writes it made before the miss.
 //
@@ -103,7 +104,7 @@ const makeTx = () => {
   const write = (model: string, args: any) => {
     attempted.push({ model, args });
   };
-  return {
+  return asTransactionHandle({
     // The order's version move is a raw command on the transaction handle, like the rest of
     // this close's writes.
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
@@ -126,7 +127,7 @@ const makeTx = () => {
     chargeback_disputes: db.chargeback_disputes,
     audit_logs: db.audit_logs,
     order_cases: db.order_cases,
-  };
+  });
 };
 
 const makeRes = () => {

@@ -5,6 +5,8 @@
 // The read that spends these allocations is proved in case-refunded-line-caps; this
 // file is about what the decision writes, because a card is only as right as the
 // record underneath it.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("@packages/libs/prisma", () => {
@@ -57,7 +59,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn() },
     users: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;
   prisma.__orderEventRows = orderEventRows;
@@ -128,7 +130,7 @@ beforeEach(() => {
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
   resetRawCommandDoubles();
   jest.clearAllMocks();
-  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(prisma.__tx)));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
   // The decision cap reads the order's cases on the raw path now; the same case, so its

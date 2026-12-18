@@ -1,3 +1,5 @@
+import { asTransactionHandle } from "./interactive-transaction-fixture";
+
 /**
  * A Prisma-shaped double: it answers the call the code made, not the call the test
  * imagined.
@@ -763,7 +765,7 @@ export const prismaDouble = (
   };
 
   const rootClient: any = build("root");
-  const txClient: any = build("tx");
+  const txClient: any = asTransactionHandle(build("tx"));
 
   // The version move is a raw command, because the expression that makes it total -
   // `$set stateVersion to $add [{ $ifNull: ["$stateVersion", 0] }, 1]` - cannot be written through

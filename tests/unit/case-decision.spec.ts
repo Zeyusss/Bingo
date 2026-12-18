@@ -9,6 +9,8 @@ import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order
 
 import { stripeWebhookOrderPaymentMethod } from "../helpers/stripe-order-payment-method";
 import { walletBalanceOf } from "../../packages/utils/seller-ledger";
+
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 
@@ -108,7 +110,7 @@ jest.mock("@packages/libs/prisma", () => {
     // this one, so it has to answer the chargeback planning read too. See the note on the
     // transactional fake above for why it is empty here.
     chargeback_disputes: { findMany: jest.fn(async () => []) },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;
   prisma.__orderEventRows = orderEventRows;
@@ -258,7 +260,7 @@ beforeEach(() => {
   // The default transaction runs its callback against the shared double. The
   // rollback cases at the end of this file install their own, and this puts the
   // ordinary one back for every other case.
-  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(prisma.__tx)));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.orders.findUnique.mockResolvedValue({ ...order });
   // The order's lines. One line worth the order's own total, so a decision has a
@@ -717,7 +719,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     });
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
     prisma.$transaction
-      .mockImplementationOnce(async (fn: any) => fn(prisma.__tx))
+      .mockImplementationOnce(async (fn: any) => fn(asTransactionHandle(prisma.__tx)))
       .mockRejectedValueOnce(
         Object.assign(new Error("Unique constraint failed on the fields: (`idempotencyKey`)"), { code: "P2002" }),
       );
@@ -2366,7 +2368,7 @@ const rolledBackTransaction = () => {
       $runCommandRaw: (...args: any[]) => prisma.__tx.$runCommandRaw(...args),
       ledger_entries: { create: stage("ledger_entries.create", prisma.__tx.ledger_entries.create) },
     };
-    const result = await fn(inner);
+    const result = await fn(asTransactionHandle(inner));
     committed.push(...staged);
     return result;
   });
@@ -3005,7 +3007,7 @@ describe("the seller's reversal rides the decision's transaction", () => {
         return { count: 1 };
       });
       try {
-        return await fn(prisma.__tx);
+        return await fn(asTransactionHandle(prisma.__tx));
       } catch (error) {
         for (const key of Object.keys(orderRow)) delete orderRow[key];
         Object.assign(orderRow, before);
@@ -3051,7 +3053,7 @@ describe("a chargeback outranks a hand payout", () => {
   beforeEach(() => {
     // This file's later cases install their own transaction double; this describe
     // wants the plain one so "reached the ledger" is readable.
-    prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+    prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(prisma.__tx)));
     prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: "manual_pending" });
     prisma.__tx.order_cases.update.mockResolvedValue({});
@@ -3325,7 +3327,7 @@ describe("the seller's loss on a lost chargeback", () => {
     // to see the same rows: a second debit from there would be as wrong as one from
     // inside the transaction.
     installLedger(prisma);
-    prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+    prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(prisma.__tx)));
     prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
     prisma.__tx.order_cases.update.mockResolvedValue({});
     prisma.__tx.case_events.create.mockResolvedValue({});

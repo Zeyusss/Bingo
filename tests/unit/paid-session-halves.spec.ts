@@ -3,6 +3,8 @@
 //    reading only the pending half stranded the rest;
 //  - a success on a session the buyer has already replaced must not put the
 //    old cart in Paid next to the new one.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -60,7 +62,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import redis from "@packages/libs/redis";
 import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";

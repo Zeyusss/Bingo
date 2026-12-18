@@ -11,6 +11,8 @@
 // difference from the clean payout being one trailing space on the case's stored status. On
 // unpatched code the first case fails on the refusal it gets instead of a payout.
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("@packages/libs/prisma", () => {
@@ -40,7 +42,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn() },
     users: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
@@ -156,7 +158,7 @@ beforeEach(() => {
   // The release reads the order's holding cases through the both-types reader: no other case
   // on any order unless a case says otherwise.
   db.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
-  db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));
+  db.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(db.__tx)));
   db.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
   db.orders.findUnique.mockResolvedValue({ ...orderWithReservation });
   readOrderAs(orderWithReservation);

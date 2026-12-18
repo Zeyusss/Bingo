@@ -58,7 +58,7 @@ jest.mock("@packages/libs/prisma", () => {
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
   };
-  base.$transaction = jest.fn(async (fn: any) => fn(tx));
+  base.$transaction = jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx)));
   base.__tx = tx;
   return { __esModule: true, default: base };
 });

@@ -12,6 +12,8 @@
 // decision must not stand. A transaction that throws leaves nothing behind, so the harness
 // below puts the store back the way Mongo would - which is what makes the assertion about
 // the order's state meaningful rather than a claim about mock calls.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -123,7 +125,7 @@ const harness = (order: Record<string, any>, auditFails: boolean) => {
     // Date values as Date objects, which is what the assertions compare against.
     const before = { ...store.order };
     try {
-      return await fn(tx);
+      return await fn(asTransactionHandle(tx));
     } catch (error) {
       store.order = before;
       throw error;

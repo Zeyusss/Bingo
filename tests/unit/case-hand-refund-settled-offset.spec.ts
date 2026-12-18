@@ -29,6 +29,8 @@
 // What the seller-ledger writer does with the settlement is proved in its own
 // specs; here it is a double, so the only reads of the order row are this route's.
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 const orderEventRows: any[] = [];
@@ -69,7 +71,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn() },
     users: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
@@ -214,7 +216,7 @@ beforeEach(() => {
   // The release reads the order's holding cases through the both-types reader: no other case
   // on any order unless a case says otherwise.
   db.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
-  db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));
+  db.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(db.__tx)));
   db.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
   db.orders.findUnique.mockResolvedValue({ ...orderRow });
   readAs(orderRow);

@@ -1,4 +1,6 @@
 // Starting a checkout: the reservation and the pending orders are one write.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => {
   return class StripeMock {
     webhooks = { constructEvent: jest.fn() };
@@ -118,7 +120,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import prisma from "@packages/libs/prisma";
 
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import redis from "@packages/libs/redis";
 import { createPaymentSession } from "../../apps/order-service/src/controllers/order";
 import * as stockReservation from "../../apps/order-service/src/utils/stock-reservation";
@@ -176,7 +178,7 @@ beforeEach(() => {
       stateVersion: orderVersions.get(String(args?.where?.id ?? "order")) ?? 1,
     }));
   }
-  db.$transaction.mockImplementation((work: any) => work(db));
+  db.$transaction.mockImplementation((work: any) => work(transactionView(db)));
   db.address.findFirst.mockResolvedValue({ id: "0123456789abcdef01234567", name: "Z", street: "1" });
   db.shops.findMany.mockResolvedValue([
     { id: "shop-a", sellerId: "seller-a", sellers: { stripeId: "acct_a" } },
@@ -813,7 +815,7 @@ describe("createPaymentSession", () => {
     conflict.code = "P2034";
     db.$transaction
       .mockRejectedValueOnce(conflict)
-      .mockImplementation((work: any) => work(db));
+      .mockImplementation((work: any) => work(transactionView(db)));
 
     const { res, next } = await call();
 
@@ -832,7 +834,7 @@ describe("createPaymentSession", () => {
     race.name = "ReservationRaceError";
     db.$transaction
       .mockRejectedValueOnce(race)
-      .mockImplementation((work: any) => work(db));
+      .mockImplementation((work: any) => work(transactionView(db)));
 
     const { res, next } = await call();
 

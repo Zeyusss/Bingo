@@ -85,7 +85,7 @@ jest.mock("@packages/libs/prisma", () => {
     notifications: { create: jest.fn() },
     shops: { findUnique: jest.fn() },
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(), create: jest.fn(), count: jest.fn(async () => 0) },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };

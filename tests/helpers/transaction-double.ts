@@ -1,3 +1,5 @@
+import { asTransactionHandle } from "./interactive-transaction-fixture";
+
 /**
  * One double for the class, not one more mock framework.
  *
@@ -371,7 +373,7 @@ export const transactionDouble = (
       },
     });
 
-  const tx = wrap(options.tx ?? client, "tx");
+  const tx = asTransactionHandle(wrap(options.tx ?? client, "tx"));
   const root = wrap(client, "root");
 
   return {

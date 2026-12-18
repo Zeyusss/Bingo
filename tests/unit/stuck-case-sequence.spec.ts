@@ -172,7 +172,7 @@ jest.mock("@packages/libs/prisma", () => {
     // No rollback: this test drives the sequence that succeeds. The rollback arm is
     // covered by case-decision.spec.ts, against a double that only keeps what the
     // callback resolved with.
-    $transaction: jest.fn(async (fn: any) => fn(prisma)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(prisma))),
     // The writer moves an order's version with one raw `findAndModify` and takes the number it
     // landed on from the reply, because Prisma's `{ increment: 1 }` cannot give a row that has no
     // version a number. This answers against the store's own order row rather than a canned number,

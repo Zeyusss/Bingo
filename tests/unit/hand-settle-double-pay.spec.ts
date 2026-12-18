@@ -13,6 +13,8 @@
 //   refundSettledMinor the money that actually went back. Zero on a row whose refund
 //                      never left, so alone it prices a real debt at nothing.
 // `refundStillOwedMinor` is the one definition both the queue and the payout use.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("node-cron", () => ({
   __esModule: true,
@@ -90,7 +92,7 @@ jest.mock("@packages/libs/prisma", () => {
   // outside - that is what makes it a rollback rather than a repair.
   client.$transaction = async (fn: any) => {
     try {
-      return await fn(txClient);
+      return await fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(txClient));
     } catch (error) {
       rollback?.();
       throw error;
@@ -706,7 +708,7 @@ describe("the marker the sweep writes when it settles a refund", () => {
         $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
         notifications: { create: jest.fn(async () => ({})) },
         users: { findUnique: jest.fn(async () => ({ id: "buyer-1" })) },
-        $transaction: (fn: any) => fn({ orders, order_events, $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })) }),
+        $transaction: (fn: any) => fn(asTransactionHandle({ orders, order_events, $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })) })),
       },
       refundAlreadyIssued: mockRefundAlreadyIssued,
       refundStateAtProvider: async (...a: any[]) => ({ state: await mockRefundState(...a), refundIds: [] }),

@@ -10,6 +10,8 @@
 // decision off a row whose payment has money returned that no row describes pays the buyer money
 // the provider may already have sent back. This file pins the payment-level hold, so the guard
 // reads the payment row rather than a copy of the fact stamped onto each order.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("@packages/libs/prisma", () => {
@@ -41,7 +43,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn() },
     users: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
@@ -160,7 +162,7 @@ beforeEach(() => {
   resetRawCommandDoubles();
   jest.clearAllMocks();
   db.__tx.order_cases.aggregateRaw.mockImplementation(caseRowsAggregateRaw([]));
-  db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));
+  db.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(db.__tx)));
   db.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
   db.orders.findUnique.mockResolvedValue({ ...cleanRow });
   db.__tx.orders.findUnique.mockImplementation(async (args: any) => project(cleanRow, args?.select));

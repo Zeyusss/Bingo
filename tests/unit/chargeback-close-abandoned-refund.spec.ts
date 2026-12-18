@@ -12,6 +12,8 @@
 // The zero case is the other half: a refund that owed nothing is not "a queued
 // refund of 0.00 was cancelled". No clause at all, and the field that carries
 // the same fact carries 0.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -95,7 +97,7 @@ const closeOnce = async (order: any) => {
     // transaction and asks it to throw on failure (row 1247). A transaction client
     // without the collection makes that write throw, so the close 500s on a fixture
     // gap rather than on the behaviour under test.
-    fn({
+    fn(asTransactionHandle({
       orders: txOrders,
       audit_logs: { create: jest.fn().mockResolvedValue({}) },
       // The abandoned arm counts the cases holding money in the pooled figure before it
@@ -108,7 +110,7 @@ const closeOnce = async (order: any) => {
         findUnique: jest.fn(async () => null),
         create: jest.fn(async (args: any) => args?.data ?? {}),
       },
-    }),
+    })),
   );
   refundStateAtProvider.mockResolvedValue("none");
 

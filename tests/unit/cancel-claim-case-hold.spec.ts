@@ -1,3 +1,4 @@
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 // Row 1470: a case opening between the hold read and the cancel claim refunds the
 // order twice.
 //
@@ -36,7 +37,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
-const tx = {
+const tx = asTransactionHandle({
   $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "64b7f0f0f0f0f0f0f0f0f0f0": 1 }),
   order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
@@ -53,11 +54,11 @@ const tx = {
   discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
   coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 
-  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
+  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },});
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    $transaction: jest.fn((fn: any) => fn(tx)),
+    $transaction: jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
     order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     // Row 221: the case window reads the order's lines and their products' windows. This
@@ -569,7 +570,7 @@ describe("what a refused claim on an order says", () => {
 // order whose refund is pending is exactly the row an admin would find.
 describe("the freeze on an order whose refund is already queued", () => {
   const freezeTx = (row: Record<string, any>) => {
-    const tx: any = {
+    const tx: any = asTransactionHandle({
       order_cases: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn(async () => ({ count: 1 })), update: jest.fn() },
       order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
       orders: {
@@ -581,7 +582,7 @@ describe("the freeze on an order whose refund is already queued", () => {
         }),
       },
 
-    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },});
     return tx;
   };
 
@@ -597,7 +598,7 @@ describe("the freeze on an order whose refund is already queued", () => {
       fundsFrozenAt: null,
       openCaseId: null,
     };
-    const tx = freezeTx(row);
+    const tx = asTransactionHandle(freezeTx(row));
 
     await expect(
       setFundsFrozen({ orderId: oid, caseId: "case-1", frozen: true, now: new Date(), tx }),
@@ -617,7 +618,7 @@ describe("the freeze on an order whose refund is already queued", () => {
       fundsFrozenAt: null,
       openCaseId: null,
     };
-    const tx = freezeTx(row);
+    const tx = asTransactionHandle(freezeTx(row));
 
     await expect(
       setFundsFrozen({ orderId: oid, caseId: "case-1", frozen: true, now: new Date(), tx }),

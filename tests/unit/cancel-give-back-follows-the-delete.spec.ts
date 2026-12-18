@@ -38,7 +38,7 @@ const tx = {
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    $transaction: jest.fn((fn: any) => fn(tx)),
+    $transaction: jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
     order_events: {
     // The cancel route now reads the order's log (order-cancel-refund-on-record.ts). These fixtures
     // carry no events, so an empty log is the answer a real empty log gives.

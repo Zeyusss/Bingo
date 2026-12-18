@@ -1,5 +1,7 @@
 // Cash on delivery had no seller check at all: a blocked or deleted seller's
 // products kept selling, and the 7-day auto-confirm paid them in full.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
@@ -47,7 +49,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 
 import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import redis from "@packages/libs/redis";
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order/checkout";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");

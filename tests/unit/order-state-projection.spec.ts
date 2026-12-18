@@ -21,6 +21,8 @@ import { recordOrderEvent } from "../../apps/order-service/src/utils/order-event
 import { findProjectionDrift } from "../../apps/order-service/src/utils/order-events-replay";
 import { rawCommandDouble } from "../helpers/raw-command";
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const placed = { orderId: "order-1", seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01"), data: null };
 const packed = { orderId: "order-1", seq: 2, kind: "packed", actorType: "seller", at: new Date("2026-12-02"), data: null };
 const shipped = { orderId: "order-1", seq: 3, kind: "shipped", actorType: "seller", at: new Date("2026-12-03"), data: null };
@@ -223,7 +225,7 @@ const writerDb = (row: any, log: any[] = []) => {
     row.stateVersion = next;
     return { value: { stateVersion: next }, ok: 1 };
   };
-  const db = {
+  const db = asTransactionHandle({
     $runCommandRaw: jest.fn(async (command: any) => versionMove(command)),
     order_events: {
       // The row's own log, which the writer reads when its snapshot is a shape this build
@@ -245,7 +247,7 @@ const writerDb = (row: any, log: any[] = []) => {
         return { count: 1 };
       }),
     },
-  };
+  });
   return { db, writes };
 };
 

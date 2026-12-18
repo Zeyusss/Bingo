@@ -1,4 +1,6 @@
 // Cash on delivery: placing the order and the guards around it.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => {
   return class StripeMock {
     webhooks = { constructEvent: jest.fn() };
@@ -87,7 +89,7 @@ import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtCon
 import prisma from "@packages/libs/prisma";
 
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order";
 
 const mockedRedis = redis as any;
@@ -158,7 +160,7 @@ beforeEach(() => {
   // No paid order by default: the closed-session cases below are about sessions
   // nothing was paid for, and one case opts into a paid one.
   mockedPrisma.orders.findFirst.mockResolvedValue(null);
-  mockedPrisma.$transaction.mockImplementation((work: any) => work(mockedPrisma));
+  mockedPrisma.$transaction.mockImplementation((work: any) => work(transactionView(mockedPrisma)));
   mockedPrisma.orders.updateMany.mockResolvedValue({ count: 1 });
   mockedPrisma.products.updateMany.mockResolvedValue({ count: 1 });
   mockedPrisma.products.findUnique.mockResolvedValue({ stock: 5, title: "Mug" });

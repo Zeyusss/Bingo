@@ -1,6 +1,8 @@
 // A refund made in the Stripe dashboard moved real money and left the order
 // saying Paid, so the shipping guard let the goods out. These checks pin what
 // the event does to the order and who is told.
+import { asTransactionHandle, transactionView } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
@@ -32,7 +34,7 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
   };
-  client.$transaction = jest.fn((fn: any) => fn(client));
+  client.$transaction = jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
 });
 // The wallet's writer is stubbed here, deliberately: this file is about whether the
@@ -632,7 +634,7 @@ describe("charge.refunded", () => {
     // assertion, so the fake hands out one that is not the client.
     const txHandle: any = { ...db, __isTransaction: true };
     const before = db.$transaction;
-    db.$transaction = jest.fn((fn: any) => fn(txHandle));
+    db.$transaction = jest.fn((fn: any) => fn(asTransactionHandle(txHandle)));
     mockSyncInTransaction.mockClear();
     // The branch that writes the reversal: every refund on the charge settled, so the order
     // is marked refunded inside the transaction and the reversal goes in with it.
@@ -1188,7 +1190,7 @@ describe("charge.refunded", () => {
     db.$transaction = jest.fn(async (fn: any) => {
       const firstOrderBefore = store.o1;
       try {
-        return await fn(db);
+        return await fn(transactionView(db));
       } catch (error) {
         store.o1 = firstOrderBefore;
         throw error;

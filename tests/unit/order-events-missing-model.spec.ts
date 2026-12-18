@@ -8,6 +8,8 @@
 
 import { recordOrderEvent } from "../../apps/order-service/src/utils/order-events";
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const projection = { where: { id: "o1", status: "Placed" }, data: { status: "Cancelled" } };
 
 const event = {
@@ -33,7 +35,7 @@ const completeDouble = () => ({
 
 describe("a double that is missing a model", () => {
   it("names the missing order_events model and the caller instead of a TypeError three frames deep", async () => {
-    const db: any = completeDouble();
+    const db: any = asTransactionHandle(completeDouble());
     delete db.order_events;
 
     const call = recordOrderEvent(db, event, projection);
@@ -43,14 +45,14 @@ describe("a double that is missing a model", () => {
   });
 
   it("names the missing orders model on the claim", async () => {
-    const db: any = completeDouble();
+    const db: any = asTransactionHandle(completeDouble());
     delete db.orders;
 
     await expect(recordOrderEvent(db, event, projection)).rejects.toThrow(/no "orders" model/);
   });
 
   it("still writes when the double carries both models, so the guard is not the thing being tested", async () => {
-    const db = completeDouble();
+    const db = asTransactionHandle(completeDouble());
 
     await expect(recordOrderEvent(db, event, projection)).resolves.toEqual({ count: 1, seq: 1 });
     expect(db.order_events.create).toHaveBeenCalledTimes(1);

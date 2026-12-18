@@ -1,3 +1,5 @@
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 // The cancellation body both callers run, tested for the one thing that differs between them: whether
 // the order's units and coupon use were ever committed. A pending_payment order holds a reservation
 // and a claim, so restocking it adds units nobody sold; a Paid order's units are committed, so
@@ -16,7 +18,7 @@ const fakeTx = (options: { redemptions?: any[] } = {}) => {
   const record = (model: string, op: string, args: any) => {
     calls.push({ model, op, args });
   };
-  const tx = {
+  const tx = asTransactionHandle({
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
@@ -64,7 +66,7 @@ const fakeTx = (options: { redemptions?: any[] } = {}) => {
     },
 
   order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
-  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
+  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },});
   return { tx, calls };
 };
 
@@ -241,7 +243,7 @@ const liveRow = (fields: Record<string, any>) => {
   order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
   ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
   const calls: any[] = [];
-  const tx = {
+  const tx = asTransactionHandle({
     // The claim writes the order through recordOrderEvent, which needs the event model on the
     // client it is handed: without it the writer refuses rather than writing a status with no
     // event behind it. Same shape as the module mock above, so a case that reads the courtesy
@@ -272,7 +274,7 @@ const liveRow = (fields: Record<string, any>) => {
     discount_codes: { updateMany: async () => ({ count: 1 }) },
 
     order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
-    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },});
   return { row, calls, tx };
 };
 

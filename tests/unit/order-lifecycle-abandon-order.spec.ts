@@ -1,6 +1,8 @@
 // One order leaving pending_payment must not take the rest of the sweep with
 // it. The sweep itself registers crons at import, so the per-order step is
 // exported with its dependencies and exercised here directly.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("node-cron", () => ({
   __esModule: true,
   default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
@@ -115,7 +117,7 @@ const makePrisma = () => {
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
   };
-  db.$transaction = jest.fn(async (fn: any) => fn(db));
+  db.$transaction = jest.fn(async (fn: any) => fn(transactionView(db)));
   return db;
 };
 
@@ -341,7 +343,7 @@ describe("sweepAbandonedOrders", () => {
     orders.count.mockResolvedValue(0);
     queue.findUnique.mockResolvedValue(null);
     queue.create.mockResolvedValue({ id: "q_1" });
-    (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+    (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
   });
 
   it("asks for the never-tried orders first, then the tried ones by last attempt", async () => {

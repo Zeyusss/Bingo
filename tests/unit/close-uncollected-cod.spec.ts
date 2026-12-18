@@ -75,7 +75,7 @@ jest.mock("@packages/libs/prisma", () => {
     discount_codes: { updateMany: jest.fn(async () => ({ count: 1 })) },
     ledger_entries: { findFirst: jest.fn(async () => null) },
   };
-  client.$transaction = (fn: any) => fn(client);
+  client.$transaction = (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client));
   return { __esModule: true, default: client };
 });
 

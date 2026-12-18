@@ -1,0 +1,35 @@
+// Test-only shape of the handle a Prisma interactive transaction callback receives.
+//
+// Production tells a transaction handle from a root client by reading
+// Symbol.for("prisma.client.transaction.id"), which only the proxy Prisma builds for an
+// interactive transaction callback carries. A fixture that models that callback has to hand
+// its writer a handle carrying the same marker; a fixture that models the root client must
+// not, or the distinction the production check exists to make disappears from the fixtures
+// that are supposed to prove it.
+//
+// `asTransactionHandle` marks the fixture object the callback already receives, in place, so
+// a spec that asserts on the identity of the handle it handed over keeps asserting on the
+// same object. `transactionView` is for the fixtures that model a transaction by handing
+// back the root object itself: it returns a distinct handle that reads through to the same
+// fixture and leaves the root unmarked, which is the shape Prisma gives a callback.
+const transactionId = Symbol.for("prisma.client.transaction.id");
+const marker = "test-interactive-transaction";
+
+/** Mark this fixture object as the handle an interactive transaction callback receives. */
+export const asTransactionHandle = <T extends object>(tx: T): T => {
+  Object.defineProperty(tx, transactionId, {
+    value: marker,
+    configurable: true,
+    enumerable: false,
+  });
+  return tx;
+};
+
+/** A transaction-shaped handle over a fixture that also serves as its own root client. */
+export const transactionView = <T extends object>(root: T): T =>
+  new Proxy(root, {
+    get(target, key, receiver) {
+      if (key === transactionId) return marker;
+      return Reflect.get(target, key, receiver);
+    },
+  });

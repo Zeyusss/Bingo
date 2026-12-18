@@ -12,6 +12,8 @@
 // assert the guard as well as the fields: an amount another writer moved in
 // between makes this write match nothing and the admin is told to reload, rather
 // than this one assigning a number over it.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -121,7 +123,7 @@ beforeEach(() => {
   db.stock_reservations.findMany.mockResolvedValue([]);
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
-  db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  db.$transaction.mockImplementation(async (fn: any) => fn(transactionView(db)));
   // No expiry queue row for these orders: the close matches nothing and the order's own write is
   // what these cases are about.
   db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 0 });

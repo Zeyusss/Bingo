@@ -1,6 +1,8 @@
 // The coupon branch of the refund path, which the wiring specs mock out: what
 // the money does, what the buyer is told, and the use the session held going
 // back. Deleting the template from that branch has to make this go red.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -44,7 +46,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import { sendEmail } from "@packages/mail";
 import { refundLineFor } from "@packages/utils/refund-copy";
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";

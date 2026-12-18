@@ -10,6 +10,8 @@
 //
 // The job module registers crons at import, so `scheduleJob` is stubbed to hand back the
 // handler it is given: the exported job is then the same tracked run the cron calls.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("node-cron", () => ({
   __esModule: true,
   default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
@@ -115,7 +117,7 @@ beforeEach(() => {
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   // The decision write runs in a transaction when the handle has one, and this double does:
   // hand the callback the same object so the writes land in the mocks the cases read.
-  db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  db.$transaction.mockImplementation(async (fn: any) => fn(transactionView(db)));
   db.order_events.create.mockImplementation(async (args: any) => args?.data ?? {});
 });
 

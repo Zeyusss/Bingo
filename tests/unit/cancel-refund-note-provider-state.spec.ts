@@ -1,3 +1,5 @@
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 // The cancellation's refund note must not claim where the money is.
 //
 // Live, on ORD-9302603, the admin refunds queue printed two sentences on one row: its own
@@ -34,7 +36,7 @@ const paidOrder = {
 
 const noteWrittenFor = async (options: Record<string, any>, order: Record<string, any> = paidOrder) => {
   const calls: any[] = [];
-  const tx = {
+  const tx = asTransactionHandle({
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "66f1a2b3c4d5e6f708091234": 1, "order-1": 1 }),
     order_events: {
       findMany: jest.fn(async () => []),
@@ -50,7 +52,7 @@ const noteWrittenFor = async (options: Record<string, any>, order: Record<string
     },
     order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
-  };
+  });
   const result = await cancelOrderClaim(tx as any, order as any, [], {
     unitsAlreadyReturned: true,
     ...options,

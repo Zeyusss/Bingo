@@ -2,6 +2,8 @@
 // for. These drive the real completeOrders with a mocked prisma, so what is
 // pinned is the claim it writes and the refusal it raises, not a mock's
 // agreement.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("stripe", () => {
@@ -103,7 +105,7 @@ beforeEach(() => {
   // at 1, and the writer refuses a reply past the number it computed.
   orderVersions.clear();
   jest.clearAllMocks();
-  db.$transaction.mockImplementation((work: any) => work(db));
+  db.$transaction.mockImplementation((work: any) => work(transactionView(db)));
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.coupon_redemptions.count.mockResolvedValue(0);
@@ -139,7 +141,7 @@ describe("the unique redemption key on dedupeKey (row 698)", () => {
     db.$transaction.mockImplementation(async (work: any) => {
       calls += 1;
       if (calls === 1) throw duplicateKey();
-      return work(db);
+      return work(transactionView(db));
     });
     // The retry re-claims the order and finds the winner's row, which is why the use is not
     // counted a second time and the buyer is not told their paid order failed.
