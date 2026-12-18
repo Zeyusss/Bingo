@@ -28,8 +28,11 @@ export type OrderTotalLabelRow = {
   refundedMinor?: number | null;
   refundSettledMinor?: number | null;
   refundOwedMinor?: number | null;
-  refundUnattributedAt?: string | null;
-  chargebackLostAt?: string | null;
+  // `Date | string`: the seller summary's row carries these as the driver hands them back, and this
+  // rule only ever asks whether they are set. A narrower type here describes the shape one caller
+  // happens to have rather than the shape the rule reads.
+  refundUnattributedAt?: Date | string | null;
+  chargebackLostAt?: Date | string | null;
   refundCaseStatus?: string | null;
 };
 
