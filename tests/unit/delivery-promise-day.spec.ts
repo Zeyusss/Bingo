@@ -7,7 +7,12 @@ jest.mock("node-cron", () => ({
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
-// The quoted delivery promise printed three different days in three places.
+// The quoted delivery promise printed different days in different places.
+//
+// The row that asked for this said three sites. When it was cut, two of them had already moved:
+// both order-service sites read through formatDay, and the two that still pinned UTC were the
+// buyer's order page and the seller's. That is recorded here rather than silently cut down,
+// because the next reader of the row will otherwise plan for a third site that no longer exists.
 //
 // orders.ts pinned UTC and said in a comment that the promise is a calendar date rather than an
 // instant; formatDay reads Africa/Cairo; and order-notifications.job.ts passed day/month/year with
@@ -41,7 +46,7 @@ describe("the quoted delivery promise", () => {
     expect(formatDay(SAME_DAY)).toBe("14 Dec 2026");
   });
 
-  it("sends both promise sites through the one reader", () => {
+  it("sends every promise site through the one reader", () => {
     const orders = read("apps/order-service/src/controllers/order/orders.ts");
     const job = read("apps/order-service/src/jobs/order-notifications.job.ts");
 
@@ -54,6 +59,17 @@ describe("the quoted delivery promise", () => {
     expect(orders).not.toContain('timeZone: "UTC"');
     expect(orders).not.toContain("One date for everyone");
     expect(job).not.toContain('toLocaleDateString("en-GB"');
+
+    // The two pages were the remaining sites, and the row that asked for this cut said three:
+    // both order-service sites had already moved to formatDay before the pages did, which is why
+    // the premise is corrected here rather than assumed. Each page read the promise as a calendar
+    // date in UTC, which prints 14 Dec for an instant that is 15 Dec in Cairo.
+    const buyer = read("apps/user-ui/src/app/(routes)/order/[orderId]/page.tsx");
+    const seller = read("apps/seller-ui/src/app/(routes)/order/[id]/page.tsx");
+    expect(buyer).toContain("{formatDay(order.estimatedDeliveryAt)}");
+    expect(seller).toContain("{formatDay(order.estimatedDeliveryAt)}");
+    expect(buyer).not.toContain('timeZone: "UTC"');
+    expect(seller).not.toContain('timeZone: "UTC"');
   });
 });
 

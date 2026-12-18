@@ -1086,21 +1086,7 @@ const page = () => {
         <p className="mb-4 text-sm text-gray-700">
           {estimatePassed ? "Estimated delivery was" : "Estimated delivery:"}{" "}
           <span className="font-medium">
-            {new Date(order.estimatedDeliveryAt).toLocaleDateString("en-GB", {
-              // The promise is a calendar date, so it is read in UTC: a buyer west
-              // of UTC used to see the day before for the same promise.
-              //
-              // Deliberately not BUSINESS_TIME_ZONE, unlike the unlock date below: every
-              // writer stores this one at midday UTC (promiseDateAtMidday, and middayUtc for
-              // the platform default), and midday UTC is 14:00 in Cairo, so both zones name
-              // the same day. The unlock date has no such normalization - it is the ask's own
-              // hour plus 48 - which is why that line reads the buyer's zone and this one does
-              // not.
-              timeZone: "UTC",
-              day: "numeric",
-              month: "short",
-              year: "numeric",
-            })}
+            {formatDay(order.estimatedDeliveryAt)}
           </span>
         </p>
       ) : null}

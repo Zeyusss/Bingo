@@ -12,7 +12,7 @@ import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-sta
 import { sellerCancelledByLine, type DerivedOrderState, type OrderCancellationCause } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
-import { formatMoment } from "@packages/utils/date";
+import { formatDay, formatMoment } from "@packages/utils/date";
 import UncollectedCodCloseCard, {
   type UncollectedCodCloseAnswer,
 } from "apps/seller-ui/src/shared/components/uncollected-cod-close";
@@ -629,15 +629,7 @@ const Page = () => {
               <p className="mt-4 text-sm text-gray-700 font-[Work Sans]">
                 Promised delivery:{" "}
                 <span className="font-semibold">
-                  {new Date(order.estimatedDeliveryAt).toLocaleDateString("en-GB", {
-                    // A promise is a calendar date, so it is read in UTC: a
-                    // seller west of UTC used to see the day before for the
-                    // same promise.
-                    timeZone: "UTC",
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                  })}
+                  {formatDay(order.estimatedDeliveryAt)}
                 </span>
                 {/* The seller did not always choose this date: when they leave
                     the field empty the platform promises seven days, and an
