@@ -643,3 +643,48 @@ describe("the cancel itself", () => {
     confirmSpy.mockRestore();
   });
 });
+
+// Row 3. The veto lives in the state module, but the buyer's page builds its own view
+// (page.tsx:684) rather than rendering the server's headline, so the module taking the column is
+// not enough: the page's own call has to pass it, and these two cases are what says so. The first
+// reds if the argument is dropped; the second reds if the line is deleted instead.
+describe("a refunded order the row says was delivered", () => {
+  const refundedFold = (deliveryStatus: string) =>
+    state({
+      status: "Paid",
+      headline: "refunded",
+      deliveryStatus,
+      moneyState: "refunded",
+      refundedMinor: 500000,
+    });
+
+  it("does not print the before-delivery sentence over a delivered parcel", async () => {
+    // The photographed row: the log's step says "Ordered" because the delivery predates the log,
+    // and the column says Delivered because the parcel is in the buyer's hands.
+    await renderPage({
+      order: order({
+        status: "Paid",
+        deliveryStatus: "Delivered",
+        refundStatus: "refunded",
+        state: refundedFold("Ordered"),
+        stateKnown: true,
+      }),
+    });
+
+    expect(screen.queryByText("This order was refunded before it was delivered.")).toBeNull();
+  });
+
+  it("still prints it when the row's column does not say delivered", async () => {
+    await renderPage({
+      order: order({
+        status: "Paid",
+        deliveryStatus: "Ordered",
+        refundStatus: "refunded",
+        state: refundedFold("Ordered"),
+        stateKnown: true,
+      }),
+    });
+
+    expect(screen.getByText("This order was refunded before it was delivered.")).toBeTruthy();
+  });
+});
