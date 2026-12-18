@@ -6,8 +6,19 @@
 //
 // The cut that fixes that is not the two labels agreeing today; it is that one function decides. This
 // case is what keeps it that way: for every shape a row can carry, the seller summary's own label and
-// the shared rule must be the same string. If either side gains an arm the other does not know about,
-// this reds - which is the drift the two copies had.
+// the shared rule must be the same string.
+//
+// WHAT THIS TABLE NEEDS, because the first version of it proved nothing. Every row that carried a
+// refund fact also carried status "Paid", so `paid` was true on all of them and a restatement of the
+// rule returned "Total Paid:" exactly where the shared function did. The two implementations differ
+// only on a row with a refund fact AND a status that is not Paid - the shape the admin page used to
+// get wrong, and the one shape the table did not hold. Mutating the seller summary back to a
+// restatement left it green; adding the row { status: "Pending", refundCaseStatus: "manual_settled" }
+// made the same mutation red.
+//
+// So: one row per refund fact, each with a status that is not Paid, including the case-status-only
+// shape the admin payload sends. Anyone adding an arm to either side adds a row here with a non-Paid
+// status, or this case goes back to comparing two copies of the same answer.
 import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 import { orderTotalLabel } from "../../packages/utils/order-total-label";
 
@@ -20,6 +31,17 @@ const rows = [
   { status: "Paid", total: 500, refundedMinor: 20000, refundStatus: "pending", refundSettledMinor: null, refundUnattributedAt: null },
   { status: "Paid", total: 500, refundedMinor: 20000, refundStatus: null, refundSettledMinor: 20000, refundUnattributedAt: null },
   { status: "Paid", total: 500, refundedMinor: null, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: "2026-12-10T09:00:00Z" },
+
+  // The rows that make the comparison a comparison: a refund fact on a row whose status is NOT Paid.
+  // A restatement of the rule - `paid ? "Total Paid:" : "Order total:"` - answers "Order total:"
+  // here, so it cannot pass these. Each refund fact gets its own, because each is a separate way for
+  // the row to say money moved.
+  { status: "Pending", total: 500, refundedMinor: 20000, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: null },
+  { status: "Pending", total: 500, refundedMinor: null, refundStatus: null, refundSettledMinor: 20000, refundUnattributedAt: null },
+  { status: "Pending", total: 500, refundedMinor: null, refundStatus: "refunded", refundSettledMinor: null, refundUnattributedAt: null },
+  { status: "Pending", total: 500, refundedMinor: null, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: "2026-12-10T09:00:00Z" },
+  // The shape the admin payload sends when a case decided and wrote no order status at all.
+  { status: "Pending", total: 500, refundedMinor: null, refundStatus: null, refundSettledMinor: null, refundUnattributedAt: null, refundCaseStatus: "manual_settled" },
 ];
 
 it.each(rows.map((row, index) => [index, row]))(
