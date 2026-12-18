@@ -6,7 +6,7 @@ import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-charge
 import { orderTotalMinor, sameNumberAsRead, settledMarkerFor } from './order-refund-record';
 import { settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { formatEgp } from '@packages/utils/currency';
-import { refundStillOwedMinor } from '@packages/utils/order-status';
+import { refundPayoutPrice } from '@packages/utils/order-status';
 import { recordOrderEventIn } from './order-events';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
@@ -465,20 +465,9 @@ export const settlePendingRefund = async (
   const now = deps.now ?? Date.now();
   const db = deps.prisma;
   const attempts = order.refundAttempts ?? 0;
-  // What a person would still have to send: the cap this row was queued with,
-  // less the money that has already gone back (refundStillOwedMinor).
-  // refundedMinor cannot say it, because every commit writes the whole total
-  // there as a reservation; the cap alone cannot say it either, because nothing
-  // lowers it when a settlement lands after the row was queued - subtracting
-  // refundedMinor read zero on exactly the rows that owe everything, and reading
-  // the cap alone pays again for money the provider already sent.
-  // A cash refund is handed over by a person and a card refund appears on a
-  // statement. The copy module has a sentence for each; a cash order that is
-  // given the card sentence is told to watch a statement for money that will
-  // never arrive there. One rule for "is this order cash", the copy module's own,
-  // so this file cannot disagree with the sentence the buyer is sent.
   const cash = refundMethodFor(order) === "cash";
-  const owedMinor = refundStillOwedMinor(order);
+  const price = refundPayoutPrice(order);
+  const owedMinor = price.owedMinor;
 
   // The buyer is told about a refund state, never about finished strings: a
   // branch cannot reach them with wording of its own, so a third copy cannot
@@ -699,17 +688,12 @@ export const settlePendingRefund = async (
   // is the double pay this whole state exists to stop. Unverified has its own
   // escalation above, and it keeps the row retryable.
   if (order.updatedAt.getTime() < now - REFUND_MANUAL_AFTER_MS) {
-    // Two figures, two questions, and only the ones that price are written. `owedMinor` is not a
-    // number when the row has no cap and its total prices nothing, and the arithmetic below wrote
-    // that straight into the cap: `refundStillOwedMinor` answers NaN on it, the queue prints the row with
-    // no amount, and a settle has nothing to send - the same invented figure the cancellation door
-    // now refuses to write. `refundedMinor` is priced from the same total, so it fails the same way
-    // on the same row, and a total that is finite but not money (a stored zero or a negative) used to
-    // pass the test this figure was written under.
+    // Preserve a recorded commitment. A hand-off cannot infer one from the total.
     const totalMinor = orderTotalMinor(order.total);
-    // Both figures ask the same question, so both ask it with the same predicate: does this price a
-    // refund? "Finite" was the old test, and a stored zero and a stored negative are both finite.
-    const capPriced = isSendableRefundMinor(owedMinor as number);
+    // Keep an existing commitment on an invalid-total row, but do not turn it into a new cap.
+    const capRecorded =
+      owedMinor !== null && isSendableRefundMinor(owedMinor) &&
+      (price.kind !== "commitment" || isSendableRefundMinor(totalMinor));
     const marked = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
       // A person owes this money, so the order records the amount committed: a
@@ -721,19 +705,20 @@ export const settlePendingRefund = async (
         // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
         // wrote a reservation of nothing. The door asks this question with the same predicate, so the
         // two cannot drift apart.
-        ...(isSendableRefundMinor(totalMinor) ? { refundedMinor: totalMinor } : {}),
+        // An unpriced row must not acquire a commitment from the order total on hand-off.
+        ...(price.kind === "cap" && isSendableRefundMinor(totalMinor) ? { refundedMinor: totalMinor } : {}),
         // Why the queue row exists, written with the status that puts it there - or no cap at all,
         // with the base cleared beside it, when there is no figure to write.
         // The sweep priced this cap from the row; a row with no figure records no source either.
-        refundOwedMinor: capPriced ? owedMinor : null,
-        ...(capPriced ? { refundOwedSource: "cap" } : {}),
+        refundOwedMinor: capRecorded ? owedMinor : null,
+        ...(capRecorded ? { refundOwedSource: "cap" } : {}),
         // The marker this cap is measured from, written with it.
-        refundSettledBaseMinor: capPriced
+        refundSettledBaseMinor: capRecorded
           ? Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
           : null,
         // The provider's own last words when there are any: a queue row with a
         // blank reason is worse than no queue.
-        refundNote: !capPriced
+        refundNote: !capRecorded
           ? 'The refund could not be confirmed for more than a day, and this order has no figure that can be priced from its total, so the amount has to be priced from the payment record before it is settled.'
           : cash
             ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.'
@@ -862,13 +847,29 @@ export const settlePendingRefund = async (
     });
     if (escalated.count !== 1) return;
     await notifyAdminRefundNeedsManual(
-      `Order ${order.id} has a refund of ${Number.isFinite(owedMinor) ? formatEgp(owedMinor / 100) : 'an amount this row cannot price'} that the payment provider could not be read for, ${String(Math.max(0, Math.round((now - unverifiedSince) / (30 * 60 * 1000))))} sweeps since the last answer. The provider has not said whether the money went back, so nothing may be settled by hand yet; the sweep keeps asking.`,
+      `Order ${order.id} has a refund of ${owedMinor !== null && Number.isFinite(owedMinor) ? formatEgp(owedMinor / 100) : 'an amount this row cannot price'} that the payment provider could not be read for, ${String(Math.max(0, Math.round((now - unverifiedSince) / (30 * 60 * 1000))))} sweeps since the last answer. The provider has not said whether the money went back, so nothing may be settled by hand yet; the sweep keeps asking.`,
       // Not the manual-settling title: this escalation exists to stop a hand settlement on money
       // that may already have gone back, and an operator who reads only the list must not be told
       // to do the one thing this forbids.
       'Refund could not be verified - do not settle by hand',
     );
   };
+
+  // The queue keeps the order until someone records a price. The order total is not that price.
+  if (owedMinor === null) {
+    const markedUnpriced = await db.orders.updateMany({
+      where: { id: order.id, refundStatus: { in: ['pending', 'unverified'] } },
+      data: {
+        refundStatus: 'manual',
+        refundNote:
+          'This order is owed a refund but no amount was ever recorded on it, so nothing was sent: the order total is not the figure owed. Leave it in the refund queue until an amount is recorded.',
+      },
+    });
+    // A row another writer moved off "pending" between the read and this write is theirs now; this
+    // run reports the skip rather than claiming it queued anything.
+    if (markedUnpriced.count !== 1) return { state: 'skipped' };
+    return { state: 'manual' };
+  }
 
   try {
     const result = await deps.processRefund(
@@ -974,16 +975,17 @@ export const settlePendingRefund = async (
       // nothing settled was sent 50.00 and, priced that way, recorded 300.00 as moved, and the
       // record then said the whole order had come back. The marker is the money that moved:
       // `owedAgainstRecordedCapMinor` subtracts settled-minus-base as what went back,
-      // `refundStillOwedMinor`'s no-cap fallback is the total less settled, and the event's `full`
+      // the no-cap arm uses the recorded commitment less settled, and the event's `full`
       // is the marker against the total. So it is cumulative across passes, and each pass adds what
       // that pass moved. One expression, read by the marker write and by the settlement the event is
       // written from, so the two cannot drift apart.
+      const committedMinor = price.kind === "commitment" ? price.committedMinor : orderTotalMinor(order.total);
       const recorded = await recordSettledRefund(db, order.id, {
         // The order records how much of it was refunded, the same field a case
         // decision caps itself at. A settled refund that leaves it out would let
         // a later decision pay the order's whole total again.
         refundStatus: 'refunded',
-        refundedMinor: orderTotalMinor(order.total),
+        refundedMinor: committedMinor,
         refundOwedMinor: null,
         refundSettledBaseMinor: 0,
         refundNote: null,
@@ -1015,7 +1017,7 @@ export const settlePendingRefund = async (
           // loaded row would let a stale read decide what the write means.
           statusBefore: 'pending',
           amountMovedMinor: owedMinor,
-          committedTotalAfterMinor: orderTotalMinor(order.total),
+          committedTotalAfterMinor: committedMinor,
           now: new Date(now),
           refundIds: result.refundId ? [result.refundId] : undefined,
         }).data,
@@ -1107,9 +1109,10 @@ export const settlePendingRefund = async (
       where: { id: order.id, refundStatus: { in: ['pending', 'unverified'] } },
       data: {
         refundStatus: 'manual',
+        // Leave a commitment already on the row alone rather than reassigning a stale read.
+        ...(cash && price.kind === "cap" ? { refundedMinor: orderTotalMinor(order.total) } : {}),
         ...(cash
           ? {
-              refundedMinor: orderTotalMinor(order.total),
               // Priced by this sweep from the row, not chosen by a person.
               refundOwedMinor: owedMinor,
               refundOwedSource: "cap",

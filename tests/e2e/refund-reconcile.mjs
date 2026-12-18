@@ -50,7 +50,7 @@ export const refundReconcileChecks = async ({ check, expect, prisma, stripeStub,
 
   // A cancelled card order whose refund is still pending, on its own intent so no
   // check can see another's refunds.
-  const seed = async (tag) => {
+  const seed = async (tag, price = {}) => {
     const intentId = `pi_e2e_reconcile_${tag}_${run}`;
     const order = await prisma.orders.create({
       data: {
@@ -61,6 +61,7 @@ export const refundReconcileChecks = async ({ check, expect, prisma, stripeStub,
         status: "Cancelled",
         deliveryStatus: "Cancelled",
         refundStatus: "pending",
+        ...price,
         paymentMethod: "Credit Card",
         paymentIntentId: intentId,
         sessionId: `sess-${run}-reconcile-${tag}`,
@@ -77,7 +78,11 @@ export const refundReconcileChecks = async ({ check, expect, prisma, stripeStub,
   const row = (id) => prisma.orders.findUnique({ where: { id } });
 
   await check("reconcile control: a pending refund the provider has none of is issued once", async () => {
-    const { order } = await seed("control");
+    const { order } = await seed("control", {
+      refundOwedMinor: minor,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+    });
     const from = stripeStub.calls.length;
     const r = await settle(order.id);
     expect(creates(from).length === 1, `${creates(from).length} refund creates, expected exactly one`);

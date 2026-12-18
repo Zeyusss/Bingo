@@ -443,6 +443,28 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
     expect(db.notifications.create).not.toHaveBeenCalled();
   });
 
+  it("debits the recorded commitment less what moved, not the order total", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      refundStatus: "manual",
+      refundOwedMinor: null,
+      total: 500,
+      refundedMinor: 30000,
+      refundSettledMinor: 10000,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 20000 });
+    expect(db.ledger_entries.create).toHaveBeenCalledTimes(1);
+    expect(db.ledger_entries.create.mock.calls[0][0].data.amountMinor).toBe(20000);
+    expect(db.orders.updateMany.mock.calls[0][0].where.AND).toContainEqual({ refundedMinor: 30000 });
+  });
+
   it("fills a missing committed figure with what has gone back, not with the payout", async () => {
     // A row queued with no refundedMinor: left absent it reads as never refunded,
     // and a row reading "refunded" with nothing committed is priced by

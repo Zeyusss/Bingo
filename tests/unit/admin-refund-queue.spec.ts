@@ -387,6 +387,7 @@ describe("getRefundsNeedingAttention", () => {
         refundStatus: "manual",
         refundNote: "transfer_reversal_failed",
         total: 400,
+        paymentIntentId: "pi_read_server_side_only",
         user: { id: "u1", name: "Buyer", email: "b@example.com" },
         shop: { id: "s1", name: "Shop" },
       },
@@ -432,7 +433,9 @@ describe("getRefundsNeedingAttention", () => {
     // carries them is a screen that leaks them.
     expect(select.items).toBeUndefined();
     expect(select.shippingAddress).toBeUndefined();
-    expect(select.paymentIntentId).toBeUndefined();
+    // The server decides whether it can consult the provider without returning the payment ID.
+    expect(select.paymentIntentId).toBe(true);
+    expect(body(res).orders[0]).not.toHaveProperty("paymentIntentId");
     // There is no refundError on an order; it belongs to order_cases, and
     // selecting it made the whole query fail against a real client.
     expect(select.refundError).toBeUndefined();
@@ -1138,6 +1141,24 @@ describe("which queue rows a person can settle", () => {
     const res = await call();
 
     expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([true, true, true]);
+  });
+
+  it("offers confirmation without a payout on an unpriced card row, and both on a priced card row", async () => {
+    const pending = { refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS };
+    const card = { ...pending, paymentMethod: "card", paymentIntentId: "pi_provider" };
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ ...card, refundedMinor: null, refundOwedMinor: null }),
+      queueRow({ ...card, refundedMinor: null, refundOwedMinor: 30000 }),
+      queueRow({ ...pending, paymentMethod: "paymob", paymentIntentId: "pi_unusable", refundedMinor: null }),
+    ]);
+    const res = await call();
+    expect(body(res).orders.map(({ canSettle, canConfirmProvider, settleKind }: any) => ({
+      canSettle, canConfirmProvider, settleKind,
+    }))).toEqual([
+      { canSettle: false, canConfirmProvider: true, settleKind: null },
+      { canSettle: true, canConfirmProvider: true, settleKind: "confirm_provider_first" },
+      { canSettle: false, canConfirmProvider: false, settleKind: null },
+    ]);
   });
 
   it("says no to a pending refund the job is still retrying, and to a case's row", async () => {
@@ -1993,6 +2014,25 @@ describe("settleManualOrderRefund", () => {
     expect(refundStateAtProvider).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(409);
     expect(body(res).message).toMatch(/could not be read/i);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("does not record a hand payout on a provider-only check even with a price and a reference", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
+
+    const { res } = await settle("o1", { providerOnly: true, reference: "transfer-1" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toContain("No payout was sent or recorded");
     expect(db.orders.updateMany).not.toHaveBeenCalled();
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });

@@ -48,6 +48,7 @@ const RefundsNeedingAttentionPage = () => {
     settleKind?: RefundQueueRow["settleKind"];
   } | null>(null);
   const [reference, setReference] = useState("");
+  const providerOnly = pendingSettle?.settleKind === "confirm_provider_only";
 
   const load = useCallback(async (wantedPage: number) => {
     setLoading(true);
@@ -144,14 +145,14 @@ const RefundsNeedingAttentionPage = () => {
     }
   };
 
-  const settle = async (id: string, referenceText?: string) => {
+  const settle = async (id: string, referenceText?: string, providerOnly = false) => {
     setSettling(id);
     setSettleError("");
     setNotice("");
     try {
       const res = await axiosInstance.post(
         `/order/api/admin-settle-refund/${id}`,
-        { reference: String(referenceText ?? "").trim() },
+        providerOnly ? { providerOnly: true } : { reference: String(referenceText ?? "").trim() },
         { requestOptions: { quiet: true } }
       );
       setPendingSettle(null);
@@ -223,7 +224,12 @@ const RefundsNeedingAttentionPage = () => {
 
       {pendingSettle && (
         <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-          <p className="mb-3">{settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind)}</p>
+          <p className="mb-3">
+            {providerOnly
+              ? "Check whether the payment provider already sent this refund and record it if confirmed. No payout will be sent."
+              : settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind)}
+          </p>
+          {!providerOnly && (<>
           <label htmlFor="settle-reference" className="block font-medium mb-1">
             Transfer or receipt reference
             {pendingSettle.settleKind === "pay_by_hand" ? " (required)" : ""}
@@ -248,17 +254,18 @@ const RefundsNeedingAttentionPage = () => {
             to record one without it. If you have already sent the money, use that transfer&apos;s
             reference rather than sending it again.
           </p>
+          </>)}
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
-              onClick={() => void settle(pendingSettle.id, reference)}
+              onClick={() => void settle(pendingSettle.id, reference, providerOnly)}
               disabled={
                 settling === pendingSettle.id ||
                 (pendingSettle.settleKind === "pay_by_hand" && reference.trim().length === 0)
               }
               className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-500 disabled:opacity-60"
             >
-              Record it
+              {providerOnly ? "Check provider" : "Record it"}
             </button>
             <button
               type="button"

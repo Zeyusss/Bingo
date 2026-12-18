@@ -128,6 +128,31 @@ it("asks each row the question its own kind calls for", async () => {
   expect(screen.queryByText(/Have you already refunded the buyer by hand\?/)).toBeNull();
 });
 
+it("checks an unpriced card refund at the provider without offering a hand payout", async () => {
+  await mount([row({
+    paymentMethod: "Credit Card",
+    refundStatus: "pending",
+    refundOwedMinor: null,
+    settleKind: null,
+    canSettle: false,
+    canConfirmProvider: true,
+    refundPriceMissing: true,
+  })]);
+  expect(screen.getByText(/If it did not send a refund, leave this order in the queue/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Record a hand payout" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm, then record it" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check provider refund" }));
+  expect(screen.getByText(/No payout will be sent/)).toBeTruthy();
+  expect(screen.queryByLabelText(/Transfer or receipt reference/)).toBeNull();
+  post.mockResolvedValue({ data: { settled: true, providerRefund: true, amountMinor: 20000 } });
+  fireEvent.click(screen.getByRole("button", { name: /^Check provider$/ }));
+  await waitFor(() => expect(post).toHaveBeenCalledWith(
+    "/order/api/admin-settle-refund/66f1a2b3c4d5e6f708091234",
+    { providerOnly: true },
+    { requestOptions: { quiet: true } },
+  ));
+});
+
 // Property: a hand payout cannot be recorded without the reference the route requires, and the
 // reference that is typed is the one that travels.
 // Two drives, one per arm: (a) drop the disabled condition and the empty submit goes out, failing

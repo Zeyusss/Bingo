@@ -1820,6 +1820,11 @@ describe("a partial refund on an order that is not marked refunded", () => {
       status: "Cancelled",
       deliveryStatus: "Cancelled",
       refundStatus: "pending",
+      // The delivery-dispute claim records its cap, source and settled base together.
+      // This order cost 500.00 and has no earlier commitment or settlement.
+      refundOwedMinor: 50000,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
     });
 
     const { settlePendingRefund } = require("../../apps/order-service/src/utils/settle-pending-refund");

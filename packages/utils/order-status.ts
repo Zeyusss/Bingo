@@ -419,15 +419,27 @@ export const owedAgainstRecordedCapMinor = (order: {
   refundSettledMinor?: number | null;
   refundSettledBaseMinor?: number | null;
 }): number => {
-  const recordedMinor = Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)));
+  return owedAgainstCapMinor(
+    Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0))),
+    order.total,
+    order.refundSettledMinor,
+    order.refundSettledBaseMinor,
+  );
+};
+
+const owedAgainstCapMinor = (
+  recordedMinor: number,
+  total?: number | null,
+  settled?: number | null,
+  baseMinor?: number | null,
+): number => {
   // No recorded cap is no recorded debt. The column is null on an order no refund path
   // has touched (prisma/schema.prisma:553-560), and one writer sets it deliberately to
   // say a cancellation owes nothing: the lost chargeback at order-cancel.ts:200-208
   // writes "no refund status, no owed amount" because the bank already returned the
   // payment.
   if (recordedMinor <= 0) return 0;
-  const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
-  const baseMinor = order.refundSettledBaseMinor;
+  const settledMinor = Math.max(0, Math.round(Number(settled ?? 0)));
   // A cap that records the marker it was written beside answers for itself: what is
   // still owed is the cap less the money that settled since that figure, floored at
   // zero. Without this, the order's whole history is charged to one obligation, and
@@ -436,7 +448,7 @@ export const owedAgainstRecordedCapMinor = (order: {
     const sinceMinor = Math.max(0, settledMinor - Math.max(0, Math.round(Number(baseMinor))));
     return Math.max(0, recordedMinor - sinceMinor);
   }
-  const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+  const totalMinor = Math.round(Number(total ?? 0) * 100);
   // No total recorded: there is nothing to subtract the settled figure from, so the cap
   // answers for itself rather than being priced at zero.
   if (totalMinor <= 0) return recordedMinor;
@@ -573,6 +585,34 @@ export const refundedReading = (order: {
   const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
   if (settledMinor > 0) return { kind: "settled", refundedMinor: settledMinor };
   return { kind: "none" };
+};
+
+/** Price a new payout from the obligation recorded on the order, not the order total. */
+export const refundPayoutPrice = (order: {
+  total?: number | null;
+  refundedMinor?: number | null;
+  refundOwedMinor?: number | null;
+  refundSettledMinor?: number | null;
+  refundSettledBaseMinor?: number | null;
+}):
+  | { kind: "cap"; owedMinor: number }
+  | { kind: "commitment"; owedMinor: number; committedMinor: number }
+  | { kind: "unpriced"; owedMinor: null } => {
+  const cap = Math.round(Number(order.refundOwedMinor ?? 0));
+  // A covered cap is still a recorded price, even when the display reading says "none".
+  if (Number.isFinite(cap) && cap > 0) {
+    return {
+      kind: "cap",
+      owedMinor: owedAgainstCapMinor(cap, order.total, order.refundSettledMinor, order.refundSettledBaseMinor),
+    };
+  }
+  const committedMinor = Math.round(Number(order.refundedMinor ?? 0));
+  if (Number.isFinite(committedMinor) && committedMinor > 0) {
+    const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+    return { kind: "commitment", committedMinor, owedMinor: Math.max(0, committedMinor - settledMinor) };
+  }
+  // Neither a cancellation status nor a settled amount says what is owed on this row.
+  return { kind: "unpriced", owedMinor: null };
 };
 
 export const refundStillOwedMinor = (order: {

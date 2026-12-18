@@ -24,6 +24,13 @@ export const handPayoutReference = (raw: unknown): string => {
   return text ? text.slice(0, HAND_PAYOUT_REFERENCE_MAX) : "";
 };
 
+export const REFUND_AMOUNT_NOT_RECORDED = {
+  code: 409 as const,
+  reason: "refund_amount_not_recorded",
+  message:
+    "No payout was recorded. This order has no recorded refund amount. Leave it in the refund queue and do not pay from the order total.",
+};
+
 /**
  * What an admin reads when a settlement arrives without one.
  *

@@ -1,0 +1,231 @@
+// A pending refund whose amount was never recorded is not paid from the order's total.
+//
+// `refundStillOwedMinor` is arithmetic over a row that has a cap: on a row with none it falls back to
+// the total less what settled, so a 500.00 pending order with no cap and nothing settled answers 50000
+// - the whole order, as if somebody had decided the buyer was owed it. The same package already answers
+// the other question, `refundOwedReading`, which says `{ kind: "unpriced" }` for that row.
+//
+// The money path used to take the number. This file pins the reading instead, and pins the control
+// beside it: a row that *was* priced must still pay exactly what it paid before, or a fix that refuses
+// everything would pass a case written only from the failing side.
+//
+// What is proven here is the invention of a figure, not a demonstrated overpayment: an overpayment
+// needs a legacy row whose cap was never written and whose refund was partial, and there is no database
+// in this tree to look at.
+jest.mock("@packages/libs/prisma", () => {
+  const prisma: any = {};
+  return { __esModule: true, default: prisma, prisma, PrismaClient: class {} };
+});
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
+const { settlePendingRefund } = require("../../apps/order-service/src/utils/settle-pending-refund");
+
+const dbWith = (updateCount = 1) => ({
+  orders: { updateMany: jest.fn(async () => ({ count: updateCount })) },
+  order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn(async () => null), create: jest.fn(async (a: any) => a?.data ?? {}) },
+  notifications: { create: jest.fn(async () => ({})) },
+  order_cases: { aggregateRaw: jest.fn(async () => []), count: jest.fn(async () => 0) },
+  $runCommandRaw: jest.fn(async (command: any) =>
+    command?.findAndModify === "orders" ? { value: { stateVersion: 1 } } : { ok: 1, cursor: { firstBatch: [] } },
+  ),
+});
+
+const deps = (db: any, overrides: any = {}) => ({
+  prisma: db,
+  processRefund: jest.fn(async () => ({ kind: "issued", refundId: "re_1", settled: true })),
+  refundAlreadyIssued: jest.fn(async () => "not-issued"),
+  providerState: jest.fn(async () => ({ state: "none", refundIds: [] })),
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  now: new Date("2026-12-18T09:00:00Z").getTime(),
+  ...overrides,
+});
+
+// A row that is queued, past its backoff, and carries no cap.
+const pendingRow = (overrides: any = {}) => ({
+  id: "order-1",
+  orderNumber: "ORD-1",
+  total: 500,
+  paymentMethod: "card",
+  paymentIntentId: "pi_1",
+  refundStatus: "pending",
+  // Past the first attempt's backoff (0 ms) so the sweep reaches the money, and short of the fourth,
+  // where the table runs out and every row answers pending whatever it carries.
+  refundAttempts: 0,
+  refundLastAttemptAt: new Date("2026-12-18T07:00:00Z"),
+  updatedAt: new Date("2026-12-18T07:00:00Z"),
+  refundedMinor: null,
+  refundOwedMinor: null,
+  refundSettledMinor: null,
+  refundSettledBaseMinor: null,
+  userId: "user-1",
+  ...overrides,
+});
+
+it("sends nothing for a row with no recorded amount, and leaves it queued with a reason", async () => {
+  const db = dbWith();
+  const d = deps(db);
+
+  const result = await settlePendingRefund(pendingRow(), d);
+
+  // Nothing reached the provider: the total is not the figure owed.
+  expect(d.processRefund).not.toHaveBeenCalled();
+  expect(result).toEqual({ state: "manual" });
+
+  // The row stays queued, and the note says why and names the way out. The sweep's own attempt claim
+  // writes first, so the guard's write is picked out by its status rather than by its position.
+  const queued = db.orders.updateMany.mock.calls
+    .map((call: any[]) => call[0])
+    .filter((call: any) => call?.data?.refundStatus === "manual");
+  expect(queued).toHaveLength(1);
+  const write = queued[0];
+  expect(write.where).toEqual({ id: "order-1", refundStatus: { in: ["pending", "unverified"] } });
+  expect(write.data.refundStatus).toBe("manual");
+  expect(write.data.refundNote).toContain("no amount was ever recorded");
+  expect(write.data.refundNote).toContain("refund queue");
+  // And it records no cap of its own: an invented figure here is the defect one level up.
+  expect(write.data.refundOwedMinor).toBeUndefined();
+});
+
+it("still sends exactly what a priced row owes, which is the control", async () => {
+  // The same row with a cap of 200.00: the send is the cap less what settled, unchanged.
+  const db = dbWith();
+  const d = deps(db);
+
+  await settlePendingRefund(pendingRow({ refundOwedMinor: 20000, refundedMinor: 20000 }), d);
+
+  expect(d.processRefund).toHaveBeenCalledTimes(1);
+  expect(d.processRefund.mock.calls[0][1].amountMinor).toBe(20000);
+});
+
+it("does not claim to have queued a row it could not move", async () => {
+  // The guard's write is a compare-and-set on a queued status. A row another writer already moved to
+  // "manual" matches nothing, and this run reports the skip rather than saying it queued anything -
+  // the same rule every other writer in this file follows.
+  const db = dbWith(0);
+  const d = deps(db);
+
+  const result = await settlePendingRefund(pendingRow({ refundStatus: "manual" }), d);
+
+  expect(d.processRefund).not.toHaveBeenCalled();
+  expect(result).toEqual({ state: "skipped" });
+});
+
+it("does not invent a cap or commitment when the day-old sweep hands over an unpriced row", async () => {
+  // The sweep's own hand-over wrote `refundOwedMinor: owedMinor` whenever the number could be sent,
+  // which on a row with nothing recorded is the total less what settled - an invented figure that every
+  // later reader then prices as measured. It writes no cap on that row, and still queues it with a
+  // reason, which is the half a person acts on.
+  const db = dbWith();
+  const d = deps(db);
+
+  const outcome = await settlePendingRefund(
+    pendingRow({
+      updatedAt: new Date("2026-12-16T09:00:00Z"),
+      refundLastAttemptAt: new Date("2026-12-16T09:00:00Z"),
+    }),
+    d,
+  );
+
+  expect(d.processRefund).not.toHaveBeenCalled();
+  expect(outcome).toEqual({ state: "manual" });
+  const write = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]).filter((c: any) => c?.data?.refundStatus === "manual")[0];
+  expect(write.data.refundOwedMinor).toBeNull();
+  expect(write.data).not.toHaveProperty("refundedMinor");
+  expect(write.data.refundOwedSource).toBeUndefined();
+  expect(write.data.refundSettledBaseMinor).toBeNull();
+  expect(write.data.refundNote).toContain("no figure");
+});
+
+it("pays a row that records its commitment, with no cap at all", async () => {
+  // The ordinary cancelled order: `refundedMinor` holds the commitment and the cap is 0, because the
+  // cancellation recorded what was promised rather than a queue amount. Paying it is arithmetic over
+  // money that was promised, not an invention - and this is the case that reds if the predicate is
+  // narrowed to the cap alone, which would refuse every cancelled order in the tree.
+  const db = dbWith();
+  const d = deps(db);
+
+  // The real shape: the cancellation wrote the order's own total into the commitment, so the figure
+  // paid and the figure recorded are the same number - which is what makes this arithmetic rather
+  // than a guess.
+  await settlePendingRefund(pendingRow({ total: 300, refundedMinor: 30000, refundOwedMinor: 0 }), d);
+
+  expect(d.processRefund).toHaveBeenCalledTimes(1);
+  expect(d.processRefund.mock.calls[0][1].amountMinor).toBe(30000);
+});
+
+it("refuses a row with neither a cap nor a commitment, whatever has settled", async () => {
+  // A settlement says what moved, not what is owed, so 100.00 back does not make the row record a
+  // figure: this row still owes an amount nobody chose, and total minus settled would be the same
+  // invention one settlement later. This is the case that reds if a settlement is counted as a
+  // recorded figure.
+  const db = dbWith();
+  const d = deps(db);
+
+  const result = await settlePendingRefund(
+    pendingRow({ refundedMinor: null, refundOwedMinor: null, refundSettledMinor: 10000 }),
+    d,
+  );
+
+  expect(d.processRefund).not.toHaveBeenCalled();
+  expect(result).toEqual({ state: "manual" });
+  const queued = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]).filter((c: any) => c?.data?.refundStatus === "manual");
+  expect(queued).toHaveLength(1);
+});
+
+it("prices the payout from a commitment below the total, minus money already settled", async () => {
+  const db = dbWith();
+  const d = deps(db);
+  await settlePendingRefund(pendingRow({ total: 500, refundedMinor: 30000, refundSettledMinor: 10000 }), d);
+
+  expect(d.processRefund).toHaveBeenCalledTimes(1);
+  expect(d.processRefund.mock.calls[0][1].amountMinor).toBe(20000);
+});
+
+it("does not raise a smaller commitment to the total on hand-off", async () => {
+  const db = dbWith();
+  const d = deps(db);
+  const outcome = await settlePendingRefund(
+    pendingRow({
+      total: 500,
+      refundedMinor: 30000,
+      refundSettledMinor: 10000,
+      updatedAt: new Date("2026-12-16T09:00:00Z"),
+      refundLastAttemptAt: new Date("2026-12-16T09:00:00Z"),
+    }),
+    d,
+  );
+  expect(outcome).toEqual({ state: "manual" });
+  expect(d.processRefund).not.toHaveBeenCalled();
+  const [write] = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
+  expect(write.data).not.toHaveProperty("refundedMinor");
+  expect(write.data.refundOwedMinor).toBe(20000);
+  expect(write.data.refundSettledBaseMinor).toBe(10000);
+});
+
+it.each([0, -5])("does not mint a cap on day-old hand-off with total %i and an existing commitment", async (total) => {
+  const db = dbWith();
+  const d = deps(db);
+  const result = await settlePendingRefund(
+    pendingRow({
+      total,
+      refundedMinor: 30000,
+      refundOwedMinor: null,
+      updatedAt: new Date("2026-12-16T09:00:00Z"),
+      refundLastAttemptAt: new Date("2026-12-16T09:00:00Z"),
+    }),
+    d,
+  );
+
+  expect(result).toEqual({ state: "manual" });
+  expect(d.processRefund).not.toHaveBeenCalled();
+  expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+  const [write] = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
+  expect(write.data).toEqual({
+    refundStatus: "manual",
+    refundOwedMinor: null,
+    refundSettledBaseMinor: null,
+    refundNote: expect.stringContaining("priced from the payment record"),
+  });
+});

@@ -34,7 +34,7 @@ import {
   LOST_CLAIM_RECONCILIATION_REASON,
 } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
-import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
+import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundPayoutPrice } from "@packages/utils/order-status";
 import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { uncollectedCodCloseAnswer, uncollectedCodCloseRefusal } from "../../utils/uncollected-cod-close";
 import { orderMoneyOf } from "@packages/utils/order-money";
@@ -85,6 +85,7 @@ import {
 import { pathParam } from "@packages/middleware/params";
 import {
   HAND_PAYOUT_REFERENCE_REQUIRED,
+  REFUND_AMOUNT_NOT_RECORDED,
   handPayoutReference,
 } from "@packages/utils/hand-payout-reference";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
@@ -6374,6 +6375,9 @@ export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
 // retry - is 4, not 3. Kept in step with that array on purpose.
 export const REFUND_QUEUE_STUCK_ATTEMPTS = 4;
 
+const hasRefundProviderToConfirm = (paymentMethod: string | null, paymentIntentId: string | null): boolean =>
+  Boolean(paymentIntentId) && !isCashOnDeliveryOrder(paymentMethod) && paymentMethod?.toLowerCase() !== "paymob";
+
 export const getRefundsNeedingAttention = async (
   req: any,
   res: Response,
@@ -6520,6 +6524,7 @@ export const getRefundsNeedingAttention = async (
           orderNumber: true,
           status: true,
           paymentMethod: true,
+          paymentIntentId: true,
           total: true,
           refundStatus: true,
           // Why it needs a person. There is no refundError on an order: that
@@ -6573,7 +6578,7 @@ export const getRefundsNeedingAttention = async (
       // screen: "manual" always, and "pending" once the reconciliation job has
       // retried it past its last backoff - nothing else will ever send that one.
       // "manual_pending" is a case's, and the case route settles it.
-      orders: orders.map((order: any) => {
+      orders: orders.map(({ paymentIntentId, ...order }) => {
         // The same rule the settle route refuses on, so the row cannot offer an
         // action the route will not take - and cannot tell a person to send money
         // the bank already took back.
@@ -6592,6 +6597,13 @@ export const getRefundsNeedingAttention = async (
         const needsProviderCheck = Boolean(
           (order as { refundUnattributedAt?: unknown }).refundUnattributedAt,
         );
+        const canAct = !disputeBlock.blocked && !needsProviderCheck &&
+          (order.refundStatus === "manual" ||
+            (order.refundStatus === "pending" &&
+              Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS));
+        const refundPriceMissing = canAct && refundPayoutPrice(order).kind === "unpriced";
+        const canSettle = canAct && !refundPriceMissing;
+        const canConfirmProvider = canAct && hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
         return {
         ...order,
         handPayoutBlocked: disputeBlock.blocked
@@ -6612,7 +6624,7 @@ export const getRefundsNeedingAttention = async (
         // provider may already have refunded is a money risk rather than a wording one.
         // The rail is the split the settle route itself makes, so it is the same
         // question asked in the same place (row 905).
-        settleKind: !disputeBlock.blocked
+        settleKind: canSettle
           ? order.refundStatus === "manual"
             ? isCashOnDeliveryOrder(order.paymentMethod)
               ? "pay_by_hand"
@@ -6622,17 +6634,10 @@ export const getRefundsNeedingAttention = async (
               ? "confirm_provider_first"
               : null
           : null,
-        // Kept, and derived, so the button and the route cannot disagree: a row is
-        // settleable exactly when it has one of the two jobs above.
-        // The stamp joins the refusal, for the same reason the dispute does: the row is here
-        // because the provider and the record disagree, so a payout recorded from this screen
-        // would pay money that may already have gone, on a row nothing has checked yet.
-        canSettle:
-          !disputeBlock.blocked &&
-          !needsProviderCheck &&
-          (order.refundStatus === "manual" ||
-            (order.refundStatus === "pending" &&
-              Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS)),
+        // A new payout requires a recorded price. Recording a provider refund already sent does not.
+        canSettle,
+        canConfirmProvider,
+        refundPriceMissing,
         // True when the row is here because a case owns the refund rather than
         // because of what the order says. A row that reads "refunded" and is
         // still owed money is exactly that case: the provider paid, the case was
@@ -6908,6 +6913,10 @@ export const settleManualOrderRefund = async (
     // (REFUND_MANUAL_AFTER_MS) without asking the provider again, so a manual row
     // can be exactly the refund that step 1 could not read. The question and its
     // three answers are the same for both statuses.
+    const providerOnly = req.body?.providerOnly === true;
+    if (providerOnly && !hasRefundProviderToConfirm(order.paymentMethod, order.paymentIntentId)) {
+      return sendApiError(res, 409, "This order has no payment provider refund to check. Nothing was written.");
+    }
     const couldHaveProviderRefund = Boolean(order.paymentIntentId);
     if (couldHaveProviderRefund) {
       // Four answers, not three. "A refund is live at the provider" counts one
@@ -7070,17 +7079,20 @@ export const settleManualOrderRefund = async (
       probeAnswer = ", after the payment provider reported no refund on this order";
     }
 
-    // What the person sends: the cap the queue recorded, less the money that has
-    // already gone back (refundStillOwedMinor). The cap alone is not the answer,
-    // because nothing lowers it when a settlement lands afterwards - a row queued
-    // before a partial refund settled still carries the whole amount, and paying
-    // it writes a second debit over money the buyer already has. The settled
-    // figure alone is not the answer either, and that is why the cap exists: on a
-    // row whose refund never left it is zero while the buyer is still owed the
-    // order, and `total - refundedMinor` reads zero on exactly those rows because
-    // refundedMinor holds the whole total there as a reservation, not as money
-    // that went out.
-    const owedMinor = refundStillOwedMinor(order);
+    // A hand payout uses the same recorded price as the sweep. The order total does not prove a debt.
+    const price = refundPayoutPrice(order);
+    const owedMinor = price.owedMinor;
+    if (owedMinor === null) {
+      return sendApiError(
+        res,
+        REFUND_AMOUNT_NOT_RECORDED.code,
+        REFUND_AMOUNT_NOT_RECORDED.message,
+        { reason: REFUND_AMOUNT_NOT_RECORDED.reason },
+      );
+    }
+    if (providerOnly) {
+      return sendApiError(res, 409, "The provider did not send this refund. No payout was sent or recorded.");
+    }
     // Row 1442. This is the route a person uses after they have already sent the
     // money, and the reference is the only thing on the record that ties the ledger
     // row to that transfer. Refused before anything is written, and only on the arm
@@ -7110,6 +7122,9 @@ export const settleManualOrderRefund = async (
       sameNumberAsRead("refundOwedMinor", order.refundOwedMinor),
       sameNumberAsRead("refundSettledMinor", order.refundSettledMinor),
       sameNumberAsRead("refundSettledBaseMinor", order.refundSettledBaseMinor),
+      ...(price.kind === "commitment"
+        ? [sameNumberAsRead("refundedMinor", order.refundedMinor)]
+        : []),
     ];
 
     let wrote = false;

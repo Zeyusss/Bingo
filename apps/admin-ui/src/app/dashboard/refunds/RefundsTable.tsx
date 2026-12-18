@@ -237,16 +237,28 @@ const RefundsTable = ({
                 >
                   Open the case
                 </Link>
-              ) : row.canSettle ? (
-                onSettle && (
-                  <button
-                    onClick={() => onSettle(row.id, row.refundStatus, row.settleKind)}
-                    disabled={settling === row.id}
-                    className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-                  >
-                    {settling === row.id ? "Recording..." : settleActionLabel(row.settleKind)}
-                  </button>
-                )
+              ) : row.canSettle || row.canConfirmProvider ? (
+                <>
+                  {row.canSettle && onSettle && (
+                    <button
+                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind)}
+                      disabled={settling === row.id}
+                      className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      {settling === row.id ? "Recording..." : settleActionLabel(row.settleKind)}
+                    </button>
+                  )}
+                  {row.canConfirmProvider && onSettle && (
+                    <button
+                      type="button"
+                      onClick={() => onSettle(row.id, row.refundStatus, "confirm_provider_only")}
+                      disabled={settling === row.id}
+                      className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      {settling === row.id ? "Checking..." : "Check provider refund"}
+                    </button>
+                  )}
+                </>
               ) : row.refundStatus === "manual_pending" ? (
                 // Nothing can settle this row from here: the queue's route refuses a
                 // case's manual_pending row, and `settleThroughCase` is false because no

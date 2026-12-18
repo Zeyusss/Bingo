@@ -36,18 +36,20 @@ export interface RefundQueueRow {
    */
   openCaseId?: string | null;
   /**
-   * Whether a person can settle this row from here. The server decides: "manual"
-   * always, "pending" once the retry job has stopped, never a case's row.
+   * Whether a person can record a hand payout. The server requires a recorded price.
    */
   canSettle?: boolean | null;
+  /** Whether the server can check and record a refund the provider already sent. */
+  canConfirmProvider?: boolean | null;
+  refundPriceMissing?: boolean | null;
   /**
    * Which job this row is, decided by the server from the order's state: pay the buyer
    * by hand because nothing was sent, or confirm at the provider before recording a
    * payout because something may still be on its way. The screen cannot work it out
-   * from `canSettle`, which is true for both, and it must not be read from
+   * from `canSettle` alone, and it must not be read from
    * refundNote, which is a sentence a person wrote.
    */
-  settleKind?: "pay_by_hand" | "confirm_provider_first" | null;
+  settleKind?: "pay_by_hand" | "confirm_provider_first" | "confirm_provider_only" | null;
   /**
    * True when the row is here because a case owns the refund, not because of what
    * the order says. The provider's own refund can leave the order reading
@@ -240,6 +242,11 @@ export function refundReason(order: RefundQueueRow): string {
   // the server withholds canSettle on the same stamp - so the row cannot invite the payout
   // it is warning about.
   if (order.providerCheckNote) return order.providerCheckNote;
+  if (order.refundPriceMissing) {
+    return order.canConfirmProvider
+      ? "No refund amount is recorded. Check the provider. If it did not send a refund, leave this order in the queue."
+      : "No refund amount is recorded. Leave this order in the queue and do not pay from the order total.";
+  }
   // The provider's event writes "refunded" on the order, so the switch below has
   // no state to read: what needs a person is the case, not the money.
   // Only where money moved. The sentence asserts the provider sent it, and neither a case flag nor

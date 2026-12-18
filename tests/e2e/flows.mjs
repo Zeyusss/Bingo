@@ -1515,6 +1515,22 @@ await check("the refund queue lists the refunds a person must settle, with their
     refundLastAttemptAt: new Date(Date.now() - 3600_000),
     paymentMethod: "card",
     paymentIntentId: stuckIntent,
+    refundOwedMinor: Math.round(state.productA.regular_price * 100),
+    refundOwedSource: "cap",
+    refundSettledBaseMinor: 0,
+  });
+  const unpricedIntent = `pi_queue_unpriced_${run}`;
+  const unpriced = await seedConfirmationOrder("queue-unpriced", {
+    status: "Cancelled",
+    refundStatus: "pending",
+    refundAttempts: 4,
+    refundLastAttemptAt: new Date(Date.now() - 3600_000),
+    paymentMethod: "card",
+    paymentIntentId: unpricedIntent,
+  });
+  stripeStub.setIntent(unpricedIntent, {
+    amount: Math.round(state.productA.regular_price * 100),
+    currency: "egp",
   });
   // The same row, except the provider did send the refund and only the status
   // write was lost. Settling it by hand would pay the buyer twice.
@@ -1560,7 +1576,7 @@ await check("the refund queue lists the refunds a person must settle, with their
   const { orders: rows, first: r } = await readRefundQueue(adminJar);
   const byId = new Map(rows.map((o) => [o.id, o]));
 
-  for (const o of [stuck, manual, handPending]) {
+  for (const o of [stuck, unpriced, manual, handPending]) {
     expect(byId.has(o.id), `order ${o.id} (${o.refundStatus}) is not in the queue`);
   }
   // A pending refund the job has only tried once is still in flight, not work.
@@ -1676,6 +1692,31 @@ await check("the refund queue lists the refunds a person must settle, with their
     stuckSettle.json?.providerRefund !== true,
     `the provider had no refund for this order, but the route answered ${JSON.stringify(stuckSettle.json)}`,
   );
+  expect(byId.get(unpriced.id).canSettle === false, "an unpriced pending row offered a payout");
+  expect(byId.get(unpriced.id).canConfirmProvider === true, "an unpriced card row lost its provider check");
+  expect(byId.get(stuckProvider.id).canSettle === false, "an unpriced card row offered a hand payout");
+  expect(byId.get(stuckProvider.id).canConfirmProvider === true, "an unpriced provider-paid row lost its confirmation");
+  const beforeUnpriced = stripeStub.calls.length;
+  const unpricedSettle = await call("POST", `/order/api/admin-settle-refund/${unpriced.id}`, {
+    jar: adminJar,
+    body: { reference: `e2e-transfer-unpriced-${run}` },
+  });
+  expect(
+    unpricedSettle.status === 409 && unpricedSettle.json?.details?.reason === "refund_amount_not_recorded",
+    `the unpriced refund answered ${unpricedSettle.status}: ${JSON.stringify(unpricedSettle.json)}`,
+  );
+  expect(
+    !stripeStub.calls.slice(beforeUnpriced).some((c) => c.method === "POST" && c.path === "/v1/refunds"),
+    "settling an unpriced row sent a provider refund",
+  );
+  const unpricedAfter = await prisma.orders.findUnique({ where: { id: unpriced.id } });
+  expect(
+    unpricedAfter.refundStatus === "pending" && unpricedAfter.refundOwedMinor == null && unpricedAfter.refundedMinor == null,
+    "the unpriced refund acquired a price or left pending",
+  );
+  const unpricedLedger = await prisma.ledger_entries.findFirst({ where: { orderId: unpriced.id } });
+  expect(!unpricedLedger, "settling an unpriced refund wrote a ledger row");
+
   const stuckAfter = await prisma.orders.findUnique({ where: { id: stuck.id } });
   expect(
     stuckAfter.refundStatus === "refunded",
@@ -1694,7 +1735,10 @@ await check("the refund queue lists the refunds a person must settle, with their
 
   // The provider did send this one. The route asks before recording anything, so
   // it marks the order refunded and writes no hand payout.
-  const providerSettle = await call("POST", `/order/api/admin-settle-refund/${stuckProvider.id}`, { jar: adminJar });
+  const providerSettle = await call("POST", `/order/api/admin-settle-refund/${stuckProvider.id}`, {
+    jar: adminJar,
+    body: { providerOnly: true },
+  });
   expectStatus(providerSettle, [200], "settle a stuck pending refund the provider already sent");
   expect(
     providerSettle.json?.providerRefund === true,
