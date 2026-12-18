@@ -175,7 +175,21 @@ const Page = () => {
     Number(order?.refundedMinor ?? 0) > 0 ||
     Number(order?.refundSettledMinor ?? 0) > 0 ||
     Boolean(order?.refundUnattributedAt);
-  const refundWordFallback = moneyOnRecord ? "state not recorded" : "not recorded on the order";
+  // When there is no state word but a figure is on the order, the state line reads the figure rather
+  // than denying it. "state not recorded" sat directly above "100.00 EGP" after a hand clear - a word
+  // saying nothing was recorded over a number saying a hundred was. The two words below are the row's
+  // own, the ones it already prints beside the figure ("committed, nothing settled", "(settled)"), so
+  // this adds no vocabulary and cannot drift from the number underneath it.
+  //
+  // The stamp with no figure keeps the old sentence: money moved, the row cannot say how much, and
+  // neither "committed" nor "settled" is a fact it holds.
+  const refundWordFallback = moneyOnRecord
+    ? Number(order?.refundSettledMinor ?? 0) > 0
+      ? "Refund settled"
+      : Number(order?.refundedMinor ?? 0) > 0
+        ? "Refund committed"
+        : "state not recorded"
+    : "not recorded on the order";
   const couponUsed = order ? orderCouponUsedLabel(order.couponCode, order.couponCodeUsed, order.createdAt) : null;
   // Row 1360: the refund state the payload already carries, in the buyer's own words.
   // Nothing moves an order off Paid when it is refunded, so the status line alone left

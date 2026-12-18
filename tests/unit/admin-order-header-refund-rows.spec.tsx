@@ -93,9 +93,13 @@ it("still draws the refund row when the money is on the order and the status is 
   expect(screen.getByText("Order total:")).toBeTruthy();
   expect(screen.queryByText("Total Paid:")).toBeNull();
   expect(screen.getByText("Refund:")).toBeTruthy();
-  // The order records the money and not the state word, so the row says which of the two is
-  // missing rather than calling the whole record absent.
-  expect(screen.getByText("state not recorded")).toBeTruthy();
+  // The order records the money and not the state word. The state line reads the figure instead of
+  // denying it: "state not recorded" sat directly above "80.00 EGP committed", a word saying nothing
+  // was recorded over a number saying eighty was. The two words are the row's own - it already
+  // prints "committed" and "settled" beside the figure - so this adds no vocabulary and cannot
+  // drift from the number under it.
+  expect(screen.queryByText("state not recorded")).toBeNull();
+  expect(screen.getByText("Refund committed")).toBeTruthy();
   expect(screen.getByText("80.00 EGP committed, nothing settled")).toBeTruthy();
 });
 
@@ -306,6 +310,8 @@ it("does not call an order paid when its money settled without a status", async 
   // The settled figure is evidence, so the row is drawn: a card that prices a figure it
   // refuses to acknowledge is the defect one level down.
   expect(screen.getByText("Refund:")).toBeTruthy();
-  expect(screen.getByText("state not recorded")).toBeTruthy();
+  // The settled figure answers the state line, the same way the committed one does above.
+  expect(screen.queryByText("state not recorded")).toBeNull();
+  expect(screen.getByText("Refund settled")).toBeTruthy();
   expect(screen.getByText("80.00 EGP (settled)")).toBeTruthy();
 });
