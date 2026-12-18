@@ -650,6 +650,28 @@ it("offers no close on a row whose record says an amount is owed back", async ()
   expect(screen.getByText("Refund on record")).toBeTruthy();
 });
 
+it("names the settled figure on a row that has one and no total, instead of denying it", async () => {
+  // The second shape rowMoney sends to this cell: a settled figure with no order total to compare it
+  // against (page.tsx:216-221). That row carries money by definition - settled > 0 is what puts it
+  // here - so a sentence saying "the settled figure is not recorded here" denies the figure it was
+  // classified by. Rendered with total 0, refundSettledMinor 10000 and refundOwedMinor 30000, the
+  // cell read exactly that. The old sentence was wrong here too, which is why this is a shape the
+  // cut claimed to cover and did not rather than a regression it introduced.
+  //
+  // The loosening case for this clause: it reds when the sentence names an absent figure the row
+  // actually carries.
+  respondWith([row({ total: 0, refundSettledMinor: 10000, refundOwedMinor: 30000 })]);
+  render(<ReconciliationQueuePage />);
+  await screen.findByText(/Nour Hassan/);
+
+  const sentence = screen.getByTestId("action-detail").textContent ?? "";
+  expect(sentence).toMatch(/100\.00/);
+  expect(sentence).not.toMatch(/settled figure is not recorded here/);
+  // The figure it also carries, and the thing that is genuinely absent: the total to compare against.
+  expect(sentence).toMatch(/300\.00/);
+  expect(sentence).toMatch(/no order total/);
+});
+
 it("keeps the decided-status row on the sentence it has, and never states a zero as owed", async () => {
   // The arm boundary, pinned because nothing held it: widening the owed arm to `owed >= 0` reds
   // nothing on the cases above and is not harmless. rowMoney reaches this cell from a decided refund

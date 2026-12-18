@@ -295,6 +295,20 @@ const onRecordRefusal = (row: ReconciliationQueueRow) => {
   // the whole order came back (reconciliation.ts, `refund.kind === "refunded_in_full"`), so the
   // last clause is the route's own condition rather than this file's summary of it.
   const owed = Number(row.refundOwedMinor ?? 0);
+  const settled = Number(row.refundSettledMinor ?? 0);
+  // Three shapes reach this cell, and each one is missing a different figure. Naming a figure the
+  // row carries is the same false sentence as naming a zero: the first version of this arm said
+  // "the settled figure is not recorded here" to every row without an owed figure, which denied the
+  // settled figure on the shape that only gets here BECAUSE it has one - a settled amount with no
+  // order total to compare it against (rowMoney above). So each arm names what it has and what it
+  // lacks, and the arms are ordered by which figure the row is classified by.
+  if (settled > 0) {
+    // No total by construction: with a total this row is "full" or "partial" and never reaches here.
+    // The absent thing is the total to compare the settled figure against, so that is what the
+    // sentence says.
+    const alsoOwed = owed > 0 ? ` and ${money(owed / 100)} as owed back` : "";
+    return `This order records ${money(settled / 100)} as settled back to the buyer${alsoOwed}. This row carries no order total to compare it against, so a close is refused until the whole order is back.`;
+  }
   if (owed > 0) {
     return `This order records ${money(owed / 100)} as owed back to the buyer. The settled figure is not recorded here, so a close is refused until the whole order is back.`;
   }
