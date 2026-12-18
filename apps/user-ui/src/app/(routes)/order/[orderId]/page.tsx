@@ -934,6 +934,14 @@ const page = () => {
   // Whether the window is what closed the case route, which is the page's arm to name: the deadline
   // is the page's to compute, and the server's refusal is about the order's own state instead.
   const caseWindowClosed = Boolean(caseClosesAt) && new Date(String(caseClosesAt)).getTime() < Date.now();
+  // The second clock the case route refuses on, and the one this page did not test: past the
+  // 180-day refund limit no case can end in a refund, whatever the return window says
+  // (case-rules.ts, past_refund_limit). The deadline line above already carries that date in its
+  // own past tense, so the two clocks are joined only where the page's answer is the same one:
+  // the line above says it, and this arm adds nothing.
+  const caseLimitSpent =
+    Boolean(refundLimitAt) && new Date(String(refundLimitAt)).getTime() < Date.now();
+  const caseClockSpent = caseWindowClosed || caseLimitSpent;
   const canMessageSeller =
     !hasSupportLink &&
     supportAction !== "unknown" &&
@@ -952,6 +960,19 @@ const page = () => {
       You can message the seller about this order at any time.
     </p>
   ) : null;
+  // The arm with a date on the row and no refusal to print. The sentence it used to get said the
+  // order had no delivery date, on an order printing one four lines above. What is true there is
+  // the rule the case route applies to a not-received claim: the unlock is the later of the ask's
+  // 48 hours and the promise (case-rules.ts caseUnlockAt). The sentence names both, and claims
+  // nothing about whether the parcel has moved - a null status is the absence of a record, not a
+  // record of absence, so "has not shipped" would be a fact this page cannot produce.
+  const deliveryDateCaseLine = order?.estimatedDeliveryAt
+    ? `A case for a parcel that never arrived opens 48 hours after you message the seller, or on ${formatDay(
+        order.estimatedDeliveryAt,
+      )}, whichever is later.`
+    : null;
+  // A delivery problem already reported is the banner below's to state, and it states it in full.
+  const deliveryProblemReported = Boolean(order?.deliveryDisputedAt);
 
   // The payment block speaks from the log when the order has one, and says nothing
   // when the state has no sentence for it - the status headline and the refund line
@@ -1128,7 +1149,7 @@ const page = () => {
               once a request exists, and the form draws its own while it is open, so the
               buyer reads one date and never two. Never on an unknown read: the date the
               server could not send is not a date this page may invent. */}
-          {!helpForm && !hasSupportLink && supportAction !== "unknown" && (!canMessageSeller || caseWindowClosed) && caseDeadlineLine}
+          {!helpForm && !hasSupportLink && supportAction !== "unknown" && (!canMessageSeller || caseClockSpent) && caseDeadlineLine}
           {!helpForm && canMessageSeller && (
             <>
               {sellerDeadlineLine}
@@ -1139,15 +1160,19 @@ const page = () => {
               >
                 Message the seller
               </button>
-              {/* Why this is a message and not a case. The sentence is the refusal's own when the
-                  service sends one - cancelled, disputed, owed, refunded - so the words and the
-                  route that would refuse come from one function. When the window is what closed it
-                  the deadline line above has already said so and this adds nothing. The
-                  delivery-date sentence is the arm that has no date at all, which is the one state
-                  it was ever true in and the one it was written for. */}
+              {/* Why this is a message and not a case, one arm per reason the buyer is on it. The
+                  refusal is the service's own words when it sends one - cancelled, disputed, owed,
+                  refunded - so the sentence and the route that would refuse come from one function.
+                  A spent clock (the return window, or the 180-day limit past it) is the deadline
+                  line above, which says the date in the past tense; a reason here would name a
+                  second one. A reported delivery problem is the banner below's. What is left is the
+                  delivery date: named when the row has one, and its absence named only on the row
+                  that has none, which is the one state the old sentence was ever true in. */}
               {support.reasonSentence ? (
                 <p className="w-full text-xs text-gray-500">{support.reasonSentence}</p>
-              ) : caseWindowClosed ? null : (
+              ) : caseClockSpent || deliveryProblemReported ? null : deliveryDateCaseLine ? (
+                <p className="w-full text-xs text-gray-500">{deliveryDateCaseLine}</p>
+              ) : (
                 <p className="w-full text-xs text-gray-500">
                   A case cannot open until this order has a delivery date, so the seller is who to
                   ask about it.
