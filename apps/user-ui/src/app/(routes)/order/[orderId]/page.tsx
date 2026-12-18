@@ -31,6 +31,7 @@ import {
   ledgerNamesAPayer,
   orderCashRefundLineFor,
   partialRefundSentence,
+  refundLineFor,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
@@ -274,10 +275,12 @@ const page = () => {
     // case row - printing one order's refund sentence above another order's.
     setOrderCase(null);
     setHandPayoutRecorded(undefined);
-    // Only a cash order needs this: a card order's own refundStatus is the line,
-    // and a case read on every order page would be a request whose answer nothing
-    // prints.
-    if (!cashOrder) return;
+    // A cash order needs this because the hand state lives on the case. A card order needs it when
+    // the order itself carries no refund state: a card row keeps its refund state on the order, but
+    // the provider-failure path writes the CASE, so on that row the case is the only place the fact
+    // lives. Reading it for every order would be a request whose answer nothing prints.
+    const cardOrderWithNoRefundState = order !== null && !order?.refundStatus;
+    if (!cashOrder && !cardOrderWithNoRefundState) return;
     let cancelled = false;
     axiosInstance
       .get(`/order/api/cases/${orderId}`)
@@ -295,13 +298,21 @@ const page = () => {
     return () => {
       cancelled = true;
     };
-  }, [orderId, reloadKey, cashOrder]);
+  }, [orderId, reloadKey, cashOrder, order]);
 
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
   // The case row's state in the cash voice, for the order the refund reader
   // deliberately says nothing about. Read through the copy module's map so this
   // page and the case page cannot describe the same money two ways.
+  // The card buyer whose refund outcome is unknown. The order's own refundStatus is where a card row
+  // keeps its refund state, and the provider-failure path never writes it - it writes the case - so
+  // before this line existed a card buyer whose refund could not be confirmed saw nothing about the
+  // money at all. The words are the map's own could-not sentence, in the card voice.
+  const cardUnknownRefundLine =
+    !cashOrder && order !== null && !order?.refundStatus && orderCase?.refundStatus === "unverified"
+      ? refundLineFor("unverified", "card")
+      : null;
   const cashRefundLine = cashOrder
     ? // The case row speaks when it answers; the order's own row speaks when it does
       // not. Not "when there is no case row": an open, undecided case carries no
@@ -1434,6 +1445,22 @@ const page = () => {
             one money sentence, in the place the design puts it. These blocks stay for
             the orders that have no log yet, which is the only case where the order's
             own columns are the whole truth. */}
+        {cardUnknownRefundLine && !refundFinishLine && !stateCarriesMoneyFact(order?.state) && (
+          // The one sentence this buyer gets about the money, and the completion claim cannot sit
+          // beside it: the guards stand that line down on an unconfirmed case, so the two are
+          // mutually exclusive by construction rather than by this check.
+          //
+          // The state's own money line wins where it exists. Every other paragraph in this block is
+          // gated on `!stateCarriesMoneyFact`, and this one was not: a row whose fold already
+          // carried `refund_unverified` printed the same sentence twice. That row may be
+          // unreachable today - the sweep writes the column in the same call as the event - but a
+          // page that is right only because no writer happens to produce the row is right by
+          // accident, and it leaves this paragraph as the one neighbour that reads differently.
+          <p>
+            <span className="font-semibold">Refund:</span>{" "}
+            <span className="font-medium">{cardUnknownRefundLine}</span>
+          </p>
+        )}
         {!refundFinishLine && !replacesRefusal && !stateCarriesMoneyFact(order?.state) && cashRefundLine ? (
           // A cash order: the case row is the only place its refund is described,
           // and the sentence is the copy module's, not a second one written here.
