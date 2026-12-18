@@ -13,6 +13,33 @@
 // exception that has to be right first time, because no job revisits an order it
 // marks: it writes refundedMinor from charge.amount_refunded directly.
 
+// Two sources, and which reader takes which.
+//
+// `refundedMinor` on the row and the `refundedMinor` the fold derives from the order's log are not
+// two copies of one number, for two reasons that point the same way.
+//
+// The column is money COMMITTED: it rises when a decision or a payout reserves an amount, and it
+// falls when `releaseRefundedMinor` gives a reservation back because the refund was refused or
+// failed. The fold's figure is money that MOVED: only `refund_settled` adds to it
+// (order-state.ts:678), `refund_committed` sets the pending word and adds nothing, and no kind
+// subtracts. So the column answers "what have we promised", the fold answers "what has gone back",
+// and the two agree only on an order whose whole commitment settled and nothing was ever released.
+//
+// Each reader, against the source it takes:
+//   - the buyer's status sentence ("X of Y has been refunded") FOLDS the log. It is a sentence
+//     about what happened, and a released reservation is not something the buyer was told about.
+//   - the buyer's owed figure (committed less settled) takes the COLUMN. It is a figure about now.
+//   - the admin's and the seller's refund figures take the COLUMN, for the same reason.
+//   - the nightly replay does NOT compare them: it compares refundSettledMinor against the fold,
+//     because comparing the column against the fold reported the reservation model as drift
+//     (order-events-replay.ts:258-276).
+//
+// The rule for the next person adding a reader: a figure about now takes the column, a sentence
+// about what happened takes the fold. And for the next person adding a writer: a recorder that
+// moves the column either appends the event describing the move in the same transaction
+// (`raiseRefundedMinorToTotal` does, and refuses to commit without it) or says here why the log
+// cannot carry it - `releaseRefundedMinor` is the one that cannot, because the log has no decrease.
+
 import prisma from "@packages/libs/prisma";
 import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
