@@ -66,7 +66,7 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionDedupeKey } from "../../utils/coupon-redemption";
-import { logMovementClaim, settledMarkerFor, settledMinorOf } from "../../utils/order-refund-record";
+import { logMovementClaim, settledMarkerFor, settledMinorOf, isBenignRaiseMiss } from "../../utils/order-refund-record";
 import { countedMovementClaim } from "@packages/utils/settled-refund-movement";
 import {
   recordReconciliation,
@@ -8525,12 +8525,17 @@ export const cancelOrder = async (
               typeof (refundResult as any)?.refundId === "string" ? [(refundResult as any).refundId] : undefined,
           }),
         );
-        if (!raised.ok && raised.reason === "already_counted") {
-          // The money is on the row already, counted as a movement that carries no provider id. No
-          // alert and no repair: nothing moved, nothing is owed, and telling a person to price it
-          // again from the payment record would send them to re-record money the order already has.
+        if (!raised.ok && isBenignRaiseMiss(raised.reason)) {
+          // The money is on the row already and this call found out rather than added it: counted
+          // as a movement with no provider id, named in the settled list, or recorded by the
+          // `charge.refunded` webhook while the provider call was in flight. No alert and no
+          // repair - nothing moved, nothing is owed, and telling a person to price it again would
+          // send them to re-record money the order already has.
+          //
+          // This is the arm the row was filed for. The race used to reach the error and the alert
+          // below, and an alert that fires on an ordinary race is an alert nobody reads.
           logger.info(
-            `Order ${order.id}: the provider refund was already counted on the row as a settled movement without a refund id; the figure was left as it stands.`,
+            `Order ${order.id}: the provider refund was already recorded on the order (${raised.reason}); the figure was left as it stands and no one needs to price it.`,
           );
         } else if (!raised.ok) {
           refundRecorded = false;

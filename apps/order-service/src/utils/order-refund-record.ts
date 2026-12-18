@@ -46,6 +46,9 @@ import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { orderEventKey, recordOrderEventIn } from "./order-events";
+import { deriveOrderState } from "@packages/utils/order-state";
+import { storedHeadlineEvent } from "./order-headline";
+import { readOrderLog, type OrderLogRowsClient } from "./order-log-rows";
 import { countedMovementClaim, movementCandidatesByAmount, movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import type { CountedMovementClaim } from "@packages/utils/settled-refund-movement";
 import { createLogger } from "@packages/libs/logs/structured-logger";
@@ -1078,6 +1081,66 @@ export const releaseRefundedMinor = async (input: {
  * green. That is the shape this helper shipped with for one commit, which is why
  * the merge below builds one object per condition and ANDs them.
  */
+/**
+ * Whether a raise's miss is one nobody has to price.
+ *
+ * The three benign shapes are the ones where the money is already on the row and this call found
+ * out rather than added it. The two that are not are money a person has to look at: a refund the
+ * provider failed that this arm would count again, and a row that moved with nothing recording the
+ * money. Every caller asks this rather than listing the reasons itself, so a sixth reason is a
+ * compile error at each site instead of a silent extra alert or a silent extra silence.
+ */
+/**
+ * The refund figure the order's own log folds to, read inside the caller's transaction.
+ *
+ * The same fold the replay compares against `orders.refundSettledMinor`, so the raise and the replay
+ * cannot disagree about whether the log has named a figure. Both id types are read (see
+ * order-log-rows.ts): half a log answers with the state the order had before the refund.
+ */
+const logRefundedMinorIn = async (client: any, orderId: string): Promise<number> => {
+  const events = await readOrderLog(client as OrderLogRowsClient, orderId);
+  const derived = deriveOrderState(events.map(storedHeadlineEvent));
+  return Math.max(0, Math.round(Number((derived as any)?.refundedMinor ?? 0)));
+};
+
+/**
+ * The five answers, as one list and one type.
+ *
+ * The predicate below used to take a plain `string` and answer with a chain of comparisons, and the
+ * union at the raise's return was written inline. That reads exhaustive and is not: a sixth reason
+ * added to the union compiles everywhere, falls through the chain as `false`, and silently takes the
+ * alerting branch - which is the default this row exists to close. Typing the parameter as this
+ * union makes a sixth reason a compile error at every call site, and the record below makes it one
+ * here as well. The tree already uses this shape for `REFUND_MANUAL_REASONS` in processRefund.ts.
+ */
+export const REFUND_RAISE_MISSES = [
+  "already_counted",
+  "already_settled",
+  "settled_elsewhere",
+  "already_failed",
+  "conflict",
+] as const;
+
+export type RefundRaiseMiss = (typeof REFUND_RAISE_MISSES)[number];
+
+/**
+ * Which of the five a person has to price. A `Record` over the union rather than a chain, so the
+ * list and this table cannot drift: a reason added to the list above without an entry here is a
+ * missing-property error, and an entry for a reason not in the list is an excess-property error.
+ *
+ * The first three are the shapes where the money is already on the row and this call found out
+ * rather than added it. The last two are money a person has to look at.
+ */
+const BENIGN_RAISE_MISSES: Record<RefundRaiseMiss, boolean> = {
+  already_counted: true,
+  already_settled: true,
+  settled_elsewhere: true,
+  already_failed: false,
+  conflict: false,
+};
+
+export const isBenignRaiseMiss = (reason: RefundRaiseMiss): boolean => BENIGN_RAISE_MISSES[reason];
+
 export const raiseRefundedMinorToTotal = async (input: {
   tx: any;
   orderId: string;
@@ -1097,7 +1160,32 @@ export const raiseRefundedMinorToTotal = async (input: {
   paymentIntentId?: string | null;
 }): Promise<
   | { ok: true; refundedTotal: number }
-  | { ok: false; reason: "conflict" | "already_counted" }
+  /**
+   * Why a raise wrote nothing, in the five shapes that mean five different things.
+   *
+   * One word for all of them was the defect: a `charge.refunded` landing during the provider round
+   * trip moves the marker, the guarded write misses, and the caller treated that ordinary race
+   * exactly as it treated money that moved with nothing recording it - an error and an admin alert.
+   * An alert that fires on a race that resolved itself stops being read, and then the one that
+   * matters is not read either.
+   *
+   *   already_counted   the counting claim proved this movement is already on the row
+   *   already_settled   the provider's id is already in refundSettledIds: the money is recorded
+   *   settled_elsewhere the write missed, the marker now stands at or above the total, and the
+   *                     order's log already names that money - so something recorded it while this
+   *                     call was in flight, and this call found out rather than added it
+   *   already_failed    the provider's id is in refundFailedIds: this arm would count again a
+   *                     refund the provider reported failed
+   *   conflict          the write missed and the marker is short: money moved and nothing recorded
+   *                     it, which is the only one of the five a person has to price
+   *
+   * The first three are benign and the caller logs them at info; the last two are a person's.
+   * `isBenignRaiseMiss` is that split, so the callers cannot each decide it.
+   */
+  | {
+      ok: false;
+      reason: RefundRaiseMiss;
+    }
 > => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
@@ -1139,9 +1227,11 @@ export const raiseRefundedMinorToTotal = async (input: {
   if (wantedIds.length > 0) {
     const settledIds: string[] = Array.isArray((fresh as any)?.refundSettledIds) ? (fresh as any).refundSettledIds : [];
     const failedIds: string[] = Array.isArray((fresh as any)?.refundFailedIds) ? (fresh as any).refundFailedIds : [];
-    if (wantedIds.some((id) => settledIds.includes(id) || failedIds.includes(id))) {
-      return { ok: false, reason: "conflict" };
-    }
+    // Two lists, two meanings: an id in the settled list is money already recorded and correct,
+    // and an id in the failed list is a refund the provider reported failed that this arm is about
+    // to count again. One `conflict` for both told the caller they were the same fact.
+    if (wantedIds.some((id) => settledIds.includes(id))) return { ok: false, reason: "already_settled" };
+    if (wantedIds.some((id) => failedIds.includes(id))) return { ok: false, reason: "already_failed" };
     // The lists cannot name an id-less movement. Only the proven match suppresses; the reasoning is
     // countedMovementClaim's own, and the release arm keeps its refusal because the money points the
     // other way there.
@@ -1253,7 +1343,23 @@ export const raiseRefundedMinorToTotal = async (input: {
       updatedAt: new Date(),
     },
   });
-  if (written?.count === 0) return { ok: false, reason: "conflict" };
+  if (written?.count === 0) {
+    // The write missed, and the marker's position decides what that means. Read again rather than
+    // from the row this call started with: the whole reason it missed is that the row moved.
+    const afterMiss = await input.tx.orders.findUnique({
+      where: { id: input.orderId },
+      select: { refundSettledMinor: true },
+    });
+    const markerNow = Math.max(0, Math.round(Number(afterMiss?.refundSettledMinor ?? 0)));
+    // At or above the total is not enough on its own to call this benign. A marker that reached the
+    // total with nothing in the log behind it is what a writer that moves the column and appends no
+    // event leaves - the shape the settled-arm guard exists to make loud - so reading the marker
+    // alone would quiet the alert on exactly the rows it is for. The log is folded here, in this
+    // transaction, and the miss is benign only when the log already names that money.
+    const logNamesIt =
+      markerNow >= input.totalMinor && (await logRefundedMinorIn(input.tx, input.orderId)) >= markerNow;
+    return { ok: false, reason: logNamesIt ? "settled_elsewhere" : "conflict" };
+  }
 
   // The fact this write states, in the order's own log. Until row 1985 both callers - the webhook's
   // refunded-orders loop and the late-settlement route - raised the column and the settled marker and

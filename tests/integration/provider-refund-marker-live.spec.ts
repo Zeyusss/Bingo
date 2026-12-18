@@ -307,7 +307,9 @@ describe("the raise, against a document whose id lists were never written", () =
         refundIds: ["re_failed"],
       }),
     );
-    expect(refused).toEqual({ ok: false, reason: "conflict" });
+    // The refusal now names the failure rather than answering `conflict`: both are a person's
+    // answer, and they are not the same fact.
+    expect(refused).toEqual({ ok: false, reason: "already_failed" });
 
     const after = await prisma.orders.findUnique({
       where: { id: ROWS.tombstoned },
