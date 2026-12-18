@@ -408,7 +408,20 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
           return states.includes(live.refundStatus) ? [{ ...live }] : [];
         }),
       },
-      ledger_entries: { findMany: jest.fn(async () => [ledgerRow]) },
+      // The hold reads the ledger on the raw path, because `shopId` is an `@db.ObjectId` column
+      // that holds the plain string as well. The double answers that pipeline with the same row.
+      ledger_entries: {
+        findMany: jest.fn(async () => [ledgerRow]),
+        aggregateRaw: jest.fn(async () => [
+          {
+            orderId: { $oid: String(ledgerRow.orderId) },
+            entryType: ledgerRow.entryType,
+            direction: ledgerRow.direction,
+            amountMinor: ledgerRow.amountMinor,
+            availableAt: ledgerRow.availableAt ? { $date: new Date(ledgerRow.availableAt).toISOString() } : null,
+          },
+        ]),
+      },
     };
 
     const before = await reservedRefundHoldMinorForShop(SHOP_ID, client);

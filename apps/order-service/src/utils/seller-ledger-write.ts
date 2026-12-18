@@ -21,6 +21,8 @@
 import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { bumpWalletLock } from "./wallet-lock";
+// The one both-types id match this repository already proved on `order_cases` and `order_events`.
+import { orderIdEitherType, parseMongoValue } from "./order-case-rows";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { netRevenueOf } from "@packages/utils/order-status";
 import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
@@ -1261,20 +1263,45 @@ export const reservedRefundHoldMinorForShop = async (
   })) as OrderForLedger[];
   if (orders.length === 0) return 0;
 
-  const rows = (await client.ledger_entries.findMany({
-    where: {
-      account: SELLER_LEDGER_ACCOUNT,
-      shopId,
-      orderId: { in: orders.map((order) => order.id) },
-    },
-    select: { orderId: true, entryType: true, direction: true, amountMinor: true, availableAt: true },
-  })) as Array<{
-    orderId: string;
-    entryType: string;
-    direction: string;
-    amountMinor: number;
-    availableAt: Date | null;
-  }>;
+  // Both types, because `ledger_entries.shopId` is `@db.ObjectId` and live rows hold the plain
+  // string as well. A typed read casts the value to an ObjectId and answers "no rows" for the
+  // other form, which on this read does not make a guard stricter - it makes it permissive: the
+  // hold counts nothing, `recordedNet` is zero, the matured-net guard fires, and the seller's
+  // available figure reads as money nobody has reserved against a refund. Two orders in the
+  // scratch database have exactly that shape - a string `shopId` with ObjectId ledger rows,
+  // a matured earning of 7,200 among them - and the hold was blind to both.
+  //
+  // The match is the raw pipeline `orderIdEitherType` builds, which is the idiom this service
+  // already uses for the same two-type problem on order_cases and order_events: Prisma cannot
+  // express `$in: [{ $oid }, string]` against an `@db.ObjectId` field.
+  const rawRows = await client.ledger_entries.aggregateRaw({
+    pipeline: [
+      {
+        $match: {
+          account: SELLER_LEDGER_ACCOUNT,
+          shopId: orderIdEitherType(shopId),
+          orderId: { $in: orders.flatMap((order) => [{ $oid: String(order.id) }, String(order.id)]) },
+        },
+      },
+      { $project: { orderId: 1, entryType: 1, direction: 1, amountMinor: 1, availableAt: 1 } },
+    ],
+  });
+  if (!Array.isArray(rawRows)) {
+    throw new Error(`ledger rows for shop ${shopId}: the database reply was not a list of rows`);
+  }
+  const rows = (rawRows as any[]).map((row) => {
+    const decoded = parseMongoValue(row) as Record<string, any>;
+    return {
+      orderId: String(decoded.orderId ?? ""),
+      entryType: String(decoded.entryType ?? ""),
+      direction: String(decoded.direction ?? ""),
+      // The same reader the typed path used, so a row whose amount was never read still refuses
+      // here rather than counting as zero. That refusal is pinned by seller-held-netting.spec.ts,
+      // and a raw read is exactly where a missing column would otherwise become 0.
+      amountMinor: rowAmountMinor(decoded.amountMinor, "reservedRefundHoldMinorForShop"),
+      availableAt: (decoded.availableAt ?? null) as Date | null,
+    };
+  });
 
   const now = Date.now();
   return orders.reduce((sum, order) => {

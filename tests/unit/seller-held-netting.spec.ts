@@ -29,7 +29,22 @@ const clientOf = (
   rows: Array<Record<string, unknown>>,
 ) => ({
   orders: { findMany: jest.fn(async () => orders) },
-  ledger_entries: { findMany: jest.fn(async () => rows) },
+  ledger_entries: {
+    findMany: jest.fn(async () => rows),
+    // The reserved-refund hold reads on the raw path, because `shopId` is an `@db.ObjectId`
+    // column that holds the plain string too. This answers the pipeline with the same rows the
+    // typed read would have seen, in the encoding the raw path returns - including a row whose
+    // amount is missing, which is the shape one case below is about.
+    aggregateRaw: jest.fn(async () =>
+      rows.map((row) => ({
+        orderId: { $oid: String(row.orderId) },
+        entryType: row.entryType,
+        direction: row.direction,
+        ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
+        availableAt: row.availableAt instanceof Date ? { $date: row.availableAt.toISOString() } : null,
+      })),
+    ),
+  },
 });
 
 const earning = (orderId: string, amountMinor: number) => ({

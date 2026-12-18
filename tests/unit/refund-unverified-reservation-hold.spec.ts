@@ -68,13 +68,29 @@ const clientFor = (refundStatus: string) => {
           return Array.isArray(list) ? list.includes(row.refundStatus) : true;
         }),
     },
+    // The hold reads the rows on the raw path, because `shopId` is an `@db.ObjectId` column that
+    // holds the plain string as well and a typed filter can only match one of the two forms.
+    // This double answers the pipeline it is given rather than the call the test imagined: the
+    // match is applied to the same rows the typed read would have seen.
     ledger_entries: {
-      findMany: async ({ where }: any) =>
-        rows.filter(
-          (row) =>
-            (!where?.shopId || row.shopId === where.shopId) &&
-            (!where?.orderId?.in || where.orderId.in.includes(row.orderId)),
-        ),
+      aggregateRaw: async ({ pipeline }: any) => {
+        const match = pipeline?.[0]?.$match ?? {};
+        return rows
+          .filter((row) => {
+            const shopMatch = match.shopId?.$in ?? [];
+            if (shopMatch.length > 0 && !shopMatch.some((form: any) => (form?.$oid ?? form) === row.shopId)) return false;
+            const orderMatch = match.orderId?.$in ?? [];
+            if (orderMatch.length > 0 && !orderMatch.some((form: any) => (form?.$oid ?? form) === row.orderId)) return false;
+            return true;
+          })
+          .map((row) => ({
+            orderId: { $oid: row.orderId },
+            entryType: row.entryType,
+            direction: row.direction,
+            amountMinor: row.amountMinor,
+            availableAt: row.availableAt ? { $date: row.availableAt.toISOString() } : null,
+          }));
+      },
     },
   };
 };
@@ -104,5 +120,35 @@ describe("the reservation hold", () => {
     // A settled refund is out of the reservation population on purpose: the reversal row
     // is the record of it then, and holding twice would take the money twice.
     expect(await holdFor("refunded")).toBe(0);
+  });
+});
+
+// The hold has to see the shop's rows whichever id form they hold.
+//
+// `ledger_entries.shopId` is an `@db.ObjectId` column, and live rows hold the plain string as
+// well: two orders in the scratch database carry a string `shopId` with ObjectId ledger rows, a
+// matured earning of 7,200 among them. A typed read casts the value it is given to an ObjectId and
+// answers "no rows" for the other form - and on this read that does not make a guard stricter, it
+// makes it permissive. The hold counts nothing, the matured-net guard fires, and the seller's
+// available figure reads as money nobody has reserved against a refund.
+//
+// This double models exactly that: the typed read answers nothing, because a cast ObjectId matches
+// no row stored as a string, and the raw both-types match answers the rows.
+describe("the hold, when the shop's rows hold the other id form", () => {
+  it("counts the rows a typed read would miss, and holds the seller's share", async () => {
+    const client = {
+      orders: { findMany: async () => [order("pending")] },
+      ledger_entries: {
+        // What the database answers a typed read whose filter was cast to the other type.
+        findMany: async () => [],
+        aggregateRaw: async () => [
+          { orderId: { $oid: ORDER }, entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: { $date: MATURED.toISOString() } },
+        ],
+      },
+    };
+
+    // 450.00 of the seller's share, held - not zero, which is what the hold answered before the
+    // match covered both forms.
+    expect(await reservedRefundHoldMinorForShop(SHOP, client as any)).toBe(45000);
   });
 });
