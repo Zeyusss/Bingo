@@ -161,8 +161,19 @@ describe("admin order page", () => {
     render(<AdminOrderPage />);
 
     await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
-    expect(screen.getByText("Order total:")).toBeTruthy();
-    expect(screen.queryByText("Total Paid:")).toBeNull();
+    // The label answers "was this order ever paid?", not "is it still paid?" - the same question the
+    // seller page asks, and the same answer it gives. A fully refunded order was paid, and calling
+    // its total "Order total:" tells support the order never took money. This case asserted the old
+    // label until the admin page started reading the seller summary's rule (the shared
+    // orderTotalLabel), which is when the assertion stopped describing the screen.
+    //
+    // The arm that has to keep the old word is the cash order two cases above, in this same describe:
+    // nothing has happened to that money, so "Order total:" is still the true label there. If every
+    // arm ever read "Total Paid:", that case is what reds.
+    expect(screen.getByText("Total Paid:")).toBeTruthy();
+    expect(screen.queryByText("Order total:")).toBeNull();
+    // The status word and the colour are unchanged by that: the order still reads Paid, and it is
+    // still not painted green, because the money came back.
     expect(screen.getByText("Paid").className).not.toContain("green");
   });
 });
