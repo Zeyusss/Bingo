@@ -1,0 +1,14 @@
+// The same name, in the same place, bound to the factory that builds a limiter. The
+// pair with limiter-name-only is what proves the rule reads the binding and not the
+// name: nothing else about the two trees differs.
+import express, {Router} from "express";
+import { rateLimit } from "express-rate-limit";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+
+const router: Router = express.Router();
+
+const noLimiter = rateLimit({windowMs: 60 * 1000, max: 5});
+
+router.post("/limiter-name-probe", isAuthenticated, noLimiter, createThing);
+
+export default router;

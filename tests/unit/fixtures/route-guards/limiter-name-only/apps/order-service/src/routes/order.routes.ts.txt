@@ -1,0 +1,13 @@
+// A name shaped like a limiter and bound to nothing. `noLimiter` limits nothing, and
+// the route beside it is unlimited while reading as limited - which is what the shape
+// test alone credited before this rule existed.
+import express, {Router} from "express";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+
+const router: Router = express.Router();
+
+const noLimiter = (_req: any, _res: any, next: any) => next();
+
+router.post("/limiter-name-probe", isAuthenticated, noLimiter, createThing);
+
+export default router;
