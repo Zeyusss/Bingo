@@ -46,24 +46,34 @@ const readAnswer = { cursor: { firstBatch: [] }, ok: 1 };
  * `store` is the map the double answers from, exposed so a suite can assert what it was asked to do
  * without re-deriving it from the writer's return value.
  */
-const stores: Array<Map<string, number>> = [];
+const stores: Array<{ versions: Map<string, number>; seed: Record<string, number> }> = [];
 
 /**
- * Clear every store this helper has handed out.
+ * Put every store this helper has handed out back where its suite said the row is.
  *
  * The store is a number per order, and it lives as long as the double does - which, in a suite
  * that builds its client once in a `jest.mock` factory, is the whole file. The writer now refuses a
  * reply that is not the number its own read computed, so a store that keeps climbing across tests
  * while each test's row double starts again at the row it models answers a version that row never
  * reached. One call in the suite's own `beforeEach` puts the double back where the row is.
+ *
+ * Back where the row is, not back to empty: a suite that seeds `{ [orderId]: 3 }` is saying the row
+ * it models holds 3, and its own `findUnique` answers 3, so the caller computes 4 and the write has
+ * to answer 4. Clearing the map instead made the first write of every case answer 1 against a row
+ * the suite had just said was at 3, which the writer refuses as a reply below the number it
+ * computed - the reset then cost each of those suites its first case rather than protecting it. The
+ * seed is the row, so the seed is what a reset restores.
  */
 export const resetRawCommandDoubles = () => {
-  for (const store of stores) store.clear();
+  for (const store of stores) {
+    store.versions.clear();
+    for (const [orderId, version] of Object.entries(store.seed)) store.versions.set(orderId, version);
+  }
 };
 
 export const rawCommandDouble = (seed: Record<string, number> = {}) => {
   const versions = new Map<string, number>(Object.entries(seed));
-  stores.push(versions);
+  stores.push({ versions, seed: { ...seed } });
   const orderIdOf = (command: any): string | null => {
     const id = command?.query?._id;
     if (typeof id === "string") return id;
