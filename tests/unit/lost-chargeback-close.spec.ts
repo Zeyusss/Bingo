@@ -47,7 +47,7 @@ jest.mock("@packages/libs/prisma", () => {
     // reader. Each case below sets the store it is about.
     order_cases: { aggregateRaw: jest.fn(), count: jest.fn().mockResolvedValue(0) },
   };
-  db.$transaction = jest.fn(async (fn: any) => fn(db));
+  db.$transaction = jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(db)));
   return { __esModule: true, default: db };
 });
 jest.mock("@packages/libs/logs/structured-logger", () => ({

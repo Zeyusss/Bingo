@@ -17,6 +17,8 @@
 // listening, every call waits out the client's 5000 ms command timeout, which is
 // also jest's per-test timeout, so the spec passes only on a machine that happens
 // to run a Redis. The client is replaced here so it never runs one.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
@@ -166,7 +168,7 @@ const prisma: any = {
   message: { create: jest.fn(async () => ({ id: "msg-1" })) },
   ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
   withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
-  $transaction: jest.fn(async (fn: any) => fn(prisma)),
+  $transaction: jest.fn(async (fn: any) => fn(transactionView(prisma))),
 };
 
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({

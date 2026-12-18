@@ -9,6 +9,8 @@
 // with the guard moved BELOW the read, which is a different bug: the handler would query the
 // database for an id that cannot exist, and a store that answers something for it would then be
 // believed. So each case also asserts the two reads never ran.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -31,7 +33,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import { cancelOrder, getOrderDetails, updateDeliveryStatus } from "../../apps/order-service/src/controllers/order";
 
 const db = prisma as any;

@@ -5,6 +5,8 @@
 // Required for damaged and not_as_described, where the photo IS the evidence. Not required
 // for not_received - there is nothing to photograph, the evidence is the tracking - and not
 // for other, which is unbounded and would be a rule nobody can satisfy consistently.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => {
   const prisma: any = {
     // master's openCase resolves the return window from the order's lines and their
@@ -95,7 +97,7 @@ beforeEach(() => {
   db.order_cases.create.mockImplementation(async ({ data }: any) => ({ id: "case-1", ...data }));
   db.order_items.findMany.mockResolvedValue([{ productId: "p1" }]);
   db.products.findMany.mockResolvedValue([{ returnWindowDays: 30 }]);
-  db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  db.$transaction.mockImplementation(async (fn: any) => fn(transactionView(db)));
   db.help_requests.updateMany.mockResolvedValue({ count: 1 });
   db.orders.updateMany.mockResolvedValue({ count: 1 });
 });

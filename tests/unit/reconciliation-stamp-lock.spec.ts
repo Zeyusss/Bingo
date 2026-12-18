@@ -1,3 +1,4 @@
+import { transactionView } from "../helpers/interactive-transaction-fixture";
 // Row 234: the reconciliation stamp is a lock, not a note.
 //
 // A stamped order is one a person is deciding about - paid, but its units were
@@ -72,6 +73,9 @@ import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 import { sweepAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
 const db = prisma as any;
+// The transaction the real client opens: the sweep hands the writer the root, and the writer now
+// refuses a handle that can neither open a transaction nor be one.
+db.$transaction = jest.fn(async (fn: any) => fn(transactionView(db)));
 
 // The subset of the query shape these sweeps use, with Mongo's semantics: a
 // bare null matches an explicit null and never an absent column.

@@ -6,6 +6,8 @@
 // archive while a withdrawal is open is refused and nothing is written. C8 is checked from
 // both ends: the admin read asks for no identifier, and no admin route can change a
 // destination at all.
+import { asTransactionHandle, transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -141,7 +143,7 @@ beforeEach(() => {
   // The destination write runs inside a transaction that bumps the shop's guard row first;
   // with this the transaction client is the same mocked prisma, so every case below sees the
   // calls it always did.
-  (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+  (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
   guards.create.mockResolvedValue({ id: "g_1" });
   guards.updateMany.mockResolvedValue({ count: 1 });
   notifications.create.mockResolvedValue({ id: "n_1" });
@@ -250,7 +252,7 @@ describe("saving a destination", () => {
     let handed: any = null;
     (prisma as any).$transaction.mockImplementation(async (fn: any) => {
       handed = tx;
-      return fn(tx);
+      return fn(asTransactionHandle(tx));
     });
 
     const res = response();
@@ -345,9 +347,9 @@ describe("saving a destination", () => {
             }),
           },
         };
-        return fn(blind);
+        return fn(asTransactionHandle(blind));
       }
-      return fn(prisma);
+      return fn(transactionView(prisma));
     });
 
     const res = response();

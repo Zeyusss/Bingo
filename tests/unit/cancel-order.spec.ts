@@ -2,6 +2,8 @@
 import { refundedSettledSentence } from "../../packages/utils/refund-copy";
 import { deriveOrderState } from "@packages/utils/order-state";
 import { refundOwedReading, refundStillOwedMinor } from "@packages/utils/order-status";
+
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 
@@ -33,7 +35,7 @@ const tx = {
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    $transaction: jest.fn((fn: any) => fn(tx)),
+    $transaction: jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
     orders: { findUnique: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
@@ -917,7 +919,7 @@ describe("cancelOrder", () => {
     // not have been recorded as reverted before the transaction returned.
     // The claim commits; the undo's commit is the one that fails.
     db.$transaction
-      .mockImplementationOnce(async (fn: any) => fn(tx))
+      .mockImplementationOnce(async (fn: any) => fn(asTransactionHandle(tx)))
       .mockImplementationOnce(async (fn: any) => {
         await fn(tx);
         throw new Error("WriteConflict: commit failed");
@@ -935,7 +937,7 @@ describe("cancelOrder", () => {
     refundAlreadyIssued.mockResolvedValue("not-issued");
     // The claim commits; the undo's commit is the one that fails.
     db.$transaction
-      .mockImplementationOnce(async (fn: any) => fn(tx))
+      .mockImplementationOnce(async (fn: any) => fn(asTransactionHandle(tx)))
       .mockImplementationOnce(async (fn: any) => {
         await fn(tx);
         throw new Error("WriteConflict: commit failed");

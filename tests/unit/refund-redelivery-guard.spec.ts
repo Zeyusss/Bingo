@@ -3,6 +3,8 @@
 // the full intent - under an idempotency key Stripe has expired, and pays the buyer
 // again. The provider already holds the settled fact; these cases pin that it is read
 // before the refund, and only where a redelivery can be told apart from a first run.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 const mockRetrieve = jest.fn();
 jest.mock(
   "stripe",
@@ -44,7 +46,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
-(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
 
 const db = prisma as any;

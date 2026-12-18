@@ -253,7 +253,30 @@ const healPin = (where: Record<string, any>, lastEventAt: Date | null | undefine
  * this call claimed, and a reply that is not the number the caller computed is the only evidence
  * inside this transaction that another writer moved the row first.
  */
+/**
+ * Whether this handle is a Prisma interactive transaction.
+ *
+ * Prisma marks the proxy it builds for a `$transaction` callback with
+ * `Symbol.for("prisma.client.transaction.id")` and marks nothing else, so a root client cannot
+ * carry it by accident and a hand-built double cannot satisfy it without saying so. Asking the
+ * marker rather than the absence of `$transaction` is the difference between a check that holds
+ * and one a fixture can walk around by leaving a method off.
+ */
+export const isInteractiveTransactionClient = (client: any): boolean =>
+  typeof client?.[Symbol.for("prisma.client.transaction.id")] === "string";
+
 export const advanceVersion = async (db: any, orderId: string, expected: number): Promise<number> => {
+  // The version move belongs to a transaction: it is one half of a write whose other half is the
+  // event row, and a version that lands without its row (or the other way round) is the state the
+  // heal exists to repair. Asserted here, at the write, because a caller that reached this with a
+  // root client is a caller whose event and version can commit separately.
+  if (!isInteractiveTransactionClient(db)) {
+    throw new Error(
+      `order ${orderId}: advanceVersion was called with a client that is not an interactive ` +
+        `transaction, so the version move would land outside the transaction that appends the event ` +
+        `it belongs to. Called from ${callerFrame()}`,
+    );
+  }
   const client = db as { $runCommandRaw?: (command: any) => PromiseLike<any> };
   if (typeof client?.$runCommandRaw !== "function") {
     throw new Error(
@@ -590,7 +613,18 @@ export const recordOrderEventIn = async (
   // which handle was handed over. When it is a transaction, the atomicity is the
   // caller's and this joins it.
   if (typeof db?.$transaction === "function") return withOrderEvent(db, event, projection);
-  return recordOrderEvent(db, event, projection);
+  if (isInteractiveTransactionClient(db)) return recordOrderEvent(db, event, projection);
+  // Neither: a handle that can write but cannot open a transaction. The fallback that used to
+  // stand here wrote the row and the event as two commits, which is the shape the lost-webhook
+  // refund row is open for - a crash between them leaves the order and its log disagreeing, and
+  // nothing in the tree can tell that state from one where the event was never written. Every
+  // production handle is one of the two above (the Prisma client, or a transaction it opened), so
+  // this refuses a shape that only a double produces rather than a path the service uses.
+  throw new Error(
+    `recordOrderEventIn was handed a client that is neither a Prisma client nor an interactive ` +
+      `transaction for order ${event.orderId}, so the event would be written outside the ` +
+      `transaction that owns it. Called from ${callerFrame()}`,
+  );
 };
 
 export const withOrderEvent = async (

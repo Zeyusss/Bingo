@@ -10,6 +10,8 @@
 // and says how many and which, so a smaller figure has a cause on the page. The three callers
 // that decide money - the payout, the reopen, and the request for a payout - stop instead,
 // with a sentence that says the ledger could not be read in full.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -246,7 +248,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     };
     const client = {
       withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
-      $transaction: jest.fn(async (cb: any) => cb(tx)),
+      $transaction: jest.fn(async (cb: any) => cb(asTransactionHandle(tx))),
     };
 
     const outcome = await decideWithdrawalById(
@@ -289,7 +291,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     db.case_events.findMany.mockResolvedValue([]);
     const update = jest.fn(async () => ({ count: 1 }));
     db.$transaction.mockImplementation(async (cb: any) =>
-      cb({
+      cb(asTransactionHandle({
         order_cases: { updateMany: update, findMany: jest.fn(async () => []) },
         case_events: { create: jest.fn() },
         orders: {
@@ -310,7 +312,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
           findFirst: jest.fn(async () => null),
           count: jest.fn(async () => 0),
         },
-      }),
+      })),
     );
     gapRead.mockResolvedValueOnce({ rows: [], gap: { count: 1, ids: ["bad-1"] } });
 
@@ -351,7 +353,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     const client = {
       ...outer,
       withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
-      $transaction: jest.fn(async (cb: any) => cb(tx)),
+      $transaction: jest.fn(async (cb: any) => cb(asTransactionHandle(tx))),
     };
 
     const outcome = await decideWithdrawalById(
@@ -390,7 +392,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     db.ledger_entries.findFirst.mockImplementation(outer.ledger_entries.findFirst);
     const update = jest.fn(async () => ({ count: 1 }));
     db.$transaction.mockImplementation(async (cb: any) =>
-      cb({
+      cb(asTransactionHandle({
         order_cases: { updateMany: update, findMany: jest.fn(async () => []) },
         case_events: { create: jest.fn() },
         orders: {
@@ -415,7 +417,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
           }),
           count: jest.fn(async () => 0),
         },
-      }),
+      })),
     );
 
     const response = res();

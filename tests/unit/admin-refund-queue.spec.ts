@@ -37,7 +37,7 @@ jest.mock("@packages/libs/prisma", () => {
   // wallet sync ran after the commit rather than inside it - the defect class for
   // that arm is the call being in the wrong place, not being absent.
   client.$transaction = jest.fn(async (fn: any) => {
-    const result = await fn(client);
+    const result = await fn(require("../helpers/interactive-transaction-fixture").transactionView(client));
     (globalThis as any).__txDone = true;
     return result;
   });
@@ -1442,8 +1442,16 @@ describe("settleManualOrderRefund", () => {
     // Removing the in-transaction call - or handing it the plain client instead of the
     // transaction - leaves the reservation hold and the debit in two commits, which is the
     // window the gate exists to close.
+    //
+    // The handle is asserted by what it is rather than by identity with the mock's root: a
+    // real `$transaction` hands the callback a client of its own, so an assertion that the
+    // callback received the root was an assertion that the transaction never was one. What
+    // this route must not do is hand over the root, and what it must hand over is a handle
+    // that says it is inside the transaction.
     expect(mockSyncInTransaction).toHaveBeenCalled();
-    expect(mockSyncInTransaction.mock.calls[0][1]).toBe(db);
+    const syncHandle = mockSyncInTransaction.mock.calls[0][1];
+    expect(syncHandle).not.toBe(db);
+    expect(syncHandle[Symbol.for("prisma.client.transaction.id")]).toEqual(expect.any(String));
     mockSyncQuietly.mockReset();
   });
 

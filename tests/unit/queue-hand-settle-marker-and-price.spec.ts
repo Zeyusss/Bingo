@@ -61,7 +61,7 @@ jest.mock("@packages/libs/prisma", () => {
     // read made the first write of the one case that appends look like another writer's move.
     $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, ok: 1 })),
   };
-  client.$transaction = (fn: any) => fn(client);
+  client.$transaction = (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client));
   return { __esModule: true, default: client };
 });
 

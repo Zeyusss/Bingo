@@ -9,6 +9,8 @@
 // request, so a second prompt at open would ask the buyer to retype what they just wrote.
 // What it must not do is copy silence onto a case: an older row written under the old bar,
 // or an API call that skipped the ask route, has to be refused and named.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => {
   const prisma: any = {
     // master's openCase resolves the return window from the order's lines and their
@@ -83,7 +85,7 @@ beforeEach(() => {
   db.help_requests.create.mockImplementation(async ({ data }: any) => ({ id: "req-1", ...data }));
   db.order_items.findMany.mockResolvedValue([{ productId: "p1" }]);
   db.products.findMany.mockResolvedValue([{ returnWindowDays: 30 }]);
-  db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  db.$transaction.mockImplementation(async (fn: any) => fn(transactionView(db)));
 });
 
 describe("the ask the buyer writes", () => {

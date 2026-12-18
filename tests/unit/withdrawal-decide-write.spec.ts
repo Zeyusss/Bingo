@@ -3,6 +3,8 @@
 // The rule is tested on its own (seller-withdrawal-decision.spec.ts). These cases are about
 // the two things the rule cannot do: claim a row exactly once, and write the ledger debit in
 // the same breath as the status, keyed so a retry cannot write it twice.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -91,7 +93,7 @@ const fakeClient = (
     },
     $transaction: jest.fn(async (cb: any) => {
       try {
-        return await cb(tx);
+        return await cb(asTransactionHandle(tx));
       } catch (error: any) {
         // The only thrower of INSUFFICIENT_BALANCE sets `availableMinor` at the throw, so this
         // option is how a case reaches the arm that has to cope without it - a second thrower, or a
@@ -433,10 +435,10 @@ describe("the shop barrier, and the retry that makes it usable", () => {
       calls += 1;
       if (calls === 1) {
         // The server applied it; the client saw the abort.
-        await fn(tx);
+        await fn(asTransactionHandle(tx));
         throw aborted;
       }
-      return fn(tx);
+      return fn(asTransactionHandle(tx));
     });
 
     const outcome = await decideWithdrawalById(

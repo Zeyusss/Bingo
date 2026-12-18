@@ -10,6 +10,8 @@
 // So the action completes the order itself, through completeOrders, and these
 // assert both halves - the completion it performs, and the clear it refuses when
 // the units are not there.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -128,7 +130,7 @@ beforeEach(() => {
   // Every command answers a row carrying a version: the version write refuses an empty `{ value: {} }`,
   // which is a row with no version - the state that write exists to remove.
   db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, value: { stateVersion: 1 }, cursor: { firstBatch: [] } });
-  db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  db.$transaction.mockImplementation(async (fn: any) => fn(transactionView(db)));
   // No expiry queue row for these orders: the close matches nothing and the order's own close is
   // what the cases are about.
   db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 0 });

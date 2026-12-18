@@ -30,7 +30,7 @@ jest.mock("@packages/libs/prisma", () => {
     help_requests: model(),
     order_cases: model(),
     notifications: model(),
-    $transaction: jest.fn(async (fn: any) => fn(prisma)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(prisma))),
   };
   prisma.__pass = pass;
   return { __esModule: true, default: prisma };

@@ -1,3 +1,5 @@
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/imagekit", () => ({
   imagekit: { upload: jest.fn(), deleteFile: jest.fn(), url: jest.fn() },
 }));
@@ -43,7 +45,7 @@ const makeRes = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  db.$transaction.mockImplementation((cb: any) => cb(db));
+  db.$transaction.mockImplementation((cb: any) => cb(transactionView(db)));
   db.users.update.mockResolvedValue({ id, email: "u@example.com" });
   db.sellers.update.mockResolvedValue({ id, email: "s@example.com", isBlocked: true });
   db.sellers.findUnique.mockResolvedValue({ id, isBlocked: false });

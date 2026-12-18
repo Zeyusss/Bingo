@@ -14,6 +14,8 @@
 // A distinct client inside the transaction, the way a real one is: with the same
 // object handed back, a claim moved outside the callback passes just as happily,
 // and claim-before-create is the whole point of this route.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const tx = {
   order_cases: { aggregateRaw: jest.fn(async () => []), create: jest.fn() },
   help_requests: { updateMany: jest.fn() },
@@ -43,7 +45,7 @@ const prisma: any = {
   order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), findFirst: jest.fn(), create: jest.fn() },
   help_requests: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
-  $transaction: jest.fn(async (fn: any) => fn(tx)),
+  $transaction: jest.fn(async (fn: any) => fn(asTransactionHandle(tx))),
 };
 prisma.__tx = tx;
 // The admin pool the case's owner is picked from, inside the same transaction.
@@ -147,7 +149,7 @@ beforeEach(() => {
     refundCloseReason: "chargeback_closed_without_payout",
   });
   tx.case_events.create.mockResolvedValue({ id: "event-1" });
-  prisma.$transaction.mockImplementation(async (fn: any) => fn(tx));
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(tx)));
 });
 
 it("opens the case and claims the request with it", async () => {
@@ -347,7 +349,7 @@ it("opens on the extra attempt when the conflicts left nothing visible", async (
   prisma.$transaction.mockImplementation(async (fn: any) => {
     attempts += 1;
     if (attempts <= 2) throw conflict();
-    return fn(tx);
+    return fn(asTransactionHandle(tx));
   });
   const res = makeRes();
 
@@ -628,4 +630,3 @@ it("refuses the open when a case appeared between the gate and the transaction",
   expect(tx.order_cases.create).not.toHaveBeenCalled();
   expect(remove).toHaveBeenCalledWith("f1");
 });
-

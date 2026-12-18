@@ -28,7 +28,7 @@ jest.mock("@packages/libs/prisma", () => {
   client.$transaction = jest.fn(async (fn: any) => {
     depth.now += 1;
     try {
-      return await fn(client);
+      return await fn(require("../helpers/interactive-transaction-fixture").transactionView(client));
     } finally {
       depth.now -= 1;
     }

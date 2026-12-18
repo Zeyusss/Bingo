@@ -25,7 +25,7 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
   };
-  client.$transaction = jest.fn((fn: any) => fn(client));
+  client.$transaction = jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
 });
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({

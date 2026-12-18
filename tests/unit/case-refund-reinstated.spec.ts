@@ -29,7 +29,7 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: async (fn: any) => {
       const snapshot = mockPrisma.db?.__snapshot?.();
       try {
-        return await fn(mockPrisma.db);
+        return await fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(mockPrisma.db));
       } catch (error) {
         mockPrisma.db?.__restore?.(snapshot);
         throw error;

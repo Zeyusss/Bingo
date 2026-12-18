@@ -18,7 +18,7 @@ jest.mock("@packages/libs/prisma", () => {
   const client: any = {
     orders: { findUnique: jest.fn(async () => null), updateMany: jest.fn(async () => ({ count: 1 })) },
   };
-  client.$transaction = jest.fn(async (work: (tx: any) => Promise<unknown>) => work(client));
+  client.$transaction = jest.fn(async (work: (tx: any) => Promise<unknown>) => work(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client, prisma: client };
 });
 

@@ -37,7 +37,7 @@ jest.mock("@packages/libs/prisma", () => {
   };
   // The cancel path runs its writes in one transaction; the mock runs the
   // callback against the same client so the calls stay inspectable.
-  client.$transaction = (fn: any) => fn(client);
+  client.$transaction = (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client));
   return { __esModule: true, default: client };
 });
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({

@@ -18,6 +18,8 @@
 //
 // This walks the sequence through the real claim, cart, delete, revalidation and
 // reconcile code against a small in-memory store.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 const mockHolder: { prisma: any } = { prisma: null };
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -100,7 +102,7 @@ const makeStore = () => {
   const prisma: any = {
     // The claim path runs on a transaction; this store has no rollbacks, and
     // nothing here depends on one.
-    $transaction: async (run: any) => run(prisma),
+    $transaction: async (run: any) => run(transactionView(prisma)),
     discount_codes: {
       findUnique: async ({ where }: any) => rows("discount_codes", where)[0] ?? null,
       findMany: async ({ where }: any = {}) => rows("discount_codes", where),

@@ -34,6 +34,8 @@ import {
 } from "../../apps/order-service/src/utils/order-expiry-decision";
 import type { WorkItemDecision } from "@packages/utils/reconciliation-work-decisions";
 
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 // The Prisma client is mocked rather than imported for real, the way the sibling suites that reach it
 // do: the client is built at module scope from a DATABASE_URL these cases do not have. Nothing here
 // asserts against it - the order reads and writes are the fake transaction below - so mocking it
@@ -426,7 +428,7 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number 
     $transaction: async (fn: any) => {
       inTransaction = true;
       try {
-        return await fn(client);
+        return await fn(transactionView(client));
       } finally {
         inTransaction = false;
       }
@@ -477,7 +479,12 @@ describe("the applier writes the landing and the row in one transaction", () => 
     // inside it, so the decision performs the same cancellation rather than a smaller one.
     expect(cancelClaim).toHaveBeenCalledTimes(1);
     const [txArg, orderArg, itemsArg, optsArg] = cancelClaim.mock.calls[0];
-    expect(txArg).toBe(client);
+    // The handle is asserted by what it is rather than by identity with the mock's root: a real
+    // `$transaction` hands the callback a client of its own, so `toBe(client)` was asserting that the
+    // transaction never was one. What the claim must not get is the root, and what it must get is a
+    // handle that says it is inside the transaction.
+    expect(txArg).not.toBe(client);
+    expect(txArg[Symbol.for("prisma.client.transaction.id")]).toEqual(expect.any(String));
     expect(orderArg).toMatchObject({ id: "order-1", status: "pending_payment" });
     // No items: the units are in a reservation the release already returned, and restocking them here
     // would put the sellable count above what it started at.

@@ -7,6 +7,8 @@
 // this" - the inbox draws anything that is not your own role as the other
 // person's bubble - so the line carries kind "system" and senderType "system"
 // with the seller's id, and both inboxes render it as a line.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const prisma: any = {
   // Both writes go through one transaction, so the mock runs the callback with
   // itself as the client.
@@ -540,7 +542,7 @@ const durableRequest = () => {
   prisma.$transaction.mockImplementation(async (fn: any) => {
     begin();
     try {
-      const result = await fn((globalThis as any).__double.tx);
+      const result = await fn(asTransactionHandle((globalThis as any).__double.tx));
       commit();
       return result;
     } finally {
@@ -683,7 +685,7 @@ it("writes the claim, the line and the notice in one transaction", async () => {
   const order: string[] = [];
   prisma.$transaction.mockImplementationOnce(async (fn: any) => {
     order.push("begin");
-    const result = await fn((globalThis as any).__double.tx);
+    const result = await fn(asTransactionHandle((globalThis as any).__double.tx));
     order.push("commit");
     return result;
   });
@@ -718,7 +720,7 @@ it("a commit the seller never saw cannot be answered a second time", async () =>
   prisma.$transaction.mockImplementationOnce(async (fn: any) => {
     begin();
     try {
-      const result = await fn((globalThis as any).__double.tx);
+      const result = await fn(asTransactionHandle((globalThis as any).__double.tx));
       commit();
       throw new Error("the connection dropped after the commit");
     } finally {

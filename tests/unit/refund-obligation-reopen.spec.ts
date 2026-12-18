@@ -1,3 +1,4 @@
+import { transactionView } from "../helpers/interactive-transaction-fixture";
 // Row 1636, then row 2046. A chargeback loss can strand the refund it interrupted: the order's
 // refund state goes to "disputed", the drain writes nothing to it, and
 // `charge.dispute.funds_reinstated` clears the state and stops there. This spec is about the
@@ -149,6 +150,9 @@ const makeDb = (rows: OrderRow[], state: State = {}) => {
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
   };
+  // The client the re-open hands the drain, with the transaction the real client opens: the drain
+  // appends through `recordOrderEventIn`, which refuses a handle that can neither open one nor be one.
+  db.$transaction = jest.fn(async (fn: any) => fn(transactionView(db)));
   return db;
 };
 

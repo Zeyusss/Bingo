@@ -122,7 +122,7 @@ const tx = {
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    $transaction: jest.fn((fn: any) => fn(tx)),
+    $transaction: jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
     order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []) },

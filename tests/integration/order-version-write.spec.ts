@@ -15,6 +15,7 @@
 // number.
 import { randomBytes } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn() } }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -90,10 +91,12 @@ const storedVersion = async (orderId: string) => {
 
 describe("the first append on a row with no version", () => {
   it("gives an absent stateVersion the number 1", async () => {
-    const result = await events.recordOrderEvent(
-      db,
-      { orderId: absentId, kind: "packed", actorType: "seller", discriminator: "no-version-case", at },
-      { where: { id: absentId }, data: { deliveryStatus: "Packed" } },
+    const result = await db.$transaction((tx) =>
+      events.recordOrderEvent(
+        tx,
+        { orderId: absentId, kind: "packed", actorType: "seller", discriminator: "no-version-case", at },
+        { where: { id: absentId }, data: { deliveryStatus: "Packed" } },
+      ),
     );
     expect(result).toEqual({ count: 1, seq: 1 });
     // The whole point: a row that had no version holds one, and it is the seq the event took.
@@ -101,10 +104,12 @@ describe("the first append on a row with no version", () => {
   });
 
   it("gives a null stateVersion the number 1", async () => {
-    const result = await events.recordOrderEvent(
-      db,
-      { orderId: nullId, kind: "packed", actorType: "seller", discriminator: "null-version-case", at },
-      { where: { id: nullId }, data: { deliveryStatus: "Packed" } },
+    const result = await db.$transaction((tx) =>
+      events.recordOrderEvent(
+        tx,
+        { orderId: nullId, kind: "packed", actorType: "seller", discriminator: "null-version-case", at },
+        { where: { id: nullId }, data: { deliveryStatus: "Packed" } },
+      ),
     );
     expect(result).toEqual({ count: 1, seq: 1 });
     expect(await storedVersion(nullId)).toBe(1);
@@ -122,10 +127,12 @@ describe("the first append on a row with no version", () => {
       }],
     });
     try {
-      const result = await events.recordOrderEvent(
-        db,
-        { orderId: versionedId, kind: "packed", actorType: "seller", discriminator: "versioned-case", at },
-        { where: { id: versionedId }, data: { deliveryStatus: "Packed" } },
+      const result = await db.$transaction((tx) =>
+        events.recordOrderEvent(
+          tx,
+          { orderId: versionedId, kind: "packed", actorType: "seller", discriminator: "versioned-case", at },
+          { where: { id: versionedId }, data: { deliveryStatus: "Packed" } },
+        ),
       );
       expect(result).toEqual({ count: 1, seq: 5 });
       expect(await storedVersion(versionedId)).toBe(5);
@@ -153,10 +160,12 @@ describe("the number the version write answers", () => {
     });
     try {
       // No version at all: the pipeline's `$ifNull` counts it as zero, so the post-image holds 1.
-      expect(await events.advanceVersion(db, rowId, 1)).toBe(1);
+      // The write runs where the writer requires it to: inside the interactive transaction that
+      // owns the event it belongs to.
+      expect(await db.$transaction((tx) => events.advanceVersion(tx, rowId, 1))).toBe(1);
       expect(await storedVersion(rowId)).toBe(1);
       // The next write answers 2 - the row's version after the write, not the 1 computed on the way in.
-      expect(await events.advanceVersion(db, rowId, 2)).toBe(2);
+      expect(await db.$transaction((tx) => events.advanceVersion(tx, rowId, 2))).toBe(2);
       expect(await storedVersion(rowId)).toBe(2);
     } finally {
       await db.$runCommandRaw({ delete: "orders", deletes: [{ q: { _id: { $oid: rowId } }, limit: 0 }] });
@@ -166,7 +175,7 @@ describe("the number the version write answers", () => {
   it("refuses a reply whose version did not move", async () => {
     // The empty reply a double following the old guard sentence produced: a row with no version, which
     // reads as a successful write to anything that does not look at the number.
-    const emptyReply = { $runCommandRaw: async () => ({ value: {} }) };
+    const emptyReply = asTransactionHandle({ $runCommandRaw: async () => ({ value: {} }) });
     await expect(events.advanceVersion(emptyReply, id(), 1)).rejects.toThrow(/holding no version/);
   });
 
@@ -197,8 +206,38 @@ describe("the number the version write answers", () => {
       }],
     });
     try {
-      await expect(events.advanceVersion(db, rowId, 1)).rejects.toThrow(/answered 6, past the 1/);
-      expect(await storedVersion(rowId)).toBe(6);
+      await expect(db.$transaction((tx) => events.advanceVersion(tx, rowId, 1))).rejects.toThrow(
+        /answered 6, past the 1/,
+      );
+      // The refusal aborts the caller's transaction, and the move the pipeline already made inside
+      // it goes back with the rest of the work: the row still reads the 5 it held. That rollback is
+      // the point of asserting the version inside a transaction rather than after one - outside one
+      // the same throw would leave the row at 6 with no event to explain it.
+      expect(await storedVersion(rowId)).toBe(5);
+    } finally {
+      await db.$runCommandRaw({ delete: "orders", deletes: [{ q: { _id: { $oid: rowId } }, limit: 0 }] });
+    }
+  });
+
+  it("refuses the root client, so the version cannot move outside the transaction that owns it", async () => {
+    // The guard is asserted on the client the service actually uses, not on a double: the root
+    // client can write and cannot be a transaction, and a version that moves on it lands in a
+    // commit of its own - the event row and the number that dates it would be two writes, and a
+    // crash between them is the state the heal exists to repair.
+    const rowId = id();
+    await db.$runCommandRaw({
+      insert: "orders",
+      documents: [{
+        _id: { $oid: rowId }, userId: { $oid: buyerId }, shopId: { $oid: shopId },
+        status: "pending_payment", deliveryStatus: "Ordered", paymentMethod: "Credit Card", total: 250,
+        stateProjection: null, isDeleted: false, stateVersion: 1,
+        createdAt: { $date: at.toISOString() }, updatedAt: { $date: at.toISOString() },
+      }],
+    });
+    try {
+      await expect(events.advanceVersion(db as any, rowId, 2)).rejects.toThrow(/not an interactive transaction/);
+      // Refused before the command: the row still holds the version it was seeded with.
+      expect(await storedVersion(rowId)).toBe(1);
     } finally {
       await db.$runCommandRaw({ delete: "orders", deletes: [{ q: { _id: { $oid: rowId } }, limit: 0 }] });
     }

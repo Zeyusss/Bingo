@@ -48,24 +48,38 @@ const row = async (id: string) => {
   return answer?.cursor?.firstBatch?.[0] ?? null;
 };
 
-const appendOne = async (id: string) =>
-  recordOrderEvent(
-    prisma as any,
-    { orderId: id, kind: "packed", actorType: "seller", discriminator: `probe-${id}`, at: new Date("2026-12-15T10:00:00Z") } as any,
-    { where: { id }, data: { deliveryStatus: "Packed" } },
-  );
-
+// The writer now refuses a handle that is not an interactive transaction, so the straight-through
+// pair this file used to run asserts the refusal instead. It is the same question asked from the
+// other side: the incident was a version that moved on a client whose event committed separately,
+// and what the code does about that now is decline to move the version at all. The transactional
+// pair below is the positive half, and it is the half the call sites actually take.
 for (const shape of ["absent", "null"] as const) {
-  it(`first append on a row whose stateVersion is ${shape} leaves a version`, async () => {
+  it(`a direct append on a row whose stateVersion is ${shape} is refused, and the row keeps no version`, async () => {
     const id = shape === "absent" ? "0123456789abcdef01234a01" : "0123456789abcdef01234a02";
     await seed(id, shape);
     const before = await row(id);
     // The premise: the row really carries no version to start from.
     expect(before.stateVersion ?? null).toBeNull();
-    const result = await appendOne(id);
+    await expect(
+      recordOrderEvent(
+        prisma as any,
+        { orderId: id, kind: "packed", actorType: "seller", discriminator: `probe-${id}`, at: new Date("2026-12-15T10:00:00Z") } as any,
+        { where: { id }, data: { deliveryStatus: "Packed" } },
+      ),
+    ).rejects.toThrow(/not an interactive transaction/);
     const after = await row(id);
-    expect(result).toEqual({ count: 1, seq: 1 });
-    expect(after.stateVersion).toBe(1);
+    // The version did not move and no event was appended. The column write the caller asked for did
+    // land, and that is the point rather than an accident: this call had no transaction to roll it
+    // back, which is exactly the state the refusal exists to stop being the normal case.
+    expect(after.stateVersion ?? null).toBeNull();
+    // The third of the damage, and the one a person would see: the writer claims the column at
+    // order-events.ts:444 and only then calls advanceVersion at :486, so on a root client the status
+    // the caller asked for is committed before the refusal arrives. Pinned here because the comment
+    // above states it and a refusal moved earlier in the writer would make the sentence false with
+    // nothing red.
+    expect(after.deliveryStatus).toBe("Packed");
+    const events: any = await raw({ find: "order_events", filter: { orderId: id }, limit: 5 });
+    expect((events?.cursor?.firstBatch ?? []).length).toBe(0);
   });
 }
 

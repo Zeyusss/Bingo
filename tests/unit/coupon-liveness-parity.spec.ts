@@ -32,7 +32,7 @@ jest.mock("@packages/libs/prisma", () => {
     coupon_claims: { count: countClaims, findMany: findClaims, deleteMany: deleteClaims },
     coupon_user_usage: { updateMany: updateUsage },
   };
-  client.$transaction = jest.fn(async (fn: any) => fn(client));
+  client.$transaction = jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
 });
 

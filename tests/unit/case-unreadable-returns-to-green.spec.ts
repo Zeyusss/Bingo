@@ -11,6 +11,8 @@
 // test is a conversion failure: a document missing a required column throws on a full read and reads
 // fine when only `id` is selected. A mocked findMany cannot be in both states, and a case built on one
 // would assert the fixture instead of the behaviour.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -146,7 +148,7 @@ const store = () => {
     $runCommandRaw: async () => ({
       cursor: { firstBatch: [{ name: "caseId_1_repairEventId_1", key: { caseId: 1, repairEventId: 1 }, unique: true }] },
     }),
-    $transaction: async (fn: any) => fn(client),
+    $transaction: async (fn: any) => fn(transactionView(client)),
   };
 
   return { client, cases, incidents, events };

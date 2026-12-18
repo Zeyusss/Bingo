@@ -1,5 +1,7 @@
 // A late payment on a session the buyer already replaced: the whole intent is
 // refunded, so every order in the session is cancelled, not only the abandoned.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 const constructEvent = jest.fn();
 
 jest.mock("stripe", () => {
@@ -133,7 +135,7 @@ beforeEach(() => {
   cache.set.mockResolvedValue("OK");
   db.orders.findMany.mockResolvedValue([order]);
   db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
-  db.$transaction.mockImplementation((work: any) => work(db));
+  db.$transaction.mockImplementation((work: any) => work(transactionView(db)));
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.discount_codes.findUnique.mockResolvedValue(null);
   db.discount_codes.updateMany.mockResolvedValue({ count: 1 });

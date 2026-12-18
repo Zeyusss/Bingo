@@ -8,6 +8,8 @@
 //
 // The fake is a store with a transaction that actually rolls back, because the
 // subject of the first case is what survives a throw.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/logs/structured-logger", () => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
   (globalThis as any).__logger = logger;
@@ -74,7 +76,7 @@ client.$transaction = async (work: any) => {
   const claimsBefore = claims.map((claim) => ({ ...claim }));
   const allowancesBefore = new Map(allowances);
   try {
-    return await work(client);
+    return await work(transactionView(client));
   } catch (error) {
     claims.length = 0;
     claims.push(...claimsBefore);

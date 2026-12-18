@@ -11,6 +11,8 @@
 // refundAlreadyIssued, refundStateAtProvider and settlePendingRefund - are the
 // real ones, so the split runs here the way it runs in the sweep.
 
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("stripe", () => {
   const refunds = { list: jest.fn(), create: jest.fn() };
   const paymentIntents = { retrieve: jest.fn() };
@@ -140,7 +142,7 @@ const makeDeps = (overrides: any = {}) => {
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   };
-  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
+  prisma.$transaction = jest.fn(async (fn: any) => fn(transactionView(prisma)));
   return {
     prisma,
     // The real checks, not mocks: the bug was in how the two answers were

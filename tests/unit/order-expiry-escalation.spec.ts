@@ -21,6 +21,8 @@ import {
   reconciliationKindOf,
 } from "@packages/utils/reconciliation-reason";
 
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 const makeTx = (overrides: any = {}) => ({
   reconciliation_work_items: {
     findUnique: jest.fn().mockResolvedValue(null),
@@ -31,7 +33,7 @@ const makeTx = (overrides: any = {}) => ({
 });
 
 const makeDeps = (tx: any) => ({
-  prisma: { $transaction: jest.fn(async (fn: any) => fn(tx)) },
+  prisma: { $transaction: jest.fn(async (fn: any) => fn(asTransactionHandle(tx))) },
   logger: { warning: jest.fn() },
 });
 

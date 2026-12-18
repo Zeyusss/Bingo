@@ -4,6 +4,8 @@
 // page returned Approved and not-verified together after an unblock. Blocking
 // now moves both. And approving a blocked seller used to set isVerified true on
 // a shut account; that is refused.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/imagekit", () => ({
   imagekit: { upload: jest.fn(), deleteFile: jest.fn(), url: jest.fn() },
 }));
@@ -35,7 +37,7 @@ const makeRes = () => {
 const store: any = {};
 beforeEach(() => {
   jest.clearAllMocks();
-  db.$transaction.mockImplementation((cb: any) => cb(db));
+  db.$transaction.mockImplementation((cb: any) => cb(transactionView(db)));
   db.sellers.findUnique.mockImplementation(async () => ({ ...store }));
   db.sellers.update.mockImplementation(async ({ data }: any) => {
     Object.assign(store, data);

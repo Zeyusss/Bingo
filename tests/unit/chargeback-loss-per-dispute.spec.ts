@@ -51,6 +51,9 @@ jest.mock("@packages/libs/prisma", () => {
     } as any,
     { get: (target: any, prop: string) => (prop in target ? target[prop] : model) },
   );
+  // The transaction the real client opens: the close hands `recordOrderEventIn` the root, and that
+  // call refuses a handle that can neither open a transaction nor be one.
+  client.$transaction = jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client, prisma: client };
 });
 

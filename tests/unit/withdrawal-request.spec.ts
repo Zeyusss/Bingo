@@ -3,6 +3,8 @@
 // The decision is a pure function, so every branch below is the rule itself rather than a
 // mock's idea of it. The last test drives the route and proves it uses the same availability
 // constant the wallet read uses - the amount is not offered by one and refused by the other.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -258,7 +260,7 @@ describe("the commit that enforces the cap", () => {
         }),
         findFirst: jest.fn(async () => null),
       },
-      $transaction: jest.fn(async (cb: any) => cb(tx)),
+      $transaction: jest.fn(async (cb: any) => cb(asTransactionHandle(tx))),
     };
     return { client, state, tx };
   };

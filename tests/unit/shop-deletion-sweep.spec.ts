@@ -1,6 +1,8 @@
 // Shop deletion sweep: a run where every shop failed must be recorded as a
 // failure, and soft-deleted products must carry a deletedAt so the product
 // cleanup cron can ever reach them.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("node-cron", () => ({
   __esModule: true,
   default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
@@ -36,7 +38,7 @@ const makeDeps = (options: { shops: any[]; transactionFails?: boolean }) => {
     sellers: { count: jest.fn().mockResolvedValue(1) },
     $transaction: jest.fn(async (work: any) => {
       if (options.transactionFails) throw new Error("write failed");
-      return work(tx);
+      return work(asTransactionHandle(tx));
     }),
   };
   const recordJobRun = jest.fn().mockResolvedValue(undefined);

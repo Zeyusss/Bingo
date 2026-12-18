@@ -63,7 +63,7 @@ jest.mock("@packages/libs/prisma", () => {
       updateMany: async () => ({ count: 0 }),
     },
   };
-  client.$transaction = jest.fn((fn: any) => fn(client));
+  client.$transaction = jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
 });
 const mockSyncQuietly = jest.fn();

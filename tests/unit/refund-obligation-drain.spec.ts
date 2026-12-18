@@ -1,3 +1,4 @@
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 // A paid session that completion refused while a case held the money leaves an
 // obligation. The case's decision drains it. Every check here is on a named
 // outcome or on the clause the close carries, because the defects these rows keep
@@ -25,7 +26,7 @@ const idsOf = (writes: any[]) => writes.map((write: any) => (write.where.id.in ?
 
 type State = { candidates?: Array<{ id: string }>; left?: any[]; cased?: string[] };
 
-const makeTx = (state: State = {}) => ({
+const makeTx = (state: State = {}) => asTransactionHandle({
   orders: {
     findUnique: jest.fn().mockResolvedValue({ sessionId: "sess-1", stateVersion: 0 }),
     // Two reads: the orders this drain may close, then what is still held.

@@ -1,6 +1,8 @@
 // A coupon use held by a checkout in progress. The point of the claim is that
 // the per-user limit is checked against uses that are in flight, not only
 // against redemptions, which are written when the money arrives.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/logs/structured-logger", () => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
   (globalThis as any).__couponLogger = logger;
@@ -115,7 +117,7 @@ const makePrisma = (
   };
   // Prisma hands the callback a transaction client and runs everything in it
   // against the same store. The sweeps pass whichever client they are given.
-  (prisma as any).$transaction = async (fn: any) => fn(prisma);
+  (prisma as any).$transaction = async (fn: any) => fn(asTransactionHandle(prisma));
   return { prisma, store };
 };
 
@@ -512,7 +514,7 @@ describe("a swept claim and its use", () => {
     (prisma as any).$transaction = async (fn: any) => {
       depth.value += 1;
       try {
-        return await fn(prisma);
+        return await fn(asTransactionHandle(prisma));
       } finally {
         depth.value -= 1;
       }

@@ -1,5 +1,7 @@
 // Product cleanup: a product revived between the snapshot and the delete must
 // not lose its cart and wishlist rows, and must not be deleted.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("node-cron", () => ({
   __esModule: true,
   default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
@@ -67,7 +69,7 @@ const makeDeps = (stillDoomed: string[]) => {
     productAnalytics: { deleteMany: jest.fn() },
     stock_reservations: { findMany: jest.fn(), deleteMany: jest.fn() },
     images: { findMany: jest.fn().mockResolvedValue([]), deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    $transaction: jest.fn(async (work: any) => work(tx)),
+    $transaction: jest.fn(async (work: any) => work(asTransactionHandle(tx))),
   };
   return { db, tx, deps: { prisma: db as any, recordJobRun: jest.fn().mockResolvedValue(undefined) } };
 };

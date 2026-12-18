@@ -2,6 +2,8 @@
 // case, inside the transaction that closes it. A helper nothing calls is a guard
 // that never runs, so this pins the wiring; what the release itself does is in
 // case-release-once.spec.ts.
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn() },
@@ -21,7 +23,7 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findUnique: jest.fn() },
     users: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
+    $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
@@ -58,7 +60,7 @@ const { releaseOrderMoneyAfterCommit, releaseOrderMoneyIfLastCaseClosed } = requ
 
 beforeEach(() => {
   jest.clearAllMocks();
-  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(prisma.__tx)));
   prisma.order_cases.findUnique.mockResolvedValue({
     id: "case-1",
     orderId: "order-1",

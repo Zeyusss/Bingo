@@ -1534,15 +1534,25 @@ describe("the unverified transition commits as one unit", () => {
     expect(events).toEqual(["begin", "claim:in", "event:in", "end"]);
   });
 
-  it("writes both through a client that cannot open a transaction, and says so in the order", async () => {
-    // The fallback: no `$transaction` on the handle means no atomic unit, which is why
-    // every real caller passes Prisma. The writes still both happen - what is lost is
-    // the guarantee, and this case exists so that loss is visible rather than silent.
-    const { deps, events } = recordingDeps();
-    delete (deps.prisma as any).$transaction;
+  it("refuses a handle that can neither open a transaction nor be one, instead of writing outside it", async () => {
+    // This arm used to write the claim and the event as two commits and say so in the order of the
+    // journal; the case existed so that lost guarantee was visible rather than silent. Every real
+    // caller passes Prisma or a transaction it opened, so the handle that reaches this arm is one a
+    // double built - and a write that lands outside its transaction is the shape the lost-webhook
+    // refund row is open for. So the writer is asked directly, with a handle that can write and
+    // cannot open a transaction: the refusal is the behaviour, and nothing is written before it.
+    const { recordOrderEventIn } = require("../../apps/order-service/src/utils/order-events");
+    const handle: any = { orders: { updateMany: jest.fn(async () => ({ count: 1 })) }, order_events: { create: jest.fn() } };
 
-    await settlePendingRefund(makeOrder(), deps);
+    await expect(
+      recordOrderEventIn(
+        handle,
+        { orderId: "order-1", kind: "refund_unverified", actorType: "system", discriminator: "pending-to-unverified:7" },
+        { where: { id: "order-1" }, data: {} },
+      ),
+    ).rejects.toThrow(/neither a Prisma client nor an interactive transaction/);
 
-    expect(events).toEqual(["claim:out", "event:out"]);
+    expect(handle.orders.updateMany).not.toHaveBeenCalled();
+    expect(handle.order_events.create).not.toHaveBeenCalled();
   });
 });

@@ -31,7 +31,14 @@ jest.mock("@packages/libs/prisma", () => {
   };
   // Any model the event writer reaches for answers with these. Nothing is claimed in these
   // cases - every count is zero - so none of the answers has to carry a fact.
-  const client: any = new Proxy({}, { get: () => model });
+  // The client the close writes through, with the transaction the real client opens: the close hands
+  // `recordOrderEventIn` the root, and that call refuses a handle that can neither open one nor be one.
+  const client: any = new Proxy({}, {
+    get: (_target: any, prop: string) =>
+      prop === "$transaction"
+        ? async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client))
+        : model,
+  });
   return { __esModule: true, default: client, prisma: client };
 });
 

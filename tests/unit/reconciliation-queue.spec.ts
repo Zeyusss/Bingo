@@ -15,7 +15,7 @@ jest.mock("@packages/libs/prisma", () => {
   const client: any = {
     orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
   };
-  client.$transaction = jest.fn((fn: any) => fn(client));
+  client.$transaction = jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
 });
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));

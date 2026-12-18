@@ -1,3 +1,4 @@
+import { transactionView } from "../helpers/interactive-transaction-fixture";
 // The sweep that applies a dispute decision a crash left unapplied.
 //
 // The question every case here asks is the one the design turns on: which rows does a run
@@ -65,6 +66,9 @@ import {
 } from "../../apps/order-service/src/utils/chargeback-writes-sweep";
 
 const db = prisma as any;
+// The client the sweep writes through, with the transaction the real client opens: the sweep hands
+// `recordOrderEventIn` the root, and that call refuses a handle that can neither open one nor be one.
+db.$transaction = jest.fn(async (fn: any) => fn(transactionView(db)));
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 const ORDER = {
