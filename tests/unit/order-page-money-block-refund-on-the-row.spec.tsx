@@ -16,7 +16,7 @@
 // Every case below is a row the fold cannot see a refund on, so the payload is the one the
 // buyer's detail route really sends: `state.moneyState` "paid" with `refundedMinor` 0, and the
 // refund recorded in `refundStatus` / `refundSettledMinor`.
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
 jest.mock("next/navigation", () => ({
@@ -48,6 +48,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import {
+  REFUND_PENDING_SENTENCE,
   partialRefundNote,
   partialRefundSentence,
   refundLineFor,
@@ -509,120 +510,89 @@ it("puts the same figure on both lines and says which way each one points", asyn
   expect(screen.queryByTestId("refund-finishing")).toBeNull();
 });
 
-it("promises the rest only when a payment is committed and unpaid", async () => {
-  // The promise the row exists for, and the one row state that can make it true: the order's
-  // refund state says money is held and not settled. Everything else the page can show - a partial
-  // decision whose case is decided, a hand clear on a case still awaiting the seller - is an
-  // arithmetic remainder, and the page prints the two figures without promising a third payment.
-  route({
-    ...cashOrderWithState("Delivered"),
-    refundStatus: "manual_pending",
-    refundedMinor: 20000,
-    refundSettledMinor: 10000,
-  });
+it("keeps the pending caution, and claims nothing on money nobody has confirmed", async () => {
+  // A `pending` row with a settled figure is exactly the shape this page may not turn into a
+  // completion claim. `refundSettledMinor` is the only refund figure the buyer's detail route sends
+  // (orders.ts ORDER_BUYER_REFUND_VIEW), and a settled figure beside a state that has not confirmed
+  // the money is a caution, not a receipt: "150 EGP of this order has been refunded to your payment
+  // method" beside a block that still says the money is not back is two surfaces disagreeing about
+  // one payment inside one block.
+  route({ ...cashOrderWithState("Delivered"), refundStatus: "pending", refundSettledMinor: 15000 });
 
   render(<OrderPage />);
   await screen.findByTestId("money-block");
 
-  // Both lines on one fixture, because the pair is the defect this row was written for: the cash
-  // the buyer still owes and the refund still to come, the same figure in opposite directions.
-  // The split moved the direction words to their own case, which left no single fixture holding
-  // the two together - so they are held here, on the row that also pins the promise.
+  // The cash line stays on this fixture, because the two directions on one row are what the page
+  // has to keep apart: cash the buyer still owes, and money the shop has already returned.
   expect(paragraphs("money-block").join(" ")).toContain(
-    "You still owe the courier 337.25 EGP in cash",
+    "You still owe the courier 287.25 EGP in cash",
   );
-  const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
-  // 200.00 committed and 100.00 settled, so 100.00 is the money in flight - not the 337.25 the
-  // remainder over the total would give. On this row the block states that figure as "Refund owed",
-  // so the sentence keeps the promise and drops the number rather than printing it twice.
-  expect(finishing).toBe("We are finishing your refund. It is still to be paid to you.");
-  expect(paragraphs("money-block")).toContain("Refund owed 100 EGP");
-  expect(paragraphs("money-block").join(" ")).not.toContain("Refund owed 337.25 EGP");
+  // No completion claim stands in its place. On this row the refund resolver is silent by design -
+  // it is a cash order, and nothing about a refund went through the platform - so what the block
+  // must NOT do is speak for it: the cash line is the only money sentence on the row.
+  const whole = (screen.getByTestId("money-block").textContent ?? "").replace(/\s+/g, " ");
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(whole).not.toContain("has been refunded to your payment method");
 });
 
-describe("the figure the promise prints is the money committed and unpaid", () => {
-  // The mixed row: part of the order committed, part of that settled, and a part nobody agreed to
-  // refund at all. Every one of these printed the wrong number while the sentence read the
-  // remainder over the total, which is why the fixtures have to carry both figures.
-  it("prints what is committed and unpaid, not the remainder over the total", async () => {
-    route(order({ refundStatus: "pending", refundSettledMinor: 15000, rowRefundedMinor: 30000 }));
+it("prints the pending caution, and neither the settled figure nor a remainder", async () => {
+  // 500.00 order, 150.00 settled, state pending. Neither number belongs in prose here: the settled
+  // figure would be a completion claim on unconfirmed money, and the remainder over the total
+  // (350.00) is a figure this payload does not carry - the number the old wording was written to
+  // avoid. What prints is the caution.
+  route(order({ refundStatus: "pending", refundSettledMinor: 15000 }));
 
-    render(<OrderPage />);
-    await screen.findByTestId("money-block");
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
 
-    const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
-      .replace(/\s+/g, " ")
-      .trim();
-    // 300.00 committed, 150.00 settled. The remainder over the total would have been 350.00.
-    expect(finishing).toBe(
-      "We are finishing your refund: 150 EGP of the 300 EGP is still to be paid to you.",
-    );
-  });
+  const whole = (screen.getByTestId("money-block").textContent ?? "").replace(/\s+/g, " ");
+  expect(whole).toContain(REFUND_PENDING_SENTENCE);
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(whole).not.toContain("150 EGP of this order has been refunded");
+  expect(whole).not.toContain("350");
+});
 
-  it("prints the whole committed figure when nothing has settled", async () => {
-    route(order({ refundStatus: "manual_pending", refundSettledMinor: null as any, rowRefundedMinor: 30000 }));
+it("says nothing when the refund is committed and nothing has settled", async () => {
+  // The row the buyer's route really sends for a decided-but-unpaid refund: the state says money
+  // is in flight and the settled figure is zero, with the commitment withheld. There is no amount
+  // to report, so there is no sentence - a zero here would read as "nothing more is coming", a
+  // claim about the remainder this page has no right to make.
+  route(order({ refundStatus: "manual_pending", refundSettledMinor: 0, rowRefundedMinor: 30000 }));
 
-    render(<OrderPage />);
-    await screen.findByTestId("money-block");
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
 
-    const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
-      .replace(/\s+/g, " ")
-      .trim();
-    // 300.00 committed and nothing settled, so all 300.00 is in flight. Reading the committed
-    // figure as "money already back" gave 200.00 here, understating the payment by 100.00. The
-    // block prints it as "Refund owed", so the sentence states no figure of its own.
-    expect(finishing).toBe("We are finishing your refund. It is still to be paid to you.");
-    expect(paragraphs("money-block")).toContain("Refund owed 300 EGP");
-  });
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+});
 
-  it("still prints it when the state says money came back and the settled figure is zero", async () => {
-    route(
-      order({
-        refundStatus: "unverified",
-        refundSettledMinor: 0,
-        rowRefundedMinor: 30000,
-        foldMoneyState: "partly_refunded",
-      }),
-    );
+it("keeps the hand-payout sentence and does not claim the payment method", async () => {
+  // The row that made this line stand down: a hand payout in flight with money on the row. The
+  // money did not come back through the payment method - a person pays it - so the amount sentence
+  // would be false beside "The money is still owed to you". The hand sentence keeps the row and
+  // this line stays absent.
+  route(order({ refundStatus: "manual_pending", refundSettledMinor: 15000 }));
 
-    render(<OrderPage />);
-    await screen.findByTestId("money-block");
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
 
-    // The arm that suppressed the line here answered "the state says money came back and no figure
-    // records how much" - a question about the money that already moved. The promise is about the
-    // money that has not moved, so 300.00 committed and nothing settled prints.
-    const finishing = (screen.getByTestId("refund-finishing").textContent ?? "")
-      .replace(/\s+/g, " ")
-      .trim();
-    expect(finishing).toBe(
-      "We are finishing your refund: 300 EGP is still to be paid to you.",
-    );
-  });
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  // The row is not left silent: the refund arm's own sentence already carries the amount, the
+  // remainder and the fact that a person pays it, which is more than this line could say.
+  const whole = (screen.getByTestId("money-block").textContent ?? "").replace(/\s+/g, " ");
+  expect(whole).not.toContain("has been refunded to your payment method");
+  expect(whole).toContain("our team pays these back by hand");
+});
 
-  it("states no figure in the sentence on a hand row, settled or not", async () => {
-    // The sentence's phrase selection - one number when nothing has settled, "150 of the 300" when
-    // something has - is what a row with no owed figure still gets, and the cases above and below
-    // hold it. On a hand row the block prints the same subtraction as "Refund owed", so the
-    // sentence states neither form: one number, one place.
-    route(order({ refundStatus: "manual_pending", refundSettledMinor: 0, rowRefundedMinor: 30000 }));
-    render(<OrderPage />);
-    await screen.findByTestId("money-block");
-    expect((screen.getByTestId("refund-finishing").textContent ?? "").replace(/\s+/g, " ").trim()).toBe(
-      "We are finishing your refund. It is still to be paid to you.",
-    );
-    expect(paragraphs("money-block")).toContain("Refund owed 300 EGP");
+it("says nothing once the refund has completed", async () => {
+  // Settled money on a refund the state calls finished is the refund line's subject, not this
+  // one's: the line exists for money still moving, and two sentences about the same completed
+  // refund would be the page answering its own question twice.
+  route(order({ refundStatus: "refunded", refundSettledMinor: 10000 }));
 
-    cleanup();
-    route(order({ refundStatus: "manual_pending", refundSettledMinor: 15000, rowRefundedMinor: 30000 }));
-    render(<OrderPage />);
-    await screen.findByTestId("money-block");
-    expect((screen.getByTestId("refund-finishing").textContent ?? "").replace(/\s+/g, " ").trim()).toBe(
-      "We are finishing your refund. It is still to be paid to you.",
-    );
-    expect(paragraphs("money-block")).toContain("Refund owed 150 EGP");
-  });
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
 });
 
 it("says nothing about cash owed on a cash order that is already Paid with no timestamp", async () => {
@@ -800,4 +770,80 @@ it("says the money is still owed over an owed figure when the row and the fold d
   expect(screen.getByText(/The money is still owed to you/)).toBeTruthy();
   expect(screen.queryByText(/has gone back to your payment method/)).toBeNull();
   expect(screen.queryByText(/The refund is complete/)).toBeNull();
+});
+
+// --- The case's own refund state, which the guards did not read -----------------------------
+//
+// `refundInFlight` is true when the ORDER's status or the CASE's is one of the four, and the page
+// fetches the case only for cash orders - so on the one path where a case exists, the case is the
+// only place the hand state lives. Both guards read `order?.refundStatus` alone, so the sentence
+// printed on a COD order whose case said the payout was still owed: a payment method that order
+// never had, and a completion claim on money the case says has not gone back.
+const routeWithCase = (payload: any, caseRefundStatus: string) =>
+  getMock.mockImplementation(async (url: string) => {
+    if (String(url).includes("/cases/")) return { data: { case: { refundStatus: caseRefundStatus } } };
+    if (String(url).includes("/help-request/")) return { data: { helpRequest: null, openCase: null, canOpenCase: false } };
+    return { data: { order: payload } };
+  });
+
+/**
+ * The page fetches the case after it renders the order, and these guards read the case. Asserting
+ * before that answer lands would pass whatever the page did with it - the case's own sentence in the
+ * money block is the proof it has been applied.
+ */
+const caseRowApplied = async () => {
+  await screen.findByTestId("money-block");
+  await waitFor(() => expect(screen.getByTestId("money-block").textContent ?? "").toContain("Refund:"));
+};
+
+const CASH_SETTLED_200 = () => ({
+  ...cashOrderWithState("Delivered"),
+  refundStatus: null,
+  refundSettledMinor: 20000,
+});
+
+it("does not claim the payment method on a cash order whose case records a hand payout", async () => {
+  // The ordinary row, and it needs no contradiction to reach: a COD order, a case that says a
+  // person is paying part of it back by hand, part of it settled.
+  routeWithCase(CASH_SETTLED_200(), "manual_pending");
+
+  render(<OrderPage />);
+  await caseRowApplied();
+
+  const whole = (screen.getByTestId("money-block").textContent ?? "").replace(/\s+/g, " ");
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(whole).not.toContain("has been refunded to your payment method");
+});
+
+it("does not claim it when the order says settled and the case says the payout is still owed", async () => {
+  routeWithCase({ ...CASH_SETTLED_200(), refundStatus: "manual_settled" }, "manual_pending");
+
+  render(<OrderPage />);
+  await caseRowApplied();
+
+  const whole = (screen.getByTestId("money-block").textContent ?? "").replace(/\s+/g, " ");
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(whole).not.toContain("has been refunded to your payment method");
+});
+
+it("does not claim it when the order says refunded and the case says the payout is still owed", async () => {
+  routeWithCase({ ...CASH_SETTLED_200(), refundStatus: "refunded" }, "manual_pending");
+
+  render(<OrderPage />);
+  await caseRowApplied();
+
+  const whole = (screen.getByTestId("money-block").textContent ?? "").replace(/\s+/g, " ");
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(whole).not.toContain("has been refunded to your payment method");
+});
+
+it("does not claim it when the case says the provider could not be read", async () => {
+  routeWithCase(CASH_SETTLED_200(), "unverified");
+
+  render(<OrderPage />);
+  await caseRowApplied();
+
+  const whole = (screen.getByTestId("money-block").textContent ?? "").replace(/\s+/g, " ");
+  expect(screen.queryByTestId("refund-finishing")).toBeNull();
+  expect(whole).not.toContain("has been refunded to your payment method");
 });

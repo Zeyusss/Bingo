@@ -40,7 +40,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { PART_REFUND_HAND_STATE_SENTENCE } from "../../packages/utils/refund-copy";
+import { PART_REFUND_HAND_STATE_SENTENCE, REFUND_PENDING_SENTENCE } from "../../packages/utils/refund-copy";
 
 // The row from the frame: 80.00 order, a hand payout that has paid 30.00 of it, cancelled.
 const row = {
@@ -76,7 +76,11 @@ const row = {
     problemOpen: false,
     problemResolved: false,
     caseOpen: false,
-    refundedMinor: 8000,
+    // The fold's `refundedMinor` sums SETTLED amounts, where the order column of the same name is
+    // the reservation a manual path writes - so beside a 3000 settled column this is 3000. 8000 here
+    // was a state no log produces, and it made the fold print the paid-back sentence on a row whose
+    // money had not all gone back.
+    refundedMinor: 3000,
     unknownKinds: [],
   },
 };
@@ -106,7 +110,7 @@ it("prints what is still owed on the money block, not what came back", async () 
   expect(money).not.toContain("Refund owed 30.00 EGP");
 });
 
-it("states the owed figure once, and the finish line carries the promise without it", async () => {
+it("states the owed figure once in the block, and the state's own hand sentence carries the promise", async () => {
   route(row);
   render(<OrderPage />);
   await screen.findByTestId("status-block");
@@ -119,19 +123,21 @@ it("states the owed figure once, and the finish line carries the promise without
   expect(blockOwed[0]).toBe("50.00 EGP");
 
   const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
-  // The sentence keeps the promise and drops the arithmetic the block already printed: the block's
-  // owed figure IS this sentence's figure - committed less settled - so printing both stated one
-  // number twice, four lines apart.
-  expect(page).toContain("We are finishing your refund. It is still to be paid to you.");
-  expect(page).not.toMatch(/We are finishing your refund:[^.]*50\.00 EGP/);
+  // The promise is the state's own sentence, and it carries no figure: the block's owed figure IS
+  // that figure - committed less settled - so a second copy would state one number twice, four
+  // lines apart. This is the fold's partial-hand sentence, not a finish line of the page's own.
+  expect(page).toContain(PART_REFUND_HAND_STATE_SENTENCE);
+  expect(page).not.toMatch(/We are finishing your refund/);
   // The settled figure is not printed as owed anywhere on the page, in any wording.
   expect(page).not.toContain("Refund owed 30.00 EGP");
   expect(page).not.toMatch(/owed[^.]{0,20}30\.00 EGP/);
 });
 
-it("keeps the figure in the sentence when the block prints no owed line", async () => {
-  // The other half of the rule: a pending refund with no hand payout has no "Refund owed" row, so
-  // the sentence is the only place the money is stated and must keep its number.
+it("keeps the pending caution, and lets the block state the figure rather than prose", async () => {
+  // The other half of the rule: a pending refund with no hand payout has no "Refund owed" row, and
+  // the state has something true to say about the money - that it is not confirmed. That sentence
+  // stays. The figure is the block's ("Not yet back"), so prose stating it again would be the
+  // second vocabulary this family of rows exists to remove.
   route({
     ...row,
     refundStatus: "pending",
@@ -146,6 +152,11 @@ it("keeps the figure in the sentence when the block prints no owed line", async 
   const money = paragraphs("money-block");
   expect(money.some((line) => line.startsWith("Refund owed "))).toBe(false);
 
+  expect(money).toContain("Not yet back 80.00 EGP");
+
   const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
-  expect(page).toMatch(/We are finishing your refund: 80\.00 EGP is still to be paid to you\./);
+  // The caution is the state's own sentence and it prints: a settled figure does not make it false.
+  expect(page).toContain(REFUND_PENDING_SENTENCE);
+  // And the old prose that repeated the block's figure is gone.
+  expect(page).not.toMatch(/We are finishing your refund/);
 });
