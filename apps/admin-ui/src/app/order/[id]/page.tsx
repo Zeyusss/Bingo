@@ -183,12 +183,23 @@ const Page = () => {
   //
   // The stamp with no figure keeps the old sentence: money moved, the row cannot say how much, and
   // neither "committed" nor "settled" is a fact it holds.
+  // The chain mirrors `refundedRowText`'s own order, shape for shape, so the word above the figure
+  // cannot describe a different shape than the figure shows: both figures (fully or partly
+  // settled), then settled alone, then committed alone, then the stamp with no figure. Testing one
+  // condition and falling through to the next is how this line first called a part-settled refund
+  // settled - the settled arm caught a row whose committed figure was twice it.
+  const committedMinor = Number(order?.refundedMinor ?? 0);
+  const settledMinor = Number(order?.refundSettledMinor ?? 0);
   const refundWordFallback = moneyOnRecord
-    ? Number(order?.refundSettledMinor ?? 0) > 0
-      ? "Refund settled"
-      : Number(order?.refundedMinor ?? 0) > 0
-        ? "Refund committed"
-        : "state not recorded"
+    ? committedMinor > 0 && settledMinor > 0
+      ? committedMinor === settledMinor
+        ? "Refund settled"
+        : "Refund settled in part"
+      : settledMinor > 0
+        ? "Refund settled"
+        : committedMinor > 0
+          ? "Refund committed"
+          : "state not recorded"
     : "not recorded on the order";
   const couponUsed = order ? orderCouponUsedLabel(order.couponCode, order.couponCodeUsed, order.createdAt) : null;
   // Row 1360: the refund state the payload already carries, in the buyer's own words.

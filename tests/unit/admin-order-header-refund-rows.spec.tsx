@@ -103,6 +103,26 @@ it("still draws the refund row when the money is on the order and the status is 
   expect(screen.getByText("80.00 EGP committed, nothing settled")).toBeTruthy();
 });
 
+it("does not call a part-settled refund settled when both figures are on the order", async () => {
+  // Both figures, no status: 100.00 committed and 40.00 settled. The state line tested settled > 0
+  // first, so this shape took the completion word - "Refund settled" directly above a figure saying
+  // two thirds of it has not settled. The chain now mirrors refundedRowText's own order: both
+  // figures, then settled alone, then committed alone, then the stamp with no figure.
+  await renderHeader(order({ refundedMinor: 10000, refundSettledMinor: 4000 }));
+  expect(screen.getByText("Refund:")).toBeTruthy();
+  expect(screen.getByText("Refund settled in part")).toBeTruthy();
+  // The completion word is not on the row: "Refund settled in part" is a different string, and this
+  // asks for the exact one so a prefix cannot pass.
+  expect(screen.queryByText("Refund settled")).toBeNull();
+  expect(screen.getByText("100.00 EGP committed, 40.00 EGP settled")).toBeTruthy();
+});
+
+it("still calls a fully settled refund settled when both figures agree", async () => {
+  await renderHeader(order({ refundedMinor: 10000, refundSettledMinor: 10000 }));
+  expect(screen.getByText("Refund settled")).toBeTruthy();
+  expect(screen.getByText("100.00 EGP")).toBeTruthy();
+});
+
 it("says no money is recorded when the order carries a status and no figure", async () => {
   await renderHeader(order({ refundStatus: "refunded", refundedMinor: 0 }));
   expect(screen.getByText("Order total:")).toBeTruthy();
