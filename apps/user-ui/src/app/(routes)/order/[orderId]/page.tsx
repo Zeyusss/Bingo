@@ -144,6 +144,14 @@ const OrderIdLine = ({ order }: { order: any }) => {
   );
 };
 
+/**
+ * The case's refund states a card buyer's page may speak for. The map has a sentence for each of
+ * them in the card voice; this list is what keeps an unknown value from reaching `refundLineFor`
+ * and rendering words the copy module never wrote for it.
+ */
+const CARD_CASE_REFUND_STATES = ["refunded", "manual_pending", "manual_settled", "failed", "unverified"] as const;
+type CardCaseRefundState = (typeof CARD_CASE_REFUND_STATES)[number];
+
 const page = () => {
   const params = useParams();
   const orderId = params.orderId as string;
@@ -305,13 +313,23 @@ const page = () => {
   // The case row's state in the cash voice, for the order the refund reader
   // deliberately says nothing about. Read through the copy module's map so this
   // page and the case page cannot describe the same money two ways.
-  // The card buyer whose refund outcome is unknown. The order's own refundStatus is where a card row
-  // keeps its refund state, and the provider-failure path never writes it - it writes the case - so
-  // before this line existed a card buyer whose refund could not be confirmed saw nothing about the
-  // money at all. The words are the map's own could-not sentence, in the card voice.
-  const cardUnknownRefundLine =
-    !cashOrder && order !== null && !order?.refundStatus && orderCase?.refundStatus === "unverified"
-      ? refundLineFor("unverified", "card")
+  // The card buyer whose refund state the case holds. The order's own refundStatus is where a card
+  // row keeps its state, and the refund paths that write the case instead leave it empty - so on
+  // those rows the case is the only place the fact lives, and the page fetched it for cash orders
+  // only. Every one of these states printed nothing about the money before this line.
+  //
+  // `manual_settled` is the one that needs the ledger. Three writers set that state and two of them
+  // pay nobody (row 2617), so the case alone may not tell a buyer our team has paid them back; the
+  // cash path suppresses it the same way and for the same reason.
+  const cardCaseState =
+    !cashOrder && order !== null && !order?.refundStatus && orderCase?.refundStatus
+      ? String(orderCase.refundStatus)
+      : null;
+  const cardCaseRefundLine =
+    cardCaseState !== null &&
+    (CARD_CASE_REFUND_STATES as readonly string[]).includes(cardCaseState) &&
+    !(cardCaseState === "manual_settled" && !ledgerNamesAPayer(handPayoutRecorded))
+      ? refundLineFor(cardCaseState as CardCaseRefundState, "card")
       : null;
   const cashRefundLine = cashOrder
     ? // The case row speaks when it answers; the order's own row speaks when it does
@@ -1445,10 +1463,28 @@ const page = () => {
             one money sentence, in the place the design puts it. These blocks stay for
             the orders that have no log yet, which is the only case where the order's
             own columns are the whole truth. */}
-        {cardUnknownRefundLine && !refundFinishLine && !stateCarriesMoneyFact(order?.state) && (
+        {cardCaseRefundLine && !refundFinishLine && !stateCarriesMoneyFact(order?.state) &&
+        cardCaseRefundLine !== refundViewLine &&
+        // The view's own money sentence wins wherever it exists. The case sentences are written for a
+        // row where nothing has moved - "nothing has come back on your payment method yet", "being
+        // processed", "still owed" - and beside the view's "200.00 EGP of 500.00 EGP has been
+        // refunded" every one of them is false. The view is the one that knows the figure.
+        //
+        // All three arms that print a sentence, not only the two that print a figure: the failed
+        // view renders as the second Refund paragraph below, so leaving it out printed "the money is
+        // still owed" and "the automatic refund did not go through" one under the other. A guard
+        // that named two of the three arms would be the same shape as reading one source while the
+        // fact lives in two.
+        refundView.kind !== "settled" && refundView.kind !== "partial" &&
+        refundView.kind !== "failed" && (
           // The one sentence this buyer gets about the money, and the completion claim cannot sit
           // beside it: the guards stand that line down on an unconfirmed case, so the two are
           // mutually exclusive by construction rather than by this check.
+          //
+          // Compared with the view's own line, the way every neighbour in this block is. The detail
+          // route derives `refundMethod` from the ledger row, so the same row that sets
+          // `handPayoutRecorded` is the one that makes the view print the hand-paid sentence - and
+          // without this check that row printed it twice, once from the view and once from here.
           //
           // The state's own money line wins where it exists. Every other paragraph in this block is
           // gated on `!stateCarriesMoneyFact`, and this one was not: a row whose fold already
@@ -1458,7 +1494,7 @@ const page = () => {
           // accident, and it leaves this paragraph as the one neighbour that reads differently.
           <p>
             <span className="font-semibold">Refund:</span>{" "}
-            <span className="font-medium">{cardUnknownRefundLine}</span>
+            <span className="font-medium">{cardCaseRefundLine}</span>
           </p>
         )}
         {!refundFinishLine && !replacesRefusal && !stateCarriesMoneyFact(order?.state) && cashRefundLine ? (
