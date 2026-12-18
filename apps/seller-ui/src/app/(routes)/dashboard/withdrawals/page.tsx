@@ -383,6 +383,43 @@ export const destinationNameOf = (type?: string | null): string => {
   return type ? type.replace(/_/g, " ") : "Destination";
 };
 
+/**
+ * The mask to print beside a request's rail, with the rail's own name taken off the front of it.
+ *
+ * A withdrawal freezes `methodMasked` when it is requested, and some of those frozen strings carry
+ * the type word themselves - "vodafone •••• 5678" beside a name that reads "Vodafone Cash", so the
+ * table named the same rail twice in one line. The stored string stays as it is: it is the only
+ * truth left for a rail the product has retired (#1466), and the screen is the thing that should
+ * stop repeating itself.
+ *
+ * The prefix is the RAW TYPE TOKEN, not the display name - a test against "Vodafone Cash" would
+ * never match a mask that says "vodafone". A separator has to follow the token, so a mask that
+ * merely starts with the same letters ("vodafoneish •••• 1") is left alone, and the match is
+ * case-insensitive because the frozen vocabulary and the enum never agreed on case.
+ *
+ * A mask that does not begin with the token is returned exactly as stored. That is the trap the row
+ * named: a mask frozen from an older vocabulary may lead with a word the current enum no longer
+ * uses, and stripping a word off it would be editing the record rather than the screen.
+ */
+export const requestMaskWithoutRail = (
+  methodType: string | null | undefined,
+  mask: string | null | undefined,
+): string => {
+  const stored = String(mask ?? "").trim();
+  const type = String(methodType ?? "").trim();
+  if (!stored || !type) return stored;
+  const lowered = stored.toLowerCase();
+  const token = type.toLowerCase();
+  if (!lowered.startsWith(token)) return stored;
+  // The character after the token has to be a separator: a space, a dot, a middot, a dash or a
+  // colon. Anything else means the mask starts with a longer word that merely shares the prefix.
+  const next = stored.charAt(type.length);
+  if (!/[\s.\u00b7\u2022\-:]/.test(next)) return stored;
+  // Strip the token and the separator after it - but never the bullet, which is the mask itself:
+  // "vodafone•••• 5678" loses the word and keeps every dot.
+  return stored.slice(type.length).replace(/^[\s.\u00b7\-:]+/, "");
+};
+
 export const cannotBePaidYet = (row: { capability?: Destination["capability"] }): boolean =>
   row?.capability?.payable === false;
 
@@ -2111,7 +2148,7 @@ const WithdrawalsPage = () => {
                           value is kept beside it, because that is the only truth left for a
                           rail the product has retired. */}
                       {row.methodType
-                        ? `${destinationNameOf(row.methodType)} · ${row.methodMasked ?? "—"}`
+                        ? `${destinationNameOf(row.methodType)} · ${requestMaskWithoutRail(row.methodType, row.methodMasked) || "—"}`
                         : (row.methodMasked ?? "—")}
                     </td>
                     <td className="block px-0 py-1 md:table-cell md:px-6 md:py-4">
