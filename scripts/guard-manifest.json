@@ -114,6 +114,11 @@
       "documented": "DEPLOY.md",
       "why": "A pre-deploy gate, not a build check: it asks the database whether any order holds more than one open case, and the open-case index refuses to build until it passes. It needs a live database, so it cannot run in CI."
     },
+    "order-event-seq-duplicates.js": {
+      "kind": "manual",
+      "documented": "DEPLOY.md",
+      "why": "A pre-deploy gate, not a build check: it asks the database whether any order's log already holds two events at the same seq, and a unique index on (orderId, seq) cannot be built over a log that does. It needs a live database holding real rows, so it cannot run in CI - a scan against the CI container's empty collection answers 0 and means nothing. DEPLOY.md step 12 runs it by hand against the deployment's own database."
+    },
     "typecheck-lib.js": {
       "kind": "library",
       "why": "The checks the type-check gate makes, shared by scripts/typecheck.js and tests/unit/typecheck-gate.spec.ts so the local gate and ci.yml cannot drift. Not runnable on its own."

@@ -250,6 +250,17 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
    Rows written before the column existed carry no value in it, so the lookup cannot find them by it: they are reached by an exact probe for the stored address, and a successful login fills in both fields. That is why the backfill (setting `emailNormalised` from `email` on every row) comes after this cut rather than before it, and why the unique index is sparse until it has run.
 
+12. The order log's sequence, `order_events (orderId, seq)` unique. The writer derives `seq` from the order's version in the same transaction that writes it, and on a row whose version stored BSON null that derivation can take a number the log already holds: the insert succeeds and the log reads `[1, 1]`, and every reader that folds the log with `orderBy seq desc take 1` then picks between two rows at one number. Nothing in the database refuses it - the collection carries only `_id_`. A unique compound index turns the duplicate into a refused write, and MongoDB refuses to build it over a log that already holds one, so the check first:
+
+       node scripts/order-event-seq-duplicates.js      # must exit 0; otherwise it lists the pairs
+
+   Exit 1 lists each duplicate pair with the row ids and kinds, and a person decides which row is the real event: the repair is not to delete one, because the kinds are money facts and a fold that loses one states a different order. Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean. It takes `DATABASE_URL` from the environment like the checks above, writes nothing, and sends one aggregation: group by `{orderId, seq}` and keep the pairs holding more than one row.
+
+   It has to run against the deployment's own database - the one holding real rows - because a scan of an empty or local collection answers 0 and says nothing about the data the index would be built over. No connection string lives in this repository: whoever holds the deployment's `DATABASE_URL` runs it, the same way the checks above are run.
+
+   The index itself is not in the schema yet. This step is what has to pass before one is added, and the cut that adds it is its own change: a unique index on this collection is the first thing in the database that refuses a duplicate `seq`, so it goes in on a scan that came back 0 rather than beside it.
+
+
 ## 2a. Backfill legacy defaults
 
 Run this after any schema change that adds a required field with a default (and once for the current schema). A row written before the default existed has the field absent, and Prisma does not match an absent required field in a `where`, so those rows drop out of filters and counters. The script sets the default on rows where the field is absent or null, and leaves every row that already has a value alone:
