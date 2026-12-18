@@ -60,13 +60,28 @@ const clientFor = (refundStatus: string) => {
   const orders = [order(refundStatus)];
   return {
     orders: {
-      findMany: async ({ where }: any) =>
-        orders.filter((row) => {
+      // The hold reads the shop's order ids through the raw pipeline first, because `shopId` holds
+      // both an ObjectId and a plain string, and then re-reads those orders through the typed
+      // select. A double that answers only findMany by shopId answers the read this cut removed:
+      // the ids come back empty, the hold is zero, and the case passes over nothing.
+      // The states are in the pipeline's own $match now, not in the typed read, so this answers
+      // the match it is given rather than every row the shop holds.
+      aggregateRaw: async ({ pipeline }: any = {}) => {
+        const states = pipeline?.[0]?.$match?.refundStatus?.$in;
+        return orders
+          .filter((row) => (Array.isArray(states) ? states.includes(row.refundStatus) : true))
+          .map((row) => ({ _id: { $oid: String(row.id) } }));
+      },
+      findMany: async ({ where }: any) => {
+        const ids = where?.id?.in;
+        return orders.filter((row) => {
+          if (Array.isArray(ids) && !ids.map(String).includes(String(row.id))) return false;
           if (where?.shopId && row.shopId !== where.shopId) return false;
           const list = where?.refundStatus?.in;
           // The list decides the population, exactly as the query does.
           return Array.isArray(list) ? list.includes(row.refundStatus) : true;
-        }),
+        });
+      },
     },
     // The hold reads the rows on the raw path, because `shopId` is an `@db.ObjectId` column that
     // holds the plain string as well and a typed filter can only match one of the two forms.
@@ -137,7 +152,12 @@ describe("the reservation hold", () => {
 describe("the hold, when the shop's rows hold the other id form", () => {
   it("counts the rows a typed read would miss, and holds the seller's share", async () => {
     const client = {
-      orders: { findMany: async () => [order("pending")] },
+      orders: {
+        // The order ids now come from the raw pipeline, which is the whole point of this case: the
+        // typed read below it is handed those ids rather than the shop column.
+        aggregateRaw: async () => [{ _id: { $oid: ORDER } }],
+        findMany: async () => [order("pending")],
+      },
       ledger_entries: {
         // What the database answers a typed read whose filter was cast to the other type.
         findMany: async () => [],

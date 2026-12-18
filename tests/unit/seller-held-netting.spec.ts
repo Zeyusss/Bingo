@@ -28,7 +28,17 @@ const clientOf = (
   orders: Array<{ id: string }>,
   rows: Array<Record<string, unknown>>,
 ) => ({
-  orders: { findMany: jest.fn(async () => orders) },
+  orders: {
+    // The hold reads the shop's order ids through the raw pipeline first (both id types) and then
+    // the orders by id, so this answers both halves: without aggregateRaw the hold is zero and
+    // every case here would pass over nothing.
+    aggregateRaw: jest.fn(async () => orders.map((row) => ({ _id: { $oid: String(row.id) } }))),
+    findMany: jest.fn(async ({ where }: any = {}) => {
+      const ids = where?.id?.in;
+      if (!Array.isArray(ids)) return orders;
+      return orders.filter((row) => ids.map(String).includes(String(row.id)));
+    }),
+  },
   ledger_entries: {
     findMany: jest.fn(async () => rows),
     // The reserved-refund hold reads on the raw path, because `shopId` is an `@db.ObjectId`

@@ -402,10 +402,18 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
     };
     const client: any = {
       orders: {
-        findMany: jest.fn(async ({ where }: any) => {
-          const states = where?.refundStatus?.in ?? [];
-          if (String(where?.shopId) !== String(live.shopId)) return [];
-          return states.includes(live.refundStatus) ? [{ ...live }] : [];
+        // The hold reads the shop's order ids through the raw pipeline first (both id types) and
+        // then the orders by id, so the states are filtered in the pipeline and the typed read
+        // answers the ids it was handed. A double that answers only findMany by shopId reports a
+        // hold of zero, which is the defect the row is about, dressed as a pass.
+        aggregateRaw: jest.fn(async ({ pipeline }: any = {}) => {
+          const states = pipeline?.[0]?.$match?.refundStatus?.$in ?? [];
+          return states.includes(live.refundStatus) ? [{ _id: { $oid: String(live.id) } }] : [];
+        }),
+        findMany: jest.fn(async ({ where }: any = {}) => {
+          const ids = where?.id?.in;
+          if (Array.isArray(ids) && !ids.map(String).includes(String(live.id))) return [];
+          return [{ ...live }];
         }),
       },
       // The hold reads the ledger on the raw path, because `shopId` is an `@db.ObjectId` column

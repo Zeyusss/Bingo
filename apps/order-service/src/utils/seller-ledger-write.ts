@@ -1257,8 +1257,40 @@ export const reservedRefundHoldMinorForShop = async (
   shopId: string,
   client: any = prisma,
 ): Promise<number> => {
+  // Both types on the shop as well, and for the same reason the ledger read below does it on
+  // its own column: `orders.shopId` is `@db.ObjectId` and live rows hold the plain string too.
+  // For one shop in the scratch database that is 40 refund-ish orders split 34 objectId-typed
+  // and 6 string-typed, so a typed read here sees one half of the shop - and since the ledger
+  // read below it is now correct over whatever orders this returns, the hold is computed
+  // correctly over the wrong population. Prisma cannot express `$in: [{ $oid }, string]`
+  // against an `@db.ObjectId` field, so the match is the raw pipeline `orderIdEitherType`
+  // builds, the idiom this service already uses on order_cases, order_events and the ledger
+  // rows below.
+  //
+  // The ids only. The orders themselves are then read through the typed select above, so this
+  // function keeps one projection list: a raw `$project` of ORDER_LEDGER_SELECT would be a
+  // second copy of it, and the comment on that list says why a column missing from it is the
+  // one direction that must never happen.
+  const rawOrderIds = await client.orders.aggregateRaw({
+    pipeline: [
+      {
+        $match: {
+          shopId: orderIdEitherType(shopId),
+          refundStatus: { $in: [...RESERVATION_REFUND_STATES] },
+        },
+      },
+      { $project: { _id: 1 } },
+    ],
+  });
+  if (!Array.isArray(rawOrderIds)) {
+    throw new Error(`orders for shop ${shopId}: the database reply was not a list of rows`);
+  }
+  const orderIds = (rawOrderIds as any[])
+    .map((row) => String((parseMongoValue(row) as Record<string, any>)?._id ?? ""))
+    .filter(Boolean);
+  if (orderIds.length === 0) return 0;
   const orders = (await client.orders.findMany({
-    where: { shopId, refundStatus: { in: [...RESERVATION_REFUND_STATES] } },
+    where: { id: { in: orderIds } },
     select: ORDER_LEDGER_SELECT,
   })) as OrderForLedger[];
   if (orders.length === 0) return 0;

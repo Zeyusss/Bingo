@@ -10,7 +10,10 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     withdrawal_requests: { findUnique: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
     ledger_entries: { findMany: jest.fn() },
-    orders: { findMany: jest.fn() },
+    // The reserved-refund hold reads the shop's order ids through the raw pipeline first, then the
+    // orders through the typed select. A double that answers only findMany reports a hold of zero -
+    // a silent wrong answer rather than a throw.
+    orders: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 
@@ -69,7 +72,7 @@ const fakeClient = (
       // is about that. Null is the ordinary shape: nothing else holds it.
       findFirst: jest.fn(async () => opts.rival ?? null),
     },
-    orders: { findMany: jest.fn(async () => []) },
+    orders: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     wallet_locks: {
       upsert: jest.fn(async () => ({ shopId: "shop_1", serial: 1 })),
     },
