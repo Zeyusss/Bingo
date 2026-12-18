@@ -203,6 +203,45 @@ describe("getRefundsNeedingAttention", () => {
     expect(row.settleKind).toBeNull();
   });
 
+  // The row cannot know whether its order has a history, so the queue tells it - and the answer has
+  // three values, because a read that can return nothing has to say which nothing it returned.
+  //
+  // An order created through the app always writes order_placed, so a row with no events did not come
+  // through the app. The queue still shows it: hiding a row that holds money is the worse failure. It
+  // marks it instead, and the marker is what stops a person trusting a row the system cannot account
+  // for.
+  it("says which rows have no history, and says nothing on the rows that do", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "with-history", status: "Paid", refundStatus: "manual", total: 50000 },
+      { id: "without-history", status: "Paid", refundStatus: "manual", total: 50000 },
+    ]);
+    db.orders.count.mockResolvedValue(2);
+    db.order_events.findMany.mockResolvedValue([{ orderId: "with-history" }]);
+
+    const res = await call();
+    const rows = body(res).orders;
+
+    expect(rows.find((row: any) => row.id === "with-history").historyMissing).toBe(false);
+    expect(rows.find((row: any) => row.id === "without-history").historyMissing).toBe(true);
+  });
+
+  it("answers 'could not tell' rather than 'no history' when the read itself fails", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "any-order", status: "Paid", refundStatus: "manual", total: 50000 },
+    ]);
+    db.orders.count.mockResolvedValue(1);
+    // Once, not for good: this double is shared with the routes that read the log, and a permanent
+    // rejection here would fail cases that have nothing to do with this one.
+    db.order_events.findMany.mockRejectedValueOnce(new Error("database is down"));
+
+    const res = await call();
+    // The row still renders, and still holds its money - that is the decision this row records. What
+    // changes is that the marker says the history could not be read rather than that there is none.
+    expect(body(res).orders[0].historyMissing).toBeNull();
+    // Put the double back the way the rest of the file expects it.
+    db.order_events.findMany.mockResolvedValue([]);
+  });
+
   it("holds the refunds a person has to act on, and the ones retrying cannot fix", async () => {
     await call();
 

@@ -10,6 +10,19 @@ import { formatEgp } from "@packages/utils/currency";
 import { refundOwedOf } from "@packages/utils/order-status";
 
 export interface RefundQueueRow {
+  /**
+   * Whether the order behind this row has no history at all, and null when the server could not
+   * read it.
+   *
+   * The screen cannot derive this: the row carries no event count, and an empty list on the client
+   * would mean "not fetched" as often as "nothing written". An order created through the app always
+   * writes order_placed, so a row with no events did not come through the app - a seed, a hand
+   * insert or a restored dump - and a person about to move money on it is owed that fact.
+   *
+   * Three answers rather than two, because a marker that went quiet on a database hiccup would be
+   * worse than no marker: the person would trust the row. null says "we could not tell".
+   */
+  historyMissing?: boolean | null;
   id: string;
   /**
    * The label the rest of admin prints for this order, "ORD-1044". Absent on a row

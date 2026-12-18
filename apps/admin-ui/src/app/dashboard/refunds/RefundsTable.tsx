@@ -127,6 +127,36 @@ const RefundsTable = ({
                 start on the figure this queue exists to show. Below `lg` it reads as a
                 left-aligned paragraph that wraps; from `lg` up it is the column it was. */}
             <div className="flex shrink-0 flex-col items-start gap-1 text-left lg:items-end lg:text-right">
+              {/* The row's history, in the block the person acts from rather than in a footnote: a
+                  warning someone can act without reading is not a warning, and this queue is worked
+                  fast. Two sentences, because there are two facts and they are different - the order
+                  has nothing on record, or the read that would have told us did not answer.
+
+                  It claims no cause. "Nothing here says why" is the whole of what the row supports:
+                  a seed, a hand insert and a lost history look identical from here, and a sentence
+                  that picked one would be a guess about somebody's money.
+
+                  It is not a guard and it is not a second warning beside the reference field: the
+                  reference is what keeps the action safe while the history is unexplained, so the
+                  marker names it in the same breath instead of standing apart from it. Nothing is
+                  disabled, nothing asks for an extra click. */}
+              {row.historyMissing === true ? (
+                <div
+                  data-history-missing
+                  className="max-w-[42ch] text-xs text-amber-700 whitespace-normal"
+                >
+                  This order has no history on record. Nothing here says why - record the reference
+                  when you move money on it.
+                </div>
+              ) : row.historyMissing === null ? (
+                <div
+                  data-history-missing="unknown"
+                  className="max-w-[42ch] text-xs text-amber-700 whitespace-normal"
+                >
+                  This order's history could not be read just now, so nothing here says whether it
+                  has one. Record the reference when you move money on it.
+                </div>
+              ) : null}
               {row.handPayoutBlocked ? (
                 // The figure is the invitation. On a row the bank has already
                 // refunded there is nothing to send, so the cell says what happened
