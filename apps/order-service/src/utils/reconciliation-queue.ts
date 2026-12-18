@@ -457,11 +457,51 @@ export const escalateReconciliation = async (
     }
 
     const title = "Money is still held on a payment that needs reconciliation";
+    // The one reason in this queue where the held money may be a completed sale rather than money
+    // that should go back. Which figure is larger decides what a person is looking at, and the
+    // standing instruction below is wrong in both directions here: refunding the excess pays back a
+    // sale the shop completed and leaves the buyer the goods, and refunding less than was captured
+    // leaves the shop owed. So this reason gets its own sentence and no instruction to refund.
+    //
+    // The orders' total is re-read rather than carried on the record: an order's total is written at
+    // checkout and does not move afterwards, so this is the same figure the capture was compared
+    // against, and the record keeps the shape every other arm writes.
+    let capturedMismatchSentence = "";
+    let capturedMismatchInstruction: string | null = null;
+    if (record.reason === "captured_amount_mismatch" && record.amountMinor && record.orderIds?.length) {
+      try {
+        const rows = await db.orders.findMany({
+          where: { id: { in: record.orderIds } },
+          select: { total: true },
+        });
+        if (rows.length > 0) {
+          const ordersMinor = Math.round(
+            rows.reduce((sum: number, row: any) => sum + Number(row.total ?? 0), 0) * 100,
+          );
+          const capturedText = `${(record.amountMinor / 100).toFixed(2)} EGP`;
+          const ordersText = `${(ordersMinor / 100).toFixed(2)} EGP`;
+          capturedMismatchSentence =
+            ordersMinor > record.amountMinor
+              ? `The orders on this session total ${ordersText}, more than the ${capturedText} the provider captured, so the shop was paid less than its orders record.`
+              : `The provider captured ${capturedText}, more than the ${ordersText} the orders on this session total, so the excess has no order behind it.`;
+        }
+      } catch (error) {
+        // The notice is worth more than the sentence: an unreadable order table must not stop the
+        // escalation it was going to add a line to.
+        log.warning(
+          `[reconciliation] could not read the order totals for payment ${record.intentId}: ${(error as Error)?.message}`,
+        );
+      }
+      capturedMismatchInstruction =
+        "Check the captured figure against the orders before moving any money: the money here may be a sale that completed.";
+    }
     const message =
       `Payment ${record.intentId ?? "unknown"} ${situation} after ${hours}h. ` +
       `Why it is queued: ${record.kind}${record.reason ? ` (${record.reason})` : ""}. ` +
       `Checkout session ${record.sessionId ?? "unknown"}, order(s) ${record.orderIds.join(", ") || "none"}. ` +
-      `Check the payment in Stripe and refund it, or record why it stands. This notice repeats daily until the payment is settled.` +
+      (capturedMismatchSentence ? `${capturedMismatchSentence} ` : "") +
+      `${capturedMismatchInstruction ?? "Check the payment in Stripe and refund it, or record why it stands."} ` +
+      `This notice repeats daily until the payment is settled.` +
       markerAheadSentence;
 
     try {

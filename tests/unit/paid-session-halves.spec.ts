@@ -8,7 +8,7 @@ import { transactionView } from "../helpers/interactive-transaction-fixture";
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hget: jest.fn(), hset: jest.fn() },
 }));
 jest.mock("@packages/libs/prisma", () => {
   // The version the order's row moves to: the row carries 1, so the write lands on 2, and a second
@@ -64,6 +64,7 @@ import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
 (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import redis from "@packages/libs/redis";
+import { RECONCILIATION_QUEUE_KEY } from "../../apps/order-service/src/utils/reconciliation-queue";
 import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
@@ -84,11 +85,17 @@ const makeRes = () => {
 const pending = { id: "o1", status: "pending_payment", total: 100, items: [] };
 const abandoned = { id: "o2", status: "abandoned", total: 50, items: [] };
 
-const run = async () => {
+const run = async (amountReceived?: number) => {
   webhooks.constructEvent.mockReturnValue({
     id: "evt_1",
     type: "payment_intent.succeeded",
-    data: { object: { id: "pi_1", metadata: { sessionId: "session-1", userId: "user-1" } } },
+    data: {
+      object: {
+        id: "pi_1",
+        ...(amountReceived === undefined ? {} : { amount_received: amountReceived }),
+        metadata: { sessionId: "session-1", userId: "user-1" },
+      },
+    },
   });
   const res = makeRes();
   const next = jest.fn();
@@ -395,5 +402,41 @@ describe("a success on a session the buyer already replaced", () => {
 
     expect(processRefund).not.toHaveBeenCalled();
     expect(completeOrders).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The ordinary capture arm of the same belt. The trap is the array: this arm splits the session
+// before it writes anything, so a capture that exceeds the completed total is what a half-stranded
+// session looks like rather than a disagreement. The second case below is exactly that shape.
+describe("what the provider captured against what the session's orders total", () => {
+  it("queues a person when the capture and the session's orders disagree", async () => {
+    // pending 100 + abandoned 50 = 150.00 EGP, against a capture of 275.00.
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+
+    await run(27500);
+
+    expect(cache.hset).toHaveBeenCalledTimes(1);
+    const [key, field, raw] = cache.hset.mock.calls[0];
+    expect(key).toBe(RECONCILIATION_QUEUE_KEY);
+    expect(field).toBe("evt_1");
+    const record = JSON.parse(raw);
+    expect(record.kind).toContain("ordinary capture");
+    expect(record.reason).toBe("captured_amount_mismatch");
+    expect(record.amountMinor).toBe(27500);
+    expect(record.orderIds).toEqual(["o1", "o2"]);
+  });
+
+  it("stays quiet when the capture equals the whole session, even with one order stranded", async () => {
+    // The trap, made falsifiable: o3 cannot complete because its stock is gone, so the completed
+    // total is nothing and the capture equals the whole session. A sum over completableOrders would
+    // fire here on an honest session; the sum over `orders` must not.
+    const threeUnits = { ...pending, id: "o3", items: [{ productId: "p1", quantity: 3 }] };
+    db.orders.findMany.mockResolvedValue([threeUnits]);
+    db.stock_reservations.findMany.mockResolvedValue([]);
+
+    await run(10000);
+
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(cache.hset).not.toHaveBeenCalled();
   });
 });
