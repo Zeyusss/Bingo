@@ -16,6 +16,7 @@ import {
   requestWithdrawal,
   listShopWithdrawals,
   adminWithdrawalQueue,
+  adminShopsWithoutALiveDestination,
   adminDecideWithdrawal,
   adminVerifyWithdrawalDestination,
   sellerCancelWithdrawal,
@@ -606,6 +607,26 @@ const adminWithdrawalsQueueLimiter = rateLimit({
   },
 });
 
+// The shops-without-a-live-destination read gets its own bucket rather than the queue's: it is a
+// second request on the same page load, and sharing the queue's thirty-a-minute would have halved
+// the page loads an admin gets without telling them why.
+const adminShopsWithoutALiveDestinationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  store: new RedisRateLimitStore("order-admin-shops-without-live-destination"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.admin?.id || req.user?.id
+      ? `admin-${req.admin?.id ?? req.user?.id}`
+      : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many reads of the shops with no live destination. Please wait a minute and try again.",
+    retryAfter: 60,
+  },
+});
+
 router.get(
   "/seller/payout-destinations",
   isAuthenticated,
@@ -658,6 +679,17 @@ router.get(
   isAdmin,
   adminWithdrawalsQueueLimiter,
   adminWithdrawalQueue
+);
+// The shops that cannot withdraw at all - every destination retired, or none saved - which the
+// queue cannot show because it lists requests. Read-only, and its own shape: a shop with a
+// balance and no request is not a queue row, and a bigger queue payload would have made one
+// count mean two things.
+router.get(
+  "/admin/shops-without-a-live-destination",
+  isAuthenticated,
+  isAdmin,
+  adminShopsWithoutALiveDestinationLimiter,
+  adminShopsWithoutALiveDestination
 );
 // The platform's decision on one request. Every action is legal from exactly one state and
 // the write is a conditional update on it, so two admins working the queue at once produce

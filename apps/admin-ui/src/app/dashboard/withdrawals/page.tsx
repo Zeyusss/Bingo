@@ -5,6 +5,7 @@ import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state"
 import { toast } from "react-hot-toast";
 import { CheckCircle2, ChevronRight, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import ShopsWithoutALiveDestination from "./ShopsWithoutALiveDestination";
 import { CONFIRM_UNKNOWN_MESSAGE } from "../../../utils/write-outcome";
 import { formatEgp } from "@packages/utils/currency";
 import {
@@ -624,6 +625,11 @@ const WithdrawalsQueuePage = () => {
           </button>
         </div>
       ) : null}
+
+      {/* The other half of the retired-rail story: the queue above lists requests, and a shop
+          with a balance and no request is not a row on it. Its own read, so the queue's payload
+          stays request-shaped and its count keeps meaning one thing. */}
+      <ShopsWithoutALiveDestination railLabels={retiredRailLabels} />
 
       <div className="mt-6 rounded-2xl border border-gray-200 bg-white shadow-sm max-[1199px]:border-0 max-[1199px]:bg-transparent max-[1199px]:shadow-none">
         <Table containerClassName="max-[1199px]:!bg-none" className="max-[1199px]:block">
