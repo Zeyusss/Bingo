@@ -355,3 +355,25 @@ it("sits on the drawer rung, below the modal it can open", () => {
   // was hardcoded at z-20, painted underneath the sheet.
   expect(scrim.style.zIndex).toBe("50");
 });
+
+it("names the price slider after the value it sets, not after the section it sits in", async () => {
+  // The reviewer's a11y tree read the slider as slider "1000" with no name at both widths, after
+  // #1987 fixed the close control and the Min/Max spinbuttons. A control that announces a number and
+  // nothing else tells a screen reader user neither what it sets nor that it is a price.
+  //
+  // Named after the Max Price label rather than the section's heading: the slider moves `maxPrice`,
+  // while the heading names a range that holds min and max - and that heading sits inside the
+  // section's toggle button, so it is already that button's name. Borrowing it gave one button and
+  // one slider the same computed name, which is a worse announcement than the bare number was.
+  //
+  // Asserted as the computed name, because that is the fact a screen reader meets: it reds on a
+  // dangling reference, and it reds when the label is reworded, which is intended - the words are
+  // part of what the control says.
+  render(sheet());
+  // The range arrives with the facets, so the slider exists one read after the render.
+  const slider = await screen.findByRole("slider", { name: "Max Price" });
+  expect(slider.getAttribute("aria-labelledby")).toBe("search-filters-max-price-label");
+  // The section keeps its own name: no slider borrows it.
+  expect(screen.queryAllByRole("slider", { name: "Price Range" })).toHaveLength(0);
+  expect(screen.getAllByRole("button", { name: "Price Range" })).toHaveLength(1);
+});

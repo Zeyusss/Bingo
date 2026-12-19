@@ -426,7 +426,11 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                           />
                         </div>
                         <div className="flex-1">
-                          <label htmlFor="search-filters-max-price" className="block text-xs text-gray-500 mb-1">
+                          <label
+                            id="search-filters-max-price-label"
+                            htmlFor="search-filters-max-price"
+                            className="block text-xs text-gray-500 mb-1"
+                          >
                             Max Price
                           </label>
                           <input
@@ -440,8 +444,14 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                         </div>
                       </div>
                       <div className="px-1">
+                        {/* Named after the value it sets rather than the section it sits in: this
+                            slider moves `maxPrice`, while the heading above names a range that holds
+                            min and max - and that heading sits inside the section's toggle button, so
+                            it is already that button's name. Pointing at the Max Price label keeps one
+                            copy of the words and leaves each control its own name. */}
                         <input
                           type="range"
+                          aria-labelledby="search-filters-max-price-label"
                           min={filterData.priceRange.min}
                           max={filterData.priceRange.max}
                           value={filters.maxPrice || filterData.priceRange.max}
