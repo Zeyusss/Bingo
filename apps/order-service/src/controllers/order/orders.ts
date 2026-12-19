@@ -8313,7 +8313,22 @@ export const cancelOrder = async (
                 actorId: req.user?.id ?? null,
                 discriminator: `undo:${order.status}`,
                 position: "rowVersion",
-                data: { status: order.status, deliveryStatus: order.deliveryStatus ?? null },
+                data: {
+                  status: order.status,
+                  deliveryStatus: order.deliveryStatus ?? null,
+                  // Why this cancellation did not stand. The order goes back to exactly what it
+                  // was, so there is no money field to carry the answer and no refund record to
+                  // hang it on - and without it the row reads as a cancel that simply did not
+                  // happen. The admin path records the same provider answer as a hand refund and
+                  // this one recorded nothing, so the buyer's "contact support" pointed at
+                  // silence: the fact that would let a person help existed only in a log line
+                  // that had already rolled. Measured on the running stack: a permanent 400 from
+                  // the provider produced events cancelled then cancellation_reverted with no
+                  // mention of the provider anywhere in either.
+                  refundRefusedByProvider: true,
+                  refundRefusal:
+                    "The payment provider refused the refund, so nothing was sent and the cancellation was undone.",
+                },
               },
               {
               // The row must still be the one this request cancelled and queued a refund on, and
