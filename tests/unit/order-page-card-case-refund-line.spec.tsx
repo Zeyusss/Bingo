@@ -34,11 +34,13 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import {
+  REFUND_PENDING_SENTENCE,
   REFUND_UNVERIFIED_SENTENCE,
   partialRefundSentence,
   refundLineFor,
 } from "../../packages/utils/refund-copy";
 import { formatEgp } from "../../packages/utils/currency";
+import { stateCarriesMoneyFact } from "../../packages/utils/order-state";
 
 const CREATED_AT = "2026-12-01T10:00:00Z";
 
@@ -211,14 +213,20 @@ const caseLinePrinted = (sentence: string) => async () => {
   );
 };
 
-it("says the failure sentence when the case says the automatic refund failed", async () => {
+it("says the failure sentence once when the case says the automatic refund failed", async () => {
   route(cardOrder({ refundStatus: null, refundSettledMinor: 0 }), "failed");
 
   render(<OrderPage />);
   await caseLinePrinted(refundLineFor("failed", "card"))();
 
   const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
-  expect(page).not.toContain("has been refunded to your payment method");
+  // This case used to assert the absence of "has been refunded to your payment method" - a string
+  // this row cannot produce, because the completion claim is gated on a settled figure above zero
+  // and the fixture settles nothing. The absence was satisfied by construction, so it proved
+  // nothing about the guards. Counted instead, on the sentence the row does print: a second
+  // account of the same refund, from any arm, takes the first count from 1 to 2.
+  expect(page.split(refundLineFor("failed", "card")).length - 1).toBe(1);
+  expect(page.split("Refund:").length - 1).toBe(1);
 });
 
 it("says the owed sentence when the case says a person owes the money", async () => {
@@ -326,4 +334,116 @@ it("does not print a case sentence beside the view's own failure sentence", asyn
 
   render(<OrderPage />);
   await noCaseLine(refundLineFor("manual_pending", "card"), refundLineFor("failed", "card"));
+});
+
+// --- The fold gate, and the rows that isolate it -------------------------------------------------
+//
+// `!stateCarriesMoneyFact` and the comparison with the view's line are two guards on the same
+// paragraph, and either one suppresses it alone. A fixture where both hold cannot say which one is
+// working - which is how this gate went unpinned: the case at the top of this file uses a fold whose
+// sentence IS the case's sentence, so the comparison covers for the gate and removing the gate
+// changes nothing the test can see.
+//
+// The first two rows below are the ordinary shape: the order's own `refundSettledMinor` is 0, so the
+// refund view is silent and the comparison has nothing to compare against. They differ in one field,
+// the fold's money fact, so the first must print the case sentence and the second must not - and the
+// pair is the proof that the sentence comes from the case read rather than from a read that merely
+// happened, because the printed half is the same payload printed.
+const foldRow = (moneyState: string, refundedMinor: number, sentence: string) => ({
+  ...cardOrder({ refundStatus: null, refundSettledMinor: 0 }),
+  orderHeadline: { label: "Paid", sentence, buyerUpdate: true, stateSentence: sentence },
+  state: {
+    status: "Paid",
+    deliveryStatus: "Placed",
+    moneyState,
+    headline: "placed",
+    paymentTerms: "prepaid",
+    problemOpen: false,
+    problemResolved: false,
+    caseOpen: false,
+    refundedMinor,
+    unknownKinds: [],
+  },
+});
+const FOLD_LINE = partialRefundSentence(formatEgp(200), formatEgp(500));
+
+it("prints the case sentence on a row whose fold carries no money fact", async () => {
+  // The control, and an ordinary row: nothing refunded, no refund event, so the fold has nothing to
+  // say and the case is the only account of the money.
+  const plain = foldRow("paid", 0, "The shop has your payment and is getting the order ready.");
+  expect(stateCarriesMoneyFact(plain.state as any)).toBe(false);
+  route(plain, "failed");
+
+  render(<OrderPage />);
+  await caseLinePrinted(refundLineFor("failed", "card"))();
+  expect(caseCalls()).toBe(1);
+
+  const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
+  // The printed half of the pair, counted the same way: the case sentence once, and the fold's own
+  // sentence at its measured count. That count is 2 on this row and not 1 because the fold's
+  // sentence is both the headline and the state's own line - a fact about this fixture, measured
+  // here rather than assumed, and the number a duplicate would push to 3.
+  expect(page.split(refundLineFor("failed", "card")).length - 1).toBe(1);
+  expect(page.split("The shop has your payment and is getting the order ready.").length - 1).toBe(2);
+});
+
+it("does not print the case sentence when the fold carries a money fact with nothing settled", async () => {
+  // The tripwire, on a state a healthy system reaches: a committed refund the sweep has not settled
+  // yet. `refund_pending` is in the money-fact list, the fold prints its own sentence, the order's
+  // column is empty so the refund view is silent, and the comparison therefore has nothing to
+  // compare against. Only `!stateCarriesMoneyFact` stands between the buyer and a second account of
+  // the money - it is the arm doing the work on this row, and the only guard here that no neighbour
+  // covers. The stand-down arms cannot fire: the view is silent, so none of them is reached.
+  const pending = foldRow("refund_pending", 0, REFUND_PENDING_SENTENCE);
+  expect(stateCarriesMoneyFact(pending.state as any)).toBe(true);
+  route(pending, "failed");
+
+  render(<OrderPage />);
+  await waitFor(() => expect(caseCalls()).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
+  expect(page).toContain(REFUND_PENDING_SENTENCE);
+  expect(page).not.toContain(`Refund: ${refundLineFor("failed", "card")}`);
+  // The failure mode is two accounts of one payment, and the second account can arrive in different
+  // words - a later change that printed the case's failure line beside the fold's would leave the
+  // assertion above green and the buyer reading the same refund twice. So each account form is
+  // counted rather than implied, and the count is on the forms this row can actually produce: the
+  // fold's own sentence once, the case sentence never, and the completion claim never. `Refund:` is
+  // not counted here because the fold's account is the headline line and carries no such label.
+  expect(page.split(REFUND_PENDING_SENTENCE).length - 1).toBe(1);
+  expect(page.split(refundLineFor("failed", "card")).length - 1).toBe(0);
+  expect(page.split("has been refunded to your payment method").length - 1).toBe(0);
+});
+
+it("does not double-account on a log that carries a settled figure with no column behind it", async () => {
+  // Not a coherent partly-refunded order: the fold says 200.00 EGP came back and the order's own
+  // column says nothing did. `apps/order-service/src/utils/order-events-replay.ts` files exactly
+  // that disagreement - a log that decided a settled figure with no column behind it - and fixing it
+  // is that check's work, not this paragraph's. The UI can still be handed the row, so it is
+  // asserted here not to print two accounts of one payment.
+  //
+  // This row isolates the gate exactly as the tripwire above does, and for the same reason: the
+  // refund view is built from the order's column, and that column is 0 here, so the view is silent
+  // and no stand-down arm is reached - the `partial` arm cannot fire on a row whose column carries
+  // nothing. What separates the two rows is where the state comes from, not which guard holds them:
+  // the tripwire is a state a healthy system reaches, and this one is a state it should not. Both
+  // are held so a regression on either is caught.
+  const drifted = foldRow("partly_refunded", 20000, FOLD_LINE);
+  expect(stateCarriesMoneyFact(drifted.state as any)).toBe(true);
+  route(drifted, "failed");
+
+  render(<OrderPage />);
+  await waitFor(() => expect(caseCalls()).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
+  expect(page).toContain(FOLD_LINE);
+  expect(page).not.toContain(`Refund: ${refundLineFor("failed", "card")}`);
+  // Counted for the reason the tripwire row gives: the fold's pair once, the case sentence never,
+  // and the completion claim never. The gate suppresses here, not the `partial` arm - that arm needs
+  // the order's column to carry the figure, and this column is 0.
+  expect(page.split(FOLD_LINE).length - 1).toBe(1);
+  expect(page.split(refundLineFor("failed", "card")).length - 1).toBe(0);
+  expect(page.split("has been refunded to your payment method").length - 1).toBe(0);
 });
