@@ -220,7 +220,7 @@ const ALLOW = [
     fn: "cancelOrder",
     stmt: "prisma.orders.updateMany({ where: refundRecordWhere({ orderId: order.id, statusAsRead: order.refundStatus ?? null, refundedMinor: order.refundedMinor ?? null, refundSettledMinor: (order as any).refundSettledMinor ?? null, }), data: nothingToSend ? nothingOwedRecord() : { refundStatus: \"manual\", ...(queued.owedMinor === null || !isSendableRefundMinor(queued.owedMinor) ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: queued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: queued.baseMinor, }), refundNote: \"The payment provider's answer for this order could not be attributed to it, so the refund needs a person: check the provider before sending anything.\", }, })",
     reason: "The cancel door records the no-provider, partial and unattributable rail as the hand refund the queue reads, which is the shape the case door already writes for the same rail (rule 3060) - so this is one writer in a second door, not a new writer. The count is not read because a zero means the row was not at the status this write pinned: the where is the door own record filter, pinned to the status and the two figures the route read, so a settlement landing during the provider round trip matches nothing rather than queueing a stale cap. A zero there is the pin working. Re-keyed on 2026-12-19: the arm now writes no refund record at all when there is nothing left to send - the cap is only written when it is sendable, and a row with no status and nothing to send keeps `refundStatus: null` with a note saying nothing is owed - so this write routes money only when there is money to route. The status being null is what makes that safe: a case reservation raises the committed figure with nothing moving and carries `manual_pending`, where a zero cap is a real debt.",
-    fnHash: "016e182123f79bce",
+    fnHash: "a83b8bd500196071",
     claimHash: "f20793da550a703e",
   },
   {
@@ -230,7 +230,7 @@ const ALLOW = [
     stmt: "prisma.orders.updateMany({ where: refundRecordWhere({ orderId: order.id, statusAsRead: order.refundStatus ?? null, refundedMinor: order.refundedMinor ?? null, refundSettledMinor: (order as any).refundSettledMinor ?? null, }), data: refusedNothingToSend ? nothingOwedRecord() : { refundStatus: \"manual\", ...(refusedQueued.owedMinor === null || !isSendableRefundMinor(refusedQueued.owedMinor) ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: refusedQueued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: refusedQueued.baseMinor, }), refundNote: \"The payment provider refused the refund-state request permanently, so the refund needs a person: check the provider before sending anything.\", }, })",
     reason:
       "The second arm of the same door: a provider that refuses the refund-state request permanently. Rule 3060 is why it writes the same record and the same word as the unattributable arm - two doors onto one rail speak one vocabulary - so this is one writer in a second statement, not a new writer. The count is not read for the same reason as the entry above: a zero means the row was not at the status this write pinned, which is the pin working. It was `pending` until this cut, on a rail whose own comment said asking again would be refused again, which spent a day of sweep retries before a person saw it.",
-    fnHash: "016e182123f79bce",
+    fnHash: "a83b8bd500196071",
     claimHash: "8092ba6654aa2737",
   },
   {

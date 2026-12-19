@@ -507,3 +507,42 @@ it("gives the coupon use back to the buyer's allowance when the team cancels", a
     data: { count: { decrement: 1 } },
   });
 });
+
+it("drives the door's unreadable arm, so the flag it passes is pinned by a case and not just by the copy", async () => {
+  // The flag lives at the call site, and a call site is exactly where a wrong positional boolean
+  // hides: this case drives the route, so dropping the flag from `notifyCancellation` or from
+  // `cancelledMessage` puts the old sentence back on both surfaces and reds here. Without it the
+  // new spec's coverage of `buyerRefundCopy` would stay green with the door wired to nothing.
+  processRefund.mockRejectedValue(new Error("provider timeout"));
+  refundAlreadyIssued.mockResolvedValue("provider-unreadable");
+
+  const res = await cancel();
+  const body = await res.json();
+
+  expect(res.status).toBe(200);
+  // The watching sentence, which is the one this arm is honest with: the provider was not read, so
+  // nothing accepted the refund, and nobody has the row yet because the next sweep looks again.
+  expect(body.message).toContain(
+    "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+  );
+  // The two claims this arm must not make: that a provider accepted the refund, and a window.
+  expect(body.message).not.toContain("accepted by the payment provider");
+  expect(body.message).not.toContain("statement");
+  // And the hand-payment promise, which is the cash arm's false claim on a read nobody made.
+  expect(body.message).not.toContain("pays these back by hand");
+
+  // The notification carries the same sentence, from the same flag: the toast and the notice are
+  // two call sites of one rule, and the bug this fixes was them disagreeing.
+  const buyerNote = db.notifications.create.mock.calls
+    .map((c: any) => c[0].data)
+    .find((d: any) => d.receiverId === "buyer-1");
+  expect(buyerNote).toBeTruthy();
+  expect(buyerNote.message).toContain("We are still watching it, and if we cannot confirm it, our team takes it over.");
+  expect(buyerNote.message).not.toContain("accepted by the payment provider");
+  expect(buyerNote.message).not.toContain("pays these back by hand");
+  // The title is the one thing on this path the flag actually moves: on a card order the message
+  // is the watching sentence either way, because the door passes no follow-up. So this assertion is
+  // what pins the notification's routing - delete the flag from `notifyCancellation` and the title
+  // goes back to "We are still confirming your refund".
+  expect(buyerNote.title).toContain("checking");
+});
