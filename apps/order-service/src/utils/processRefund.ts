@@ -395,7 +395,7 @@ export const processRefund = async (
               : "provider-unattributable",
         message:
           already === "provider-refused"
-            ? "The payment provider refused the refund request (a permanent failure, not an outage), so a person has to send it."
+            ? "The payment provider refused the refund-state check (a permanent failure, not an outage), so nobody can say whether a refund already exists for this order. Check the provider's dashboard before sending anything: if a refund is already there, paying by hand pays the buyer twice."
             : already === "partial"
               ? "The provider already holds part of this order's money as a refund, so a person has to settle the rest."
               : "The provider holds a live refund on this payment that cannot be attributed to this order, so a person has to settle it.",
@@ -526,11 +526,13 @@ export const processRefund = async (
  * no-provider     = there is no card provider to ask (cash on delivery, paymob,
  *                   or no payment intent on record). A person settles it.
  *
- * provider-refused = the provider answered the request with a failure that asking
+ * provider-refused = the provider answered the CHECK with a failure that asking
  *                   again cannot change (an invalid request, a refused key). No
- *                   refund was issued, and none will be by retrying this: a
- *                   person settles it. Told apart from "provider-unreadable"
- *                   because that one ends when the provider is reachable again.
+ *                   refund was issued, and none will be by retrying this - but
+ *                   nobody can say whether the provider already holds one, so a
+ *                   person looks there before settling by hand. Told apart from
+ *                   "provider-unreadable" because that one ends when the provider
+ *                   is reachable again.
  *
  * "provider-unreadable" is the answer no caller may act on beyond waiting and
  * asking again, and every caller switches on all seven so the compiler fails when
