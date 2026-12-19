@@ -16,12 +16,22 @@ import { transactionView } from "../helpers/interactive-transaction-fixture";
 
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
-jest.mock("@packages/libs/prisma", () => ({
+jest.mock("@packages/libs/prisma", () => {
+  // Which transaction each write went through. The pin below is about the CONSEQUENCE - the order
+  // closed and its log carrying the money, both committed together - so the case asserts that
+  // directly instead of counting writes.
+  const txState: { inTransaction: boolean; writes: Array<{ op: string; inTransaction: boolean }> } = {
+    inTransaction: false,
+    writes: [],
+  };
+  const record = (op: string) => txState.writes.push({ op, inTransaction: txState.inTransaction });
+  return {
   __esModule: true,
   default: {
+    __txState: txState,
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "507f1f77bcf86cd799439011": 1, "order-1": 1 }),
-    order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => { record("order_events.create"); return args?.data ?? {}; }) },
+    orders: { findUnique: jest.fn(), updateMany: jest.fn(async () => { record("orders.updateMany"); return { count: 1 }; }) },
     users: { findUnique: jest.fn() },
     products: { findMany: jest.fn() },
     stock_reservations: { findMany: jest.fn() },
@@ -30,7 +40,8 @@ jest.mock("@packages/libs/prisma", () => ({
     reconciliation_work_items: { updateMany: jest.fn() },
     $transaction: jest.fn(),
   },
-}));
+  };
+});
 
 // The seller's reversal for this refund is a mock here: this suite owns the order's own record.
 // What it must not become is a real write against the prisma double above, which knows nothing
@@ -70,10 +81,15 @@ const db = prisma as any;
 
 const STAMP = new Date("2026-12-06T08:00:00.000Z");
 
+// The row's version is read from the raw-command double's own store, not pinned to 1: the two
+// halves of this fixture have to model the same world, and a constant here is a row that never
+// moves while the double's store climbs - which is what made a second append in one transaction
+// look like a concurrent writer.
+const rowVersion = () => Number((db?.$runCommandRaw?.versions?.get("order-1") ?? 1));
 const stampedOrder = (over: Record<string, any> = {}) => ({
   id: "order-1",
   status: "abandoned",
-  stateVersion: 1,
+  stateVersion: rowVersion(),
   sessionId: "session-1",
   shopId: "shop-1",
   userId: "buyer-1",
@@ -123,7 +139,15 @@ beforeEach(() => {
   db.stock_reservations.findMany.mockResolvedValue([]);
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
-  db.$transaction.mockImplementation(async (fn: any) => fn(transactionView(db)));
+  db.$transaction.mockImplementation(async (fn: any) => {
+    db.__txState.inTransaction = true;
+    try {
+      return await fn(transactionView(db));
+    } finally {
+      db.__txState.inTransaction = false;
+    }
+  });
+  db.__txState.writes.length = 0;
   // No expiry queue row for these orders: the close matches nothing and the order's own write is
   // what these cases are about.
   db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 0 });
@@ -133,13 +157,30 @@ it("puts the provider-confirmed refund on the order's own record, in the write t
   // A hand refund in the provider writes nothing on the order, so the clear is the
   // only writer here - and the amount has to land where reports read it.
   refundStateAtProvider.mockResolvedValue("succeeded");
-  db.orders.findUnique.mockResolvedValue(stampedOrder());
+  db.orders.findUnique.mockImplementation(async () => stampedOrder());
 
   const { res } = await call();
 
   expect(res.status).toHaveBeenCalledWith(200);
-  // One write: a second one could leave an order closed with no refund on it.
-  expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+  // The count that stood here was a proxy for one consequence: a second write could leave an order
+  // closed with no refund on it. Inside this transaction that cannot happen - the close and its log
+  // commit or abort together - and the append needs a write of its own, because every event append
+  // moves the order's version. So the consequence is pinned directly rather than the proxy: the order
+  // is closed, the log carries the money this write moved, and every write went through the same
+  // transaction. The extra write is the log's version move, not a second refund.
+  const settled = db.order_events.create.mock.calls
+    .map((c: any[]) => c[0].data)
+    .filter((d: any) => d?.kind === "refund_settled");
+  expect(settled).toHaveLength(1);
+  // 30000 here because this row settles nothing before the write: it pins the consequence (the log
+  // carries the money, the order is closed, both in one transaction), not the increment. The row that
+  // distinguishes an increment from a total is in clear-reconciliation.spec, where the column and the
+  // marker already stand at 20000 and the event must say 10000 against a 30000 total.
+  expect(settled[0].data).toMatchObject({ amountMinor: 30000 });
+  const close = db.orders.updateMany.mock.calls[0][0];
+  expect(close.data).toMatchObject({ status: "Cancelled", refundedMinor: 30000 });
+  expect(db.__txState.writes.length).toBeGreaterThanOrEqual(2);
+  expect(db.__txState.writes.every((w: any) => w.inTransaction)).toBe(true);
   const write = closeWrite();
   expect(write.data).toEqual(
     expect.objectContaining({
@@ -174,7 +215,7 @@ it("completes the record when the order knew of a smaller refund than the provid
   // records a tenth of it. The full amount is what is true, and the write is
   // pinned to the value it read so it cannot land on a different one.
   refundStateAtProvider.mockResolvedValue("succeeded");
-  db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 10000 }));
+  db.orders.findUnique.mockImplementation(async () => stampedOrder({ refundedMinor: 10000 }));
 
   const { res } = await call();
 
@@ -192,7 +233,7 @@ it("leaves an amount the order already records alone, and still states the outco
   // now refused before the amount is read, because that is the shape the expiry writer leaves
   // on an order it still owes the buyer. The arm this case pins is the one with no status, and
   // that is also the clear's main path.
-  db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 30000 }));
+  db.orders.findUnique.mockImplementation(async () => stampedOrder({ refundedMinor: 30000 }));
 
   const { res } = await call();
 
@@ -218,7 +259,7 @@ it("writes nothing when the guarded close matches no row", async () => {
   // answers a lost claim with 409 and a reload; that is what keeps this from
   // overwriting a refund someone else recorded.
   refundStateAtProvider.mockResolvedValue("succeeded");
-  db.orders.findUnique.mockResolvedValue(stampedOrder());
+  db.orders.findUnique.mockImplementation(async () => stampedOrder());
   db.orders.updateMany.mockResolvedValue({ count: 0 });
 
   const { res } = await call();

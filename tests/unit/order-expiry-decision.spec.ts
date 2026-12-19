@@ -13,6 +13,7 @@
 //     it was charged is reachable, and equality would make it fail its own target forever;
 //   - "no refund on the record" includes an amount owed back, because an order that still says money
 //     is owed is an order money was taken on.
+import { deriveOrderState } from "@packages/utils/order-state";
 import {
   ALREADY_CANCELLED_SENTENCE,
   ALREADY_REFUNDED_SENTENCE,
@@ -414,6 +415,27 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number 
         return { count: state.orderWriteCount };
       },
     },
+    // The refund landings append their order event in this transaction, so the client has to answer
+    // the writer's reads and its create: the log's highest seq, a key it already holds, and the
+    // event itself. The clear's own harness carries the same three, which is what makes the two
+    // suites assert the same writer rather than two mock shapes.
+    order_events: {
+      findMany: async (args: any) => {
+        calls.push({ model: "order_events", op: "findMany", args, inTransaction });
+        return state.orderEvents ?? [];
+      },
+      findUnique: async (args: any) => {
+        calls.push({ model: "order_events", op: "findUnique", args, inTransaction });
+        const key = args?.where?.idempotencyKey;
+        return (state.orderEvents ?? []).find((e: any) => e.idempotencyKey === key) ?? null;
+      },
+      create: async (args: any) => {
+        calls.push({ model: "order_events", op: "create", args, inTransaction });
+        const row = args?.data ?? {};
+        state.orderEvents = [...(state.orderEvents ?? []), row];
+        return row;
+      },
+    },
     reconciliation_work_items: {
       findUnique: async (args: any) => {
         calls.push({ model: "reconciliation_work_items", op: "findUnique", args, inTransaction });
@@ -424,6 +446,17 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number 
         if (state.rowWriteThrows) throw new Error("row write failed");
         return { count: state.row ? 1 : 0 };
       },
+    },
+    // The event writer moves the row's version with a raw findAndModify, so the transaction client
+    // has to answer it: a row carrying the version the write lands on, never an empty value - the
+    // writer refuses that shape on purpose, because a row with no version is the state it removes.
+    $runCommandRaw: async (command: any) => {
+      calls.push({ model: "$runCommandRaw", op: "raw", args: command, inTransaction });
+      // The version this write lands on, which is the row's own: the writer computes the number it
+      // expects from the row it read and refuses a value past it, so answering a higher one is the
+      // "another writer moved this order" refusal rather than a landing.
+      const landed = Number(state.stateVersion ?? 1);
+      return { n: 1, ok: 1, value: { stateVersion: landed }, cursor: { firstBatch: [] } };
     },
     $transaction: async (fn: any) => {
       inTransaction = true;
@@ -760,6 +793,80 @@ describe("a refund this decision records reaches the seller's ledger", () => {
 
     expect(result.landing).toBe("cancel");
     expect(writer()).not.toHaveBeenCalled();
+  });
+});
+
+describe("a refund this decision records says so in the order's log", () => {
+  // The column moves and, before this cut, the log never heard about it, so the row carried a settled
+  // figure with no event behind it. These cases assert against what the double REMEMBERED being
+  // written - the event's own fields and its count - not against the fact that a call happened,
+  // which a double that shrugs would satisfy.
+  const settledEvents = (state: any) =>
+    (state.orderEvents ?? []).filter((e: any) => e?.kind === "refund_settled");
+  const priorSettled = (amountMinor: number) => ({
+    seq: 1,
+    kind: "refund_settled",
+    actorType: "system",
+    at: new Date("2026-12-01T10:00:00.000Z"),
+    data: { amountMinor, full: false },
+  });
+
+  it("appends the increment, not the figure the row now holds", async () => {
+    // The column already stands at the total - which is what makes this landing fire at all - and
+    // the marker is 10000 behind it, so the increment is the marker's shortfall and the column does
+    // not move. A writer that appended the figure the row holds would write 30000; a writer that
+    // appended the column's increment would write 0. This row says 10000.
+    const order = {
+      ...PENDING_STAMPED,
+      total: 300,
+      refundStatus: "refunded",
+      refundedMinor: 30000,
+      refundSettledMinor: 20000,
+    };
+    const { client, state } = fakeClient({ order });
+    state.orderEvents = [priorSettled(20000)];
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+    expect(result.landing).toBe("cancel_refunded");
+
+    const appended = settledEvents(state).slice(1);
+    expect(appended).toHaveLength(1);
+    expect(appended[0].data).toMatchObject({ amountMinor: 10000 });
+    // The log's sum is the column's figure: 20000 it already carried, 10000 this write moved.
+    const folded = deriveOrderState(state.orderEvents as any);
+    expect(folded?.refundedMinor).toBe(30000);
+  });
+
+  it("writes one event when the same decision is applied twice", async () => {
+    // The branch this drives is `cancel_refunded` (decision `payment_refunded`), and it is the one
+    // that passes no refund ids - so its key is the figure fallback, and the second run has to find
+    // its own event rather than append another.
+    const order = {
+      ...PENDING_STAMPED,
+      total: 300,
+      refundStatus: "refunded",
+      refundedMinor: 30000,
+      refundSettledMinor: 20000,
+    };
+    const { client, state } = fakeClient({ order });
+    state.orderEvents = [priorSettled(20000)];
+
+    await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+    const afterFirst = settledEvents(state).length;
+    await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+
+    expect(afterFirst).toBe(2);
+    expect(settledEvents(state)).toHaveLength(2);
+    // One event for this write, and the arm its key came from: this site passes no refund ids by
+    // design, so it must sit on the figure fallback. A `toBeDefined()` here would be true whatever
+    // the key was - the empty-string fallback is defined - and would say nothing about the arm.
+    const appended = settledEvents(state)[1];
+    // The arm the key came from, not merely that a key exists: this site passes no refund ids by
+    // design, so its key must be the figure fallback `provider-refund:raise:<increment>:<markerAfter>`.
+    // If someone later threads the sweep's refund ids through, the key becomes `provider-refund:<id>`
+    // and this reds - which is the point, because the site would have moved onto the other arm.
+    const key = String(appended.idempotencyKey ?? "");
+    expect(key).toMatch(/provider-refund:raise:\d+:\d+$/);
   });
 });
 

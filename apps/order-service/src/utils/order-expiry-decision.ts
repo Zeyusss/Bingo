@@ -45,6 +45,7 @@ import { stampedOrderStatuses } from "./reconciliation-statuses";
 import { ORDER_EXPIRY_QUEUE, ORDER_EXPIRY_REASON_CODES } from "./order-expiry-escalation";
 import { reconciliationKindOf } from "@packages/utils/reconciliation-reason";
 import { cancelOrderClaim } from "./order-cancel";
+import { appendRefundSettledIn, orderTotalMinor } from "./order-refund-record";
 import { releaseReservation } from "./stock-reservation";
 import { captureStateAtProvider, isUnsupportedCaptureRail, type CaptureState } from "./payment-capture";
 
@@ -803,6 +804,42 @@ const syncRefundReversalIfRecorded = async (
   await syncSellerLedgerInTransaction(orderId, tx, { refundEventId: "expiry-decision-refund" });
 };
 
+/**
+ * The order-log side of the two landings that record a refund.
+ *
+ * `cancel_refunded` and `refund_recorded` move `orders.refundedMinor` to the order's total and, until
+ * this, appended nothing - the column said the money was back and the log said nothing had settled.
+ * The append joins this transaction, after the order's own CAS, so a rolled-back decision appends
+ * nothing and a retry finds its own event by key rather than writing a second one.
+ *
+ * The amount is the increment the marker gained - not the column's shortfall, which on the row beside
+ * this one is zero because the column already stands at the total. An order that already carried part
+ * of its refund appends the rest, and the log's sum lands on the marker, which this same write takes
+ * to the column. This site passes no refund ids by design -
+ * the reading that established the money is back happened a step earlier in the sweep - so the key
+ * falls back to the figures this write moved, which is why the double-drive case beside this file
+ * exists: a second run with the same input must find its own event, not write another.
+ */
+const appendRefundSettledForLanding = async (
+  tx: any,
+  fresh: any,
+  landing: string,
+  data: any,
+): Promise<void> => {
+  if (landing !== "cancel_refunded" && landing !== "refund_recorded") return;
+  await appendRefundSettledIn(tx, {
+    orderId: String(fresh.id),
+    markerBeforeMinor: Number(fresh.refundSettledMinor ?? 0),
+    markerAfterMinor: data?.refundSettledMinor ?? fresh.refundSettledMinor ?? 0,
+    // The order's total in minor units, the same idiom the case path uses: `fresh.total` is EGP, and
+    // passing it here beside the clear's `refund.totalMinor` was a 100x disagreement between two call
+    // sites on one money parameter. `full` is what the fold reads for `refunded` versus
+    // `partly_refunded`, so the disagreement would have become a wrong money state.
+    totalMinor: orderTotalMinor(fresh.total),
+    refundIds: null,
+  });
+};
+
 const decideInTransaction = async (
   tx: any,
   input: ApplyExpiryDecisionInput,
@@ -847,12 +884,14 @@ const decideInTransaction = async (
       operatorId: input.actorId,
     });
     if (!claimed) throw new OrderMovedDuringDecision();
+    await appendRefundSettledForLanding(tx, fresh, plan.landing, write.data);
     await syncRefundReversalIfRecorded(tx, fresh.id, plan.landing);
     return fromPlan(plan, input.decision, fresh);
   }
 
   const moved = await tx.orders.updateMany({ where: write.where, data: write.data });
   if (moved.count !== 1) throw new OrderMovedDuringDecision();
+  await appendRefundSettledForLanding(tx, fresh, plan.landing, write.data);
   await syncRefundReversalIfRecorded(tx, fresh.id, plan.landing);
   return fromPlan(plan, input.decision, fresh);
 };

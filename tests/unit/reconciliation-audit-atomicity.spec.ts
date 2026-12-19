@@ -105,11 +105,16 @@ const harness = (order: Record<string, any>, auditFails: boolean) => {
           }),
       },
     );
+  // The version the row reports has to be the one the raw double's store holds, not a constant: a
+  // constant row beside a climbing store is one double modelling two worlds, and the second event
+  // append in a transaction then looks like a concurrent writer.
+  const rawDouble: any = require("../helpers/raw-command").rawCommandDouble({ "507f1f77bcf86cd799439011": 1 });
+  const versionNow = () => Number(rawDouble?.versions?.get("507f1f77bcf86cd799439011") ?? 1);
   const tx: any = new Proxy(
     {
       order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-      $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "507f1f77bcf86cd799439011": 1 }),
-      orders: { updateMany: jest.fn(writeOrder) , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
+      $runCommandRaw: rawDouble,
+      orders: { updateMany: jest.fn(writeOrder), findUnique: jest.fn(async () => ({ stateVersion: versionNow() })) },
       audit_logs: { create: jest.fn(auditCreate) },
     },
     {

@@ -45,7 +45,7 @@ import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
-import { orderEventKey, recordOrderEventIn } from "./order-events";
+import { orderEventKey, recordOrderEventIn, recordOrderEventOnly } from "./order-events";
 import { deriveOrderState } from "@packages/utils/order-state";
 import { storedHeadlineEvent } from "./order-headline";
 import { readOrderLog, type OrderLogRowsClient } from "./order-log-rows";
@@ -131,6 +131,77 @@ export const logMovementClaim = (input: {
   logger.warning(
     `Order ${input.orderId} (${input.where}): refund(s) ${named} at ${input.amountMinor} minor units - ${what}: ${candidates}. ${then}`,
   );
+};
+
+/**
+ * The order-log side of a refund write: the event that says the money moved.
+ *
+ * It takes the order's id, the settled marker before and after this write, the order's total in
+ * minor units, and the refund ids when the caller has them. It appends one `refund_settled` event
+ * whose amount is the marker's increment. The discriminator is the
+ * refund's identity when the caller has it, and otherwise the figures this write moved.
+ *
+ * The append goes through `recordOrderEventOnly`, which writes the event's projection onto the row
+ * (`stateProjection`), `lastEventAt` and the row's version, and takes no claim - its where is the
+ * row's id. It does not write `refundSettledMinor`: the fold's fields are listed in
+ * `OrderStateFields` in `packages/utils/order-state.ts`, and that column is not one of them.
+ *
+ * The caller calls it inside the transaction that moved the row, and after that move.
+ */
+export const appendRefundSettledIn = async (
+  tx: any,
+  input: {
+    orderId: string;
+    /** The settled marker before this write. The log sum IS this marker, so the increment is its. */
+    markerBeforeMinor: number;
+    /** The settled marker after this write: an absolute figure, or the writer's increment shape. */
+    markerAfterMinor: number | { increment?: number; set?: number } | null;
+    totalMinor: number;
+    refundIds?: (string | null | undefined)[] | null;
+  },
+): Promise<void> => {
+  const markerBefore = Math.max(0, Math.round(Number(input.markerBeforeMinor ?? 0)));
+  // The marker the write leaves, in either shape `settledMarkerFor` produces: an absolute figure on a
+  // markerless row, or an increment on a row that already carries one. Reading it as a number alone
+  // turns the increment shape into NaN, which is how this line first failed - the append then wrote
+  // an amount nobody could explain rather than refusing.
+  const markerAfterInput = (() => {
+    const raw: any = input.markerAfterMinor;
+    if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
+    if (raw && typeof raw === "object") {
+      if (typeof raw.set === "number") return Math.max(0, Math.round(raw.set));
+      if (typeof raw.increment === "number") return Math.max(0, Math.round(markerBefore + raw.increment));
+    }
+    return markerBefore;
+  })();
+  // The MARKER's increment, not the column's. `refundSettledMinor` is the projection of the
+  // `refund_settled` events, so the amount that takes the log to the column is what the marker
+  // moved - the same number `raiseRefundedMinorToTotal` writes as `movedMinor`, and the same one
+  // `settledMarkerFor` adds to the marker in this same write. The column's shortfall
+  // (`total - refundedMinor`) equals it only on a row whose column and marker already agree, which
+  // is why the healthy fixture cannot tell the two apart and a drifted one has to.
+  const increment = Math.max(0, markerAfterInput - markerBefore);
+  if (increment === 0) return;
+  const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0).sort();
+  const markerAfter = markerAfterInput;
+  const discriminator =
+    ids.length > 0 ? `provider-refund:${ids.join("+")}` : `provider-refund:raise:${increment}:${markerAfter}`;
+  // Inside the caller's transaction, and after the caller's own write of the columns.
+  await recordOrderEventOnly(tx, {
+    orderId: input.orderId,
+    kind: "refund_settled",
+    actorType: "system",
+    actorId: null,
+    discriminator,
+    at: new Date(),
+    data: {
+      amountMinor: increment,
+      full: input.totalMinor > 0 && markerAfter >= input.totalMinor,
+      caseId: null,
+      refundKey: ids.length === 1 ? ids[0] : null,
+    },
+  });
+  return;
 };
 
 /**
