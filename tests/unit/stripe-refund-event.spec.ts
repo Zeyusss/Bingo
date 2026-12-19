@@ -8,7 +8,11 @@ const { resetRawCommandDoubles } = require("../helpers/raw-command");
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hset: jest.fn(), hgetall: jest.fn(), hdel: jest.fn() },
+  // `hget` is here because the queue's writer reads its record before it writes one, and a double
+  // without the method does not answer "no record" - it throws, and the writer now refuses a record
+  // it could not read rather than replacing it. A fixture that leaves the method out fails as a
+  // refusal several frames away from the case that queued the payment.
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hset: jest.fn(), hget: jest.fn().mockResolvedValue(null), hgetall: jest.fn(), hdel: jest.fn() },
 }));
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {

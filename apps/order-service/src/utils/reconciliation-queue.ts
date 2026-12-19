@@ -85,12 +85,36 @@ export const recordReconciliation = async (
 ): Promise<ReconciliationRecord> => {
   const cache = input.redis ?? redis;
   let existing: ReconciliationRecord | null = null;
+  // Two failures on this read, and only one of them means "no record".
+  //
+  // A record that will not parse is replaced by this one: the fields below are the whole record, and
+  // losing the clock of a corrupt entry loses nothing.
+  //
+  // A fault on the READ is not that. The empty catch this replaces turned a Redis outage into "no
+  // record", so the write below replaced a record whose clock it could not see - resetting
+  // `createdAt`, which keeps the payment from ever reaching an hour old, and `lastEscalatedAt`, which
+  // lets it escalate twice in a day. The queue is the only pointer a person has to an unsettled
+  // payment, so a fault here may not become an absence: it propagates, and the caller's retry does
+  // the work with the record it can then read. A caller with no retry behind it (a sweep that will
+  // come round again) should catch this, skip the item and name the payment in its own log rather
+  // than treating the failure as a record it may overwrite.
+  let raw: string | null = null;
   try {
-    const raw = await cache.hget(RECONCILIATION_QUEUE_KEY, input.eventId);
-    if (raw) existing = JSON.parse(String(raw));
-  } catch {
-    // A record that will not parse is replaced by this one: the fields below are
-    // the whole record, and losing the clock of a corrupt entry loses nothing.
+    raw = await cache.hget(RECONCILIATION_QUEUE_KEY, input.eventId);
+  } catch (error: any) {
+    throw new Error(
+      `the reconciliation record for event ${input.eventId} could not be read (${error?.message ?? error}), ` +
+        `so this write would replace a record it cannot see - refusing to lose its clock`,
+      { cause: error },
+    );
+  }
+  if (raw) {
+    try {
+      existing = JSON.parse(String(raw));
+    } catch {
+      // A record that will not parse is replaced by this one: the fields below are
+      // the whole record, and losing the clock of a corrupt entry loses nothing.
+    }
   }
   const record: ReconciliationRecord = {
     eventId: input.eventId,
