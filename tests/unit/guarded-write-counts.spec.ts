@@ -165,7 +165,8 @@ const SCHEMA = {
     "recoveryEmailLastAttemptAt", "recoveryEmailUnavailableAt", "checkoutExpiresAt", "deliveredAt", "deliveryConfirmedAt",
     "deliveryConfirmReminderSentAt", "deliveryConfirmReminderAttemptedAt", "deliveryDisputedAt", "deliveryDisputeNote", "items", "shop",
     "isDeleted", "deletedAt", "refundStatus", "refundUnattributedAt", "refundedMinor",
-    "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "platformFeeMinor",
+    "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "refundProviderRefusedAt",
+    "platformFeeMinor",
     // The list the marker's money is named in, and the tombstone beside it. The raise reads both
     // inside its transaction, so a double that does not know them rejects the read the way Prisma
     // would and the caller reads that rejection as "nothing settled".

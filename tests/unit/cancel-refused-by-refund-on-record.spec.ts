@@ -516,6 +516,46 @@ describe("a cancel on an order that has already had money back", () => {
     expect(adminRefundAlerts()).toBeGreaterThan(0);
   });
 
+  // The fact the buyer's failure sentence needs, and the reason it is a column rather than a
+  // reading of the note: the note is prose, and `refundFailed` on the buyer's page could only be
+  // chosen from a CASE's refundStatus - so this door, which makes the provider call with no case
+  // behind it, left the buyer reading only that the money was owed.
+  it("records the refusal when the provider answered that it will not send this refund", async () => {
+    mockProcessRefund.mockResolvedValueOnce({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-refused",
+      message: "Stripe refused the refund for this payment.",
+    });
+    const res = await runCancel(paidCardOrder);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    expect(write.refundProviderRefusedAt).toBeInstanceOf(Date);
+  });
+
+  // The other side, and the reason the condition is the provider's answer rather than the
+  // outcome: `no-provider` is the same `manual` row with nothing to ask, so a sentence claiming
+  // an automatic attempt was made and failed would be false on it - the cash constraint in the
+  // same words, on the card-shaped row.
+  it("records no refusal when there was no provider to ask", async () => {
+    mockProcessRefund.mockResolvedValueOnce({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "no-provider",
+      message: "No paymentIntentId on record - process refund manually in Stripe dashboard.",
+    });
+    const res = await runCancel({ ...paidCardOrder, paymentIntentId: null });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    expect(write.refundProviderRefusedAt).toBeNull();
+  });
+
   it("still cancels an order with no refund on it at all", async () => {
     const res = await runCancel(paidCardOrder, {
       events: [{ seq: 1, kind: "receipt_confirmed", actorType: "buyer", at: new Date(), data: null }],
