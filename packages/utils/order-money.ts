@@ -38,6 +38,15 @@
 // fully refunded card order leaves no fee behind, and a partial refund leaves the
 // same share of the fee that the buyer left behind.
 //
+// A cash order is the other side of this, and the asymmetry is the rule rather
+// than a gap: the platform takes no commission on money the seller collected at
+// the door - `recordedFeeMinor` answers 0 for it, and nothing writes the column
+// for a cash order - so a cash refund has no fee share to return. The seller's
+// earning falls by the whole amount refunded and the platform gives nothing
+// back, because it took nothing. The card fee is a share of a sale the platform
+// processed; cash has no such share, and a reader should not take one rail's
+// split for the other's rule.
+//
 // The rate is still imported by `packages/utils/platform-fee` for the intent and
 // for nothing else; nothing here recomputes a fee from it. A row whose fee was
 // never recorded - one written before the column existed, or one whose write in
