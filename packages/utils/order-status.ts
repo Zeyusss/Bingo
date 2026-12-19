@@ -765,12 +765,20 @@ export const refundOwedOf = (order: {
 // reconciliation queue asks it of the row it is about to complete, so the list
 // lives here where the service and the screen both read it.
 //
-// "failed" and "manual_settled" are absent because they are case-row states: both
-// are written only on order_cases (case-decision.ts:676, :413), never on
-// orders.refundStatus.
+// "failed" is absent because it is a case-row state written only on order_cases
+// (case-decision.ts:676, :413), never on orders.refundStatus.
+//
+// "manual_settled" is here for the same reason "unverified" is: it is a case-row state
+// too, and it is in the list because the question these readers ask is "is a refund on
+// the record", not "what does the order's column say". It used to be answered by a
+// special case in `hasRefundOnRecord` (refund-on-record.ts), which is the shape that
+// makes a vocabulary lie: the status says the refund is settled and two of its three
+// writers paid nobody, so the word alone cannot say who paid - the ledger does, and every
+// reader that needs the payer already consults it (`ledgerNamesAPayer`). One definition
+// here instead of a list and an exception.
 //
 // "unverified" is a decision: the refund was committed and only the provider's answer is
 // missing. Outside this list, `hasRefundOnRecord` answers false for it, so a person can
 // record "nothing was taken" over money that was committed and may already be back, and
 // the reconciliation clear can complete an order whose money is in the refund path.
-export const REFUND_DECIDED_STATES = ["pending", "manual", "manual_pending", "refunded", "disputed", "unverified"];
+export const REFUND_DECIDED_STATES = ["pending", "manual", "manual_pending", "manual_settled", "refunded", "disputed", "unverified"];

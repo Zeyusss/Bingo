@@ -31,9 +31,6 @@ export const hasRefundOnRecord = (order: RefundRecordFacts): boolean => {
   const status = String(order.refundStatus ?? "");
   return (
     (status !== "" && REFUND_DECIDED_STATES.includes(status)) ||
-    // "manual_settled" is not in the decided list but it is a status case-decision uses for a
-    // refund the buyer's bank already paid back, so it is a refund on the record like the rest.
-    status === "manual_settled" ||
     Number(order.refundedMinor ?? 0) > 0 ||
     Number(order.refundOwedMinor ?? 0) > 0
   );

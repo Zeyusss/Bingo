@@ -50,3 +50,15 @@ it("does not answer from the settled marker alone", () => {
   const markerOnly = { ...afterAttribution, refundedMinor: null, refundSettledMinor: 10000 };
   expect(hasRefundOnRecord(markerOnly)).toBe(false);
 });
+
+it("answers yes for a case status the ledger decides the payer of, with no figure on the row", () => {
+  // `manual_settled` is written on order_cases, by three writers, and two of them paid nobody -
+  // the lost-chargeback close and the provider-paid close. It is a refund on the record either
+  // way: nothing more may be decided on that money. The answer used to come from a special case
+  // in `hasRefundOnRecord`; it now comes from the decided list, and this case holds the answer
+  // so the deletion of that special case cannot quietly turn the word into "no refund".
+  expect(hasRefundOnRecord({ refundStatus: "manual_settled" })).toBe(true);
+  // And the payer is not this reader's question: the word says a refund is on the record, and
+  // the ledger says who sent it. That separation is why one word can serve three writers.
+  expect(hasRefundOnRecord({ refundStatus: "manual_settled", refundedMinor: 0, refundOwedMinor: 0 })).toBe(true);
+});
