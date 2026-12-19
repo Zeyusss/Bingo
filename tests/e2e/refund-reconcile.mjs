@@ -139,7 +139,10 @@ export const refundReconcileChecks = async ({ check, expect, prisma, stripeStub,
     expect(creates(from).length === 0, `${creates(from).length} refund creates, expected none`);
     expect(r.state === "pending", `state is ${r.state}`);
     const after = await row(order.id);
-    expect(after.refundStatus === "pending", `refundStatus is ${after.refundStatus}`);
+    // The row a provider could not be read for is marked `unverified`, not left `pending`: it is a
+    // question about the money rather than an answer, and the sweep asks it again on every pass.
+    // The intent of this case is unchanged - nothing was decided and no attempt was counted.
+    expect(after.refundStatus === "unverified", `refundStatus is ${after.refundStatus}, a row nobody could read was left as an ordinary pending refund`);
     expect((after.refundAttempts ?? 0) === 0, `an outage counted ${after.refundAttempts} attempts`);
   });
 };
