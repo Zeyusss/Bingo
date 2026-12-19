@@ -169,11 +169,14 @@ describe("the refusals a money screen sends", () => {
     // something: the cart on the checkout, the action the reader just took on the gateway, and
     // the seller's own panel on the admin repair.
     //
-    // Out of this set's reach and named so the next reader knows: `CASE_NOTE_UNRECOGNISED_STATUS`
-    // in `apps/order-service/src/controllers/order/cases.ts` still tells a buyer to reload, and
-    // that one is not settled the same way - there the reload is what re-reads a case status this
-    // build does not recognise. It is not in `MONEY_REFUSALS` or `EDGE_REFUSALS`, so this ban
-    // does not cover it, and widening the ban means answering that case first.
+    // Out of this set's reach, and answered in its own module: `CASE_NOTE_UNRECOGNISED_STATUS`
+    // in `apps/order-service/src/controllers/order/cases.ts` used to tell a buyer to reload a
+    // case whose status this build does not recognise. Nothing notifies anyone on that arm, so
+    // the sentence now says the fact, says nothing was written, and names the contact page - a
+    // destination the buyer has - instead of promising a person had been told. It is not in
+    // `MONEY_REFUSALS` or `EDGE_REFUSALS`, so this ban still does not cover it; widening the ban
+    // to the whole tree is a different cut, because the two sets are what a site can be added to
+    // without looking.
     for (const { site, sentence } of [...SITES, ...EDGE_SITES]) {
       expect({ site, reload: /reload|refresh the page/i.test(sentence) }).toEqual({
         site,
