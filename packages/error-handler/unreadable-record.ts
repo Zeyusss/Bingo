@@ -22,6 +22,19 @@
  * everyone would send a buyer to a screen they cannot open, which is the defect this row is
  * about, one audience over.
  *
+ * **And the admin's sentence names the destination, not "this screen".** The route cannot know
+ * which admin screen raised it: `GET /cases/:orderId` is called from the cases dashboard and from
+ * the admin order page (`CaseRefundPanel`), and the panel is only on the first. "On this screen"
+ * was true on the page it was written from and false on the other one - the same defect as the
+ * buyer's, on the audience that can open the panel but is not standing in front of it. The
+ * destination is true from both.
+ *
+ * **And the destination is named the way the sidebar names it.** The entry at `/dashboard/cases`
+ * is labelled "Cases to decide" (`apps/admin-ui/src/app/shared/components/sidebar/index.tsx`), so
+ * a sentence saying "the cases dashboard" names the place in our words rather than in the words on
+ * the reader's screen - one step short of the fix, since the whole point is that the reader can
+ * look up and see it. The label is the destination; our name for the module is not.
+ *
  * **The panel does not repair the data**, and neither branch may say it does: `recordCaseRepair`
  * re-reads the document and refuses while it still does not convert. What it does is close the
  * incident once a person has fixed the value.
@@ -46,7 +59,8 @@ export const caseUnreadableMessage = (input: {
   if (input.audience === "admin") {
     return (
       `${subject} could not be read: ${stored}. It has to be repaired in the database, then recorded ` +
-      "in the unreadable cases panel on this screen. Retrying will not clear it."
+      "in the unreadable cases panel on the Cases to decide page in the dashboard. Retrying will " +
+      "not clear it."
     );
   }
   return (
