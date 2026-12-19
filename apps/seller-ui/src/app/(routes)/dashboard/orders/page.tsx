@@ -18,6 +18,7 @@ import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/ut
 import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { HeadlineSentences } from "apps/seller-ui/src/shared/components/order-headline-sentences";
+import { readStateHasAnswer, readStateOf } from "@packages/utils/query-read-state";
 
 // The items on an order that carry personalization, which is what the row's panel prints and what
 // the "View" column used to open a modal for.
@@ -76,13 +77,20 @@ const OrdersTable = () => {
     },
   })
 
-  const { data, isLoading } = useQuery({
+  // `fetchStatus` is the field that makes a paused read visible: `isLoading` is
+  // `isPending && isFetching`, so it is false for a read that has been paused with nothing behind
+  // it, and the empty arm under it then states a fact the read has not earned. The rule and its
+  // five answers live in one module so the next page cannot invent its own guard.
+  const { data, isLoading, isError, fetchStatus } = useQuery({
     queryKey: ["seller-orders", queryString],
     queryFn: () => fetchOrders(queryString),
     staleTime: 1000 * 60 * 5
   })
 
   const orders = data?.orders || []
+  // Data present is an answer whatever the fetch is doing, so a refetch that pauses over a list the
+  // seller already has stays `settled`; only a read with nothing behind it can be `paused`.
+  const ordersState = readStateOf({ data, isLoading, isError, fetchStatus }, (d: any) => !(d?.orders?.length))
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
 
   const columns = useMemo(() => [
@@ -300,7 +308,7 @@ const OrdersTable = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {ordersState === "reading" ? (
               <TableRow>
                 <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
                   <div className="flex flex-col items-center justify-center space-y-3">
@@ -309,7 +317,26 @@ const OrdersTable = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : table.getRowModel().rows.length === 0 ? (
+            ) : ordersState === "paused" ? (
+              <TableRow>
+                <TableCell
+                  colSpan={table.getVisibleLeafColumns().length}
+                  className="text-center py-12 text-gray-600"
+                >
+                  Your orders have not been read yet. They are read again when the connection comes
+                  back.
+                </TableCell>
+              </TableRow>
+            ) : ordersState === "failed" ? (
+              <TableRow>
+                <TableCell
+                  colSpan={table.getVisibleLeafColumns().length}
+                  className="text-center py-12 text-gray-600"
+                >
+                  Your orders could not be loaded. Try again in a moment.
+                </TableCell>
+              </TableRow>
+            ) : readStateHasAnswer(ordersState) && table.getRowModel().rows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={table.getVisibleLeafColumns().length} className="text-center py-12">
                   <div className="flex flex-col items-center justify-center space-y-3">
