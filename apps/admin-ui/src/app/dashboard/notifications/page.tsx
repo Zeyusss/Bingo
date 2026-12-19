@@ -3,6 +3,7 @@ import toast from "react-hot-toast";
 import React, { useEffect, useState } from "react";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
+import { formatMoment } from "@packages/utils/date";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { clampPage } from "@packages/utils/list-page";
 import enhancedAxiosInstance from "apps/admin-ui/src/utils/axiosInstance";
@@ -172,15 +173,10 @@ const NotificationsPage = () => {
             detail: "The tiles above count every page, not the one you are looking at.",
           };
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
+  // The same answer as the seller's and the buyer's notification lists: an arrival is a moment,
+  // read in the reader's own zone, in the app's 24-hour form. This was the last list still
+  // printing "9:41 PM" beside screens printing "21:41".
+  const formatDate = (dateString: string) => formatMoment(dateString);
 
   const helpSections: HelpSection[] = [
     {

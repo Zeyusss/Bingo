@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import enhancedAxiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
+import { formatMoment } from "@packages/utils/date";
 
 interface Notification {
   id: string;
@@ -166,15 +167,13 @@ export default function SellerNotificationsPage() {
     }
   };
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
+  // A notification is a moment, not a calendar fact: the reader's own clock is the one that
+  // makes sense of "when did this happen to me". The private helper that used to sit here pinned
+  // the locale but not the zone, so the same stored instant printed as a different time - and
+  // past midnight, a different day - for two people looking at the same row, and it printed
+  // "9:41 PM" in an app whose every other screen uses 24 hours. formatMoment reads the day and
+  // the time off the same clock in the reader's zone, at the format the rest of the product uses.
+  const formatDate = (dateString: string) => formatMoment(dateString);
 
   const getNotificationIcon = (title: string) => {
     if (title.toLowerCase().includes("order")) return <Calendar className="w-5 h-5 text-blue-500" />;
