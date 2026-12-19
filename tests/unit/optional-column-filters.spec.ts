@@ -134,8 +134,16 @@ describe("the refund clause the lost-webhook claim carries", () => {
   // load-bearing: an order written before refundStatus existed has the field
   // absent, and `notIn` does not match an absent field on this client.
   it("asks for a decided refund state and for an absent column, with no bare null", () => {
+    // The list is the shared one, so this pin moves with it: `manual_settled` joined it when the
+    // decided list became the single answer to "is a refund on the record" (the case state the
+    // readers needed, previously a special case in `hasRefundOnRecord`). The clause's shape is
+    // what this case is about - a decided state or an absent column, never a bare null.
     expect(refundDecidedAtAll.OR).toEqual([
-      { refundStatus: { notIn: ["pending", "manual", "manual_pending", "refunded", "disputed", "unverified"] } },
+      {
+        refundStatus: {
+          notIn: ["pending", "manual", "manual_pending", "manual_settled", "refunded", "disputed", "unverified"],
+        },
+      },
       { refundStatus: { isSet: false } },
     ]);
     expect(bareNullArms(refundDecidedAtAll)).toEqual([]);

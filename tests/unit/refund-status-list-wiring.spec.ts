@@ -61,17 +61,24 @@ describe("every list that enumerates refund statuses", () => {
     expect(list![1]).toContain('"unverified"');
   });
 
-  it("keeps the decided-refund list to the values the writers put on the column", () => {
+  it("keeps the decided-refund list to the values the writers put on the column, plus the case state the answer needs", () => {
     // A committed refund whose provider answer is missing is still a decision. Outside
     // this list `hasRefundOnRecord` answers false for it, which lets a person record
     // "nothing was taken" over money that may already be back; inside it, the case-clear
     // promotion stops promoting the row, which is right because the sweep is still asking
     // the provider. Pinned whole rather than by substring, because both of those follow
     // from the exact contents.
+    // `manual_settled` is the one value no writer puts on `orders.refundStatus`: it is a case
+    // state, and it is here because the question these readers ask is "is a refund on the
+    // record", not "what does the column say". It used to be answered by a special case in
+    // `hasRefundOnRecord`, which is a list plus an exception for one word - and the word alone
+    // cannot say who paid, because two of its three writers paid nobody. The ledger answers
+    // that, and every reader that needs the payer consults it (`ledgerNamesAPayer`).
     expect([...REFUND_DECIDED_STATES]).toEqual([
       "pending",
       "manual",
       "manual_pending",
+      "manual_settled",
       "refunded",
       "disputed",
       "unverified",
