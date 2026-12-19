@@ -849,6 +849,17 @@ model orders {
   // line where the reason should be. Nullable: a refund settled before this
   // existed reads as "no note recorded", which is the truth about it.
   refundNote              String?
+  // A provider refund was attempted, the provider answered, and it did not send the
+  // money. Written by the cancel door in the same update as the note above, because the
+  // note is prose and no reader can act on prose: the buyer's failure sentence was chosen
+  // from a CASE's refundStatus, so the door that makes the provider call with no case
+  // behind it left the buyer reading only that the money was owed, with nothing saying an
+  // attempt had been made. Only a refusal writes it - `no-provider` had nothing to ask and
+  // `provider-unreadable` was asked without an answer, and neither may claim an attempt
+  // failed. Cleared with the note, so a row that later refunds stops claiming it.
+  // Nullable: a row from before this existed reads as "no attempt recorded", which is the
+  // truth about it.
+  refundProviderRefusedAt DateTime?
   // What a person still has to send for this order, in minor units, recorded
   // when the refund is committed to a hand. refundedMinor cannot answer this:
   // every path that commits a refund writes the whole order total there as a

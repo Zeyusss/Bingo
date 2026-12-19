@@ -86,6 +86,9 @@ const SCHEMA = {
     "createdAt", "paymentMethod", "refundStatus", "isDeleted", "deletedAt",
     "refundSettledMinor", "needsReconciliationAt", "fundsFrozenAt", "openCaseId",
     "chargebackLostAt", "chargebackLostMinor", "stateProjection", "stateVersion",
+    // Read by the buyer's guard view to choose the failure sentence; the seller's list reads it too
+    // and never sends it.
+    "refundProviderRefusedAt",
   ],
   shops: ["id", "sellerId", "name", "slug", "isDeleted"],
   order_items: ["productId", "quantity", "price", "selectedOptions", "personalizationData"],

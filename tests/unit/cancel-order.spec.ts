@@ -1248,7 +1248,9 @@ describe("cancelOrder", () => {
   it("records no refund status for a cash on delivery order", async () => {
     const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
     expect(db.orders.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { refundStatus: null } }),
+      // The stamp is written with the status and cleared on every arm that is not a refusal, so a
+      // row that later refunds stops claiming an attempt failed. On this arm it is cleared.
+      expect.objectContaining({ data: { refundStatus: null, refundProviderRefusedAt: null } }),
     );
     expect(res.json.mock.calls[0][0].message).toContain("Nothing was paid online");
   });

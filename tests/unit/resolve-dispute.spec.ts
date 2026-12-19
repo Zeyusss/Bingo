@@ -394,7 +394,9 @@ describe("a card order cancelled for the buyer", () => {
       paymentIntentId: "pi_1",
       total: 250,
     });
-    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null });
+    // The refusal stamp is written with the status and cleared here: the provider refunded, so
+    // nothing was refused.
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null });
     expect(messageOf()).toContain("the payment was refunded");
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
   });
@@ -505,7 +507,9 @@ describe("a card order cancelled for the buyer", () => {
     mockRefundState.mockResolvedValue("succeeded");
     await run("cancel-refund", card);
 
-    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null });
+    // The refusal stamp is written with the status and cleared here: the provider refunded, so
+    // nothing was refused.
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null });
   });
 
   it("does not record a refund the provider has accepted but not paid out, and says it is settling", async () => {
@@ -544,6 +548,9 @@ describe("a card order cancelled for the buyer", () => {
       // The marker this cap is measured from, from the row the cap came from: this
       // order has nothing back, so the whole cap is owed (row 1300).
       refundSettledBaseMinor: 0,
+      // The refusal stamp is written with the status and cleared on every arm that is not a
+      // refusal. `no-provider` asked nothing, so nothing was refused.
+      refundProviderRefusedAt: null,
     });
     expect(messageOf()).not.toContain("was refunded");
   });

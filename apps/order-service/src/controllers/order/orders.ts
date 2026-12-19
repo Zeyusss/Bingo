@@ -4571,6 +4571,10 @@ const ORDER_BUYER_REFUND_GUARD_VIEW = {
   openCaseId: true,
   chargebackLostAt: true,
   chargebackLostMinor: true,
+  // Read to choose the failure sentence and never sent: the raw stamp is operator
+  // vocabulary, and the page is told the one fact it needs - that an automatic attempt was
+  // made and did not go through - as `refundFailed` beside the case's own answer.
+  refundProviderRefusedAt: true,
 } as const;
 
 /**
@@ -4729,7 +4733,18 @@ export const getOrderDetails = async (
       // widen a response.
       select: {
         ...orderDetailSelect(audience), stateProjection: true, stateVersion: true,
-        ...(audience === "buyer" ? { deliveredAt: true, isDeleted: true, reconciliationKind: true, reconciliationReason: true } : {}),
+        ...(audience === "buyer"
+          ? {
+              deliveredAt: true,
+              isDeleted: true,
+              reconciliationKind: true,
+              reconciliationReason: true,
+              // Read to choose the buyer's failure sentence and never sent: the stamp is operator
+              // vocabulary, and the page is told the one fact it needs - that an automatic attempt
+              // was made and did not go through - as `refundFailed` beside the case's own answer.
+              refundProviderRefusedAt: true,
+            }
+          : {}),
       },
     });
     if (!order) {
@@ -4973,7 +4988,7 @@ export const getOrderDetails = async (
               // derive this and is told it, from the one module the guards are named in.
               refundSweepStopped: refundSweepStoppedBy(order),
               refundMethod: refundLedgerRow ? "cash" : "card",
-              refundFailed: refundCase?.refundStatus === "failed",
+              refundFailed: refundCase?.refundStatus === "failed" || order.refundProviderRefusedAt != null,
               // The decision this order's case reached, when it reached one. Null
               // for an order with no case and for a case still open, so the page
               // can tell "no decision" from "decided, and the answer was no".
@@ -5680,6 +5695,11 @@ export const resolveDeliveryDispute = async (
     // what is recorded, so a refund that did not happen is never reported as one.
     let refundOutcome: "refunded" | "pending" | "manual" | null = null;
     let refundMessage: string | undefined;
+    // Whether the provider was asked and answered that it will not send this refund.
+    // Only that answer lets the buyer be told an automatic attempt was made and failed:
+    // `no-provider` had nothing to ask and `provider-unreadable` was asked without an
+    // answer, and both are the same `manual` outcome as a refusal.
+    let refundRefusedByProvider = false;
     // "pending" comes from three different places: the provider accepted the
     // refund and it is settling, the provider definitely has no refund for this
     // order, or nobody can say. Only the first may be described as a refund on
@@ -5707,6 +5727,7 @@ export const resolveDeliveryDispute = async (
         refundOutcome = result?.refunded ? "refunded" : result?.pending ? "pending" : "manual";
         refundAccepted = Boolean(result?.pending);
         refundMessage = result?.message;
+        refundRefusedByProvider = refundOutcome === "manual" && result?.manualReason === "provider-refused";
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
         // The call may have reached the provider even though no answer came back.
@@ -5753,6 +5774,11 @@ export const resolveDeliveryDispute = async (
                 refundOutcome === "manual"
                   ? refundMessage || "The payment provider did not send this refund."
                   : null,
+              // The same fact as the note above, in the form a reader can act on: the note
+              // is prose, and the buyer's failure sentence could only be chosen from a
+              // case's refundStatus, so this door's refusal reached nobody. Cleared on every
+              // arm that is not a refusal, so a row that later refunds stops claiming one.
+              refundProviderRefusedAt: refundRefusedByProvider ? new Date() : null,
               // Priced by this route from the row, not chosen by a person - and absent wherever the
               // figure is absent, so a row with no cap never claims a source for one. A spread rather
               // than a conditional value, so the source lands with the figure and a scan reading the
@@ -6084,7 +6110,7 @@ export const getUserOrders = async (
         // Beside the refund status rather than as a fourth value of it:
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.
-        refundFailed: latestCaseRefund.get(order.id) === "failed",
+        refundFailed: latestCaseRefund.get(order.id) === "failed" || order.refundProviderRefusedAt != null,
         // Which of the sweep's three guards has stopped this row being asked again, or
         // null while it is still being asked. The list label is the same promise the
         // detail sentence makes, so it is chosen from the same fact.
@@ -8424,6 +8450,12 @@ export const cancelOrder = async (
     // of those four said a refund was owed and the one the buyer reads said it was not. Once the
     // bank has taken the money back nothing is owed on either payment method, so the loss decides
     // first and the payment method decides only what is owed when there is no loss.
+    // Whether the provider answered that it will not send this refund. Only that answer lets the
+    // buyer be told an automatic attempt was made and failed: the other `manual` arms either asked
+    // nothing (`no-provider`) or asked and heard nothing back (`provider-unreadable`), and this door
+    // has no case behind it, so `refundFailed` had nothing to read the fact from before.
+    const refundRefusedByProvider =
+      (refundResult as any)?.manualReason === "provider-refused";
     const refundStatus = lossRecorded
       ? null
       : !totalReadsAsMoney
@@ -8509,10 +8541,15 @@ export const cancelOrder = async (
     // `refundedMinor` is left alone rather than written null: a row can already carry money that
     // really went back, and that column is the cap the next decision reads.
     const refundRecord = ({ refundedMinor, refundSettledMinor }: { refundedMinor: number; refundSettledMinor: number }) => {
-      if (!refundStatus) return { refundStatus };
+      // Written with the status and cleared on every arm that is not a refusal, so a row that later
+      // refunds stops claiming an attempt failed. A refusal is only ever the `manual` status: a
+      // `refunded` or `pending` answer is the provider agreeing to send it.
+      const refusedAt = refundStatus === "manual" && refundRefusedByProvider ? new Date() : null;
+      if (!refundStatus) return { refundStatus, refundProviderRefusedAt: refusedAt };
       if (!totalReadsAsMoney) {
         return {
           refundStatus,
+          refundProviderRefusedAt: refusedAt,
           refundOwedMinor: null,
           refundSettledBaseMinor: null,
           refundNote: isCashOnDelivery
@@ -8524,6 +8561,7 @@ export const cancelOrder = async (
       }
       return {
         refundStatus,
+        refundProviderRefusedAt: refusedAt,
         // Not the settled arm. That arm's figure is raised by `raiseRefundedMinorToTotal` after
         // this write, and an absolute figure here is the write that lowers a row a case decision
         // has already refunded past its total: a case records what the provider actually paid, so

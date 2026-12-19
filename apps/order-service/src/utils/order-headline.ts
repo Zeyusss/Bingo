@@ -40,6 +40,10 @@ type HeadlineOrder = RefundSweepGuardRow & {
   paymentMethod?: string | null;
   refundStatus?: string | null;
   refundSettledMinor?: number | null;
+  // A provider refund this door attempted and the provider refused. Read for the failure
+  // sentence the same way a case's own `failed` answer is, because the door that makes the
+  // call with no case behind it is the shape that used to reach the buyer with nothing said.
+  refundProviderRefusedAt?: Date | string | null;
   total?: number | null;
 };
 
@@ -66,7 +70,7 @@ export function readHeadlineForOrder(
     total: order.total,
     refundSweepStopped: refundSweepStoppedBy(order),
     refundMethod: handPaid ? "cash" as const : "card" as const,
-    refundFailed: refundCase?.refundStatus === "failed",
+    refundFailed: refundCase?.refundStatus === "failed" || order.refundProviderRefusedAt != null,
     caseDecision: refundCase?.decisionOutcome ? {
       outcome: refundCase.decisionOutcome,
       reasonCode: refundCase.reasonCode,

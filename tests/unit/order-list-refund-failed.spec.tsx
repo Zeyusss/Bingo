@@ -73,6 +73,25 @@ describe("the list payload's refundFailed flag", () => {
     expect(byId["o-paid"].refundFailed).toBe(false);
   });
 
+  it("carries a refusal the cancel door recorded with no case behind it", async () => {
+    // The shape this flag was blind to: the door makes the provider call itself, so there is no
+    // case row to read "failed" from, and the buyer read only that the money was owed.
+    db.orders.findMany.mockResolvedValue([
+      { id: "o-refused", status: "Paid", paymentMethod: "card", total: 100, userId: "u1", refundProviderRefusedAt: new Date() },
+      { id: "o-nothing-asked", status: "Paid", paymentMethod: "Paymob", total: 100, userId: "u1", refundProviderRefusedAt: null },
+    ]);
+    db.order_cases.findMany.mockResolvedValue([]);
+    const res = makeRes();
+
+    await getUserOrders({ user: { id: "u1" }, query: {} } as any, res, jest.fn());
+
+    const payload = res.json.mock.calls[0][0];
+    const byId = Object.fromEntries(payload.orders.map((o: any) => [o.id, o]));
+    expect(byId["o-refused"].refundFailed).toBe(true);
+    // Nothing was asked, so nothing may claim an attempt failed.
+    expect(byId["o-nothing-asked"].refundFailed).toBe(false);
+  });
+
   it("asks once for the page's cases, not once per order", async () => {
     db.orders.findMany.mockResolvedValue([
       { id: "o-1", status: "Paid", paymentMethod: "card", total: 100, userId: "u1" },
