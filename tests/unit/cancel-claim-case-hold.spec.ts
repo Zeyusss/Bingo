@@ -204,6 +204,15 @@ const matches = (where: any, row: Record<string, any>): boolean => {
 // A row that answers the claims below: the live document, plus the write that lands.
 const makeRow = (fields: Record<string, any>) => {
   const row: Record<string, any> = { ...fields };
+  // The raw command's store is put where this row is, every time a row is built. The writer computes
+  // the version it expects from `orders.findUnique` and refuses a reply that is not that number, so a
+  // double whose `findUnique` answers this row while its `$runCommandRaw` answers from a store seeded
+  // somewhere else models two worlds - and the refusal it produces reads as a defect in the writer.
+  // Reseeding here makes the split impossible for a case that builds its row this way, rather than
+  // something each case has to remember.
+  tx.$runCommandRaw = require("../helpers/raw-command").rawCommandDouble({
+    [String(row.id)]: Number(row.stateVersion ?? 0),
+  });
   return {
     row,
     updateMany: async ({ where, data }: any) => {
@@ -242,6 +251,43 @@ const openCaseOn = (row: Record<string, any>) => {
   row.fundsFrozenAt = new Date("2026-12-10T00:00:00Z");
   row.openCaseId = "case-1";
 };
+
+// A cancellation's key names a transition, and the key is built from the row the caller read. When
+// the log already carries that key, the claim is refused and the row is left exactly as it was.
+//
+// The fixture reaches that state the way production does: a caller reads the order at
+// `stateVersion 1`, a cancellation and a provider's revert take the row to `5` and back to the same
+// status, and the cancellation that happened at `1` is still in the log. What refuses the claim here
+// is the key, not the version - a fresh key on the same stale read applies, and that shape is the
+// separate defect (`from` names a version the row was never at). This case pins the refusal only.
+describe("a cancellation whose key the log already carries", () => {
+  afterEach(() => {
+    // The double is shared by every case in this file, and a case that leaves its own row in it
+    // fails later, somewhere else, under a name that has nothing to do with the cause. In an
+    // afterEach rather than the last line of the body, because an assertion that throws skips the
+    // body's tail and the red path is the one a future edit takes.
+    tx.orders.findUnique.mockResolvedValue({ stateVersion: 1 });
+  });
+
+  it("is refused, and the row keeps the status and the refund columns it had", async () => {
+    const read = paidOrder({ stateVersion: 1 });
+    const live = makeRow({ ...read, stateVersion: 5 });
+    tx.orders.updateMany.mockImplementation(live.updateMany);
+    tx.orders.findUnique.mockResolvedValue({ stateVersion: 5 });
+    // The earlier cancellation, at the key this read builds.
+    tx.order_events.findUnique.mockResolvedValueOnce({ seq: 1 });
+
+    const claimed = await cancelOrderClaim(tx, read as any, [], { unitsAlreadyReturned: false });
+
+    expect(claimed).toBe(false);
+    // The assertion that carries this case: the row did not move.
+    expect(live.row.status).toBe("Paid");
+    expect(live.row.refundStatus).toBeNull();
+    // Not the protection, and it cannot be: a claim that applies and then fails on the version
+    // reply also writes no event. It is here to say the log was not touched either.
+    expect(tx.order_events.create).not.toHaveBeenCalled();
+  });
+});
 
 describe("the cancellation claim against an order a case opened on", () => {
   it("loses the claim when the hold landed between the read and the write", async () => {
