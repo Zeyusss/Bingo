@@ -182,6 +182,41 @@ it("refuses the click until a reference is typed, then sends it trimmed", async 
   expect(post.mock.calls[0][1]).toEqual({ reference: "vodafone-778812" });
 });
 
+// The unverified row. The route refuses it with a sentence naming the queue's own control, so the
+// control has to be on the row - and the acknowledgement it sends is the only thing that tells the
+// route a person looked. Property: the row offers the confirm-first control, its question is the
+// one nobody could answer rather than the kind's own, and the body that leaves carries the
+// acknowledgement beside the reference.
+// Drive: drop the acknowledgeUnverified spread from the settle body and the route refuses every
+// press from this screen; give the row the kind's own sentence and it tells an admin the provider
+// may already have sent a refund nobody has read.
+it("sends the acknowledgement an unverified row needs, beside the reference", async () => {
+  await mount([
+    row({
+      refundStatus: "unverified",
+      paymentMethod: "Credit Card",
+      settleKind: "confirm_provider_first" as const,
+    }),
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Confirm, then record it" }));
+  const ask = await screen.findByText(/Nobody has been able to read this refund at the payment provider/);
+  expect(ask).toBeTruthy();
+  expect(screen.queryByText(/The provider may already have sent this refund/)).toBeNull();
+
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), {
+    target: { value: "  vodafone-778812  " },
+  });
+  post.mockResolvedValue({ data: { settled: true, amountMinor: 20000 } });
+  fireEvent.click(screen.getByRole("button", { name: "Record it" }));
+
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  expect(post.mock.calls[0][1]).toEqual({
+    reference: "vodafone-778812",
+    acknowledgeUnverified: true,
+  });
+});
+
 // Property: an unread queue is not an empty one. The count line says the figure is unknown.
 // Drive: return the zero branch on the error arm - "0 refunds need a person" clears a queue that
 // was never read.

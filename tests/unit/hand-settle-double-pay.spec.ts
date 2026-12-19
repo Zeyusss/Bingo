@@ -1162,13 +1162,19 @@ describe("an unverified row, settled by a person who read the provider", () => {
     return res;
   };
 
-  it("refuses an unverified row without the acknowledgement, and says what to send", async () => {
+  it("refuses an unverified row without the acknowledgement, and names the control that sends it", async () => {
     db.orders.findUnique.mockResolvedValue({ ...unverifiedRow });
 
     const res = await settle();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(String(res.json.mock.calls[0][0]?.message ?? "")).toContain("acknowledgeUnverified");
+    const message = String(res.json.mock.calls[0][0]?.message ?? "");
+    // The sentence names the control a person can see - the queue's own label - rather than the
+    // field the screen posts. A refusal that names only a field tells the person nothing they can
+    // act on: the field name exists nowhere they can read it.
+    expect(message).toContain("Confirm, then record it");
+    expect(message).toContain("refund queue");
+    expect(message).not.toContain("acknowledgeUnverified");
     // Nothing was paid and nothing was read: the refusal comes before the provider question.
     expect(mockRefundState).not.toHaveBeenCalled();
     expect(db.ledger_entries.create).not.toHaveBeenCalled();

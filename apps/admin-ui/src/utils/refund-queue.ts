@@ -168,7 +168,14 @@ export const settleConfirmText = (
   // reads before the write. A confirm-first row asked "have you already paid the buyer by
   // hand" tells an admin to have done the one thing that is wrong for that row, so each job
   // gets its own sentence. The status switch stays for a row that arrives without a kind.
-  settleKind === "pay_by_hand"
+  // The unverified row first, and it is not the same question as either kind: nobody has been
+  // able to read this refund at the provider, so "the provider may already have sent it" is not
+  // the thing to say - the person has to go and read it, and the route reads it again and refuses
+  // if it still cannot. The kind's own sentence would let a row be recorded on the strength of a
+  // read nobody made.
+  refundStatus === "unverified"
+    ? "Nobody has been able to read this refund at the payment provider. Check it there first - this route asks again, and refuses if it still cannot read it - then record the payout here: this marks the order refunded and takes it off the queue."
+    : settleKind === "pay_by_hand"
     ? "Have you already refunded the buyer by hand? This marks the order refunded and takes it off the queue."
     : settleKind === "confirm_provider_first"
       ? "The provider may already have sent this refund, or may still be sending it. Check it at the provider first, then record the payout here: this marks the order refunded and takes it off the queue."
