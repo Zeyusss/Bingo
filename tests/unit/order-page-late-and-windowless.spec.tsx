@@ -246,20 +246,52 @@ describe("the case deadline when there is no window to count", () => {
 });
 
 describe("the day the promise falls on", () => {
-  it("is not late on its own day, at any hour of it", async () => {
-    // The estimate is stored at midday UTC - 14:00 Cairo - and the buyer reads it at 17:00.
-    // Comparing the stored instant said the promise had gone by while the card was printing
-    // that same day: the mistake `caseWindowClosesAt` documents for the case window, made one
-    // screen over. The tense and the amber line both read the end of the printed day now.
+  // The estimate is stored at midday UTC - 14:00 Cairo - and the day it prints is Cairo's. The
+  // case used to run one instant, 15:00Z, and it was named "at any hour of it": a regression to a
+  // UTC day end (23:59Z) instead of Cairo's (21:59:59.999Z in December) passed it, because at 15:00Z
+  // the two boundaries answer the same thing. The hours below are the ones that can tell them apart.
+  it.each([
+    ["15:00Z, the middle of the afternoon", "2026-12-12T15:00:00Z", "2026-12-12T12:00:00Z"],
+    ["21:30Z, half an hour before a winter day ends", "2026-12-12T21:30:00Z", "2026-12-12T12:00:00Z"],
+    // July, when Cairo is UTC+3 rather than +2, so the same civil day ends an hour earlier in UTC:
+    // 20:59:59.999Z. The window is read from the timezone database rather than from a fixed offset,
+    // and this hour is the one that would catch a hardcoded +2 - it is before the summer boundary
+    // and after nothing.
+    ["20:30Z in July, half an hour before a summer day ends", "2026-07-15T20:30:00Z", "2026-07-15T12:00:00Z"],
+  ])("is not late on its own day, at %s", async (_label, nowIso, estimateIso) => {
+    // Comparing the stored instant said the promise had gone by while the card was printing that
+    // same day: the mistake `caseWindowClosesAt` documents for the case window, made one screen
+    // over. The tense and the amber line both read the end of the printed day now.
     jest.useFakeTimers();
-    jest.setSystemTime(new Date("2026-12-12T15:00:00Z"));
+    jest.setSystemTime(new Date(nowIso));
     try {
-      answer(order({ estimatedDeliveryAt: "2026-12-12T12:00:00Z" }));
+      answer(order({ estimatedDeliveryAt: estimateIso }));
       render(<OrderPage />);
       await waitFor(() => expect(screen.getByText(/Estimated delivery:/)).toBeTruthy());
       expect(screen.queryByTestId("status-late")).toBeNull();
       // And the promise is still in the present tense, because it has not gone by.
       expect(screen.queryByText(/Estimated delivery was/)).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([
+    // 01:30 on the 13th in Cairo, and still the 12th in UTC: the day the promise falls on is the
+    // buyer's, so the amber line appears while a UTC day end would still be calling it today.
+    ["winter", "2026-12-12T23:30:00Z", "2026-12-12T12:00:00Z"],
+    // The same half-hour-after-midnight in July is 21:30Z, because Cairo is an hour further ahead.
+    // A hardcoded +2 would put this row still inside the promise day and keep it clean.
+    ["summer", "2026-07-15T21:30:00Z", "2026-07-15T12:00:00Z"],
+  ])("is late once Cairo's day ends, in %s", async (_season, nowIso, estimateIso) => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date(nowIso));
+    try {
+      answer(order({ estimatedDeliveryAt: estimateIso }));
+      render(<OrderPage />);
+      const late = await screen.findByTestId("status-late");
+      expect(late.textContent).toContain("has not shipped it yet");
+      expect(screen.getByText(/Estimated delivery was/)).toBeTruthy();
     } finally {
       jest.useRealTimers();
     }
