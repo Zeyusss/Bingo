@@ -9,6 +9,8 @@ import { Suspense, useEffect, useState } from "react";
 import CheckoutForm from "apps/user-ui/src/shared/components/checkout/checkoutForm";
 import OrderSummary from "apps/user-ui/src/shared/components/checkout/orderSummary";
 import { hasRouteCode } from "@packages/utils/http/retry-policy";
+import Link from "next/link";
+import { CHECKOUT_UNCONFIRMED } from "apps/user-ui/src/utils/checkout-unconfirmed-copy";
 
 
 // The publishable key decides whether a card form can exist at all, and it is
@@ -74,6 +76,10 @@ function CheckoutContent() {
     // its own screen with a retry that re-runs the same request - "Payment
     // Failed" would claim a payment was attempted and failed.
     const [verifyFailed,setVerifyFailed] = useState(false);
+    // No session id in the URL. The page cannot tell which checkout this was, so it must not say
+    // the payment failed or that nothing was charged: it may have gone through, and the order row
+    // is what says whether it did.
+    const [unconfirmed,setUnconfirmed] = useState(false);
     // Whether the failure on screen came with a route code. A coded refusal carries the sentence
     // that says what to do, so the page's own "go back and try checking out again" tail is advice
     // to retry under a sentence that has just refused it.
@@ -92,7 +98,7 @@ function CheckoutContent() {
     useEffect(()=>{
         const fetchSessionAndClientSecret = async()=>{
             if(!sessionId){
-                setError("Invalid session. Please try again.");
+                setUnconfirmed(true);
                 setLoading(false);
                 return;
             }
@@ -270,6 +276,33 @@ function CheckoutContent() {
         return(
             <div className="flex justify-center items-center min-h-[70vh]">
                 <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent">
+                </div>
+            </div>
+        )
+    }
+
+    if(unconfirmed){
+        return (
+            <div className="flex justify-center items-center min-h-[60vh] px-4">
+                <div className="w-full max-w-md text-center">
+                <div className="flex justify-center mb-4">
+                <XCircle className="text-amber-500 w-10 h-10"/>
+                </div>
+<h2 className="text-xl font-semibold text-gray-800 mb-2">
+We cannot confirm this payment from here
+</h2>
+<p className="text-sm text-gray-600 mb-6">
+{CHECKOUT_UNCONFIRMED}
+</p>
+<Link
+href="/profile?tab=My%20Orders"
+className="inline-flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-xl shadow-md hover:bg-blue-500 hover:shadow-lg transition duration-300 ease-in-out"
+>
+Check your orders
+</Link>
+<Link href="/contact" className="mt-4 block w-full text-sm font-medium text-blue-600 underline">
+Contact support
+</Link>
                 </div>
             </div>
         )

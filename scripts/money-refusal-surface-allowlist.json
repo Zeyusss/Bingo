@@ -144,6 +144,10 @@
       "count": 1,
       "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
     },
+    "apps/user-ui/src/utils/checkout-unconfirmed-copy.ts::(top level)::phrase": {
+      "count": 1,
+      "reason": "buyer-facing copy module for the one refusal that may describe a completed payment: the sentence is the module's whole purpose, and the count pins that it holds exactly one such sentence"
+    },
     "apps/user-ui/src/utils/shop-load-failure.ts::(top level)::shop": {
       "count": 1,
       "reason": "deferred to cut B: \"Shop not found\", swept in the follow-up cut"
