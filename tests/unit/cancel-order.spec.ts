@@ -676,6 +676,30 @@ describe("cancelOrder", () => {
     expect(caps).toHaveLength(0);
   });
 
+  it("records the provider's refusal on the reverted event, so support has the reason", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    await run(order);
+
+    // The order goes back to exactly what it was - no refund record, no money field to carry the
+    // answer - so the event is the only place the reason can live. Measured on the running stack
+    // before this: a permanent provider refusal produced cancelled then cancellation_reverted and
+    // named the provider in neither, so the buyer was told to contact support about a silence.
+    const events = tx.order_events.create.mock.calls.map((c: any) => c[0]?.data ?? c[0]);
+    const reverted = events.find((e: any) => e?.kind === "cancellation_reverted");
+    expect(reverted).toBeTruthy();
+    expect(reverted.data.refundRefusedByProvider).toBe(true);
+    expect(String(reverted.data.refundRefusal)).toMatch(/provider refused the refund/);
+  });
+
   it("leaves the row to the sweep when the undo's own pin misses, and does not retry it", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue("not-issued");
