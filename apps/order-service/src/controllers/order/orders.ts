@@ -7054,13 +7054,35 @@ export const settleManualOrderRefund = async (
     const stuckPending =
       order.refundStatus === "pending" &&
       Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS;
-    if (order.refundStatus !== "manual" && !stuckPending) {
+    // An unverified row is settleable, and only through a read this route performs itself: the
+    // provider is asked below before any payout, and a payout happens only on the answer `none`.
+    // The acknowledgement is the record that the person has looked - it is not permission to skip
+    // the read, and the route refuses on every other answer whatever the body says. Without this
+    // arm a refund nobody could read has no route out at all: the sweep asks for ever, the queue
+    // does not list it, and a person who has checked the provider by hand cannot record it.
+    // An unverified row is a refund nobody could read, so the read below is the whole of what makes
+    // settling it safe. A row with no payment intent has no provider to ask - the read and both of
+    // its refusals sit inside `if (couldHaveProviderRefund)` - so it would reach the payout with
+    // nobody asked and an acknowledgement of nothing. No writer produces that row today; the
+    // refusal is here so that the route cannot be the place a future writer finds out.
+    if (order.refundStatus === "unverified" && !order.paymentIntentId) {
+      return sendApiError(
+        res,
+        409,
+        "This order has no payment provider to ask, so there is nothing to read and nothing to acknowledge: an unverified refund is one nobody could read, and this order has no provider to read it at."
+      );
+    }
+    const unverifiedAcknowledged =
+      order.refundStatus === "unverified" && req.body?.acknowledgeUnverified === true;
+    if (order.refundStatus !== "manual" && !stuckPending && !unverifiedAcknowledged) {
       return sendApiError(
         res,
         409,
         order.refundStatus === "pending"
           ? "The reconciliation job is still retrying this refund, so it is not a person's yet."
-          : "This order has no refund waiting for a person, so there is nothing to settle."
+          : order.refundStatus === "unverified"
+            ? "Nobody has been able to read this refund at the payment provider. Check the provider, then settle it with acknowledgeUnverified."
+            : "This order has no refund waiting for a person, so there is nothing to settle."
       );
     }
 
@@ -7282,10 +7304,15 @@ export const settleManualOrderRefund = async (
         );
       }
       if (providerState !== "none") {
+        // The row this refuses is the one nobody could read. On an unverified row the sweep keeps
+        // asking, so the person is told to leave it there rather than to settle it themselves -
+        // which is what the escalation's own notice says it will do.
         return sendApiError(
           res,
           409,
-          "The payment provider's state for this refund could not be read, so nothing was written. It may still be sending this refund: check the provider, then settle this row or leave it to them."
+          order.refundStatus === "unverified"
+            ? "The payment provider's state for this refund could not be read, so nothing was written. The reconciliation job keeps asking the provider; leave the row to it and check again when the provider answers."
+            : "The payment provider's state for this refund could not be read, so nothing was written. It may still be sending this refund: check the provider, then settle this row or leave it to them."
         );
       }
       probeAnswer = ", after the payment provider reported no refund on this order";
@@ -7433,6 +7460,15 @@ export const settleManualOrderRefund = async (
               currency: "EGP",
               direction: LEDGER_DIRECTION.debit,
               reference: reference || null,
+              // An auditor should be able to tell this payout from an ordinary manual settle
+              // without reconstructing the provider call: an ordinary one pays a refund the system
+              // could not send, and this one pays a row the system could not read and then read
+              // itself, on this request. The memo is the record of that difference.
+              ...(unverifiedAcknowledged
+                ? {
+                    memo: "Hand refund on a refund the provider could not be read for: the provider was read at settle time and reported no refund on this order.",
+                  }
+                : {}),
               idempotencyKey: `order-hand-refund-${orderId}-settled`,
             },
           });

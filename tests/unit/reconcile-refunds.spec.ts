@@ -605,6 +605,13 @@ describe("settlePendingRefund", () => {
     // the backoff the retries depend on, and telling the buyer "we are still
     // confirming" on a failed read is a claim about the provider that nobody
     // checked. The next sweep asks again, so nothing is decided here.
+    //
+    // What the read does do is write the transition, which is the state that says
+    // "nobody could read this": an unverified row is asked on every pass, is not in
+    // the queue a person works, and carries the clock the escalation runs on. The
+    // write is one event and one column, and it tells nobody - the escalation
+    // returns at once on a row that was not unverified when the pass read it, so the
+    // pass that marks the row is silent and the next pass is the one that can speak.
     const deps = makeDeps({
       refundAlreadyIssued: jest.fn().mockResolvedValue("provider-unreadable"),
       refundStateAtProvider: jest.fn().mockResolvedValue({ state: "unknown", refundIds: [] }),
@@ -613,10 +620,11 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("pending");
     expect(deps.processRefund).not.toHaveBeenCalled();
-    expect(statusWrites(deps)).toEqual([]);
-    // No claim, so no attempt counted: the only updateMany a run makes is the
-    // claim, and it did not happen.
-    expect(deps.prisma.orders.updateMany).not.toHaveBeenCalled();
+    // No claim, so no attempt counted: the one updateMany is the transition, and it
+    // is pinned to a row still reading "pending".
+    expect(deps.prisma.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(deps.prisma.orders.updateMany.mock.calls[0][0].where).toEqual({ id: "order-1", refundStatus: "pending" });
+    expect(deps.prisma.orders.updateMany.mock.calls[0][0].data).toMatchObject({ refundStatus: "unverified" });
     expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
     expect(deps.logger.warning).toHaveBeenCalledWith(expect.stringContaining("could not be read"));
   });
@@ -1554,5 +1562,85 @@ describe("the unverified transition commits as one unit", () => {
 
     expect(handle.orders.updateMany).not.toHaveBeenCalled();
     expect(handle.order_events.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("the pass that marks and the pass that speaks", () => {
+  // What this checks is silence and speech, not order: the pass that writes the transition appends
+  // one event and notifies nobody, and the next pass - reading the row as unverified - is the one
+  // that can tell a person. The order is not observable here and a mutation cannot show it: the
+  // transition's own event is written at `now`, so no band can have elapsed on the pass that writes
+  // it, and the escalation returns on the band whatever the call order. `alreadyUnverified` is read
+  // from the row above the branch, which is why escalate-before-mark is not a shape this code can
+  // take.
+  it("the pass that marks a refused send is silent, and the next pass speaks", async () => {
+    const unread = { refunded: false, pending: false, manual: true, manualReason: "provider-unreadable", message: "unreadable" };
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unread) });
+    const unreadSince = new Date(Date.now() - 3 * HOUR);
+
+    // Pass one: the row is still pending, and this pass is the one that marks it.
+    const marking = await settlePendingRefund(makeOrder({ total: 20_000, refundStatus: "pending" }), deps);
+
+    expect(marking.state).toBe("pending");
+    const events = deps.prisma.order_events.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ kind: "refund_unverified" });
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+    expect(statusWrites(deps).map((w: any) => w.data.refundStatus)).toEqual(["unverified"]);
+
+    // Pass two: the row now reads unverified, the log dates the transition, and the band is past.
+    jest.clearAllMocks();
+    const next = makeDeps({ processRefund: jest.fn().mockResolvedValue(unread) });
+    next.prisma.order_events.findMany.mockResolvedValue([{ kind: "refund_unverified", seq: 1, at: unreadSince }]);
+    const speaking = await settlePendingRefund(
+      makeOrder({ total: 20_000, refundStatus: "unverified", refundNote: UNVERIFIED_REFUND_NOTE }),
+      next,
+    );
+
+    expect(speaking.state).toBe("pending");
+    // One person told, and no second transition: the event belongs to the pass that marked.
+    expect(next.prisma.notifications.create).toHaveBeenCalledTimes(1);
+    expect(next.prisma.order_events.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("the escalation's clock starts at the commitment", () => {
+  it("counts from the refund_committed event, not from the transition that marked the row", async () => {
+    // A refund committed a day ago that only now failed to be read has already been unread for a
+    // day: starting the band at the transition would make every row wait its patience again.
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue({
+      refunded: false, pending: false, manual: true, manualReason: "provider-unreadable", message: "unreadable",
+    }) });
+    deps.prisma.order_events.findMany.mockImplementation(async (args: any) => {
+      const kind = args?.where?.kind;
+      if (kind === "refund_unverified") return [{ kind, seq: 2, at: new Date(Date.now() - MINUTE) }];
+      if (kind === "refund_committed") return [{ kind, seq: 1, at: new Date(Date.now() - 24 * HOUR) }];
+      return [];
+    });
+
+    await settlePendingRefund(
+      makeOrder({ total: 20_000, refundStatus: "unverified", refundNote: UNVERIFIED_REFUND_NOTE }),
+      deps,
+    );
+
+    // The row was marked a minute ago and would be inside every band if the transition were the
+    // clock; it is a day old from the commitment, so the person is told on this pass.
+    expect(titles(deps)).toEqual(["Refund could not be verified - do not settle by hand"]);
+  });
+
+  it("falls back to the transition when the row has no commitment event", async () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue({
+      refunded: false, pending: false, manual: true, manualReason: "provider-unreadable", message: "unreadable",
+    }) });
+    deps.prisma.order_events.findMany.mockImplementation(async (args: any) =>
+      args?.where?.kind === "refund_unverified" ? [{ kind: "refund_unverified", seq: 1, at: new Date(Date.now() - MINUTE) }] : [],
+    );
+
+    await settlePendingRefund(
+      makeOrder({ total: 20_000, refundStatus: "unverified", refundNote: UNVERIFIED_REFUND_NOTE }),
+      deps,
+    );
+
+    expect(titles(deps)).toEqual([]);
   });
 });
