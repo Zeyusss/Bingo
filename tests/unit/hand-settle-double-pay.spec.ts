@@ -1129,3 +1129,109 @@ describe("the transaction double's rollback", () => {
     expect(undoRuns).toBe(0);
   });
 });
+
+describe("an unverified row, settled by a person who read the provider", () => {
+  // The route establishes the read itself: the acknowledgement is a record that the person looked,
+  // not permission to skip the provider question. Three provider answers, three behaviours, and the
+  // two refusals must not share a sentence.
+  const unverifiedRow = {
+    id: ORDER_ID,
+    status: "Cancelled",
+    refundStatus: "unverified",
+    refundOwedMinor: 30000,
+    total: 300,
+    refundedMinor: 30000,
+    refundSettledMinor: 0,
+    refundAttempts: 1,
+    userId: "buyer-1",
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_1",
+  };
+
+  const settleAcknowledged = async () => {
+    const res = makeRes();
+    await settleManualOrderRefund(
+      {
+        params: { orderId: ORDER_ID },
+        user: { id: "admin-1" },
+        body: { reference: "vodafone-1", acknowledgeUnverified: true },
+      } as any,
+      res,
+      jest.fn(),
+    );
+    return res;
+  };
+
+  it("refuses an unverified row without the acknowledgement, and says what to send", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...unverifiedRow });
+
+    const res = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0]?.message ?? "")).toContain("acknowledgeUnverified");
+    // Nothing was paid and nothing was read: the refusal comes before the provider question.
+    expect(mockRefundState).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("settles when the provider says no refund was sent", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...unverifiedRow });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settleAcknowledged();
+
+    expect(mockRefundState).toHaveBeenCalled();
+    expect(db.ledger_entries.create).toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0]).toMatchObject({ settled: true });
+    // The audit fact, not the permission: an auditor reading the ledger can tell this payout from
+    // an ordinary manual settle without reconstructing the provider call.
+    const entry = db.ledger_entries.create.mock.calls[0][0].data;
+    expect(String(entry.memo ?? "")).toContain("provider could not be read for");
+    // And the person's own reference is untouched by it.
+    expect(entry.reference).toBe("vodafone-1");
+  });
+
+  it("refuses when the provider could not be read, and leaves the row to the sweep", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...unverifiedRow });
+    mockRefundState.mockImplementation(async () => {
+      throw new Error("provider down");
+    });
+
+    const res = await settleAcknowledged();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = String(res.json.mock.calls[0][0]?.message ?? "");
+    expect(message).toContain("keeps asking the provider");
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the provider has the refund and has not paid it out, with a different sentence", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...unverifiedRow });
+    mockRefundState.mockResolvedValue("inflight");
+
+    const res = await settleAcknowledged();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = String(res.json.mock.calls[0][0]?.message ?? "");
+    expect(message).toContain("has not paid it out yet");
+    // The two refusals must not share a sentence: one points at the live refund, the other at the
+    // sweep. A person sent here by the escalation has to be told which happened.
+    expect(message).not.toContain("keeps asking the provider");
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unverified row with no provider to ask, whatever the acknowledgement says", async () => {
+    // The provider read and both of its refusals sit inside `if (couldHaveProviderRefund)`, so a row
+    // with no payment intent would reach the payout with nobody asked and an acknowledgement of
+    // nothing. No writer produces that row today - this is the guard that keeps the route from
+    // being where a future writer finds out.
+    db.orders.findUnique.mockResolvedValue({ ...unverifiedRow, paymentIntentId: null });
+
+    const res = await settleAcknowledged();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0]?.message ?? "")).toContain("no payment provider to ask");
+    expect(mockRefundState).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+});

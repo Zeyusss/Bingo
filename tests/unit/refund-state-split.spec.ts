@@ -413,7 +413,12 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     const result = await settlePendingRefund(order as any, deps);
 
     expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([]);
+    // The only write is the transition to the state that says nobody could read this: not a close,
+    // not a hand-over, and nobody told.
+    const writes = statusWrites(deps);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].data).toMatchObject({ refundStatus: "unverified" });
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
     expect(deps.processRefund).not.toHaveBeenCalled();
   });
 
