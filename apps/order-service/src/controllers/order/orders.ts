@@ -4742,6 +4742,11 @@ export const getOrderDetails = async (
               // Read to choose the buyer's failure sentence and never sent: the stamp is operator
               // vocabulary, and the page is told the one fact it needs - that an automatic attempt
               // was made and did not go through - as `refundFailed` beside the case's own answer.
+              //
+              // The seller's own list select carries this column and this one is the buyer's, so the
+              // two views can compute `refundFailed` differently on the same order. Nothing reads it
+              // in seller-ui today; the asymmetry is named here so the next reader does not assume
+              // symmetry and go looking for a bug that is not there.
               refundProviderRefusedAt: true,
             }
           : {}),
@@ -5727,29 +5732,51 @@ export const resolveDeliveryDispute = async (
         refundOutcome = result?.refunded ? "refunded" : result?.pending ? "pending" : "manual";
         refundAccepted = Boolean(result?.pending);
         refundMessage = result?.message;
-        refundRefusedByProvider = refundOutcome === "manual" && result?.manualReason === "provider-refused";
+        // A refused CHECK, not a refused send: `provider-refused` is written by the pre-flight
+        // `refunds.list` read answering permanently - a refused key, an invalid request. Nothing
+        // was sent on this arm. It stays as a writer because the fact is real (the provider would
+        // not even be asked), but the arm the column's own comment describes - an attempt made, an
+        // answer given, no money sent - arrives as a throw and is read in the catch below.
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
-        // The call may have reached the provider even though no answer came back.
-        // What it may have reached it with is not the same as what it paid out:
-        // a pending or requires_action refund is live at the provider and can
-        // still fail, so recording it as refunded closed the row with nothing
-        // watching it. Only a refund the provider has actually paid out is
-        // recorded as refunded; anything else stays pending, which is the status
-        // the reconciliation job keeps checking and hands to a person after a day.
-        let paidOut: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
-        try {
-          paidOut = await refundStateAtProvider(refundOrder);
-        } catch { /* unknown: stays pending */ }
-        refundOutcome = paidOut === "succeeded" ? "refunded" : "pending";
-        // "inflight" is a refund the provider took and has not paid out yet, so
-        // both sides are told it is settling rather than that it failed: the
-        // seller reads this too, and "it did not go through" invites them to pay
-        // the buyer again out of pocket.
-        refundAccepted = paidOut === "inflight";
-        // Only a read that failed is unknown. "none" means the provider
-        // definitely has no refund, which keeps the failed-refund wording.
-        refundUnknown = paidOut === "unknown";
+        // The send's own refusal is a throw, not a result, so the `manualReason` read above never
+        // sees it: `processRefund` marks the thrown error with `providerRefusal` when the provider
+        // answered that it will not send this refund, and that is the arm a buyer most needs to
+        // hear about. Without this line the arm the column's comment describes wrote no stamp at
+        // all, so the buyer was told nothing when the attempt was refused and answered.
+        const refusal = (refundError as any)?.providerRefusal;
+        refundRefusedByProvider = refusal === "failed" || refusal === "cancelled";
+        if (refundRefusedByProvider) {
+          // A received refusal is not a lost answer, and the probe below is the instrument for a
+          // lost answer. The provider answered that it will not send this refund, and a retry
+          // cannot change that, so the row is a hand refund a person sends another way - not
+          // `pending`, which is the sweep's retry state, and not `not-issued`, which undoes the
+          // cancellation or answers 502 with nothing recorded. Nothing was paid out, so nothing is
+          // written as paid: the manual row is the record, and it says why.
+          refundOutcome = "manual";
+          refundMessage = PROVIDER_REFUSED_SEND_NOTE;
+        } else {
+          // The call may have reached the provider even though no answer came back.
+          // What it may have reached it with is not the same as what it paid out:
+          // a pending or requires_action refund is live at the provider and can
+          // still fail, so recording it as refunded closed the row with nothing
+          // watching it. Only a refund the provider has actually paid out is
+          // recorded as refunded; anything else stays pending, which is the status
+          // the reconciliation job keeps checking and hands to a person after a day.
+          let paidOut: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
+          try {
+            paidOut = await refundStateAtProvider(refundOrder);
+          } catch { /* unknown: stays pending */ }
+          refundOutcome = paidOut === "succeeded" ? "refunded" : "pending";
+          // "inflight" is a refund the provider took and has not paid out yet, so
+          // both sides are told it is settling rather than that it failed: the
+          // seller reads this too, and "it did not go through" invites them to pay
+          // the buyer again out of pocket.
+          refundAccepted = paidOut === "inflight";
+          // Only a read that failed is unknown. "none" means the provider
+          // definitely has no refund, which keeps the failed-refund wording.
+          refundUnknown = paidOut === "unknown";
+        }
       }
       // "pending" is not written here: a pending refund stays pending so the
       // reconciliation job keeps watching it, and only a settled or a hand
@@ -6473,6 +6500,18 @@ export { REFUND_QUEUE_STATUSES };
  */
 export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
   "The bank already took this payment back, so nothing is owed. This row is listed so it can be reported.";
+
+/**
+ * What an order says when the provider answered the send itself and refused it.
+ *
+ * Both doors that send a refund write this sentence, and it is the only sentence either may use to
+ * say an attempt was made and answered: the read refusal (`manualReason: "provider-refused"`, the
+ * pre-flight `refunds.list` read failing permanently) asked nothing, so a person checking with the
+ * provider is its next step rather than sending the money another way. The reason that selects this
+ * sentence is typed in `processRefund.ts`; the words live here, with the two writers.
+ */
+export const PROVIDER_REFUSED_SEND_NOTE =
+  "The payment provider answered that it will not send this refund. A person has to send it another way; asking again cannot change the answer.";
 // The reconciliation job retries a pending refund on a fixed backoff:
 // REFUND_RETRY_BACKOFF_MS in order-lifecycle.job.ts has four steps, so the
 // attempt count that never gets a backoff - the first one the job will not
@@ -7965,6 +8004,12 @@ export const cancelOrder = async (
     // this claim match nothing instead of queueing a refund.
     const lossRecorded = chargebackLossRecorded(order);
     let refundResult;
+    // Whether the provider answered that it will not send this refund. Two writers feed it, and
+    // they are different facts: the send's refusal arrives as a throw carrying `providerRefusal`
+    // (read in the catch below), while `manualReason: "provider-refused"` on a returned result is
+    // the pre-flight `refunds.list` read answering permanently - a refused check, not a refused
+    // send, where nothing was attempted at all.
+    let refundRefusedByProvider = false;
     try {
       refundResult = nothingWasPaid
         ? { refunded: false, pending: false, message: "Nothing was paid on this order." }
@@ -8016,6 +8061,10 @@ export const cancelOrder = async (
             );
     } catch (refundError) {
       logger.error(`Refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
+      // The attempt was made and the provider answered that it will not send it. This is the
+      // throw the sentence "an automatic attempt was made and did not go through" is true for.
+      const refusal = (refundError as any)?.providerRefusal;
+      refundRefusedByProvider = refusal === "failed" || refusal === "cancelled";
       // The refund call may have reached the provider even though its answer
       // never came back (a timeout, a dropped connection). Undoing the
       // cancellation then would leave the buyer with both the refund and a
@@ -8024,21 +8073,37 @@ export const cancelOrder = async (
       // asked" is not one of the facts about the money. It starts as unreadable
       // because that is what a check that throws means.
       let refundAnswer: RefundIssuedAnswer = "provider-unreadable";
-      try {
-        const { refundAlreadyIssued } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
-        refundAnswer = await refundAlreadyIssued({
-          id: order.id,
-          paymentMethod: order.paymentMethod,
-          paymentIntentId: order.paymentIntentId,
-          // Without the order's share, the check cannot tell this order's
-          // refund from another order's on the same intent.
-          total: order.total,
-          // The amount the failed send would have moved: a check against the order's whole
-          // share would miss the refund this request was for and match one it was not.
-          amountMinor: refundOnRecord.outstandingMinor,
-        });
-      } catch { /* provider-unreadable: nothing is issued on a guess */ }
-      if (refundAnswer === "issued") {
+      if (!refundRefusedByProvider) {
+        try {
+          const { refundAlreadyIssued } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
+          refundAnswer = await refundAlreadyIssued({
+            id: order.id,
+            paymentMethod: order.paymentMethod,
+            paymentIntentId: order.paymentIntentId,
+            // Without the order's share, the check cannot tell this order's
+            // refund from another order's on the same intent.
+            total: order.total,
+            // The amount the failed send would have moved: a check against the order's whole
+            // share would miss the refund this request was for and match one it was not.
+            amountMinor: refundOnRecord.outstandingMinor,
+          });
+        } catch { /* provider-unreadable: nothing is issued on a guess */ }
+      }
+      if (refundRefusedByProvider) {
+        // The provider answered the send itself and said it will not send this refund, so this is
+        // not a lost answer and there is nothing to check: a retry cannot change a received
+        // refusal, and asking the provider again would only confirm it. The row is a hand refund a
+        // person sends another way, and it is recorded as one - not left Cancelled with a pending
+        // refund the sweep would keep sending and the provider would keep refusing, and not
+        // `not-issued`, which would undo the cancellation the buyer already has.
+        refundResult = {
+          refunded: false,
+          pending: false,
+          manual: true,
+          manualReason: "provider-refused-send",
+          message: PROVIDER_REFUSED_SEND_NOTE,
+        };
+      } else if (refundAnswer === "issued") {
         // A refund that is live at the provider is not a refund it has paid out:
         // a pending or requires_action one can still fail. Only money the
         // provider has actually sent is recorded as refunded. Anything else keeps
@@ -8454,8 +8519,12 @@ export const cancelOrder = async (
     // buyer be told an automatic attempt was made and failed: the other `manual` arms either asked
     // nothing (`no-provider`) or asked and heard nothing back (`provider-unreadable`), and this door
     // has no case behind it, so `refundFailed` had nothing to read the fact from before.
-    const refundRefusedByProvider =
-      (refundResult as any)?.manualReason === "provider-refused";
+    // The send's answer only. A returned `manualReason: "provider-refused"` is the pre-flight
+    // `refunds.list` read answering permanently - a refused check, where no attempt was sent - so
+    // it writes a manual row that says the check was refused, and no stamp. Only the send's own
+    // refusal means an attempt was made and answered.
+    refundRefusedByProvider =
+      refundRefusedByProvider || refundResult?.manualReason === "provider-refused-send";
     const refundStatus = lossRecorded
       ? null
       : !totalReadsAsMoney

@@ -120,6 +120,14 @@ const refundIsLive = (refund: { status?: string | null }) =>
 export type RefundManualReason =
   | "provider-unreadable"
   | "provider-refused"
+  /**
+   * The provider answered a refund *request* and refused it. Distinct from `provider-refused`,
+   * which is the pre-flight read failing: nothing was asked on that one, so a person checking with
+   * the provider is the next step, while here the provider has already said no and the money has to
+   * be sent another way. Two manual outcomes, two instructions, and the state alone cannot tell
+   * them apart - which is why the reason is typed rather than left to the note.
+   */
+  | "provider-refused-send"
   | "provider-partial"
   | "provider-unattributable"
   | "no-provider";
@@ -136,6 +144,7 @@ export type AmountRefusal = "not-positive" | "not-whole" | "unreadable";
 export const REFUND_MANUAL_REASONS: readonly RefundManualReason[] = [
   "provider-unreadable",
   "provider-refused",
+  "provider-refused-send",
   "provider-partial",
   "provider-unattributable",
   "no-provider",

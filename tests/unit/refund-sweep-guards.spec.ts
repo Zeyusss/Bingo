@@ -91,6 +91,18 @@ describe("the guards the refund sweep applies", () => {
     );
   });
 
+  it("leaves a hand refund out of the sweep: the row a refused send writes is not asked again", () => {
+    // A refused send is `manual` (orders.ts, both doors): the provider answered that it will not
+    // send this refund, so asking it again cannot change the answer, and the row belongs in the
+    // queue in front of a person. The sweep's status list is the rows it keeps asking about, so a
+    // `manual` added to it would put that row back on a loop that only fails again.
+    const line = jobCode.split("\n").find((l) => l.includes("refundStatus: { in:")) as string;
+    expect(line).toBeDefined();
+    expect(line).toContain("'pending'");
+    expect(line).toContain("'unverified'");
+    expect(line).not.toContain("manual");
+  });
+
   it("says which guard stopped the row, strongest first", () => {
     expect(refundSweepStoppedBy({})).toBeNull();
     expect(refundSweepStoppedBy(null)).toBeNull();

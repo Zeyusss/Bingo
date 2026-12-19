@@ -61,7 +61,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { resolveDeliveryDispute } from "../../apps/order-service/src/controllers/order/orders";
+import { resolveDeliveryDispute, PROVIDER_REFUSED_SEND_NOTE } from "../../apps/order-service/src/controllers/order/orders";
 import { MANUAL_REFUND_PROMISE_BUYER, REFUND_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
 import { HAND_REFUND_OWED_SENTENCE } from "../../packages/utils/refund-copy";
 import { refundLine } from "../../apps/user-ui/src/shared/refund-status";
@@ -510,6 +510,57 @@ describe("a card order cancelled for the buyer", () => {
     // The refusal stamp is written with the status and cleared here: the provider refunded, so
     // nothing was refused.
     expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null });
+  });
+
+  // The refused SEND: the provider was asked to send this refund and answered that it will not.
+  // The recovery probe is the instrument for an answer that never came back, and this is an
+  // answer, so it is not run - and the row is a hand refund, not `pending`, which is the status
+  // the sweep keeps asking the provider about. A request no retry can change must not be queued
+  // for retrying.
+  it("records a refused send as a hand refund, and does not ask the provider again", async () => {
+    mockProcessRefund.mockRejectedValue(
+      Object.assign(new Error("Stripe answered refund failed for order o1; the money was not returned."), {
+        providerRefusal: "failed",
+      }),
+    );
+    await run("cancel-refund", card);
+
+    expect(mockRefundState).not.toHaveBeenCalled();
+    expect(refundRecordData()).toEqual({
+      refundStatus: "manual",
+      refundedMinor: 250_00,
+      refundNote: PROVIDER_REFUSED_SEND_NOTE,
+      refundOwedMinor: 250_00,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+      refundProviderRefusedAt: expect.any(Date),
+    });
+  });
+
+  // The other half of the same distinction: a refused CHECK is the pre-flight `refunds.list` read
+  // failing permanently, where nothing was asked to be sent. Same manual row, its own sentence,
+  // and no stamp - the stamp is what tells the buyer an attempt was made and answered.
+  it("records a refused check as a hand refund of its own, with no refusal stamp", async () => {
+    const refusedCheck =
+      "The payment provider refused the refund request (a permanent failure, not an outage), so a person has to send it.";
+    mockProcessRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-refused",
+      message: refusedCheck,
+    });
+    await run("cancel-refund", card);
+
+    expect(refundRecordData()).toEqual({
+      refundStatus: "manual",
+      refundedMinor: 250_00,
+      refundNote: refusedCheck,
+      refundOwedMinor: 250_00,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+      refundProviderRefusedAt: null,
+    });
   });
 
   it("does not record a refund the provider has accepted but not paid out, and says it is settling", async () => {
