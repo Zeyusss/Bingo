@@ -16,7 +16,7 @@
 // The list comes from the module the handlers send from, so a sentence added there is covered
 // by these cases the moment it is written, and a site added to the table below without a
 // sentence in the module (or the other way round) fails.
-import { MONEY_REFUSAL_SENTENCES } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS, MONEY_REFUSAL_SENTENCES } from "../../apps/order-service/src/utils/money-refusal-copy";
 import { EDGE_REFUSALS } from "../../apps/api-gateway/src/utils/edge-refusal-copy";
 
 /**
@@ -31,7 +31,7 @@ const SITES: { site: string; sentence: string }[] = [
   { site: "withdrawals.ts - a repeated request from this shop that asks for something different", sentence: "This did not go through: it repeats an earlier withdrawal you asked for, but with a different amount or destination. Nothing new was created and nothing was changed. Start the request again from this page." },
   { site: "withdrawals.ts - another shop's request is holding the id this one sent", sentence: "This request was not created and nothing was changed. Start it again from this page." },
   { site: "checkout.ts and payment.ts - the request carried no checkout to act on", sentence: "We could not tell which checkout this was, so nothing was charged and no order was placed. Reload the page and try again; if it still does not work, start a new checkout from your cart." },
-  { site: "payment.ts - the same on the route that reports whether a payment went through", sentence: "We could not tell which checkout this was, so there is nothing we can confirm from this page. Nothing was changed. Reload the page and try again." },
+  { site: "payment.ts - the same on the route that reports whether a payment went through", sentence: "We could not tell which checkout this is, so this page cannot confirm whether your payment went through. Check your orders, where the order shows whether it did. If that does not make it clear, use the contact page and tell us when you paid." },
   { site: "withdrawals.ts - another request from this shop is in flight", sentence: "Another withdrawal from this shop is in progress right now, so this one was not started and nothing was changed. Try again in a moment." },
   { site: "cases.ts - a buyer's report met another change to the order at the same moment", sentence: "Something else changed this order while your report was on its way, so the report was not filed and nothing was changed. Send it again, and add the photos again if you attached any." },
   { site: "orders.ts - the delivery-step update arrived without the order or the step", sentence: "We could not tell which order or which step this was for, so nothing was changed. Open the order again and set the step." },
@@ -109,6 +109,18 @@ const NOTHING_CHANGED = [
   "was not sent",
 ];
 
+/**
+ * The sentences that may not say what did not change, and why this one is the exception.
+ *
+ * Every other refusal here answers a request that was stopped before it happened, so the half that
+ * stops a panic is "nothing was charged". This one answers a read of a payment that may already
+ * have gone through: claiming nothing changed would be the false reassurance the sentence exists
+ * to avoid. It says what it can - this page cannot confirm - and where the answer is instead.
+ */
+// Annotated, not inferred: a one-element literal infers the sentence's literal type, and the
+// property case below tests `string` membership against it, which does not compile.
+const MAY_HAVE_CHANGED: string[] = [MONEY_REFUSALS.checkoutNotIdentifiedOnVerify];
+
 describe("the refusals a money screen sends", () => {
   it("is the set the sites send, not a list kept beside them", () => {
     // Literals on the left, the module on the right. The equality is the pin: a sentence reworded
@@ -130,8 +142,8 @@ describe("the refusals a money screen sends", () => {
     }
   });
 
-  it("says what did not change, in every one", () => {
-    for (const { site, sentence } of SITES) {
+  it("says what did not change, in every one it is true of", () => {
+    for (const { site, sentence } of SITES.filter((entry) => !MAY_HAVE_CHANGED.includes(entry.sentence))) {
       const lower = sentence.toLowerCase();
       expect({ site, said: NOTHING_CHANGED.some((clause) => lower.includes(clause)) }).toEqual({
         site,

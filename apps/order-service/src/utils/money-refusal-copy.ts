@@ -62,12 +62,21 @@ export const MONEY_REFUSALS = {
   checkoutNotIdentified:
     "We could not tell which checkout this was, so nothing was charged and no order was placed. Reload the page and try again; if it still does not work, start a new checkout from your cart.",
   /**
-   * The same condition on the route that reports whether a payment went through. It cannot
-   * say nothing was charged: the buyer may have paid and be asking about it, which is the
-   * case the session-gone answer in the same file was written for.
+   * The same condition on the route that reports whether a payment went through. It cannot say
+   * nothing was charged: the buyer may have paid and be asking about it, which is the case the
+   * session-gone answer in the same file was written for. So it says what it can - this page
+   * cannot confirm - and sends them where the answer is: their own orders, where the row shows
+   * whether the payment completed, and the contact page, which exists on the buyer side.
+   *
+   * It is the one sentence in this set that may not claim what did not change, and the case that
+   * pins the set names it as that exception rather than quietly dropping the rule.
+   *
+   * The checkout page shows this same sentence when its URL carries no session id
+   * (`apps/user-ui/src/utils/checkout-unconfirmed-copy.ts`), because it is the same state seen
+   * from the other side; `tests/unit/checkout-unconfirmed-copy.spec.ts` holds the two equal.
    */
   checkoutNotIdentifiedOnVerify:
-    "We could not tell which checkout this was, so there is nothing we can confirm from this page. Nothing was changed. Reload the page and try again.",
+    "We could not tell which checkout this is, so this page cannot confirm whether your payment went through. Check your orders, where the order shows whether it did. If that does not make it clear, use the contact page and tell us when you paid.",
   /**
    * Another request from this shop is in flight. Retrying is the right advice here: the
    * first one finishes in a moment.
