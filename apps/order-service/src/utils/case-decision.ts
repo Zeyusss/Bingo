@@ -21,6 +21,7 @@ import {
 } from "@packages/utils/case-refund-close-reason";
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
+import { refundCapThisCancelQueues } from "./order-cancel";
 import { caseHandRefundPrice } from "@packages/utils/order-status";
 import {
   HAND_PAYOUT_REFERENCE_REQUIRED,
@@ -64,6 +65,7 @@ import { orderRef } from "./help-request-answer";
 import { sellerClosedWithoutRefundMessage } from "./seller-chargeback-close-notice";
 import {
   isDuplicateKey,
+  refundRecordWhere,
   sameNumberAsRead,
   orderTotalMinor as orderTotalMinorOf,
   recordRefundedMinor,
@@ -2076,6 +2078,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         reconciliationKind: true,
         chargebackLostAt: true,
         chargebackLostMinor: true,
+        // Read here for the order's own refund record, written below when a provider cannot send:
+        // the cap the cancel door queues is priced from these three, so the case door reads them
+        // from the same row rather than pricing a second figure.
+        total: true,
+        refundedMinor: true,
+        refundSettledMinor: true,
       },
     });
     const disputeBeforeProvider = handPayoutBlockedByDispute(beforeProvider as any);
@@ -2169,11 +2177,16 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // purpose - it is the network step, and holding a transaction open across a provider
       // timeout would lock the case row for the length of that timeout.
       //
-      // There is no order write on this exception, and nothing here claims one: no money moved
-      // as far as this decision knows, the decision's reservation is only written in the final
-      // transaction after a provider answer, and a refunding decision is refused on an order
-      // that already holds a refund state. What changed is the case status and its event, not
-      // the order.
+      // This exception does not claim money moved, and it writes no figure: no money moved as far as
+      // this decision knows, the decision's reservation is only written in the final transaction
+      // after a provider answer, and a refunding decision is refused on an order that already holds
+      // a refund state.
+      //
+      // It does write the order in one case, and that is the `notSent` arm below: a provider that
+      // cannot send is not a failed attempt at one, it is a refund a person has to send, so the
+      // order records the same hand refund the cancel door records for that rail. That write is
+      // guarded on an order whose refund status is unset, and it moves no money - it names the debt
+      // the queue reads, priced by the door's own function and pinned to the figures it read.
       //
       // The lease is released in the finally, after the record settles. It is extended to
       // PROVIDER_CLAIM_MS (two minutes) immediately before the provider call above, so without
@@ -2185,8 +2198,9 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // commits.
       // Set when this run's committed transaction is the one that recorded the outcome, so the
       // notice below is sent by exactly one run of exactly one attempt. The stamp is the case's
-      // own (refundOutcomeNotifiedAt), not the order's: this path writes no order field at all,
-      // and one order can carry more than one case over its life.
+      // own (refundOutcomeNotifiedAt), not the order's: one order can carry more than one case over
+      // its life, and the order fields this path can write - the hand refund the `notSent` arm
+      // records - are the order's state rather than a record of which attempt told anybody.
       let recordedOutcomeThisRun = false;
       try {
         await prisma.$transaction(async (tx: any) => {
@@ -2194,6 +2208,65 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             where: { id: input.caseId },
             data: { refundStatus: recordedStatus, refundError: message, refundProvider: providerName },
           });
+          if (notSent) {
+            // A provider that cannot send is not a failed attempt at one: it is a refund a person
+            // has to send, which is the word the refund queue reads (`manual`). The cancel door
+            // records exactly this shape on the order, priced by the same function, so one rail
+            // answers with one vocabulary whichever door the buyer came through - `failed` on the
+            // case said the provider tried, and on this rail there is no provider to try.
+            //
+            // Guarded on an order whose refund status is unset: the order's status is what the queue
+            // and the buyer both read, so a second decision must not replace one another path already
+            // set. A row that carries money and no status - a settlement that recorded its amount and
+            // left none - is one this write can land on, and the sentence says that rather than
+            // claiming the row carries no refund record at all. The case keeps its own record either way.
+            const queued = refundCapThisCancelQueues(beforeProvider as any);
+            await tx.orders.updateMany({
+              // The cancel door's own where, from the module that prices the cap, rather than a second
+              // document written here. The status arm is `unset("refundStatus")`, which matches both
+              // shapes this collection holds: checkout writes the column as null on every order it
+              // creates, and the orders created before that write carry it absent, where a bare null
+              // matches neither. So this write is guarded on an order whose refund status is unset or
+              // absent, which is what the sentence above claims and what the queue reads.
+              //
+              // The two figures the cap and its base were priced from go in as separate AND entries,
+              // each pinned to the row it was read from: the provider call sits between that read and
+              // this write, so a settlement that moved the marker in that window matches nothing
+              // rather than queueing a stale cap for a person to pay by hand. They are separate
+              // entries because both can be unset at once - the ordinary order that was never
+              // refunded - and two OR clauses spread into one object would leave only the second.
+              where: refundRecordWhere({
+                orderId: existing.orderId,
+                statusAsRead: null,
+                refundedMinor: beforeProvider?.refundedMinor ?? null,
+                refundSettledMinor: beforeProvider?.refundSettledMinor ?? null,
+              }),
+              data: {
+                refundStatus: "manual",
+                // The cap and the source beside it, in one spread, with the source spelled as a literal:
+                // a figure written here whose source is a ternary is a finding in
+                // `refund-owed-source-writes.spec.ts`, which is the check that caught the one this
+                // replaces. The words in this comment do not spell the field and its value, because that
+                // census reads the file's raw text and counts a comment as a stamp.
+                //
+                // The empty branch writes the three fields as nulls rather than omitting them, and that
+                // is not tidiness: Prisma sets the fields it is given and leaves the rest alone, so an
+                // omission on a row that already carries a cap would leave that cap standing under a
+                // decision that priced none. A row like that exists - the clear that records a person's
+                // own figure writes the cap and its source without touching the status
+                // (`cases.ts:2716`), and this write's guard admits exactly that shape.
+                ...(queued.owedMinor === null
+                  ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }
+                  : {
+                      refundOwedMinor: queued.owedMinor,
+                      refundOwedSource: "cap",
+                      refundSettledBaseMinor: queued.baseMinor,
+                    }),
+                refundNote:
+                  "The refund needs a person: this order's payment method has no provider that can send it.",
+              },
+            });
+          }
           const claimedNotice = await tx.order_cases.updateMany({
             where: { id: input.caseId, refundStatus: recordedStatus, AND: [unset("refundOutcomeNotifiedAt")] },
             data: { refundOutcomeNotifiedAt: now },

@@ -156,8 +156,11 @@ describe("the refund-status check", () => {
     // guard. Spelling it costs one entry per caller and keeps both guards reading. The
     // twenty-third is the undo's reverted arm, which writes the status on the row it has just
     // restored so a debt the cancellation could not settle keeps an owner.
-    // The twenty-fourth is the sweep's immediate hand-off for an unpriced refund.
-    expect(declared).toBe(24);
+    // The twenty-fourth is the sweep's immediate hand-off for an unpriced refund. The
+    // twenty-fifth is the case door's hand refund on a rail with no provider that can send: the
+    // order-side record of the same refund the cancel door queues, written with that door's own
+    // where and priced by that door's own function.
+    expect(declared).toBe(25);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
