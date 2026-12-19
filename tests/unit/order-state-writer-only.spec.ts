@@ -86,6 +86,37 @@ const closeBrace = (source: string, open: number): number => {
   return -1;
 };
 
+// The end of the call that starts at `open`, so a write's data block is read from its own
+// argument list and never from the statement after it. The fixed distance this replaces read the
+// next write's fields as this one's - a cut that adds a refund-only write beside the claim's
+// release write was reported as setting state it never sets.
+// Quoted spans are skipped, because a `)` inside a note or a search term is not the end of a
+// call. Without this the bound closes early on any argument carrying a bracket in a string, the
+// `data:` block falls outside the span, and a write that sets state becomes invisible - a false
+// negative, which is worse than the misattribution this replaced.
+const closeParen = (source: string, open: number): number => {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let index = open; index < source.length; index += 1) {
+    const char = source[index];
+    if (quote) {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return source.length;
+};
+
 // The data block of a write, wherever it sits in the argument list. A write whose
 // data is a variable (`data: patch`) is not a state write this reader can see, and
 // saying so here is better than guessing: the guarded-write scanner reads the same
@@ -93,10 +124,14 @@ const closeBrace = (source: string, open: number): number => {
 const dataBlocks = (source: string, callStart: number): string[] => {
   const blocks: string[] = [];
   let index = callStart;
-  const limit = Math.min(source.length, callStart + 4000);
+  const open = source.indexOf("(", callStart);
+  const limit = open < 0 ? Math.min(source.length, callStart + 4000) : closeParen(source, open);
   while (index < limit) {
     const next = source.indexOf("data:", index);
-    if (next < 0) break;
+    // `indexOf` searches the whole file, so a search that starts inside the call can return a
+    // `data:` from the statement after it. The bound has to apply to the RESULT, not only to where
+    // the search starts - that was the second way this reader reached the next write.
+    if (next < 0 || next > limit) break;
     const brace = source.indexOf("{", next);
     if (brace < 0) break;
     // `data: patch` - no object literal here.
@@ -198,5 +233,64 @@ describe("the order's state has one writer", () => {
     expect(findings).toHaveLength(1);
     expect(findings[0].file).toBe("apps/order-service/src/controllers/sneaky.ts");
     expect(findings[0].field).toBe("status");
+  });
+
+  it("ends a write's span at its own call, not at the next one", () => {
+    // Two writes in one function, the second setting a field the first does not. The reader used
+    // to scan forward for `data:` past the end of the call, so it reported the FIRST write's line
+    // with the SECOND write's fields - which is how a cut that adds a refund-only write beside the
+    // claim's release write was reported as setting status and deliveryStatus it never sets.
+    const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "order-writer-span-"));
+    fs.mkdirSync(path.join(dir, "apps/order-service/src/controllers"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "apps/order-service/src/controllers/pair.ts"),
+      [
+        "const go = async (prisma: any) => {",
+        "  await prisma.orders.updateMany({",
+        "    where: { id: 'o1' },",
+        "    data: { refundStatus: 'manual' },",
+        "  });",
+        "  await prisma.orders.updateMany({",
+        "    where: { id: 'o1' },",
+        "    data: { status: 'Cancelled', deliveryStatus: 'Cancelled' },",
+        "  });",
+        "};",
+      ].join("\n"),
+    );
+
+    const { findings } = scan(dir);
+    // Only the second write sets state, and it is reported once per field, at its own line.
+    expect(findings).toHaveLength(2);
+    expect(findings.every((finding) => finding.field !== "refundStatus")).toBe(true);
+    expect(new Set(findings.map((finding) => finding.line))).toEqual(new Set([6]));
+  });
+
+  it("does not end a call at a bracket inside a string", () => {
+    // The other side of the same bound: a `)` in a note or a search term is not the end of the
+    // call. Reading it as one hides every write in the call - a false negative, which is worse
+    // than the misattribution the span fix replaced.
+    const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "order-writer-quote-"));
+    fs.mkdirSync(path.join(dir, "apps/order-service/src/controllers"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "apps/order-service/src/controllers/quoted.ts"),
+      [
+        "const go = async (prisma: any) => {",
+        "  await prisma.orders.updateMany({",
+        "    where: { note: 'closed ) here' },",
+        "    data: { status: 'Cancelled' },",
+        "  });",
+        "  await prisma.orders.updateMany({",
+        "    where: { note: 'refund (manual) case' },",
+        "    data: { deliveryStatus: 'Cancelled' },",
+        "  });",
+        "};",
+      ].join("\n"),
+    );
+
+    const { findings } = scan(dir);
+    // Both writes are seen, each with its own field and its own line.
+    expect(findings).toHaveLength(2);
+    expect(findings.map((finding) => finding.field).sort()).toEqual(["deliveryStatus", "status"]);
+    expect(new Set(findings.map((finding) => finding.line))).toEqual(new Set([2, 6]));
   });
 });
