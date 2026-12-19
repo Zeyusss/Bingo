@@ -65,7 +65,40 @@ jobs:
   # required status checks to be read: they are `main`, `typecheck` and `CodeQL`,
   # none of them a job id from either suite, so renaming this one changes no
   # required check and drops this suite out of nothing.
+  # The decision the job below depends on, in its own cheap job. A pull request
+  # that touches only jest specs under apps/ or packages/ cannot change what the
+  # browser loads - a spec is not in the bundle - and paying eleven to thirteen
+  # minutes of stack startup for it is paying for nothing. What is NOT skipped is
+  # the point: tests/ui selects by DOM, so a component, a class name or a markup
+  # change is exactly what these checks exist to catch, and the decision is a
+  # whole-PR test that fails closed on any production file, any config, any spec
+  # under tests/ui or tests/e2e, and on a diff it cannot read.
+  ui-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.scope.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The decision is a diff against the base branch, so the merge base has
+          # to be in the checkout.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/ui-flows-scope.mjs --base "origin/${{ github.base_ref || 'master' }}" --event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT"
+
   ui-flows:
+    needs: ui-scope
+    # `always()` on purpose: a scope job that failed for its own reasons (a checkout
+    # that did not happen, a base branch that could not be fetched) must not take the
+    # browser checks down with it. Only an explicit `false` skips them, and the only
+    # thing that writes `false` is the decision above.
+    if: always() && needs.ui-scope.outputs.needed != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
