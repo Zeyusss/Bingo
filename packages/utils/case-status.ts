@@ -30,3 +30,30 @@ export type CaseStatus = (typeof CASE_STATUSES)[number];
  * buyer sees and the refusal they would get cannot disagree.
  */
 export const CASE_NOTE_ACCEPTING_STATUSES = ["open", "awaiting_seller", "decided"] as const;
+
+/**
+ * The states that refuse a note, and the only two that may.
+ *
+ * The complement of the accepting list is not a list: any status it left over refused a note and
+ * was told the with-the-team sentence, which is how a closed case came to be told that somebody
+ * was reading it. So the refusing side names its states the way the accepting side does, and a
+ * status in neither list is an unrecognised one rather than a third kind of refusal.
+ *
+ * `awaiting_admin` is not a `CaseStatus`: two live rows carry the string and nothing in the tree
+ * writes it, which is why this list is typed over strings rather than over the enum.
+ */
+export const CASE_NOTE_REFUSED_STATUSES = ["closed", "awaiting_admin"] as const;
+export type CaseNoteRefusedStatus = (typeof CASE_NOTE_REFUSED_STATUSES)[number];
+
+/**
+ * Whether a stored status is one the refusing list names.
+ *
+ * A type predicate rather than an `includes` at each call site, so the only way into
+ * `caseNoteRefusal` is through the check that narrowed the status to the list. That is what lets
+ * the switch in it be exhaustive: the compiler decides that every refused status has a sentence,
+ * and a status added to the list without one fails `tsc` instead of failing at runtime. A
+ * `default: throw` would also have caught a misspelling, which is a different fault and not one
+ * this code can answer for.
+ */
+export const isCaseNoteRefusedStatus = (status: string): status is CaseNoteRefusedStatus =>
+  (CASE_NOTE_REFUSED_STATUSES as readonly string[]).includes(status);

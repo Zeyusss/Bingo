@@ -30,6 +30,8 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { addBuyerCaseNote, createHelpRequest } from "../../apps/order-service/src/controllers/order";
+import { CASE_NOTE_CLOSED, CASE_NOTE_WITH_TEAM, caseNoteRefusal } from "../../apps/order-service/src/controllers/order/cases";
+import { isCaseNoteRefusedStatus } from "@packages/utils/case-status";
 
 const db = prisma as any;
 
@@ -173,5 +175,37 @@ describe("the second-case refusal the note must not become a back door to", () =
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(db.help_requests.create).not.toHaveBeenCalled();
+  });
+});
+
+// The refusing side is a list now, not the complement of the accepting one. These two cases are
+// what make a fifth status a failure rather than a sentence nobody chose: one drives a status in
+// neither list through the route, the other pins the switch's default.
+describe("a status the refusing list does not name", () => {
+  it("refuses with a sentence that claims neither of the two known states", async () => {
+    ownOrderWithCase("snoozed");
+
+    const res = await post(note);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = String(res.json.mock.calls[0][0].message);
+    expect(message).toContain("cannot be added to this case right now");
+    // Neither claim is known about this row, so neither may be made.
+    expect(message).not.toContain("with our team");
+    expect(message).not.toContain("This case is closed");
+    expect(db.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("gives each refused status its own sentence, and neither borrows the other's", () => {
+    // The guard is the door: a status the list does not name cannot reach the switch, so the two
+    // sentences cannot swap and a third refused status has to be given one on purpose. A status
+    // added to the list without a case in the switch fails `tsc`, which no case here can show.
+    expect(isCaseNoteRefusedStatus("closed")).toBe(true);
+    expect(isCaseNoteRefusedStatus("awaiting_admin")).toBe(true);
+    expect(isCaseNoteRefusedStatus("open")).toBe(false);
+    expect(isCaseNoteRefusedStatus("decided")).toBe(false);
+    expect(caseNoteRefusal("closed")).toBe(CASE_NOTE_CLOSED);
+    expect(caseNoteRefusal("awaiting_admin")).toBe(CASE_NOTE_WITH_TEAM);
+    expect(CASE_NOTE_CLOSED).not.toBe(CASE_NOTE_WITH_TEAM);
   });
 });
