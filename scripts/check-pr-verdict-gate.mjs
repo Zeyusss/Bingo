@@ -140,6 +140,18 @@ try {
   const none = run({ body: "## What\nA change with no verdict in its body.\n" });
   check("a body with no verdict line is refused", none.status === 1 && /no verdict line/.test(none.output), `exit ${none.status}: ${none.output.trim().slice(0, 300)}`);
 
+  // The checks list shows the step's name and its colour, and the reason is what a person needs
+  // before opening anything. So the refusal goes out as a workflow annotation as well as a log
+  // line, and it reads as a state rather than as a fault: a required check that says "failed" on
+  // every unsigned pull request is a check people learn to ignore.
+  check(
+    "a refusal carries its reason as a workflow annotation, reading as a state rather than a fault",
+    none.status === 1 &&
+      /::error::pr verdict: no verdict line in the pull request body/.test(none.output) &&
+      !/::error::.*FAILED/.test(none.output),
+    `exit ${none.status}: ${none.output.trim().slice(0, 300)}`,
+  );
+
   const stale = run({ body: `Reviewed-by: reviewer-a, tree ${MIDDLE}\n` });
   check("a verdict naming an older commit is refused as stale", stale.status === 1 && /stale/.test(stale.output), `exit ${stale.status}: ${stale.output.trim().slice(0, 300)}`);
 

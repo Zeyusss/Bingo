@@ -125,7 +125,16 @@ const head = (value("--head") ?? process.env.PR_HEAD_SHA ?? "").trim().toLowerCa
 const base = (value("--base") ?? process.env.PR_BASE_SHA ?? "").trim().toLowerCase();
 const commitsFile = value("--commits-file") ?? process.env.PR_COMMITS_FILE;
 
+// A `::error::` line from a step becomes an annotation on the run, and that is the only place the
+// checks list shows a reason: the red step says "verdict" and nothing else, so without this the
+// sentence explaining it lives only in the log. It carries the reason and not the word FAILED,
+// because the fact it states is a state rather than a fault - the gate is working and the pull
+// request has not been signed for this head - and a red that reads "failed" invites the reading
+// that something broke, which is how this check came to be treated as noise on an unsigned PR.
+const annotation = (text) => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+
 const fail = (reason, detail) => {
+  console.error(`::error::${annotation(`pr verdict: ${reason}`)}`);
   console.error(`pr verdict: FAILED - ${reason}`);
   if (detail) console.error(detail);
   process.exit(1);
