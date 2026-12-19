@@ -41,7 +41,12 @@ const page = (over: any = {}) => ({ orders: 0, compared: 0, findings: [], exclud
 
 it("says the page held only fixture-marked rows instead of saying there is nothing to replay", async () => {
   const { out, code } = await run([], page({ excludedFixtures: 4 }));
-  expect(out).toContain("Nothing to compare: the page held 4 order(s) and all of them were fixture-marked");
+  expect(out).toContain(
+    "Nothing to compare: the page held 4 order(s) and none of them had a bare-UUID session id, so none was compared.",
+  );
+  // The retired prefix marker is not the rule any more, and a sentence that still names it tells an
+  // operator to look for a thing that does not exist.
+  expect(out).not.toContain("mizan-");
   expect(out).not.toContain("No orders to replay.");
   expect(code).toBe(0);
 });

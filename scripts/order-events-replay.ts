@@ -52,7 +52,7 @@ export const main = async (argv: string[], deps: ReplayDeps): Promise<number> =>
     // instrument: with a small --limit, one fixture row in the page reaches this branch.
     if (excludedFixtures > 0 && !orderId) {
       console.log(
-        `Nothing to compare: the page held ${excludedFixtures} order(s) and all of them were fixture-marked (sessionId starts with mizan-).`,
+        `Nothing to compare: the page held ${excludedFixtures} order(s) and none of them had a bare-UUID session id, so none was compared.`,
       );
       return 0;
     }
@@ -67,7 +67,7 @@ export const main = async (argv: string[], deps: ReplayDeps): Promise<number> =>
       `Every order agrees with its log: ${compared} of ${orders} compared` +
         (compared < orders ? ` (${orders - compared} carry no events)` : "") +
         (excludedFixtures > 0
-          ? ` (${excludedFixtures} fixture-marked order(s) left out: sessionId starts with mizan-)`
+          ? ` (${excludedFixtures} order(s) not compared: their session id is not a bare UUID)`
           : "") +
         ".",
     );
@@ -75,7 +75,7 @@ export const main = async (argv: string[], deps: ReplayDeps): Promise<number> =>
     console.log(
       `${findings.length} finding(s) across ${orders} order(s)` +
         (excludedFixtures > 0
-          ? ` (${excludedFixtures} fixture-marked order(s) left out: sessionId starts with mizan-)`
+          ? ` (${excludedFixtures} order(s) not compared: their session id is not a bare UUID)`
           : "") +
         ":\n",
     );
