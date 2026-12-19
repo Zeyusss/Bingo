@@ -1,0 +1,13 @@
+// A real limiter after the session guard and before the role guard. The session
+// guard is what sets the account, so a limiter here can key on it - and a limiter
+// that reads req.seller in front of isSeller reads the address instead.
+import express, {Router} from "express";
+import { probeRateLimiter } from "../middleware/rateLimiter";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+import { isSeller } from "@packages/middleware/authorizeRoles";
+
+const router: Router = express.Router();
+
+router.get("/limiter-role-probe", isAuthenticated, probeRateLimiter, isSeller, readThing);
+
+export default router;
