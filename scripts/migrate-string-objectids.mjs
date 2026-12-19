@@ -30,7 +30,16 @@
 //
 // Both reads page to exhaustion. A $limit with no cursor loop reads the first page and calls it a
 // population, which is how a report ends up describing a table it never finished reading.
+//
+// Exit codes, because report mode used to return 0 whatever it found:
+//   0  clean - nothing to convert, and no unaddressable row outside the baseline
+//   1  a failure - an apply that could not write, or a baseline that cannot be read
+//   2  residue - an unaddressable row that scripts/objectid-unaddressable.baseline.json does not
+//      record. The rows are printed above it. Exit 2 rather than non-zero-on-any because one
+//      unaddressable row is kept on purpose (see that file's note), and a rule that reds on it
+//      would be switched off within a week; the baseline is what makes the rule survivable.
 import { PrismaClient } from "@prisma/client";
+import { DEFAULT_BASELINE, isAddressableId, readBaseline, rowsFrom, verdict, verdictLines } from "./objectid-unaddressable-baseline.mjs";
 
 const prisma = new PrismaClient();
 
@@ -130,8 +139,12 @@ const report = async () => {
       // A row whose own _id is not a 24-hex ObjectId cannot be addressed by an ObjectId at all,
       // so it is not a conversion this script can make. Listed separately: the report has to show
       // it before somebody runs --apply and hits it as a failure.
-      if (!HEX_24.test(rowId)) {
-        unaddressable.push({ ...entry, reason: "its own _id is not a 24-hex ObjectId" });
+      // The test is the reply's shape rather than the text: a string _id of 24 hex characters cannot
+      // be addressed by `{ _id: { $oid } }` any more than "not-a-hex-row-id" can, and testing the
+      // text alone sent that row into the convert plan, where the write matched 0 rows and the run
+      // failed with a message about the column.
+      if (!isAddressableId(row._id)) {
+        unaddressable.push({ ...entry, reason: "its own _id is not an ObjectId, so it cannot be addressed by one" });
         continue;
       }
       if (!HEX_24.test(hex)) {
@@ -349,14 +362,26 @@ const main = async () => {
 
   const found = await report();
   print(found);
+  // The residue verdict is computed in both modes: --apply does not touch an unaddressable row, so a
+  // run that converts everything it can and leaves an unrecorded one is not a clean run either.
+  const baselineAt = process.argv.indexOf("--baseline");
+  const baselineFile = baselineAt >= 0 && process.argv[baselineAt + 1] ? process.argv[baselineAt + 1] : DEFAULT_BASELINE;
+  let residue;
+  try {
+    residue = verdict({ rows: rowsFrom(found.unaddressable), baseline: readBaseline(baselineFile) });
+  } catch (error) {
+    console.error(`the unaddressable baseline could not be read, so the residue is unmeasured: ${error?.message ?? error}`);
+    return 1;
+  }
+  for (const line of verdictLines(residue, baselineFile)) console.log(line);
   if (mode === "report") {
     if (found.plan.some((entry) => entry.action === "convert")) {
       console.log("Report only: nothing was written. Re-run with --apply to convert the rows above.");
     }
-    return 0;
+    return residue.code;
   }
   const failed = await apply(found);
-  return failed === 0 ? 0 : 1;
+  return failed === 0 ? residue.code : 1;
 };
 
 main()
