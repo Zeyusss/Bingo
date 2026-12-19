@@ -96,6 +96,12 @@ function git(args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
 }
 
+// `patch-id` reads a diff on stdin, and the diff of a commit is what identifies the change after a
+// rewrite has changed its sha.
+function gitWithInput(args, input) {
+  return execFileSync("git", args, { encoding: "utf8", input }).trim();
+}
+
 // The ref this push moved, out of the event payload. Empty when there is no payload to read,
 // which is the ordinary state of a run on a box rather than on a runner.
 function pushTarget() {
@@ -193,10 +199,51 @@ function pullsThatExist(numbers) {
 // its branch, so every commit the pull adds is an ancestor of it. One fetch per named pull, into a
 // namespace of this gate's own so a lane's own refs are never touched.
 //
+// Ancestry alone was wrong, and #2139's own landing is the measurement: 4bd5ae36 on master and
+// 50a48da0 at refs/pull/2139/head are one patch-id (6ce78740) and neither is an ancestor of the
+// other, because a rebase-merge does not land the pull's commits - it lands rewrites of them, with
+// the same patch and a different sha. The gate was written for a merge commit, which does contain
+// its pull's head, and this repository rebase-merges, so from the moment this check existed every
+// landing was refused for belonging to a pull it belonged to exactly. So the question is asked a
+// second way, by content: the landed commit's patch-id against the pull's own commits, and against
+// the pull's whole diff for a squash landing.
+//
 // It is asked where the range is NOT one pull: on a pull request the range is the pull's own
 // commits and the number has already been held against it, so there is nothing left for membership
 // to add. Everywhere else - a landing, a push whose event named no pull - the range can carry any
 // number at all, and this is the only thing that ties it to the pull it claims.
+// The patch a commit carries, as `git patch-id` answers it. A commit with an empty diff has no
+// patch-id, and a rewrite of one cannot be recognised by content - stated here because it is the
+// one shape this second question cannot answer.
+function patchIdOfCommit(sha) {
+  return gitWithInput(["patch-id", "--stable"], git(["show", "--no-color", "--format=", sha])).split(/\s+/)[0] || "";
+}
+
+function patchIdOfDiff(from, to) {
+  return gitWithInput(["patch-id", "--stable"], git(["diff", "--no-color", from, to])).split(/\s+/)[0] || "";
+}
+
+// Whether `sha` is the pull's change under another name.
+//
+// The base of the whole-pull diff is the merge base of the landed commit's parent and the pull
+// head, NOT `git diff <landed parent> <pull head>`. Measured on #2139: the wrong base answers
+// c7d6418d where the pull's own diff is 6ce78740, so it would have refused a correct landing for
+// carrying the base branch's newer commits in the comparison.
+function containsByPatchId(sha, head) {
+  try {
+    const landed = patchIdOfCommit(sha);
+    if (!landed) return { contains: false };
+    const parent = git(["rev-parse", "--verify", `${sha}^{commit}^`]);
+    const base = git(["merge-base", parent, head]);
+    for (const commit of git(["rev-list", head, "--not", base]).split("\n").filter(Boolean)) {
+      if (patchIdOfCommit(commit) === landed) return { contains: true };
+    }
+    return { contains: patchIdOfDiff(base, head) === landed };
+  } catch (error) {
+    return { error: String((error && (error.stderr || error.message)) || error).split("\n")[0].trim() };
+  }
+}
+
 function pullsThatContain(numbers, commits) {
   const heads = new Map();
   for (const number of numbers) {
@@ -227,6 +274,15 @@ function pullsThatContain(numbers, commits) {
         // git that could not answer into a refusal naming the commit, which sends a reader looking
         // for a mistake in a commit that has none. A gate that cannot answer says so and exits 2.
         if (error && error.status === 1) {
+          // Not an ancestor. A rewrite is not an ancestor of the pull's head and is still that
+          // pull's change, so the question is asked again by content before the commit is refused.
+          const rewritten = containsByPatchId(commit.sha, head);
+          if (rewritten.error) {
+            return {
+              error: `the gate could not compare ${commit.sha.slice(0, 8)} with pull #${number}'s own diff: ${rewritten.error}`,
+            };
+          }
+          if (rewritten.contains) continue;
           const list = outside.get(commit.sha) ?? [];
           list.push(number);
           outside.set(commit.sha, list);
