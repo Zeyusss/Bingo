@@ -276,8 +276,18 @@ export const HAND_PAYOUT_SENTENCES: readonly string[] = [
  *
  * `failed` is in the family and belongs there: "Our team has it and will settle it with you directly;
  * nothing has come back on your payment method yet" is a person settling the money outside the
- * payment method, rendered live at order-state.ts:313. It was the arm both reviewers' guards missed,
- * because it says none of the words a hand sentence was expected to say.
+ * payment method. `refundLineFor("failed")` returns exactly that sentence -
+ * `HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE` - and the buyer's page prints it as
+ * `refundView.line` in the failed branch; the refused block prints `caseRefusedLine`, a different
+ * sentence. It was the arm both reviewers' guards missed, because it says none of the words a hand
+ * sentence was expected to say.
+ *
+ * No line numbers here, and the reason is worth keeping. This docblock used to cite a line in
+ * `order-state.ts` as where the sentence renders live. That line is inside the doc comment for
+ * `MONEY_STATES_THAT_SAY_THE_FAILURE`, an allow-list that is empty today and describes a different
+ * rule, so a reader following the citation to check the claim found nothing rendering. A number in
+ * one file pointing into another goes stale on the next edit and nothing notices; the symbols above
+ * survive a rebase, an insertion and a reformat.
  *
  * The method arm is the fourth member and is named separately because `refunded` alone is the card
  * sentence: only `refunded` with a hand payout is a hand arm.
@@ -286,6 +296,20 @@ export const HAND_PAYOUT_ARMS = {
   states: ["manual", "manual_pending", "manual_settled", "failed"],
   refundedWithMethod: "cash",
 } as const;
+
+/**
+ * Whether a refund status is one of the arms where a person, not the payment method, pays the money
+ * back.
+ *
+ * The question the buyer's page asks about a row, answered from the family above rather than from a
+ * list kept beside the page. The page carried its own three states, one short of this list: `failed`
+ * was missing, and it did not show because the page's other disjunct happens to match that arm's
+ * sentence today. Coverage by luck is what this exists to end - a state added here reaches every
+ * caller without an edit, and the page's own case iterates this list so a fifth state cannot join
+ * without a sentence behind it.
+ */
+export const isHandPayoutStatus = (status: string | null | undefined): boolean =>
+  (HAND_PAYOUT_ARMS.states as readonly string[]).includes(String(status ?? ""));
 
 /** A refund still in the sweep's hands: the row is watched, and a person takes it over if it stalls. */
 export const REFUND_PENDING_SENTENCE =

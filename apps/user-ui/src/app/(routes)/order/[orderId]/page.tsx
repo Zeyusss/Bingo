@@ -25,6 +25,7 @@ import {
 import {
   HAND_PAYOUT_SENTENCES,
   REFUSAL_FOLLOW_UP_HREF,
+  isHandPayoutStatus,
   REFUSAL_FOLLOW_UP_LEAD,
   REFUSAL_FOLLOW_UP_LINK,
   caseCashRefundLineFor,
@@ -844,11 +845,10 @@ const page = () => {
   // a guard that read only the order let the sentence print on a COD order whose case said the
   // payout was still owed, naming a payment method that order never had. Both are consts in this
   // component and nothing else reads them, so widening them here widens nothing else.
-  const handStates = ["manual_pending", "manual", "manual_settled"];
   const refundGoesBackByHand =
     HAND_PAYOUT_SENTENCES.includes(refundViewLine) ||
-    handStates.includes(String(order?.refundStatus ?? "")) ||
-    handStates.includes(String(orderCase?.refundStatus ?? ""));
+    isHandPayoutStatus(order?.refundStatus) ||
+    isHandPayoutStatus(orderCase?.refundStatus);
   // A state that has not confirmed the money - `pending`, `unverified` - is a caution, and this line
   // may not replace it. Suppressing a duplicate FIGURE sentence is the goal; suppressing the state's
   // own SENTENCE is a different edit, and it printed a completion claim beside a block that still
