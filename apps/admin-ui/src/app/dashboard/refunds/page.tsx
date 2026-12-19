@@ -152,7 +152,16 @@ const RefundsNeedingAttentionPage = () => {
     try {
       const res = await axiosInstance.post(
         `/order/api/admin-settle-refund/${id}`,
-        providerOnly ? { providerOnly: true } : { reference: String(referenceText ?? "").trim() },
+        providerOnly
+          ? { providerOnly: true }
+          : {
+              reference: String(referenceText ?? "").trim(),
+              // The acknowledgement the route requires on an unverified row: the person has been
+              // told to read the provider, and the route reads it again before any payout. Sending
+              // it on the row's own status rather than on a separate tick keeps the screen from
+              // becoming a second gate that can disagree with the route about which rows need it.
+              ...(pendingSettle?.refundStatus === "unverified" ? { acknowledgeUnverified: true } : {}),
+            },
         { requestOptions: { quiet: true } }
       );
       setPendingSettle(null);

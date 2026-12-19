@@ -6485,14 +6485,22 @@ export const getReconciliationQueue = async (
 // has to be sent by hand) and "manual_pending" (a hand refund someone started
 // and has not finished) - plus the "pending" refunds the reconciliation job has
 // retried past the point where retrying can help, which look exactly like a
-// refund still in flight unless they are listed separately.
+// refund still in flight unless they are listed separately, plus the
+// "unverified" refunds no read could answer: the settle route asks the provider
+// again and refuses while it still cannot read one, so without this list a person
+// who checked the provider by hand has no screen to record it on.
 // Defined beside the reinstatement arm that also decides from it, and re-exported here so every
 // existing importer reads the same one list. See utils/refund-queue-statuses.ts for why it is not
 // spelled in two places. Imported and then re-exported rather than `export ... from`, because this
 // module reads the value itself below and a re-export alone leaves no local binding to read.
-import { REFUND_QUEUE_STATUSES } from "../../utils/refund-queue-statuses";
+import {
+  REFUND_QUEUE_LISTED_STATUSES,
+  REFUND_QUEUE_STATUSES,
+} from "../../utils/refund-queue-statuses";
 import { readOrderLog } from "../../utils/order-log-rows";
-export { REFUND_QUEUE_STATUSES };
+// The queue reads the listed list; the reinstatement arm reads the narrower one. Both are
+// exported so a reader can see the difference rather than infer it from the query below.
+export { REFUND_QUEUE_LISTED_STATUSES, REFUND_QUEUE_STATUSES };
 
 /**
  * What a row says when it is listed with nothing left to do: a refund that stopped retrying
@@ -6537,7 +6545,8 @@ export const getRefundsNeedingAttention = async (
     // A case decision is a refund someone has to finish, and the case route is the
     // only thing that can finish it. The order row cannot be asked on its own:
     // charge.refunded marks an order "refunded" on purpose when the provider pays
-    // the refund itself, which takes it out of REFUND_QUEUE_STATUSES, while the
+    // the refund itself, which takes it out of the statuses this queue lists
+    // (REFUND_QUEUE_LISTED_STATUSES), while the
     // case it was decided for still sits decided + manual_pending waiting for a
     // person. Nothing else lists that case - the default case list is status in
     // (open, awaiting_seller) - so without this arm the case is unreachable from
@@ -6598,7 +6607,9 @@ export const getRefundsNeedingAttention = async (
       OR: [
         {
           AND: [
-            { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
+            // The queue's listed states, not the arm's: an unverified refund is a row a person
+            // can work here and nowhere else, and it is not a payout waiting to be made.
+            { refundStatus: { in: [...REFUND_QUEUE_LISTED_STATUSES] } },
             // Not an order a case already decided owes nothing.
             ...(refusedOrderIds.length ? [{ id: { notIn: refusedOrderIds } }] : []),
             // Not an order the bank already took the money back on. A display rule,
@@ -6799,7 +6810,11 @@ export const getRefundsNeedingAttention = async (
         const canAct = !disputeBlock.blocked && !needsProviderCheck &&
           (order.refundStatus === "manual" ||
             (order.refundStatus === "pending" &&
-              Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS));
+              Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS) ||
+            // An unverified refund is settleable from here, and only with a provider to read:
+            // the route refuses a row with no payment intent because there is nothing to ask,
+            // so the queue does not offer a control the route would refuse.
+            (order.refundStatus === "unverified" && Boolean(paymentIntentId)));
         const refundPriceMissing = canAct && refundPayoutPrice(order).kind === "unpriced";
         const canSettle = canAct && !refundPriceMissing;
         const canConfirmProvider = canAct && hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
@@ -6824,7 +6839,9 @@ export const getRefundsNeedingAttention = async (
         // The rail is the split the settle route itself makes, so it is the same
         // question asked in the same place (row 905).
         settleKind: canSettle
-          ? order.refundStatus === "manual"
+          ? order.refundStatus === "unverified"
+            ? "confirm_provider_first"
+            : order.refundStatus === "manual"
             ? isCashOnDeliveryOrder(order.paymentMethod)
               ? "pay_by_hand"
               : "confirm_provider_first"
@@ -7081,7 +7098,7 @@ export const settleManualOrderRefund = async (
         order.refundStatus === "pending"
           ? "The reconciliation job is still retrying this refund, so it is not a person's yet."
           : order.refundStatus === "unverified"
-            ? "Nobody has been able to read this refund at the payment provider. Check the provider, then settle it with acknowledgeUnverified."
+            ? "Nobody has been able to read this refund at the payment provider. Check the provider, then record it from the refund queue with \"Confirm, then record it\" - this route asks the provider again, and refuses if it still cannot read it."
             : "This order has no refund waiting for a person, so there is nothing to settle."
       );
     }
@@ -8595,7 +8612,7 @@ export const cancelOrder = async (
                 data: {
                   // Manual, not pending. The provider refused this refund, so a retry is not the
                   // next move - a person is - and `manual` is a state the refund queue's own
-                  // order-side arm lists (REFUND_QUEUE_STATUSES). Pending would be worse than
+                  // order-side arm lists (REFUND_QUEUE_LISTED_STATUSES). Pending would be worse than
                   // useless here: the reconcile sweep selects Cancelled rows with pending or
                   // unverified, and this row goes back to its pre-cancel status, so a pending
                   // parked row would be on no clock and in no queue - visible to a reader and

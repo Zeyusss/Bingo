@@ -98,6 +98,7 @@ import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/
 import {
   getRefundsNeedingAttention,
   settleManualOrderRefund,
+  REFUND_QUEUE_LISTED_STATUSES,
   REFUND_QUEUE_STATUSES,
   REFUND_QUEUE_STUCK_ATTEMPTS,
 } from "../../apps/order-service/src/controllers/order";
@@ -319,7 +320,7 @@ describe("getRefundsNeedingAttention", () => {
     // refund the hand-payout guard refuses to pay.
     expect(where.OR).toContainEqual({
       AND: [
-        { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
+        { refundStatus: { in: [...REFUND_QUEUE_LISTED_STATUSES] } },
         {
           AND: [
             { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
@@ -341,6 +342,11 @@ describe("getRefundsNeedingAttention", () => {
       refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
     });
     expect(REFUND_QUEUE_STATUSES).toEqual(["manual", "manual_pending"]);
+    // Two lists, and the difference between them is one state whose meaning differs. The
+    // narrower one answers "is a payout waiting for a person?" and the reinstatement arm reads it
+    // that way; the wider one is what the queue lists. Pinned whole rather than by "contains
+    // unverified", so a state added to either list has to say which question it answers.
+    expect(REFUND_QUEUE_LISTED_STATUSES).toEqual([...REFUND_QUEUE_STATUSES, "unverified"]);
     // REFUND_RETRY_BACKOFF_MS in the job has four steps, so attempt 4 is the
     // first one it will never retry. A queue that waits for 5 lists a refund
     // nobody is working on.
@@ -393,7 +399,7 @@ describe("getRefundsNeedingAttention", () => {
     // substring test.
     expect(where.OR[0]).toEqual({
       AND: [
-        { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
+        { refundStatus: { in: [...REFUND_QUEUE_LISTED_STATUSES] } },
         // The chargeback exclusion is the shared clause now, and that clause is an AND of
         // its own, so it sits here as a nested entry rather than inline: both columns that
         // answer "did the bank take this money" are asked.
@@ -2616,6 +2622,160 @@ describe("the dashboard frame and the settle failure", () => {
 // The other route that records a hand payout. It asked the provider and never asked
 // whether the payment had been charged back, so a disputed row was a row it settled:
 // the buyer kept the bank's reversal and was paid again by hand.
+// An unverified refund is one nobody could read at the payment provider. The route that settles
+// it exists and the queue did not list it, so the sentence "check the provider, then record it"
+// sent a person to a screen with no control on it. This is that control, and the whole point of
+// it is that the listing must not become a way to settle the row without the provider having
+// been asked: the acknowledgement records that the person looked, and the route's own read is
+// what decides. Every case below drives one half of that pair.
+describe("an unverified refund in the queue", () => {
+  const queueRow = (over: any) => ({
+    id: "o1",
+    status: "Cancelled",
+    total: 400,
+    refundedMinor: 40000,
+    refundOwedMinor: 40000,
+    refundAttempts: 2,
+    paymentMethod: "Credit Card",
+    ...over,
+  });
+
+  const settle = async (orderId = "o1", requestBody: any = { reference: "vodafone-1" }) => {
+    const req: any = { params: { orderId }, user: { id: "admin-1" }, body: requestBody };
+    const res = makeRes();
+    const next = jest.fn();
+    await settleManualOrderRefund(req, res, next);
+    return { res, next };
+  };
+
+  it("lists the row and offers it the control, which is the only way to reach the route", async () => {
+    db.orders.findMany.mockResolvedValue([queueRow({ refundStatus: "unverified", paymentIntentId: "pi_1" })]);
+
+    const res = await call();
+
+    // Listed at all: without this the row is unreachable, which is the defect.
+    expect(body(res).orders).toHaveLength(1);
+    // And offered the job that asks the provider first, not a hand payout: nothing about this row
+    // says the money did not move.
+    expect(body(res).orders[0].settleKind).toBe("confirm_provider_first");
+    expect(body(res).orders[0].canSettle).toBe(true);
+    expect(body(res).orders[0].settleKind).not.toBe("pay_by_hand");
+  });
+
+  it("lists an unverified row with no payment intent and offers it no control", async () => {
+    // Nothing to ask, so nothing to acknowledge: the route refuses this row whatever the body
+    // says, and the queue must not draw a button the route would refuse.
+    db.orders.findMany.mockResolvedValue([queueRow({ refundStatus: "unverified", paymentIntentId: null })]);
+
+    const res = await call();
+
+    expect(body(res).orders).toHaveLength(1);
+    expect(body(res).orders[0].canSettle).toBe(false);
+    expect(body(res).orders[0].settleKind).toBeNull();
+  });
+
+  it("refuses an unverified row nobody has acknowledged, and names the control that settles it", async () => {
+    // The sentence a person meets before the control exists names the field they do not have. It
+    // has to name the control instead - the queue's own label - or the route's refusal is a wall.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "unverified",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+
+    const { res } = await settle("o1", { reference: "vodafone-1" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toContain("Confirm, then record it");
+    // Named as the queue's control, not as a field on the order: the words a person can act on
+    // are the ones printed on the button they are looking at.
+    expect(String(body(res).message)).toMatch(/refund queue/i);
+    // Nothing was asked and nothing was written: this refusal is before the provider read.
+    expect(refundStateAtProvider).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("presses the control, asks the provider again, and writes nothing when it still cannot read it", async () => {
+    // The trap Main named: an unverified row, the button pressed, the provider still unreadable.
+    // The acknowledgement is in the body and it changes nothing about the answer, because the read
+    // is the route's own and its refusal stands. If this case ever passes with a write, the four
+    // refusals that stop a double pay are decoration.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "unverified",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("unknown");
+
+    const { res } = await settle("o1", { reference: "vodafone-1", acknowledgeUnverified: true });
+
+    // The provider was asked - that is the difference between this row and a hand payout.
+    expect(refundStateAtProvider).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toMatch(/could not be read/i);
+    // And the unverified row is told to leave it to the sweep, not to settle it anyway.
+    expect(String(body(res).message)).toMatch(/reconciliation job keeps asking/i);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unverified row with no provider to ask, whatever the body says", async () => {
+    // No payment intent means no read and no answer, so the acknowledgement would be a record of
+    // nothing. No writer produces this row today; the refusal is here so a future one cannot make
+    // this route the place it finds out.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "unverified",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Cash on Delivery",
+      paymentIntentId: null,
+    });
+
+    const { res } = await settle("o1", { reference: "vodafone-1", acknowledgeUnverified: true });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toMatch(/no payment provider to ask/i);
+    expect(refundStateAtProvider).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("records the payout once the provider reports nothing issued, so the row is not a dead end", async () => {
+    // The other half of the trap: the control has to be a way out, or the cut has only moved the
+    // wall. Acknowledged and the provider answers "none" is the one state this records.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "unverified",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle("o1", { reference: "vodafone-1", acknowledgeUnverified: true });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(refundStateAtProvider).toHaveBeenCalled();
+    expect(db.ledger_entries.create).toHaveBeenCalled();
+    // Guarded on the status it read, like every other payout here.
+    expect(db.orders.updateMany.mock.calls[0][0].where.refundStatus).toBe("unverified");
+  });
+});
+
 describe("settleManualOrderRefund on a payment with a chargeback", () => {
   const { DISPUTE_RECONCILIATION_REASON } = require("@packages/utils/reconciliation-reason");
 
