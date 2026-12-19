@@ -386,6 +386,17 @@ const append = async (db: any, event: OrderEventInput, key: string, at: Date, se
   });
 };
 
+// `lastEventAt` dates the newest fact on the log, and an append can carry an older `at` - a repair,
+// a redelivery, a backfill writing a 2025 dispute onto a 2026 order. The column takes the later of
+// the two, because the heal pin and the next writer read it, and a stamp that points before events
+// already on the log is a claim about the row's own history that is not true. One home for the rule
+// because both writers below set the column.
+const lastEventAtForward = (
+  before: { lastEventAt?: Date | null } | null | undefined,
+  at: Date,
+): Date =>
+  before?.lastEventAt && before.lastEventAt.getTime() > at.getTime() ? before.lastEventAt : at;
+
 /**
  * Record a fact and move the order's columns, in the caller's transaction.
  *
@@ -505,7 +516,7 @@ export const recordOrderEvent = async (
       // written absolutely, and the row comes out of the write holding 1. A row that already has a
       // version keeps the increment, which is atomic and needs no read.
       ...(heals ? { stateVersion: { set: seq } } : {}),
-      lastEventAt: at,
+      lastEventAt: lastEventAtForward(before, at),
     },
   });
   if (claimed.count !== 1) return { count: 0, seq: null };
@@ -596,7 +607,7 @@ export const recordOrderEventOnly = async (
     data: {
       stateProjection,
       ...(heals ? { stateVersion: { set: seq } } : {}),
-      lastEventAt: at,
+      lastEventAt: lastEventAtForward(before, at),
     },
   });
   if (moved.count !== 1) return { count: 0, seq: null };
