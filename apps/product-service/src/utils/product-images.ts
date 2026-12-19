@@ -84,7 +84,17 @@ export const applyProductImages = async (
           data: { productsId: null },
         });
       }
-      throw new ProductImagesError(409, "An image is already used by another product. Reload and try again.");
+      // What this branch knows, and what it does not. It knows the file is not free to attach for
+      // this shop: either another of this shop's products holds it, or the row belongs to another
+      // shop (or to no row of this shop at all), and the read above cannot tell those apart - the
+      // candidate is a row with this file_id, this shopId and no product, so an empty match says
+      // only that no such row exists. So the sentence names both causes and both routes rather than
+      // asserting a product it cannot identify, and it does not say "reload": a reload re-reads the
+      // same form against the same conflict, and nothing about reloading detaches the image.
+      throw new ProductImagesError(
+        409,
+        "This image was not added: it is already attached to another product, or it is not one of this shop's uploads. Choose a different image, or remove it from the product that has it.",
+      );
     }
     attached.push(fileId);
   }
