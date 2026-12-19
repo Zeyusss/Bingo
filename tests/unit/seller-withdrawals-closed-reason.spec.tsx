@@ -94,6 +94,64 @@ it("does not promise a future balance beside the disabled amount field", async (
   expect(document.body.textContent).not.toMatch(/balance they will open on|nothing is lost by waiting/i);
 });
 
+// The amount line's closed arm is not only copy: it is the arm that stops the chain falling
+// through to the ceiling module's offer. With the gate closed and a destination that can be paid,
+// the module still computes a ceiling from the balance - it knows nothing about the gate - so
+// removing the arm printed "You can withdraw up to 450.00 EGP right now." directly under the panel
+// saying "You can't request a withdrawal yet." That was measured by deleting the arm and rendering
+// this state, not inferred from the chain, and this case is what makes the next deletion of it fail
+// loudly instead of quietly.
+it("offers no ceiling on a closed gate, even with a destination that can be paid", async () => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/seller/wallet")) {
+      return Promise.resolve({
+        data: {
+          success: true,
+          statement: [],
+          wallet: {
+            currency: "EGP",
+            withdrawalsOpen: false,
+            availableMinor: 45000,
+            owedMinor: 0,
+            heldMinor: 0,
+            pendingRequestMinor: 0,
+          },
+        },
+      });
+    }
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({
+        data: {
+          destinations: [
+            {
+              id: "dest-1",
+              type: "bank_card",
+              masked: "\u2022\u2022\u2022\u2022 4321",
+              holderName: "Zeyad Ali",
+              verifiedStatus: "verified",
+              payableAfter: null,
+              capability: "ready",
+              sentTodayMinor: 0,
+              sentThisMonthMinor: 0,
+            },
+          ],
+          rails: [],
+          coolingMinutes: 1440,
+        },
+      });
+    }
+    return Promise.resolve({ data: { success: true, withdrawals: [] } });
+  });
+
+  renderPage();
+
+  // The panel and the field's own line are both there: this is a rendered screen, not a blank one.
+  await waitFor(() => expect(screen.getByText(CLOSED_PANEL_SENTENCE)).toBeTruthy());
+  expect(screen.getByText("You can enter an amount once withdrawals open.")).toBeTruthy();
+  // And the offer the module would make on this balance is not.
+  expect(screen.queryByText(/You can (?:ask for|withdraw) up to/)).toBeNull();
+});
+
 // The failure this cut exists for, driven with the state that produced it: a case hold on the
 // account while withdrawals are closed. The page says both things, and the panel must not
 // promise that nothing is held while the card above it names the amount that is.
