@@ -29,6 +29,16 @@
  * ci.yml runs this under `set -o pipefail` with no continue-on-error - so neither is a way past
  * the gate.
  *
+ * A run at a tip evaluates the tip's own code. ci.yml checks out the commit that was pushed, so
+ * the script a run executes is the one in that commit - which means a change to this file is
+ * judged by the changed file, including on the landing that carries the change. That is worth
+ * saying because the opposite is the easy assumption: reasoning from the base version gets the
+ * answer backwards whenever the change touches the check itself. It did on #2153, whose commit
+ * body still predicts a red on its own landing; that landing went green, because the run used
+ * the fixed gate. So before predicting what this gate will say about a change to it, ask which
+ * version of it the run will execute - base and head are different answers here, and only one of
+ * them is the answer.
+ *
  * --ci is how the `identity` job in ci.yml reads a range that exists on a runner, and it
  * exists because the default above is wrong in both directions there:
  *
