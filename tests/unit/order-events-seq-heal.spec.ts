@@ -523,3 +523,84 @@ it("the creation writer's heal pins absent when the row has no timestamp, and st
   expect(out).toEqual({ count: 1, seq: 5 });
   expect(created).toHaveLength(2);
 });
+
+// The stamp dates the newest fact on the log, so an append that carries an older `at` must not move
+// it backwards. The shape is not hypothetical: a repair or a backfill writes a 2025 dispute onto a
+// 2026 order, and the column it lands on is the one the heal pin reads and the next writer trusts.
+it("never moves lastEventAt backwards when the appended fact is older than the row's stamp", async () => {
+  const later = new Date("2026-12-19T10:00:00.000Z");
+  const earlier = new Date("2025-11-02T10:00:00.000Z");
+  const { db, created, updates } = writer([{ seq: 1 }], 1, later);
+
+  const out = await recordOrderEvent(
+    db,
+    {
+      orderId: "o1",
+      kind: "chargeback_opened",
+      actorType: "provider",
+      discriminator: "dispute:dp-1",
+      at: earlier,
+    } as any,
+    { where: { id: "o1" }, data: {} },
+  );
+
+  expect(out).toEqual({ count: 1, seq: 2 });
+  // The column keeps the later time it already held...
+  expect(updates[0].data.lastEventAt).toEqual(later);
+  // ...and the log keeps the fact at its true time, so the event is not restated as a newer one.
+  expect(created.map((row) => row.at)).toEqual([earlier]);
+});
+
+it("still moves lastEventAt forward for an ordinary append", async () => {
+  const earlier = new Date("2026-12-19T09:00:00.000Z");
+  const later = new Date("2026-12-19T10:00:00.000Z");
+  const { db, updates } = writer([{ seq: 1 }], 1, earlier);
+
+  await recordOrderEvent(
+    db,
+    { orderId: "o1", kind: "packed", actorType: "seller", discriminator: "pack-2", at: later } as any,
+    { where: { id: "o1" }, data: {} },
+  );
+
+  expect(updates[0].data.lastEventAt).toEqual(later);
+});
+
+// The other writer, and the reason this case exists: `recordOrderEventOnly` sets the same column,
+// and until this case drove it nothing held that half - reverting its site left every suite green.
+// The helper is shared, so this case has to red when the SECOND caller is reverted and stay green
+// when only the first is; otherwise it is testing the helper rather than the caller.
+it("the creation writer never moves lastEventAt backwards either", async () => {
+  const later = new Date("2026-12-19T10:00:00.000Z");
+  const earlier = new Date("2025-11-02T10:00:00.000Z");
+  const { db, created, updates } = creationWriter([{ seq: 3 }], 1, later);
+
+  const out = await recordOrderEventOnly(db, {
+    orderId: "o1",
+    kind: "order_placed",
+    actorType: "buyer",
+    discriminator: "placed-1",
+    at: earlier,
+  } as any);
+
+  expect(out.count).toBe(1);
+  // The column keeps the later time it already held, and the log keeps the facts at their true
+  // time - both rows this writer appends (the heal row and the event) carry the event's own `at`.
+  expect(updates[0].data.lastEventAt).toEqual(later);
+  expect(created.map((row) => row.at)).toEqual([earlier, earlier]);
+});
+
+it("the creation writer still moves lastEventAt forward for an ordinary append", async () => {
+  const earlier = new Date("2026-12-19T09:00:00.000Z");
+  const later = new Date("2026-12-19T10:00:00.000Z");
+  const { db, updates } = creationWriter([{ seq: 3 }], 1, earlier);
+
+  await recordOrderEventOnly(db, {
+    orderId: "o1",
+    kind: "order_placed",
+    actorType: "buyer",
+    discriminator: "placed-1",
+    at: later,
+  } as any);
+
+  expect(updates[0].data.lastEventAt).toEqual(later);
+});
