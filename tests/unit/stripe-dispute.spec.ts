@@ -1286,6 +1286,61 @@ describe("a closed event that contradicts the dispute record", () => {
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_d1", "needs-reconciliation", "EX", 86400);
   });
 
+  it("writes the queue record before it marks the event answered, so a refusal cannot swallow the retry", async () => {
+    recorded("lost");
+    // The queue's own read faults. That is the one failure its writer refuses on - it will not
+    // replace a record whose clock it cannot see - so nothing about this event is recorded.
+    cache.hget.mockRejectedValueOnce(new Error("Connection is closed."));
+
+    const { next } = await closed("won");
+
+    // The handler answers nothing and hands the failure on: that is what makes Stripe deliver
+    // the event again.
+    expect(next).toHaveBeenCalled();
+    // The marker is NOT written. It is the one thing that answers a redelivery as a duplicate,
+    // and the record it stands for does not exist - so a marker here is a refusal nobody wrote
+    // down, on an order whose dispute record still disagrees with the event.
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_d1", "needs-reconciliation", "EX", 86400);
+  });
+
+  it("reaches the work on the redelivery instead of answering it as a duplicate", async () => {
+    recorded("lost");
+    // A real cache, because the redelivery is judged by it: the handler claims the event with
+    // SET NX and releases the claim if it throws, so a double that always answers "OK" cannot
+    // tell a delivery that was marked answered from one that was not.
+    const store = new Map<string, string>();
+    cache.set.mockImplementation(async (key: string, value: string, ...rest: any[]) => {
+      if (rest.includes("NX") && store.has(key)) return null;
+      store.set(key, value);
+      return "OK";
+    });
+    cache.get.mockImplementation(async (key: string) => store.get(key) ?? null);
+    cache.eval.mockImplementation(async (_script: any, _n: any, key: string, value: string) => {
+      if (store.get(key) === value) store.delete(key);
+      return 1;
+    });
+    // The queue's read faults, so the first attempt cannot record anything.
+    cache.hget.mockRejectedValueOnce(new Error("Connection is closed."));
+    await closed("won");
+    cache.hset.mockClear();
+    (logger.error as jest.Mock).mockClear();
+
+    const { res, next } = await closed("won");
+
+    // The second delivery is not a duplicate: it reaches the refusal, records it, and only then
+    // marks the event answered.
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('reports "won", but order o1 records "lost"'),
+    );
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_d1",
+      expect.stringContaining("dispute-closed-contradiction"),
+    );
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_d1", "needs-reconciliation", "EX", 86400);
+  });
   it("does not put the loss back when a closed(lost) follows the reinstatement that won it", async () => {
     // "won" is the state charge.dispute.funds_reinstated writes. Applying this event would
     // stamp the order for reconciliation, clear its loss columns and mark it "disputed"
