@@ -33,8 +33,38 @@ export type RefundInFlightInput = {
   caseRefundStatus?: string | null;
 };
 
-/** The state, trimmed the way every other reader of these columns trims it. */
-const stateOf = (value: unknown): string => String(value ?? "").trim();
+/**
+ * The state, trimmed the way every reader of these columns trims it.
+ *
+ * Exported because it is the one read every question about a refund status should be asked of:
+ * the in-flight gate, the hand family in `refund-copy`, and the page's own suppressors. Three
+ * membership tests on the same column disagreeing about whitespace is how a padded status passed
+ * the gate, failed both suppressors and printed no state sentence at all - and a normaliser each
+ * of them calls is what stops the next reader from forgetting it.
+ */
+export const stateOf = (value: unknown): string => String(value ?? "").trim();
+
+/**
+ * The states that are a caution rather than a confirmation: the provider has not said the money
+ * came back. Kept here beside the gate because it is the other question the page asks of a refund
+ * status, and a question asked inline in a component can only be tested through a render that may
+ * not reach it.
+ */
+const UNCONFIRMED_REFUND_STATES = ["pending", "unverified"] as const;
+
+/**
+ * True when the state on the order or on its case is one of those cautions.
+ *
+ * Exported for the same reason `stateOf` is: the page's suppression is a question about a refund
+ * status, and it is asked here so it can be called directly rather than through a render.
+ */
+export const refundStateUnconfirmed = (input: RefundInFlightInput): boolean => {
+  const order = stateOf(input.refundStatus);
+  const onCase = stateOf(input.caseRefundStatus);
+  const unconfirmed = (state: string) =>
+    (UNCONFIRMED_REFUND_STATES as readonly string[]).includes(state);
+  return unconfirmed(order) || unconfirmed(onCase);
+};
 
 /**
  * True when a refund payment is committed and unpaid, on the order or on its case.

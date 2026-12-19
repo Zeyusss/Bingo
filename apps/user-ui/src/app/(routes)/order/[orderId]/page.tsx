@@ -9,7 +9,7 @@ import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
-import { refundInFlight } from "@packages/utils/refund-in-flight";
+import { refundInFlight, refundStateUnconfirmed as refundStateUnconfirmedOf, stateOf } from "@packages/utils/refund-in-flight";
 import {
   caseHandPayoutAnswer,
   refundCaveatOf,
@@ -311,6 +311,14 @@ const page = () => {
 
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
+  // One trimmed read of each refund state, and every question on this page asked of it. The
+  // in-flight gate trims through `stateOf`; the view builder, the cash and card-case lines, the
+  // hand family and the unconfirmed check each compared the raw string, so a padded status passed
+  // the gate, failed every exclusion, and - because the view was built from the raw value - printed
+  // no state sentence at all. Normalising once here is what stops the next reader of these columns
+  // from being the one that forgets.
+  const orderRefundStatus = stateOf(order?.refundStatus);
+  const caseRefundStatus = stateOf(orderCase?.refundStatus);
   // The case row's state in the cash voice, for the order the refund reader
   // deliberately says nothing about. Read through the copy module's map so this
   // page and the case page cannot describe the same money two ways.
@@ -323,8 +331,8 @@ const page = () => {
   // pay nobody (row 2617), so the case alone may not tell a buyer our team has paid them back; the
   // cash path suppresses it the same way and for the same reason.
   const cardCaseState =
-    !cashOrder && order !== null && !order?.refundStatus && orderCase?.refundStatus
-      ? String(orderCase.refundStatus)
+    !cashOrder && order !== null && !orderRefundStatus && caseRefundStatus
+      ? caseRefundStatus
       : null;
   const cardCaseRefundLine =
     cardCaseState !== null &&
@@ -342,9 +350,9 @@ const page = () => {
       // A case that reads `manual_settled` without a hand payout behind it has no paid sentence to
       // print: two of the three writers that set that state pay nobody (row 2617), so the case row
       // stays silent here and the order's own row answers if it can.
-      (orderCase?.refundStatus === "manual_settled" && !ledgerNamesAPayer(handPayoutRecorded)
+      (caseRefundStatus === "manual_settled" && !ledgerNamesAPayer(handPayoutRecorded)
         ? null
-        : caseCashRefundLineFor(orderCase?.refundStatus)) ?? orderCashRefundLineFor(order?.refundStatus)
+        : caseCashRefundLineFor(caseRefundStatus)) ?? orderCashRefundLineFor(orderRefundStatus)
     : null;
   // The case's automatic refund failed and the order still reads Paid: there is
   // no refund status to render, so without this the page shows a paid order and
@@ -359,9 +367,9 @@ const page = () => {
   // no status printed nothing at all. Nothing on this screen picks a refund sentence.
   // The one read of the window: the sentence layer and the money block both need it, and a second
   // derivation of the same fact is what this family of rows exists to remove.
-  const refundHandPaid = order?.refundStatus === "manual_pending";
+  const refundHandPaid = orderRefundStatus === "manual_pending";
   const refundView = order
-    ? refundViewOf({ ...order, state: order.state ?? null }, { moneyOutcome, refundHandPaid })
+    ? refundViewOf({ ...order, refundStatus: orderRefundStatus, state: order.state ?? null }, { moneyOutcome, refundHandPaid })
     : ({ kind: "silent" } as const);
   const replacesRefusal = (refundView.kind === "partial" || refundView.kind === "settled") &&
     refundView.replacesRefusal === true;
@@ -847,25 +855,25 @@ const page = () => {
   // component and nothing else reads them, so widening them here widens nothing else.
   const refundGoesBackByHand =
     HAND_PAYOUT_SENTENCES.includes(refundViewLine) ||
-    isHandPayoutStatus(order?.refundStatus) ||
-    isHandPayoutStatus(orderCase?.refundStatus);
+    isHandPayoutStatus(orderRefundStatus) ||
+    isHandPayoutStatus(caseRefundStatus);
   // A state that has not confirmed the money - `pending`, `unverified` - is a caution, and this line
   // may not replace it. Suppressing a duplicate FIGURE sentence is the goal; suppressing the state's
   // own SENTENCE is a different edit, and it printed a completion claim beside a block that still
   // read "Not confirmed back 300.00 EGP": two surfaces disagreeing about one payment inside one
   // block. The line speaks only where the state has nothing true to say about the money.
-  const unconfirmedStates = ["pending", "unverified"];
-  const refundStateUnconfirmed =
-    unconfirmedStates.includes(String(order?.refundStatus ?? "")) ||
-    unconfirmedStates.includes(String(orderCase?.refundStatus ?? ""));
+  const refundStateUnconfirmed = refundStateUnconfirmedOf({
+    refundStatus: orderRefundStatus,
+    caseRefundStatus,
+  });
   const refundFinishLine =
     order &&
     refundSettledSoFarMinor > 0 &&
     !refundGoesBackByHand &&
     !refundStateUnconfirmed &&
     refundInFlight({
-      refundStatus: order?.refundStatus,
-      caseRefundStatus: orderCase?.refundStatus,
+      refundStatus: orderRefundStatus,
+      caseRefundStatus,
     })
       ? `${formatEgp(refundSettledSoFarMinor / 100)} of this order has been refunded to your payment method.`
       : null;
