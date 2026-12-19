@@ -15,9 +15,9 @@
     },
     {
       "file": "apps/order-service/src/controllers/order/orders.ts",
-      "match": "const copy = buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded`, scope: \"order\", method: \"cash\", amountMinor: owedMinor, moneyBack: true, });",
-      "needs": "read",
-      "why": "The handler holds `orderId` and never reads the order row; the sentence is built by `buyerRefundCopy.refunded({ lead: `Order ${orderId} was refunded` })`. Naming the order by number here needs a read this path does not do - the copy builder's `orderNumber` option cannot help, because the lead replaces its opening clause."
+      "match": "const copy = handPayoutRecordedCopy({ amountMinor: owedMinor, scope: \"order\" });",
+      "needs": "helper",
+      "why": "The body is composed by `handPayoutRecordedCopy` in `buyer-refund-copy.ts`, which takes an amount and no order, so the order reference in this body is this handler's `orderId` and the builder's own `orderNumber` option cannot reach it. Naming the order by number needs two changes together: the builder takes the order (or its number) and prints it through `orderReferenceOf`, and the read in this handler selects `orderNumber: true`, which the refund and money fields it currently selects do not include."
     },
     {
       "file": "apps/order-service/src/jobs/order-notifications.job.ts",

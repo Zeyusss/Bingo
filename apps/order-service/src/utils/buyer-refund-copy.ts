@@ -175,6 +175,15 @@ const cashRefundSentence = (options: BuyerRefundCopyOptions): string => {
     typeof options.amountMinor === "number" && options.amountMinor > 0
       ? `${formatEgp(options.amountMinor / 100)} was`
       : "the money was";
+  // "order" is the refunds queue settling a row the order itself owes, and the settle route takes
+  // an amount: a hand payout can be part of the order, so "The payment was refunded" is the
+  // completeness claim #2171 removed from the order card, and the lead beside this sentence
+  // already names what was paid. The figure and the hand-back stay, because they are true for any
+  // amount and are what the buyer reads; only the clause that claims the whole payment came back
+  // is dropped. The default arm keeps it for the callers that know the payment went back in full.
+  if (options.scope === "order") {
+    return `${paid} paid back to you by our team rather than through your payment method.`;
+  }
   return `The payment was refunded: ${paid} paid back to you by our team rather than through your payment method.`;
 };
 
@@ -327,14 +336,30 @@ export const buyerRefundCopy: Record<
  */
 export const handPayoutRecordedCopy = (options: {
   amountMinor: number;
+  /**
+   * Where the agreement behind the money was made.
+   *
+   * `agreed` is a decision on a case: a person agreed the figure and then paid it, so the lead
+   * says the refund was agreed. `order` is the refunds queue settling a row the order itself
+   * owes - a cancellation, or a row a case never touched - where nothing was agreed on a case and
+   * a lead claiming one would describe a conversation that did not happen.
+   *
+   * Both leads name the amount that was PAID and neither claims the order was refunded: the
+   * settle route takes an amount, so a hand payout can be part of a decision, and "Order X was
+   * refunded" over a part payout is the completeness claim #2171 removed from the order card.
+   */
+  scope?: "agreed" | "order";
 }): { title: string; message: string } =>
   buyerRefundCopy.refunded({
     // formatEgp already ends with the currency: the literal " EGP" that used to sit here printed
     // "100.00 EGP EGP" in the bell. The page builds from the same formatter without it, which is
     // how the two came to disagree about one payout while sharing every other piece.
-    lead: `A refund of ${formatEgp(options.amountMinor / 100)} was agreed for this order`,
+    lead:
+      options.scope === "order"
+        ? `A refund of ${formatEgp(options.amountMinor / 100)} was paid to you for this order`
+        : `A refund of ${formatEgp(options.amountMinor / 100)} was agreed for this order`,
     followUp: "none",
-    scope: "agreed",
+    scope: options.scope === "order" ? "order" : "agreed",
     method: "cash",
     moneyBack: true,
     amountMinor: options.amountMinor,
