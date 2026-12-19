@@ -100,14 +100,17 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 }));
 
 const mockProcessRefund = jest.fn();
+// The recovery check, held here so a case can assert it was NOT asked: a received refusal is an
+// answer, and the check exists for an answer that never came back.
+const mockRefundAlreadyIssued = jest.fn();
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: (...a: any[]) => mockProcessRefund(...a),
-  refundAlreadyIssued: jest.fn(),
+  refundAlreadyIssued: (...a: any[]) => mockRefundAlreadyIssued(...a),
   refundStateAtProvider: jest.fn(),
 }));
 
 import prisma from "@packages/libs/prisma";
-import { cancelOrder } from "../../apps/order-service/src/controllers/order/orders";
+import { cancelOrder, PROVIDER_REFUSED_SEND_NOTE } from "../../apps/order-service/src/controllers/order/orders";
 import { CANCEL_REFUSED_BY_REFUND_ON_RECORD } from "../../apps/order-service/src/utils/order-cancel-refund-on-record";
 import { orderTotalMinor } from "../../apps/order-service/src/utils/order-refund-record";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
@@ -520,20 +523,66 @@ describe("a cancel on an order that has already had money back", () => {
   // reading of the note: the note is prose, and `refundFailed` on the buyer's page could only be
   // chosen from a CASE's refundStatus - so this door, which makes the provider call with no case
   // behind it, left the buyer reading only that the money was owed.
-  it("records the refusal when the provider answered that it will not send this refund", async () => {
+  //
+  // The refused SEND: the provider was asked to send this refund and answered that it will not. The
+  // attempt was made and answered, so the row is a hand refund with the stamp, and the provider is
+  // not asked again - a received refusal cannot be changed by asking.
+  it("records a refused send as a hand refund, and does not ask the provider again", async () => {
+    mockProcessRefund.mockRejectedValueOnce(
+      Object.assign(new Error("Stripe answered refund failed for order " + ORDER_ID + "; the money was not returned."), {
+        providerRefusal: "failed",
+      }),
+    );
+    const res = await runCancel(paidCardOrder);
+
+    // Not a 502 and not an undo: the buyer's cancellation stands, and the money is owed by hand.
+    expect(res.status).toHaveBeenCalledWith(200);
+    const write = refundRecordWrites()[0];
+    expect(write.refundStatus).toBe("manual");
+    expect(write.refundProviderRefusedAt).toBeInstanceOf(Date);
+    expect(write.refundOwedMinor).toBe(50000);
+    // The recovery check is the instrument for a lost answer, and this is an answer.
+    expect(mockRefundAlreadyIssued).not.toHaveBeenCalled();
+    // No write puts the order back: the one cancellation the buyer was told about is the one that
+    // stands, and the row records a hand refund against it.
+    const reverted = mdb.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .filter((data: any) => data && data.status && data.status !== "Cancelled");
+    expect(reverted).toEqual([]);
+    // The person who has to send it hears the refusal's own words, not a generic "needs settling".
+    const alert = mdb.notifications.create.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .find((data: any) => data?.title === "Cancelled order refund needs manual settling");
+    expect(alert.message).toContain(PROVIDER_REFUSED_SEND_NOTE);
+  });
+
+  // The other half of the same distinction, and the case that reds on the old shared reason: a
+  // refused CHECK is not a refused send. `provider-refused` is the pre-flight `refunds.list` read
+  // failing permanently - nothing was asked to be sent - so the row is a hand refund that says the
+  // check was refused, and it carries no stamp. The stamp means an attempt was made and answered,
+  // and it is what lets the buyer be told one was.
+  it("records a refused check as a hand refund of its own, with no refusal stamp", async () => {
+    const refusedCheck =
+      "The payment provider refused the refund request (a permanent failure, not an outage), so a person has to send it.";
     mockProcessRefund.mockResolvedValueOnce({
       refunded: false,
       pending: false,
       manual: true,
       manualReason: "provider-refused",
-      message: "Stripe refused the refund for this payment.",
+      message: refusedCheck,
     });
     const res = await runCancel(paidCardOrder);
 
     expect(res.status).toHaveBeenCalledWith(200);
     const write = refundRecordWrites()[0];
     expect(write.refundStatus).toBe("manual");
-    expect(write.refundProviderRefusedAt).toBeInstanceOf(Date);
+    expect(write.refundProviderRefusedAt).toBeNull();
+    const alert = mdb.notifications.create.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .find((data: any) => data?.title === "Cancelled order refund needs manual settling");
+    expect(alert.message).toContain(refusedCheck);
+    // Two manual outcomes, two sentences: the one that says an attempt failed belongs to the send.
+    expect(alert.message).not.toContain(PROVIDER_REFUSED_SEND_NOTE);
   });
 
   // The other side, and the reason the condition is the provider's answer rather than the
