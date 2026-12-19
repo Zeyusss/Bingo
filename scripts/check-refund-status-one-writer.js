@@ -48,8 +48,11 @@
 //    today, and it is stated here rather than fixed because following an alias is the same
 //    resolver this check does not have for cross-file patches.
 //  - computed keys, which no site uses.
-//  - the value itself: this says where the column may be written, not what may be written
-//    to it. A wrong status at an allowed site is the money guard's business.
+//  - the value itself, which is RS2 below rather than a gap: this rule says where the column
+//    may be written, and RS2 says which word may not be written to it. The two are separate
+//    because they answer different questions - a second writer is a defect at any value, and
+//    one word is a defect at any writer - and a single rule that said both would report a
+//    finding a reader could not act on without first asking which half it came from.
 //
 // When this fires: a new site is writing orders.refundStatus. Read it, decide whether the
 // write belongs to a path that should have one, and add an entry naming the file, the
@@ -72,6 +75,19 @@ const DEFAULT_ROOTS = ["apps", "packages", "scripts"];
 // different column, so a write through it is out of scope by the rule rather than by an
 // allow-list entry.
 const MODEL = "orders";
+
+// RS2: the word a case row may carry and an order row may not.
+//
+// `manual_settled` is a decision recorded on a case - a person settled it by hand, or a bank
+// returned the money - and it is a state of `order_cases.refundStatus`, not of this column.
+// Three writers put it on a case row (case-decision.ts:784, :934, :1179) and none puts it on
+// an order. The readers of `orders.refundStatus` accept it only because a decided refund is a
+// fact whether the column or the case says so, and a list is the cheapest way to say that. The
+// cost of the list is that the word now looks writable here, so the rule is mechanical: no
+// write to this column may set it. If a path ever needs to say "a person settled this" about
+// an order, the answer is the ledger or the case row, not this word in this column.
+const WORD_RULE = "RS2";
+const CASE_ONLY_WORD = "manual_settled";
 
 // Which files count as source. `scripts/` holds plain JavaScript that writes the column -
 // scripts/backfill-refund-owed.js flips a row out of manual_pending - and the first version of
@@ -530,6 +546,40 @@ function reachesWrite(source, name) {
   return hit;
 }
 
+// The string a property assignment writes, when the source can name one. A literal is the
+// case this rule is about; an identifier is followed to a `const` in the same file because the
+// shape that hides a word from a scan is `const settled = "manual_settled"` two lines above the
+// write, and that is one file's worth of resolution rather than the cross-file resolver this
+// check does not have. Anything else - a conditional, a call, a member access - answers null:
+// the rule refuses a word it can read, and does not guess at one it cannot.
+function constStringLiteral(source, name) {
+  let found = null;
+  const visit = (node) => {
+    if (found !== null) return;
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name &&
+      node.initializer &&
+      ts.isStringLiteral(unwrap(node.initializer))
+    ) {
+      found = unwrap(node.initializer).text;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+function literalValue(prop, source) {
+  const value = unwrap(prop.initializer);
+  if (!value) return null;
+  if (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) return value.text;
+  if (ts.isIdentifier(value)) return constStringLiteral(source, value.text);
+  return null;
+}
+
 function scanFile(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const findings = [];
@@ -560,6 +610,9 @@ function scanFile(file, text) {
             stmt: normalise(statement ? statement.getText(source) : node.getText(source)),
             line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
             how,
+            // The word this write puts on the column, when it names one. RS2 reads it; RS1
+            // ignores it, and carrying it on the finding is what keeps one walk serving both.
+            value: literalValue(node, source),
           });
         }
       }
@@ -618,6 +671,34 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW } = {}) {
   return { findings, allow, problems, ignored };
 }
 
+// Every write of this column in the tree, with the word it writes. `read` is the positive
+// control: it is the number of writes the walk actually resolved to this column, so a scan
+// that resolved nothing cannot pass by finding no forbidden value in it. A rule that reports
+// only problems is a rule that a rename can switch off silently.
+function scanForbiddenWord({ rootDir = ".", roots = DEFAULT_ROOTS } = {}) {
+  const files = [];
+  for (const root of roots) {
+    const full = path.join(rootDir, root);
+    if (fs.existsSync(full)) walkFiles(full, files);
+  }
+  const writes = [];
+  for (const file of files.sort()) {
+    const text = fs.readFileSync(file, "utf8");
+    // The same pre-filter the RS1 walk uses, and for the same reason: a file that never names
+    // the column cannot write it. Filtering on the word instead would be cheaper and would
+    // make `read` a count of the files that mention it, which is the opposite of a control.
+    if (!text.includes(FIELD)) continue;
+    const scanned = scanFile(path.relative(rootDir, file), text);
+    for (const finding of scanned.findings) writes.push(finding);
+  }
+  return {
+    rule: WORD_RULE,
+    word: CASE_ONLY_WORD,
+    read: writes.length,
+    findings: writes.filter((finding) => finding.value === CASE_ONLY_WORD),
+  };
+}
+
 function report(result, { strict = false, json = false } = {}) {
   const unlisted = result.findings.filter((finding) => !finding.allow);
   const listed = result.findings.filter((finding) => finding.allow);
@@ -651,7 +732,20 @@ function report(result, { strict = false, json = false } = {}) {
   return 0;
 }
 
-module.exports = { scan, scanFile, report, ALLOW, FIELD, RULE, MODEL, WRITE_CALLEES, WRITE_KEYS };
+module.exports = {
+  scan,
+  scanFile,
+  report,
+  scanForbiddenWord,
+  ALLOW,
+  FIELD,
+  RULE,
+  WORD_RULE,
+  CASE_ONLY_WORD,
+  MODEL,
+  WRITE_CALLEES,
+  WRITE_KEYS,
+};
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
