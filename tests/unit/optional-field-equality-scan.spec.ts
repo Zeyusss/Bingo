@@ -130,7 +130,10 @@ const EXEMPT: { file: string; line: number; field: string; text: string; reason:
     // blind, which is what the note above this list asks for.
     // Moved by one when the money-refusal copy module was imported at the top of this file. The
     // clause is the same `{ not: sessionId }` the reason describes, re-read at its new line.
-    line: 1757,
+    // Moved by ten when the create-site comment block landed above `let placed` in the same file:
+    // the clause is unchanged, and it was re-read at its new line - the sweep's
+    // `sessionId: { not: sessionId }`, still the clause the reason describes.
+    line: 1767,
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
     reason:
