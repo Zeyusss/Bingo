@@ -665,7 +665,7 @@ describe("refundReason", () => {
   });
 
   it("sends a manual_pending row with no recorded amount to the order, not to a payout", () => {
-    // Row 2315. One sentence for every manual_pending row told a person to "Finish it, or
+    // One sentence for every manual_pending row told a person to "Finish it, or
     // record where the money went" on a row whose amount cell reads "No amount recorded":
     // "Finish it" has no object there, and the second half invites a payout the screen cannot
     // size, which is the one thing this queue exists to prevent.
@@ -681,7 +681,7 @@ describe("refundReason", () => {
   });
 
   it("keeps the followable sentence on a recorded amount that is fully settled", () => {
-    // Row 2315, the branch next door. `refundOutstanding` returns 0 here - the cap is recorded
+    // The branch next door. `refundOutstanding` returns 0 here - the cap is recorded
     // and the money has gone back - and the cell prints "Nothing left to refund". A null test
     // widened to a falsy one would give this row the no-amount sentence, which would be false
     // and would contradict the cell on the same line.

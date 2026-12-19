@@ -177,7 +177,7 @@ describe("the withdrawal freeze read guard", () => {
   });
 
   it("walks the whole order service, because the caps sums it watches live outside the controllers", () => {
-    // Row 1334 moved the per-recipient caps sum into apps/order-service/src/utils, where a
+    // #1334 moved the per-recipient caps sum into apps/order-service/src/utils, where a
     // controller-only walk could not see it - so the guard reported clean while the read it
     // exists to find sat one directory away. Narrowing SCOPE back reds this line and the four
     // entries below that name files under src/utils.
