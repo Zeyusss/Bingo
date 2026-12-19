@@ -116,11 +116,11 @@ export const summariseReplayFindings = (
   // could believe that was repaired, so the line says how many, and says nothing on the
   // ordinary night when the count is zero.
   const healed = heals > 0 ? `; ${heals} log(s) healed to their version` : "";
-  // Rows left out because they are fixtures rather than the product's (see FIXTURE_SESSION_MARKER).
+  // Rows left out because their sessionId is not one this checkout minted (see PRODUCT_SESSION_ID).
   // Said out loud, because a filtered baseline that does not name its filter reads as a clean one.
   const excluded =
     excludedFixtures > 0
-      ? `; ${excludedFixtures} fixture-marked order(s) left out (sessionId starts with mizan-)`
+      ? `; ${excludedFixtures} order(s) left out because their sessionId is not one this checkout minted`
       : "";
   const summary =
     `${findings.length} finding(s) across ${ordersWithFindings} order(s): ${contradicting} where the log contradicts the row, ` +
@@ -153,7 +153,7 @@ export type ProjectionReplay = {
   orders: number;
   /**
    * Orders left out of the comparison because they are fixtures rather than the product's rows
-   * (see FIXTURE_SESSION_MARKER). Reported, never silently dropped: a baseline that excludes rows
+   * (see PRODUCT_SESSION_ID). Reported, never silently dropped: a baseline that excludes rows
    * has to say how many, or the next reader cannot tell a quiet night from a filtered one.
    */
   excludedFixtures: number;
@@ -173,15 +173,27 @@ export type ReplayOptions = {
 /**
  * A fixture is not the product's row.
  *
- * Every fixture this lane builds is marked in the `sessionId` (`mizan-<run>-...`), and those rows
- * are driven, mutated and deleted by hand - so a replay that counts them reports drift about an
- * experiment rather than about the product, and its baseline moves every time another lane runs.
- * They are left out of the comparison here rather than deleted anywhere, because a lane loses its
- * fixtures mid-run if they are cleaned up, and the count travels back so the exclusion is never
+ * Fixtures are driven, mutated and deleted by hand - so a replay that counts them reports drift
+ * about an experiment rather than about the product, and its baseline moves every time another lane
+ * runs. They are left out of the comparison here rather than deleted anywhere, because a lane loses
+ * its fixtures mid-run if they are cleaned up, and the count travels back so the exclusion is never
  * invisible. A caller naming one order explicitly still gets that order replayed: an ask about a
  * row is an ask about that row, fixture or not.
+ *
+ * Which rows are fixtures is decided by inclusion rather than by a list of fixture prefixes. The
+ * product's checkout mints its session id in one place - `crypto.randomUUID()` in the place-order
+ * path - and writes it on the row it creates, so a product order's `sessionId` is a bare UUID. A
+ * prefix list was the first version of this and it went stale twice in a day: `mizan-` caught 57 of
+ * roughly 167 fixture-shaped rows in the landing database, while `sess-<label>-<epoch>` (100 of
+ * them), `sess-mizan-` (10), bare UUIDs and rows with none went through as product rows. A new
+ * lane's prefix would slip through the same way, silently.
+ *
+ * What this cannot do, stated here because it is the reason this is a stopgap rather than the fix:
+ * a fixture inserted with a bare UUID is compared as a product row, and a product row written by a
+ * path that does not mint a UUID would be excluded. Both need a field on the row saying so, which is
+ * the version that cannot drift.
  */
-const FIXTURE_SESSION_MARKER = /^mizan-/i;
+const PRODUCT_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const findProjectionDrift = async (db: any, options: ReplayOptions = {}): Promise<ProjectionReplay> => {
   const read: any[] = await db.orders.findMany({
@@ -205,7 +217,7 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
 
   const orders = options.orderId
     ? read
-    : read.filter((order) => !FIXTURE_SESSION_MARKER.test(String(order.sessionId ?? "")));
+    : read.filter((order) => PRODUCT_SESSION_ID.test(String(order.sessionId ?? "")));
   const excludedFixtures = read.length - orders.length;
 
   if (orders.length === 0) return { orders: 0, compared: 0, findings: [], heals: 0, excludedFixtures };

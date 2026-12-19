@@ -45,8 +45,16 @@ const PAID_AND_SHIPPED = [
   event(ORDER, 3, "shipped"),
 ];
 
+// A product row carries the session id the checkout minted for it, and the checkout mints one in a
+// single place (`crypto.randomUUID()` in the place-order path), so it is a bare UUID. The replay
+// decides what is a fixture by inclusion on exactly that, so a row built without one is a row this
+// product could not have written - which is why every fixture here sets a sessionId and this default
+// exists.
+const PRODUCT_SESSION = "7b0c9f2e-1a4d-4c3b-9f6e-2d5a8c1b0e3f";
+
 const row = (over: Row = {}): Row => ({
   id: ORDER,
+  sessionId: PRODUCT_SESSION,
   status: "Paid",
   deliveryStatus: "Shipped",
   stateVersion: 3,
@@ -521,7 +529,47 @@ describe("fixture-marked rows", () => {
     expect(result.excludedFixtures).toBe(1);
     expect(result.findings.map((finding) => finding.orderId)).not.toContain(FIXTURE);
     const { summary } = summariseReplayFindings(result);
-    expect(summary).toMatch(/1 fixture-marked order\(s\) left out/);
+    expect(summary).toMatch(/1 order\(s\) left out because their sessionId is not one this checkout minted/);
+  });
+
+  it("leaves out a fixture written under another lane's convention, which the prefix list missed", async () => {
+    // The marker this replaced caught `mizan-` and nothing else. The landing database held 100 rows
+    // shaped `sess-<label>-<epoch>`, 10 `sess-mizan-`, and a few with none - all fixtures, all
+    // compared as product rows. A prefix list goes stale the first time a lane invents a new one,
+    // which is why the rule is now an inclusion on what the checkout actually mints.
+    const otherLane = "64b7f0f0f0f0f0f0f0f0f0f4";
+    const result = await findProjectionDrift(
+      db(
+        [
+          row({ status: "Paid", deliveryStatus: "Shipped" }),
+          row({ id: otherLane, sessionId: "sess-money3-1797063799073", status: "Paid", deliveryStatus: "Ordered" }),
+        ],
+        [event(ORDER, 1, "order_placed"), event(ORDER, 2, "payment_settled"), event(ORDER, 3, "shipped")],
+      ),
+    );
+
+    expect(result.findings.map((finding) => finding.orderId)).not.toContain(otherLane);
+    expect(result.excludedFixtures).toBe(1);
+    expect(summariseReplayFindings(result).summary).toMatch(/1 order\(s\) left out/);
+  });
+
+  it("leaves out a row with no session id at all, because the checkout writes one on every order", async () => {
+    // `sessionId` is written with the row in the place-order path, so a row without one was not
+    // written by it. The landing census had one such row, and under the old marker it counted as
+    // the product's.
+    const noSession = "64b7f0f0f0f0f0f0f0f0f0f5";
+    const result = await findProjectionDrift(
+      db(
+        [
+          row({ status: "Paid", deliveryStatus: "Shipped" }),
+          row({ id: noSession, sessionId: undefined, status: "Paid", deliveryStatus: "Ordered" }),
+        ],
+        [event(ORDER, 1, "order_placed"), event(ORDER, 2, "payment_settled"), event(ORDER, 3, "shipped")],
+      ),
+    );
+
+    expect(result.findings.map((finding) => finding.orderId)).not.toContain(noSession);
+    expect(result.excludedFixtures).toBe(1);
   });
 
   it("replays a fixture when a caller names it, because an ask about a row is an ask about that row", async () => {

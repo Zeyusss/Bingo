@@ -28,6 +28,11 @@ const packed = { orderId: "order-1", seq: 2, kind: "packed", actorType: "seller"
 const shipped = { orderId: "order-1", seq: 3, kind: "shipped", actorType: "seller", at: new Date("2026-12-03"), data: null };
 const delivered = { orderId: "order-1", seq: 4, kind: "delivered", actorType: "seller", at: new Date("2026-12-04"), data: null };
 
+// The replay decides what is a fixture by inclusion: a product row carries the session id the
+// checkout minted for it, so a row built without one is a row this product could not have written
+// and the comparison skips it. Every row here is the product's, so every row carries one.
+const PRODUCT_SESSION = "7b0c9f2e-1a4d-4c3b-9f6e-2d5a8c1b0e3f";
+
 describe("the state snapshot", () => {
   it("folds one event into the snapshot the row carries, and stamps the version it lands on", () => {
     const first = projectOrderState(null, placed, 1);
@@ -60,7 +65,7 @@ describe("the state snapshot", () => {
     // write all arrive here. Folding from the identity would stamp a one-event state at the
     // row's own version, which every reader then accepts - a page showing the creation
     // event instead of the order's history. So the writer reads the log and folds that.
-    const row: any = { id: "order-1", status: "pending_payment", stateVersion: 3, stateProjection: { version: 3, moneyState: "wat" } };
+    const row: any = { id: "order-1", sessionId: PRODUCT_SESSION, status: "pending_payment", stateVersion: 3, stateProjection: { version: 3, moneyState: "wat" } };
     const { db, writes } = writerDb(row, [placed, packed, shipped]);
 
     await recordOrderEvent(db, { orderId: "order-1", kind: "delivered", actorType: "seller", discriminator: "deliver-1" } as any, {
@@ -109,7 +114,7 @@ describe("the state snapshot", () => {
     expect(wasDelivered).toBe(true);
     expect(readOrderStateProjection(withoutTheField)).toBeNull();
 
-    const row: any = { id: "order-1", status: "Paid", stateVersion: 4, stateProjection: withoutTheField };
+    const row: any = { id: "order-1", sessionId: PRODUCT_SESSION, status: "Paid", stateVersion: 4, stateProjection: withoutTheField };
     const { db, writes } = writerDb(row, [placed, packed, shipped, delivered]);
 
     await recordOrderEvent(db, { orderId: "order-1", kind: "cancelled", actorType: "buyer", discriminator: "cancel-1" } as any, {
@@ -135,7 +140,7 @@ describe("the state snapshot", () => {
     // Creation: the row is written with its first state and this is the event that says so,
     // so there is no history to read and no query to make. A row with no events and an
     // unreadable snapshot is still the identity's, and the stamp says what it is worth.
-    const row: any = { id: "order-1", status: "pending_payment", stateVersion: 0, stateProjection: null };
+    const row: any = { id: "order-1", sessionId: PRODUCT_SESSION, status: "pending_payment", stateVersion: 0, stateProjection: null };
     const { db, writes } = writerDb(row, []);
 
     await recordOrderEvent(db, { orderId: "order-1", kind: "packed", actorType: "seller", discriminator: "pack-1" } as any, {
@@ -333,7 +338,7 @@ describe("the replay check, with a snapshot on the row", () => {
     const log = [placed, packed];
     const snapshot = { ...projectOrderState(null, placed, 2), deliveryStatus: "Shipped" };
     const result = await findProjectionDrift(
-      replayDb([{ id: "order-1", status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: snapshot }], log),
+      replayDb([{ id: "order-1", sessionId: PRODUCT_SESSION, status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: snapshot }], log),
       {},
     );
 
@@ -350,7 +355,7 @@ describe("the replay check, with a snapshot on the row", () => {
     const log = [placed, packed];
     const result = await findProjectionDrift(
       replayDb(
-        [{ id: "order-1", status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: projectOrderState(null, placed, 1) }],
+        [{ id: "order-1", sessionId: PRODUCT_SESSION, status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: projectOrderState(null, placed, 1) }],
         log,
       ),
       {},
@@ -364,7 +369,7 @@ describe("the replay check, with a snapshot on the row", () => {
 
   it("says nothing about a row with no snapshot, which is every row written before the column", async () => {
     const result = await findProjectionDrift(
-      replayDb([{ id: "order-1", status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: null }], [placed, packed]),
+      replayDb([{ id: "order-1", sessionId: PRODUCT_SESSION, status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: null }], [placed, packed]),
       {},
     );
 

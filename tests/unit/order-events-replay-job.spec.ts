@@ -1,6 +1,6 @@
 // The job's own body, run the way the cron runs it.
 //
-// The replay comparison leaves fixture-marked rows out and carries how many it left out, and
+// The replay comparison leaves rows that are not the product's out and carries how many, and
 // the one caller where that count matters is this job: its record is what the dashboard shows
 // at 03:00, and a summary that says how many orders were compared without saying how many were
 // left out reads as a whole table when it is a filtered one.
@@ -69,7 +69,7 @@ beforeEach(() => {
 });
 
 describe("the nightly replay's record carries the whole replay", () => {
-  it("says how many fixture-marked orders it left out, on a night that found drift", async () => {
+  it("says how many orders it left out of the comparison, on a night that found drift", async () => {
     mockFindProjectionDrift.mockResolvedValue({ orders: 4, compared: 3, findings: [drift], heals: 0, excludedFixtures: 3 });
     await run.orderEventsReplayJob();
     expect(mockRecordJobRun).toHaveBeenCalledTimes(1);
@@ -78,8 +78,8 @@ describe("the nightly replay's record carries the whole replay", () => {
     // The count reached the sentence through the real summariser, not through a literal this
     // file rebuilt: that is the defect the reconstruction had, and this is the assertion that
     // would have caught it.
-    expect(record.error).toContain("3 fixture-marked order(s) left out");
-    expect(mockLoggerError.mock.calls[0][0]).toContain("3 fixture-marked order(s) left out");
+    expect(record.error).toContain("3 order(s) left out because their sessionId is not one this checkout minted");
+    expect(mockLoggerError.mock.calls[0][0]).toContain("3 order(s) left out because their sessionId is not one this checkout minted");
   });
 
   it("still records a quiet night as a success, and says nothing about fixtures", async () => {
