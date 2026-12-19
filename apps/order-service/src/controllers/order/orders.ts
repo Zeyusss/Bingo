@@ -2107,18 +2107,24 @@ export const createOrder = async (
           logger.error(
             `Stripe ${event.type} ${dispute.id} on payment ${intentId} reports "${status}", but ${alreadyRecorded}, so it contradicts the decision already recorded and was not applied. Only charge.dispute.funds_reinstated takes a loss off a dispute. The dispute row, the orders' loss columns, the seller's wallet and the shipping gate are unchanged. Needs a person.`
           );
-          await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
           // The Redis marker only makes Stripe's retry a no-op; it is not a record a
           // person reads. Every other needs-reconciliation branch in this file also puts
           // the event on the reconciliation queue, which is the hash an admin actually
           // looks at - without this the order sits in the wrong state, the retry is
           // swallowed, and the only trace of why is a log line.
+          //
+          // The record is written FIRST, and the marker last, because the record can fail:
+          // it reads the queue before it writes, and a read it cannot trust is a refusal.
+          // Marking the event answered before that record exists makes the retry a
+          // duplicate of a refusal nobody wrote down, so the payment would never be looked
+          // at again - the marker is the one thing that can swallow the retry.
           await recordReconciliation({
             eventId: event.id,
             intentId,
             kind: "dispute-closed-contradiction",
             orderIds: contradicting.map((row) => row.orderId),
           });
+          await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
           return res.status(200).json({ received: true });
         }
 
@@ -2144,7 +2150,6 @@ export const createOrder = async (
           logger.error(
             `Stripe ${event.type} ${dispute.id} on payment ${intentId} reports "${status}", but by the time its decision was written ${nowRecords}: another decision on this dispute landed between the read and the write, so this event was not applied. The dispute row, the orders' loss columns, the seller's wallet and the shipping gate keep the decision that did land. Needs a person.`
           );
-          await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
           await recordReconciliation({
             eventId: event.id,
             intentId,
@@ -2155,6 +2160,9 @@ export const createOrder = async (
             kind: "dispute-closed-overtaken",
             orderIds: overtaken.map((row) => row.orderId),
           });
+          // After the record, for the same reason as the contradiction above: the record can
+          // refuse, and a marker written before it would answer the retry as a duplicate.
+          await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
           return res.status(200).json({ received: true });
         }
 
