@@ -1,0 +1,11 @@
+{
+  "note": "Rows migrate-string-objectids.mjs cannot address because their own _id is not an ObjectId, which a person has read and accepted. The migration exits 2 when a row is unaddressable and not recorded here, and 0 when every such row is recorded - so a new instance of the shape reds by name and an accepted one does not. Entries are keyed by row id, not by count: a count cannot tell an accepted row that is still there from one that was deleted while two new ones appeared. An entry here is a decision, so it carries the reason it was made and what would make it wrong. A row recorded here that a run does not see is printed, not failed: this file describes the deployed database, and a run against any other database has never seen the row.",
+  "recordedOn": "ec6c43b2",
+  "rows": [
+    {
+      "rowId": "6b1d428bc8fc4f0d80a44d24",
+      "label": "ORD-1119",
+      "reason": "Kept on purpose: it is the real instance of the shape that check-objectid-columns.mjs reds against, a hand-seeded demo order whose own _id is a plain string, so nothing in this tree can produce it and no writer can be blamed for it. It is accepted rather than fixed, because deleting it removes the only row the check has to be shown failing on. It would be wrong if the shape appeared anywhere else - a second unaddressable row is a defect this entry must not cover, and the exit code names it - or if a writer appeared that could produce a string _id, at which point this is a bug with a note on it rather than demo residue."
+    }
+  ]
+}
