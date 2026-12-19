@@ -122,6 +122,29 @@ const matches = (row: any, where: any): boolean => {
   return true;
 };
 
+/**
+ * Read the overdue page as the snapshot it is, then let a write land on the stored row before the
+ * run reaches its claim.
+ *
+ * A page a real read hands back is a copy of the moment it was read. This fake hands back the very
+ * objects it stores, so a case that mutates a row in place mutates the page with it - and the claim
+ * then carries the new value, which is a claim that cannot miss. The first version of the case below
+ * did exactly that and was green while pinning nothing; worse, its mutation moved the row out of the
+ * page's own deadline, so the row never reached the claim at all. Copies are the only shape that puts
+ * a difference between what the run read and what it is writing.
+ */
+const overduePageRacedWith = (prisma: any, race: (row: any) => void) => {
+  const read = prisma.order_cases.findMany;
+  prisma.order_cases.findMany = jest.fn(async (args: any) => {
+    const rows = await read(args);
+    // Only the overdue page: the due, answered and freeze pages are read by the same fake.
+    if (args?.where?.status !== "decided") return rows;
+    const snapshot = rows.map((row: any) => ({ ...row }));
+    for (const row of rows) race(row);
+    return snapshot;
+  });
+};
+
 const db = (cases: any[], orders: any[] = [order]) => ({
   order_cases: {
     findMany: jest.fn(async ({ where }: any) => cases.filter((row: any) => matches(row, where))),
@@ -181,21 +204,38 @@ describe("a decision that owes a hand payout gets a clock, and the order is not 
     expect(cases[0].handPayoutOverdueAt).toEqual(now);
   });
 
-  it("misses a case whose decision moved after the page was read", async () => {
+  it("misses a case re-decided between the page read and its turn", async () => {
     // The claim pins the clock it read, so a second decision is not the case this run is
-    // stamping: the mark would otherwise describe a decision that has been replaced.
+    // stamping: the mark would otherwise describe a decision that has been replaced. The row
+    // carries a fresh decision, inside its own day, while the run holds the clock that put it
+    // on the page - and the claim is what notices, because the page alone cannot.
     const cases = [caseRow({ id: "case-past" })];
     const prisma = db(cases);
-    const read = prisma.order_cases.findMany;
-    prisma.order_cases.findMany = jest.fn(async (args: any) => {
-      const rows = await read(args);
-      // The re-decision lands between the page read and the claim.
-      cases[0].decidedAt = new Date(now.getTime() - 1000);
-      return rows;
+    overduePageRacedWith(prisma, (row) => {
+      row.decidedAt = inside;
     });
+
     const result = await runCaseSweep({ prisma, now, runId: "run-1" });
+
     expect(result.overdue).toEqual([]);
     expect(cases[0].handPayoutOverdueAt).toBeNull();
+  });
+
+  it("does not re-stamp a case another run stamped between the page read and its turn", async () => {
+    // Two runs read the same unstamped row - the cron lock fails open - and the other one
+    // stamps first. The claim's unset arm is what makes this run leave the stamp alone: a run
+    // that overwrote it would move a mark it did not write and report the case as its own.
+    const cases = [caseRow({ id: "case-past" })];
+    const prisma = db(cases);
+    const otherRun = new Date(now.getTime() - 5 * 60 * 1000);
+    overduePageRacedWith(prisma, (row) => {
+      row.handPayoutOverdueAt = otherRun;
+    });
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-1" });
+
+    expect(result.overdue).toEqual([]);
+    expect(cases[0].handPayoutOverdueAt).toEqual(otherRun);
   });
 
   it("records a claim that throws rather than losing the case", async () => {
