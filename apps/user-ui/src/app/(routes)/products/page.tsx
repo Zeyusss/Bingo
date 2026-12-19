@@ -14,6 +14,7 @@ import FilterSidebar from "apps/user-ui/src/shared/components/filters/FilterSide
 import FilterButton from "apps/user-ui/src/shared/components/filters/FilterButton";
 import ProductListAnimator from "apps/user-ui/src/shared/components/animations/ProductListAnimator";
 import { sameFilters } from "apps/user-ui/src/utils/same-filters";
+import { categoryHeadline } from "apps/user-ui/src/utils/category-headline";
 
 const PageContent = () => {
   const router = useRouter();
@@ -412,6 +413,10 @@ const PageContent = () => {
     setPage(1);
   };
 
+  // The hero's words come from the same list the drawer is built from, so a filtered page names the
+  // category a buyer tapped instead of printing the slug the link carried.
+  const hero = categoryHeadline(selectedCategories);
+
   return (
     <div>
       <div className="relative h-[320px] md:h-[420px] overflow-hidden bg-gradient-to-r from-gray-100 to-gray-200">
@@ -436,18 +441,41 @@ const PageContent = () => {
 
         <div className="absolute inset-0 flex flex-col items-center justify-center text-white text-center px-4">
           <div className="text-center text-white px-4">
-            <h1 className="text-5xl font-bold mb-4">
-              {selectedCategories.length > 0
-                ? selectedCategories[0]
-                : "All Products"}
+            <h1
+              className={`font-bold mb-4 ${hero.summarisesSet ? "text-4xl" : "text-5xl"}`}
+            >
+              {hero.heading}
             </h1>
             <p className="text-lg mb-6">From verified shops across Bingo</p>
             <nav className="text-sm">
-              <Link href="/" className="hover:underline opacity-80">
+              {/* Both crumb anchors carry the ring, not only the new one: Home was already an
+                  anchor here with the same invisible focus, and two links in one line of text
+                  behaving differently is what reads as a bug. Painted outside the box, so the
+                  hero's clearance does not change. */}
+              <Link
+                href="/"
+                className="hover:underline opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-gray-900"
+              >
                 Home
               </Link>
               <span className="mx-2 opacity-60">/</span>
-              <span className="font-medium">All Products</span>
+              {/* The unfiltered listing stays a link on a filtered page: without it the only way
+                  out of the filter was the drawer, so the hero told the buyer where they were and
+                  gave them no way back. */}
+              {hero.crumbTail ? (
+                <>
+                  <Link
+                    href="/products"
+                    className="hover:underline opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-gray-900"
+                  >
+                    All Products
+                  </Link>
+                  <span className="mx-2 opacity-60">/</span>
+                  <span className="font-medium">{hero.crumbTail}</span>
+                </>
+              ) : (
+                <span className="font-medium">All Products</span>
+              )}
             </nav>
           </div>
         </div>
