@@ -856,8 +856,8 @@ const page = () => {
   // block. The line speaks only where the state has nothing true to say about the money.
   const unconfirmedStates = ["pending", "unverified"];
   const refundStateUnconfirmed =
-    unconfirmedStates.includes(String(order?.refundStatus ?? "")) ||
-    unconfirmedStates.includes(String(orderCase?.refundStatus ?? ""));
+    unconfirmedStates.includes(String(order?.refundStatus ?? "").trim()) ||
+    unconfirmedStates.includes(String(orderCase?.refundStatus ?? "").trim());
   const refundFinishLine =
     order &&
     refundSettledSoFarMinor > 0 &&

@@ -309,7 +309,7 @@ export const HAND_PAYOUT_ARMS = {
  * without a sentence behind it.
  */
 export const isHandPayoutStatus = (status: string | null | undefined): boolean =>
-  (HAND_PAYOUT_ARMS.states as readonly string[]).includes(String(status ?? ""));
+  (HAND_PAYOUT_ARMS.states as readonly string[]).includes(String(status ?? "").trim());
 
 /** A refund still in the sweep's hands: the row is watched, and a person takes it over if it stalls. */
 export const REFUND_PENDING_SENTENCE =
