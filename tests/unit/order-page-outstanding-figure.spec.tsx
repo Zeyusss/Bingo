@@ -127,6 +127,89 @@ it("prints the arithmetic on a partly refunded order", async () => {
   ]);
 });
 
+it("says the money is still with the shop while a case is open, instead of Remaining", async () => {
+  // The same arithmetic, but the row is one the shop is answering a problem about: "Remaining"
+  // there reads as an amount still being argued over, and the sentence above the figures has
+  // already named the shop. The label says where the money is. The state comes from the payload's
+  // own orderSupport, which is the field the case sentence above this block reads.
+  route(
+    order({
+      status: "Paid",
+      refundSettledMinor: 15000,
+      orderSupport: {
+        action: "view_case",
+        caseState: "awaiting_seller",
+        reportedAt: "2026-12-10T09:00:00Z",
+        closesAt: null,
+        refundLimitAt: null,
+        sellerNotifiedAt: null,
+        caseUnlockedAt: null,
+      },
+      state: state({
+        status: "Paid",
+        deliveryStatus: "Packed",
+        headline: "problem_reported",
+        moneyState: "partly_refunded",
+        refundedMinor: 15000,
+        caseOpen: true,
+        problemOpen: true,
+      }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(blockLines("Order total")).toEqual([
+    "Order total 500 EGP",
+    "Refunded 150 EGP",
+    "Still with the shop 350 EGP",
+    dateLine,
+  ]);
+  expect(screen.queryByText("Remaining")).toBeNull();
+});
+
+it("keeps the neutral word when the case is in a state the build cannot read", async () => {
+  // `in_review` is how the payload reports a live case row in a status nothing in the tree writes.
+  // A case exists - the case sentence above the figures says so - but the state cannot support a
+  // claim about who is holding the money, so the figure keeps the word it had.
+  route(
+    order({
+      status: "Paid",
+      refundSettledMinor: 15000,
+      orderSupport: {
+        action: "view_case",
+        caseState: "in_review",
+        reportedAt: "2026-12-10T09:00:00Z",
+        closesAt: null,
+        refundLimitAt: null,
+        sellerNotifiedAt: null,
+        caseUnlockedAt: null,
+      },
+      state: state({
+        status: "Paid",
+        deliveryStatus: "Packed",
+        headline: "problem_reported",
+        moneyState: "partly_refunded",
+        refundedMinor: 15000,
+        caseOpen: true,
+        problemOpen: true,
+      }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(blockLines("Order total")).toEqual([
+    "Order total 500 EGP",
+    "Refunded 150 EGP",
+    "Remaining 350 EGP",
+    dateLine,
+  ]);
+  expect(screen.queryByText("Still with the shop")).toBeNull();
+});
+
 it("prints how much is not back when the provider could not be read", async () => {
   route(
     order({

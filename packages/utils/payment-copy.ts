@@ -14,6 +14,8 @@
 import type { MoneyOutcome } from "./money-outcome";
 import { formatEgp, toMinorUnits } from "./currency";
 import type { DerivedOrderState } from "./order-state";
+import type { BuyerCaseState } from "./order-support";
+import { CASE_STATUSES } from "./case-status";
 import { settledReachesTotal } from "./refund-copy";
 
 /**
@@ -253,6 +255,19 @@ export type PaymentFigure = { label: string; value: string };
  *   the row cannot confirm is whether the money landed, not how much of the order is
  *   outstanding.
  */
+/**
+ * The case states this build reads as a live case: the case model's own list, less the one status
+ * it lists as filed away.
+ *
+ * Derived rather than retyped, so a status added to the model has to be decided here instead of
+ * joining the money word by default - a spec pins the three this build means. What the list is for
+ * is narrower than "a case exists": it decides whether a figure may say who is holding the money,
+ * which is why a state the build cannot read is not on it.
+ */
+export const CASE_STATES_WITH_SHOP: readonly string[] = CASE_STATUSES.filter(
+  (status) => status !== "closed"
+);
+
 export const PAYMENT_FIGURE_LABEL = {
   totalPaid: "Total Paid",
   orderTotal: "Order total",
@@ -262,6 +277,12 @@ export const PAYMENT_FIGURE_LABEL = {
   // sentence, surviving in the label - and the label is what a buyer skims first.
   refundOwed: "Refund owed",
   remaining: "Remaining",
+  // The same figure where a case this build reads as live is open on the order. The money has not
+  // come back and the shop is the party holding it, so the word says where it is rather than
+  // naming a remainder the buyer might read as an amount still being argued about. "Remaining"
+  // stays on a part-refunded row with no case open, where the arithmetic remainder is exactly
+  // what it says, and on a row whose case state this build cannot read.
+  remainingWithShop: "Still with the shop",
   notYetBack: "Not yet back",
   notConfirmedBack: "Not confirmed back",
   // The bank clawed the payment back. "Not confirmed back" said the opposite of the
@@ -329,6 +350,7 @@ export const paymentFiguresOf = ({
   refundView,
   refundHandPaid,
   refundedMinor,
+  caseState,
 }: {
   state: Pick<DerivedOrderState, "moneyState" | "refundedMinor"> | null | undefined;
   /**
@@ -377,6 +399,21 @@ export const paymentFiguresOf = ({
    * `refundedMinor`. The fold's figure is the fallback for a row whose committed column is absent.
    */
   refundedMinor?: number | null;
+  /**
+   * The buyer's case state on this order, when one exists.
+   *
+   * Threaded in rather than derived, because the outstanding figure on a part-refunded row means
+   * something different when a case is open: the arithmetic remainder is what "Remaining" names,
+   * and on a row a shop is answering a problem about, the same figure is money the shop is
+   * holding. A word whose meaning changes by row cannot be chosen without knowing the row, and
+   * the money state alone cannot tell these two apart.
+   *
+   * Only a state the build names as a live case moves the word. A state it does not name - the
+   * payload's `in_review`, which stands for a live row in a status nothing in the tree writes, or
+   * a raw status that reached here - keeps the neutral word, because the sentence is a claim about
+   * who holds the money and an unreadable state cannot support one.
+   */
+  caseState?: BuyerCaseState | string | null;
 }): PaymentFigure[] => {
   const totalMinor = toMinorUnits(totalMajor);
   // What moved, and what the log recorded as owed back. The row's settled column counts money that
@@ -503,8 +540,21 @@ export const paymentFiguresOf = ({
       : refundAmountUnknown || totalMinor === null
         ? null
         : totalMinor - settledBack;
-  if (outstandingLabel && outstandingMinor !== null && outstandingMinor > 0) {
-    figures.push({ label: outstandingLabel, value: formatEgp(outstandingMinor / 100) });
+  // A case open on the order moves the part-refunded word from "Remaining" to "Still with the
+  // shop". Only the map's `partly_refunded` entry is `remaining`, so this can reach no other
+  // state. The move needs a state the build names as a live case: `closed` is filed away, and a
+  // state the build does not name keeps the neutral word rather than guessing in either direction,
+  // because "Still with the shop" is a claim about who holds the money.
+  const caseOpen =
+    caseState !== null &&
+    caseState !== undefined &&
+    CASE_STATES_WITH_SHOP.includes(String(caseState));
+  const outstandingLabelForRow =
+    caseOpen && outstandingLabel === PAYMENT_FIGURE_LABEL.remaining
+      ? PAYMENT_FIGURE_LABEL.remainingWithShop
+      : outstandingLabel;
+  if (outstandingLabelForRow && outstandingMinor !== null && outstandingMinor > 0) {
+    figures.push({ label: outstandingLabelForRow, value: formatEgp(outstandingMinor / 100) });
   }
 
   return figures;
