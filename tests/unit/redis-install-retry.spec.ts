@@ -214,3 +214,24 @@ describe("the Redis build step in ci.yml", () => {
     expect(body).toContain("set -euo pipefail");
   });
 });
+
+// The same class of failure as the build step above, on the other workflow that carries a
+// Redis step: a skip key or `continue-on-error` changes no command, so every case in this
+// file stays green under it. At 0759da12, with `if: ${{ false }}` inserted under e2e.yml's
+// step name, this file was 12 of 12 - the gap the build step's case does not reach, because
+// it reads ci.yml's body and not this one.
+describe.each(WORKFLOWS)("the Redis install step in $file cannot be skipped or made non-fatal", (workflow: Workflow) => {
+  const body = stepBody(read(workflow.file), workflow.step);
+
+  it("is the step this file is about", () => {
+    // A renamed step would make the two assertions below vacuous, so the body is asserted
+    // before it is read: an empty string matches neither pattern.
+    expect(body).not.toBe("");
+  });
+
+  it("carries no skip key and no continue-on-error", () => {
+    // The shell's own `if [` cannot match: the pattern requires the colon.
+    expect(body).not.toMatch(/^\s*if:/m);
+    expect(body).not.toMatch(/^\s*continue-on-error:/m);
+  });
+});
