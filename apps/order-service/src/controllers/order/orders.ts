@@ -6410,6 +6410,10 @@ export const getReconciliationQueue = async (
         select: {
           id: true,
           status: true,
+          // The label the buyer reads out and support searches by. The row is decided by a person
+          // who then has to name it to somebody, and until this column was here the only name the
+          // screen had was six characters of the id - the same order the buyer sees as ORD-1042.
+          orderNumber: true,
           total: true,
           paymentMethod: true,
           // The money, so the screen can stop offering a completion that the

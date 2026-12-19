@@ -89,8 +89,11 @@ describe("the reconciliation queue screen", () => {
     respondWith([row()]);
     render(<ReconciliationQueuePage />);
 
+    // The row has no number in this fixture, so the reference is the shared helper's fallback:
+    // a "#" and the six characters in upper case, the same word the buyer's page prints for it.
+    // This screen printed the bare fragment before the numbers existed and the helper landed.
     const link = await waitFor(() =>
-      screen.getByRole("link", { name: row().id.slice(-6) }),
+      screen.getByRole("link", { name: `#${row().id.slice(-6).toUpperCase()}` }),
     );
     expect(link.getAttribute("href")).toBe("/order/ord_01HZX9ABCDEFGH");
     expect(hrefIsServed(ADMIN_APP, link.getAttribute("href"))).toBe(true);
@@ -201,7 +204,9 @@ needsReconciliationAt: hoursAgo(24 * 8) }),
     respondWith([row({ createdAt: "2026-12-02T10:00:00Z" })]);
     render(<ReconciliationQueuePage />);
 
-    const link = await waitFor(() => screen.getByRole("link", { name: row().id.slice(-6) }));
+    const link = await waitFor(() =>
+      screen.getByRole("link", { name: `#${row().id.slice(-6).toUpperCase()}` }),
+    );
     expect(link.getAttribute("title")).toBe(row().id);
     expect(
       screen.getByRole("button", { name: `Copy the full order id (${row().id})` }),

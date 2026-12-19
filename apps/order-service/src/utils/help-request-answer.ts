@@ -12,6 +12,7 @@
 import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/message.redis";
 import { publishChatLive } from "@packages/libs/redis/chat-live-bus";
 import { HELP_TYPE_LABELS } from "./help-request-notify";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
 /** The senderType of a line the platform wrote. No client may send it. */
 export const SYSTEM_SENDER_TYPE = "system";
@@ -44,11 +45,15 @@ export const isHelpAnswer = (value: unknown): value is HelpAnswer =>
  * id - a notice built from an event, or an answer written where the order row was never
  * read - and it is the same fragment those sentences printed before, so nothing regresses
  * where the number is not in hand.
+ *
+ * The decision itself is `orderReferenceOf`, not a copy of it. This file used to rebuild the
+ * same rule, which is how a support answer and the page the buyer is looking at can start
+ * naming one order two ways: the screens all read the shared helper, so the sentence has to
+ * read it too. The trim is kept here because a number that arrived padded should still be
+ * quoted as the number.
  */
-export const orderRef = (orderId: string, orderNumber?: string | null): string => {
-  const number = String(orderNumber ?? "").trim();
-  return number || `#${String(orderId).slice(-6).toUpperCase()}`;
-};
+export const orderRef = (orderId: string, orderNumber?: string | null): string =>
+  orderReferenceOf({ id: orderId, orderNumber: String(orderNumber ?? "").trim() });
 
 export const helpAnswerLine = (input: {
   orderId: string;

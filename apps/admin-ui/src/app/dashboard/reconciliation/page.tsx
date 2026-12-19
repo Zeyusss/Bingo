@@ -22,6 +22,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { CHARGEBACK_AMOUNT_HINT, chargebackAmountOf } from "@/utils/chargeback-amount";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import {
   COMPLETION_REFUSED_RECONCILIATION_REASON,
   isCompletionRefusedReconciliation,
@@ -72,6 +73,9 @@ export const decisionOwedSentence = (row: {
 
 export type ReconciliationQueueRow = {
   id: string;
+  // The number the buyer's page prints. Absent on a row written before the numbers existed, and
+  // the reference below falls back to the six characters the screen printed before them.
+  orderNumber?: string | null;
   status: string;
   // The route can answer without a total; the cell shows the dash rather than zero.
   total: number | null;
@@ -447,8 +451,8 @@ const ReconciliationQueuePage = () => {
   const clear = async (row: ReconciliationQueueRow, kind: "complete" | "close" = "complete") => {
     const reason = window.prompt(
       kind === "close"
-        ? `Why is order ${row.id.slice(-6)} being closed as refunded?\n\nThe money has already gone back, so this closes the order as Cancelled instead of completing it. The reason is recorded on the order.`
-        : `Why is order ${row.id.slice(-6)} being completed?\n\nThis is recorded on the order and shown to whoever reads it next. The units are checked again before anything is completed.`
+        ? `Why is order ${orderReferenceOf(row)} being closed as refunded?\n\nThe money has already gone back, so this closes the order as Cancelled instead of completing it. The reason is recorded on the order.`
+        : `Why is order ${orderReferenceOf(row)} being completed?\n\nThis is recorded on the order and shown to whoever reads it next. The units are checked again before anything is completed.`
     );
     if (reason === null) return;
     if (!reason.trim()) {
@@ -800,17 +804,18 @@ const ReconciliationQueuePage = () => {
                       className="max-[1439px]:mb-3 max-[1439px]:grid max-[1439px]:grid-cols-[minmax(0,1fr)_minmax(min-content,40%)] max-[899px]:grid-cols-1 max-[1439px]:gap-x-4 max-[1439px]:gap-y-1 max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white max-[1439px]:p-4"
                     >
                       <td className="px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0 max-[899px]:row-auto">
-                        {/* The order id is the way to see what happened to the money,
-                            and the 409s name the provider and the amount, so the order
-                            has to be one click away. The tail is what a person reads;
-                            the full id is on hover and one click away for pasting. */}
+                        {/* The order is the way to see what happened to the money, and the 409s
+                            name the provider and the amount, so it has to be one click away. It is
+                            named by its number, the same word the buyer reads on their page and
+                            support searches by; the full id stays on hover and behind the copy
+                            button, because the id is what the URL and the provider use. */}
                         <div className="flex items-center gap-2">
                           <Link
                             href={`/order/${row.id}`}
                             title={row.id}
                             className="font-mono text-xs text-blue-700 hover:underline"
                           >
-                            {row.id.slice(-6)}
+                            {orderReferenceOf(row)}
                           </Link>
                           <button
                             onClick={() => void copyId(row.id)}
@@ -1125,7 +1130,7 @@ const ReconciliationQueuePage = () => {
               <div>
                 <dt className="text-xs uppercase tracking-wide text-gray-500">Order</dt>
                 <dd className="font-mono text-sm font-semibold text-gray-900" title={chargeback.row.id}>
-                  {chargeback.row.id.slice(-6)}
+                  {orderReferenceOf(chargeback.row)}
                 </dd>
                 <dd className="mt-0.5 break-all font-mono text-[11px] leading-snug text-gray-500">
                   {chargeback.row.id}

@@ -22,6 +22,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import UnreadableCasesPanel from "./UnreadableCasesPanel";
@@ -41,6 +42,10 @@ const PAGE_SIZE = 20;
 export type CaseQueueRow = {
   id: string;
   orderId: string;
+  // The number the buyer's page prints, sent beside the id by the route for exactly this. Absent
+  // on a case whose order was written before the numbers existed, and the reference falls back to
+  // the shared six characters rather than printing nothing.
+  orderNumber?: string | null;
   userId?: string | null;
   shopId?: string | null;
   status?: string | null;
@@ -163,16 +168,16 @@ const CasesQueuePage = () => {
                   rows.map((row) => (
                     <tr key={row.id}>
                       <td className="px-4 py-3">
-                        {/* The order id is the way in: the case is read and decided on the
-                            order, not here. The tail is what a person reads off the
-                            screen, the whole id is on hover and in the address bar after
-                            the click. */}
+                        {/* The order is the way in: the case is read and decided on the order, not
+                            here. It is named by the number the buyer's page prints and support
+                            searches by - the route sends it beside the id for exactly this - and
+                            the id stays on hover and in the address bar after the click. */}
                         <Link
                           href={`/order/${row.orderId}`}
                           title={row.orderId}
                           className="font-mono text-xs text-blue-700 hover:underline"
                         >
-                          {String(row.orderId ?? "").slice(-6)}
+                          {orderReferenceOf({ id: String(row.orderId ?? ""), orderNumber: row.orderNumber })}
                         </Link>
                         <div className="mt-0.5 whitespace-nowrap text-xs text-gray-500">
                           Opened {openedOn(row.openedAt)}

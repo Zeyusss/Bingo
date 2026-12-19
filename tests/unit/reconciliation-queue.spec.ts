@@ -132,6 +132,10 @@ describe("the reconciliation queue", () => {
       "createdAt",
       "id",
       "needsReconciliationAt",
+      // The label the buyer reads on their own page, and the one support searches by. The row is
+      // decided by a person who then names it to somebody, so the screen needs the number as well
+      // as the id - and the id stays, because it is the URL and the provider's reference.
+      "orderNumber",
       "paymentMethod",
       // Row 1189: the screen decides the row's action from the kind, with the sentence as
       // the fallback, so the kind has to arrive with the row.
