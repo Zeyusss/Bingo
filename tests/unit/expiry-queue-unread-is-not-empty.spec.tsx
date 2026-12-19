@@ -134,6 +134,19 @@ describe("the screen's header count follows the same rule", () => {
     expect(screen.queryByTestId("work-queue-unread")).toBeNull();
   });
 
+  it("asks the server once per load, so the retrying is the interceptor's", async () => {
+    // The toasts this screen shows on a 5xx come from the admin axios interceptor, one per failed
+    // attempt, and the attempts are requestManager's retry budget rather than this page re-asking.
+    // Pinned because the tempting "fix" for a stack of toasts is a retry option on the screen, and
+    // the page already asks exactly once: a retry option here would change the budget of a caller
+    // that never repeats itself.
+    http.get.mockRejectedValue({ response: { status: 500, data: { message: "The queue could not be read." } } });
+    render(<ReconciliationWorkPage />);
+
+    await waitFor(() => expect(screen.getByTestId("work-queue-unread")).toBeTruthy());
+    expect(http.get).toHaveBeenCalledTimes(1);
+  });
+
   it("prints the count and the empty card when the read succeeded with nothing", async () => {
     http.get.mockResolvedValue({ data: { items: [], total: 0, totalPages: 1, held: { total: 0 } } });
     render(<ReconciliationWorkPage />);
