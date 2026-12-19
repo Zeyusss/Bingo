@@ -678,6 +678,26 @@ export const storedVerificationStatus = async (
 };
 
 /**
+ * What a count-0 repair tells the admin, from the state that made it match no row.
+ *
+ * The refusal is right in every arm - a blocked or deleted seller's verification is not something
+ * this console moves, and the approve path refuses a blocked seller outright - so what was wrong
+ * was only the explanation. `null` is the row not being there to read, which is the one arm that
+ * cannot be described from it, so it keeps the sentence that claims nothing beyond "check it".
+ */
+export const repairZeroRowSentence = (
+  row: { isBlocked?: boolean | null; isDeleted?: boolean | null } | null,
+): string => {
+  if (row?.isBlocked) {
+    return "This seller is blocked, so their verification status is not something this console moves while the block is on. Nothing was written.";
+  }
+  if (row?.isDeleted) {
+    return "This seller is deleted, so their verification status is not something this console repairs. Nothing was written.";
+  }
+  return "This seller row changed while it was being repaired, so nothing was written. Reload and check the row before trying again.";
+};
+
+/**
  * Repair a verificationStatus this build cannot read.
  *
  * One value on one row, and refused if the row moved: the pin is the `updatedAt`
@@ -758,11 +778,17 @@ export const repairVerificationStatus = async (
       data: { verificationStatus: value as VerificationStatusValue },
     });
     if ((written?.count ?? 0) === 0) {
-      return res.status(409).json({
-        success: false,
-        message:
-          "This seller row changed while it was being repaired, so nothing was written. Reload and check the row before trying again.",
-      });
+      // Zero rows is more than one fact: the where pins the version AND the live-seller clause, so
+      // the row either moved or is blocked or deleted. The sentence named the first for all three,
+      // and a blocked seller is a stable state - the admin reloads, retries, and is told the row
+      // changed again with no way to learn what is actually wrong. Read after the zero count
+      // rather than before it, because this is the state that made it match nothing.
+      const after = await prisma.sellers
+        .findUnique({ where: { id: sellerId }, select: { isBlocked: true, isDeleted: true } })
+        // A flags read that fails is not a reason to turn a handled refusal into a 500; the
+        // sentence below says nothing false about a state it could not read.
+        .catch(() => null);
+      return res.status(409).json({ success: false, message: repairZeroRowSentence(after) });
     }
 
     // The repair is only done when the row converts. A write that landed and still
