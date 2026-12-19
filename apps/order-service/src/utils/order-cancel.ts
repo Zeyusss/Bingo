@@ -20,7 +20,7 @@ import { unset } from "@packages/libs/mongo/unset";
 import { standingDecisionRefusal } from "./order-cancel-decision";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import type { OrderEventActor } from "@packages/utils/order-state";
-import { positionedDiscriminator, recordOrderEvent } from "./order-events";
+import { recordOrderEvent } from "./order-events";
 import {
   CHARGEBACK_LOSS_NO_REFUND_NOTE,
   chargebackLossAbsentWhere,
@@ -378,7 +378,8 @@ export const cancelOrderClaim = async (
       // from the status alone made the second one read as a retry of the first: the
       // courtesy read answered count 0 and the route refused a cancellation that used
       // to work.
-      discriminator: positionedDiscriminator(`from:${order.status}`, order.stateVersion ?? 0),
+      discriminator: `from:${order.status}`,
+      position: "rowVersion",
       data: {
         from: order.status,
         deliveryStatus: order.deliveryStatus ?? null,

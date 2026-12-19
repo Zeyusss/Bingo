@@ -166,37 +166,65 @@ describe("a cancellation reverted and claimed again", () => {
   });
 });
 
-describe("every transition key in the chain names its position", () => {
-  // Source assertions, one per site. They are deliberately not behavioural: the four
-  // routes need their whole request harness to reach the writer, and the property that
-  // matters here is that the key is built through the checked helper rather than by a
-  // template string that a later edit can quietly restore.
+describe("every transition key in the chain is positioned by the writer", () => {
+  // Source assertions, one per site. The property that matters is that each site asks for the
+  // position rather than writing one itself: the number in the key has to be the row's, read inside
+  // the transaction that writes, and a site that built it from its own read put a fact about the
+  // read into the key - a stale cancel keyed `from:Paid:v1` on a row that was at `v5`.
   const sites: [string, string][] = [
-    ["apps/order-service/src/utils/order-cancel.ts", "positionedDiscriminator(`from:${order.status}`, order.stateVersion ?? 0)"],
-    [
-      "apps/order-service/src/controllers/order/orders.ts",
-      'positionedDiscriminator(\n          `from:${existingOrder.deliveryStatus ?? "none"}`',
-    ],
-    ["apps/order-service/src/controllers/order/orders.ts", "positionedDiscriminator(resolution, order.stateVersion ?? 0)"],
-    ["apps/order-service/src/controllers/order/orders.ts", "positionedDiscriminator(`undo:${order.status}`, order.stateVersion ?? 0)"],
-    ["apps/order-service/src/controllers/order/reconciliation.ts", "positionedDiscriminator(`close:${order.status}`, order.stateVersion ?? 0)"],
+    ["apps/order-service/src/utils/order-cancel.ts", "position: \"rowVersion\""],
+    ["apps/order-service/src/controllers/order/orders.ts", "position: \"rowVersion\""],
+    ["apps/order-service/src/controllers/order/reconciliation.ts", "position: \"rowVersion\""],
   ];
 
-  it.each(sites)("%s builds its key through the checked helper", (file, marker) => {
+  it.each(sites)("%s asks the writer to position its transition", (file, marker) => {
     const source = fs.readFileSync(path.join(ROOT, file), "utf8");
     expect(source).toContain(marker);
   });
 
-  it("has no transition key left as a bare status template", () => {
+  it("builds every positioned key in one place", () => {
+    // The helper is the only code that appends `:v<n>`, and it is called by the writer and by
+    // nothing else: a call site that positioned its own discriminator is the defect this pins.
     const files = [
       "apps/order-service/src/utils/order-cancel.ts",
       "apps/order-service/src/controllers/order/orders.ts",
       "apps/order-service/src/controllers/order/reconciliation.ts",
+      "apps/order-service/src/utils/order-expiry-decision.ts",
     ];
     for (const file of files) {
       const source = fs.readFileSync(path.join(ROOT, file), "utf8");
-      expect(source).not.toMatch(/discriminator: `(from|undo|close):/);
-      expect(source).not.toMatch(/discriminator: resolution,/);
+      expect(source).not.toContain("positionedDiscriminator(");
+      expect(source).not.toContain(":v${");
     }
+    const writer = fs.readFileSync(
+      path.join(ROOT, "apps/order-service/src/utils/order-events.ts"),
+      "utf8",
+    );
+    // Called once, from the helper that positions an event against the row it read.
+    expect(writer.split("positionedDiscriminator(event.discriminator").length - 1).toBe(1);
+  });
+
+  it("records a stale read at the position the row is actually at", async () => {
+    // The caller read the order at v1. A cancel and a provider's revert took the row to v5 and back
+    // to Paid. The cancellation this request makes is a fact at v5, and the entry has to say so: a
+    // key naming v1 is a transition the row was never at, and a replay reading `from` reconstructs
+    // something that did not happen.
+    const { tx, events, row } = liveTx({
+      id: "o1",
+      status: "Paid",
+      deliveryStatus: "Ordered",
+      stateVersion: 5,
+      refundStatus: null,
+    });
+
+    const claimed = await cancelOrderClaim(tx, { ...row, stateVersion: 1 }, [], {
+      unitsAlreadyReturned: true,
+    });
+
+    expect(claimed).not.toBe(false);
+    expect(events).toHaveLength(1);
+    expect(events[0].idempotencyKey).toContain(":from:Paid:v5");
+    expect(events[0].idempotencyKey).not.toContain(":from:Paid:v1");
+    expect(row.status).toBe("Cancelled");
   });
 });
