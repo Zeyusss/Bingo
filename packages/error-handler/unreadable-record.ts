@@ -5,6 +5,56 @@
 // separate from error-middleware.ts for the other reason - that module imports express, and the
 // seller's withdrawals panel renders this sentence too, so it has to be importable from a client
 // component without dragging a server framework into the bundle.
+
+/**
+ * What a case read that could not convert a stored value answers.
+ *
+ * The generic sentence below is true everywhere and useful nowhere: it cannot name the field,
+ * because the middleware does not know what the caller was reading. A case is the one place in
+ * this tree where the reader can act, so the answer names the field, the value that is stored,
+ * and what clears it.
+ *
+ * **The audience is not one.** `GET /cases/:orderId` is authenticated rather than admin-only - a
+ * buyer and a seller read it too - and the unreadable-cases panel exists only on the admin's
+ * dashboard. So the admin is told the two steps that clear it (repair the value in the database,
+ * then record the repair in the panel) and a buyer or seller is told the half that is theirs:
+ * this is ours to repair, and retrying will not clear it. A sentence that named the panel for
+ * everyone would send a buyer to a screen they cannot open, which is the defect this row is
+ * about, one audience over.
+ *
+ * **The panel does not repair the data**, and neither branch may say it does: `recordCaseRepair`
+ * re-reads the document and refuses while it still does not convert. What it does is close the
+ * incident once a person has fixed the value.
+ *
+ * No file path and no line number: those are Prisma's text for a developer, and the reader here
+ * is deciding what to do about a case. The raw error keeps its place in the log, where the case id
+ * pairs it with the row.
+ */
+export const caseUnreadableMessage = (input: {
+  field: string;
+  stored?: string | null;
+  caseId?: string | null;
+  audience?: "admin" | "reader";
+}): string => {
+  const subject = input.caseId ? `Case ${input.caseId}` : "A case on this page";
+  const stored =
+    input.stored === null || input.stored === undefined || input.stored === ""
+      ? `its "${input.field}" is not a value this record can convert`
+      : `its "${input.field}" holds "${input.stored}", which this record cannot convert`;
+  // The default is the reader's sentence, not the admin's: an audience this function is not told
+  // about must not be handed a control it may not have.
+  if (input.audience === "admin") {
+    return (
+      `${subject} could not be read: ${stored}. It has to be repaired in the database, then recorded ` +
+      "in the unreadable cases panel on this screen. Retrying will not clear it."
+    );
+  }
+  return (
+    `${subject} could not be read: ${stored}. This is ours to repair, not yours, and retrying ` +
+    "will not clear it."
+  );
+};
+
 /**
  * The sentence both unreadable-row branches send.
  *
