@@ -208,7 +208,11 @@ export const fetchRefundedLineDeductions = async (
       isDeleted: false,
       OR: [
         { refundedMinor: { gt: 0 } },
-        { refundUnattributedAt: { isSet: true } },
+        // `not: null`, not `isSet: true` - the same correction as the admin queue's arm, for the same
+        // reason: the clear writes an explicit null, and isSet matches it, so a cleared order counted
+        // as touched and a shop's line totals reported money that no longer has a drift. The
+        // measurement is written in `seller-ledger-write.ts:1164-1169`.
+        { refundUnattributedAt: { not: null } },
         // The arm is always in the query, even with an empty set: an `in: []` matches nothing, which
         // is the same answer as leaving it out, and keeping it unconditional means the shape cannot
         // silently change - a case can assert the arm is there, and there is no branch for a wrong

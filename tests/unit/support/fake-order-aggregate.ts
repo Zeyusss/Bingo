@@ -86,13 +86,21 @@ const resolve = (expr: any, doc: any): any => {
 const equals = (actual: any, expected: any) =>
   actual === (expected && typeof expected === "object" && "$oid" in expected ? expected.$oid : expected);
 
-// Plain equality, plus the few operators the refund read uses: OR, gt and isSet.
+// Plain equality, plus the few operators the refund read uses: OR, gt, isSet and not.
 const matches = (doc: any, where: Record<string, any>): boolean =>
   Object.entries(where).every(([key, expected]) => {
     if (key === "OR") return (expected as any[]).some((arm) => matches(doc, arm));
     if (expected && typeof expected === "object" && !("$oid" in expected)) {
       if ("gt" in expected) return Number(doc[key] ?? 0) > expected.gt;
       if ("isSet" in expected) return (doc[key] !== undefined && doc[key] !== null) === expected.isSet;
+      // `not: null` is the clause the drift arms ask for a value with, and it is not the same
+      // question as `isSet: true`: absent fails both, an explicit null fails `not: null` and passes
+      // `isSet: true`. A double that answered it as equality refused every stamped row, which made
+      // a case about an unattributed refund pass by not matching the row it was about.
+      if ("not" in expected) {
+        if (expected.not === null) return doc[key] !== undefined && doc[key] !== null;
+        return !equals(doc[key], expected.not);
+      }
     }
     return equals(doc[key], expected);
   });
