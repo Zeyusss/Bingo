@@ -1362,9 +1362,15 @@ export const caseNoteRefusal = (status: CaseNoteRefusedStatus): string => {
  * Nothing here notifies the shop or an operator: the route refuses and writes nothing, and there
  * is no monitor over case status values, so a sentence claiming the shop had been told would
  * promise something nothing does. What the buyer genuinely has is the contact page, which is a
- * real page and the channel the shop reads, so the sentence names it and says what to send. The
- * case page itself does not link to it - the link is in the storefront footer - which is the
- * reason the sentence has to name the destination rather than say "below".
+ * real page and the channel the shop reads, so the sentence names it and says what to send.
+ *
+ * Where the way in is depends on the width, and that is why the sentence names the page rather
+ * than pointing at a link. At `lg` and up the link is in the top bar on every route
+ * (`TopBar.tsx:46`, whose own root is `hidden lg:flex` at `TopBar.tsx:12`). Below `lg` it is in
+ * the drawer: the mobile bar's menu button opens `SidebarMobile` (`Header.tsx:73-76`, rendered at
+ * `Header.tsx:178`), and the drawer's menu tab carries `/contact` (`SidebarMobile.tsx:48`). So
+ * "use the contact page" is true at both widths, and a sentence pointing at a link in one fixed
+ * place would be true at one.
  */
 export const CASE_NOTE_UNRECOGNISED_STATUS =
   "A note cannot be added to this case right now, and nothing was written. This page cannot act on the case in its current state, so use the contact page and tell us what you wanted to add.";
