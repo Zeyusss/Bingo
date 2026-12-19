@@ -225,6 +225,39 @@ describe("the walk and the filter, on a tree of their own", () => {
   });
 });
 
+// A resolved set is not a vocabulary, so the rule cannot be the whole guard. It refuses a word
+// it can read; a descriptor that gains a third LEGITIMATE word still resolves to a set the rule
+// has no opinion about, and the green that follows would be a green over a widened vocabulary.
+// The mitigation is a pin per descriptor, the way refund-status-list-wiring pins the lists: the
+// arm set is written down, so widening it is a diff a person reads.
+describe("the arm set of every descriptor the rule resolves through is pinned", () => {
+  const root = path.join(__dirname, "../..");
+
+  it("pins refundStatusPromotion to the two words its arms write", () => {
+    const { scan } = require("../../scripts/check-refund-status-one-writer");
+    const byDescriptor: Record<string, string[]> = {};
+    for (const finding of scan({ rootDir: root }).findings.filter((f: any) => f.via)) {
+      byDescriptor[finding.via] = finding.words;
+    }
+    // One descriptor today, two words, and both callers resolving to the same set. A third
+    // legitimate word moves this object and reds here - which is the only thing that would
+    // notice, because a word the rule does not forbid is a word it says nothing about.
+    expect(byDescriptor).toEqual({ refundStatusPromotion: ["pending", "refunded"] });
+  });
+
+  it("is needed because a third legitimate word passes the rule", () => {
+    const text = `async function promote(input) { await tx.orders.updateMany({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "pending" : input.unverified ? "unverified" : "refunded" } }); }`;
+    expect(writes(text)[0].words).toEqual(["pending", "unverified", "refunded"]);
+    expect(refused(text)).toEqual([]);
+  });
+
+  it("and a third word that IS the forbidden one still reds the rule", () => {
+    const text = `async function promote(input) { await tx.orders.updateMany({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "pending" : input.unverified ? "manual_settled" : "refunded" } }); }`;
+    expect(refused(text)).toHaveLength(1);
+    expect(refused(text)[0].words).toContain(CASE_ONLY_WORD);
+  });
+});
+
 describe("on the tree it runs against", () => {
   const root = path.join(__dirname, "../..");
 

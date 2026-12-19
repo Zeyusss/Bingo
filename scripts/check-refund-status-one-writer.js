@@ -76,6 +76,21 @@ const DEFAULT_ROOTS = ["apps", "packages", "scripts"];
 // allow-list entry.
 const MODEL = "orders";
 
+// What RS2 cannot read, stated here rather than left to be discovered. The resolver follows
+// one import hop and same-file declarations, so a descriptor re-exported through an index file,
+// or one built by a call (`refundStatusOf(order)`) rather than returned from a declaration,
+// resolves to nothing. Seven of the twenty-five writes of this column resolve to no word today,
+// and every one of them writes the literal `null`: no word is possible there now, but they are
+// invisible because of the resolver and not because of the value, and a word put where one of
+// those `null`s is would be invisible the same way.
+//
+// A resolved set is also not a vocabulary. A write whose expression resolves to two words is
+// refused only if it can write the forbidden one, so a descriptor that gains a third legitimate
+// word and still resolves to two would pass quietly - which is why every descriptor this rule
+// resolves through is pinned to its arm set in refund-status-word.spec.ts, the way the wiring
+// spec pins the lists. The rule says which word may not be written; the pin says which words a
+// descriptor may write, and a change to either is a change a person has to read.
+//
 // RS2: the word a case row may carry and an order row may not.
 //
 // `manual_settled` is a decision recorded on a case - a person settled it by hand, or a bank
