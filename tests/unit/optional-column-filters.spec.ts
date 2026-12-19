@@ -57,7 +57,12 @@ import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-versi
 import { sellerDeliveryWhere, stampedOrderWhere } from "../../apps/order-service/src/utils/order-list-filters";
 import { claimableOrderWhere, receiptConfirmClaimWhere } from "../../apps/order-service/src/utils/order-claim-filters";
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
-import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
+import {
+  autoDecideWhere,
+  handPayoutOverdueClaimWhere,
+  handPayoutOverdueWhere,
+  sweepAttemptClaimWhere,
+} from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
 import {
   disputeDecisionAbsentWhere,
@@ -398,6 +403,32 @@ describe("the case sweep's optional-column clauses", () => {
     // give-up mark, nothing writes it, and the pass escalates those cases now.
     expect(where.AND).toEqual([unset('decidedAt'), unset('escalatedAt')]);
     expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it('stamps the overdue clock against the absent column, not a null one', () => {
+    // Every decided case written before the clock existed has the column absent, so a
+    // plain `handPayoutOverdueAt: null` would match none of them and the stamp would
+    // never land on the first row it was written for.
+    const now = new Date('2026-03-05T09:00:00Z');
+    const where = handPayoutOverdueWhere(now);
+    expect(where.AND).toEqual([unset('handPayoutOverdueAt')]);
+    expect(bareNullArms(where)).toEqual([]);
+    // The claim names the case as the run read it, and the clock it read.
+    const decidedAt = new Date('2026-03-04T08:00:00Z');
+    const claim = handPayoutOverdueClaimWhere({
+      id: 'case-1',
+      status: 'decided',
+      refundStatus: 'manual_pending',
+      decidedAt,
+    });
+    expect(claim).toEqual({
+      id: 'case-1',
+      status: 'decided',
+      refundStatus: 'manual_pending',
+      decidedAt,
+      AND: [unset('handPayoutOverdueAt')],
+    });
+    expect(bareNullArms(claim)).toEqual([]);
   });
 });
 

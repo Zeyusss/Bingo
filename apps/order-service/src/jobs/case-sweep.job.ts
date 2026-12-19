@@ -56,6 +56,16 @@ const OPEN_STATUSES = ["open", "awaiting_seller"];
 // stamp is what keeps a failing case from holding the head of the page while it
 // waits.
 export const AUTO_DECIDE_BACKOFF_MS = [0, 15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000];
+
+// How long a decided case may wait for a hand payout before the sweep says it is overdue.
+//
+// One day, measured from `decidedAt` - the clock starts when a person decided the money
+// goes back, not when the sweep first noticed. A payout made off-platform and never
+// recorded leaves the case at `manual_pending` for ever: the settled marker never moves,
+// no notice goes out, and nothing has a clock. The buyer is told when a payout IS
+// recorded, so this is only about the never-recorded case, and the whole of the fix is
+// this mark - no money column, no close, no notice.
+export const HAND_PAYOUT_OVERDUE_AFTER_MS = 24 * 60 * 60 * 1000;
 export const autoDecideBackoffMs = (attempts: number) =>
   AUTO_DECIDE_BACKOFF_MS[
     Math.min(Math.max(Number.isFinite(attempts) ? attempts : 0, 0), AUTO_DECIDE_BACKOFF_MS.length - 1)
@@ -137,6 +147,65 @@ export const answeredCaseWhere = (now: Date) => ({
   AND: [unset("decidedAt"), unset("escalatedAt")],
 });
 
+/**
+ * Decided cases whose hand payout nobody has recorded, a day after the decision.
+ *
+ * `status: "decided"` and not `in OPEN_STATUSES`: the mark means "a person still has to
+ * record this payout", and a status whose exit does not exist must never carry it. No
+ * writer of `closed` exists in the order service - grepped - so a closed case is not a
+ * state this can strand today; if one is ever added, its writer answers this, not the
+ * sweep.
+ *
+ * `decisionAmountMinor > 0` because a decision that refunds nothing owes no payout, and
+ * `unset("handPayoutOverdueAt")` because the mark is what stops a second run - a plain
+ * `null` matches nothing on Mongo when the column was never written, which is every row
+ * this will ever stamp for the first time.
+ *
+ * The round the mark belongs to is the decision's, so both writes that start a new round
+ * clear it: the decision (`case-decision.ts`, the same data object that sets `decidedAt`)
+ * and a reopen (`cases.ts`, beside `decidedAt: null`). Without them a reopened case decided
+ * again would carry the first decision's stamp, the queue would print "decided over a day
+ * ago" about a decision made minutes earlier, and this page could never correct it - it
+ * excludes a stamped row, so the new decision would lose its whole day of grace.
+ *
+ * `refundStatus` is matched exactly, and a padded value is out of scope rather than
+ * unnoticed. A prefix match is expressible (`startsWith`, which this tree uses elsewhere) and
+ * is not taken because it is not a trim: it would match values that only begin with
+ * `manual_pending`, and it would stamp rows whose badge cannot show, because the refund
+ * queue's read of the same column matches exactly too. Same value in both reads until then,
+ * so the stamp and the sentence cannot disagree. The row that is actually broken (settleable
+ * from the case screen because `settleManualRefund` trims, and unlisted here) is the queue's
+ * read to fix, and that is its own row.
+ */
+export const handPayoutOverdueWhere = (now: Date) => ({
+  status: "decided",
+  refundStatus: "manual_pending",
+  decisionAmountMinor: { gt: 0 },
+  decidedAt: { lte: new Date(now.getTime() - HAND_PAYOUT_OVERDUE_AFTER_MS) },
+  AND: [unset("handPayoutOverdueAt")],
+});
+
+/**
+ * The claim, pinned the way `escalationClaimWhere` pins: the case as the run read it.
+ *
+ * A case settled, reopened or re-decided between the page read and its turn is not the
+ * case this run is stamping, and the mark would then describe a decision that has been
+ * replaced. `decidedAt` is the clock itself, so a second decision moves it and this claim
+ * misses.
+ */
+export const handPayoutOverdueClaimWhere = (orderCase: {
+  id: string;
+  status?: string | null;
+  refundStatus?: string | null;
+  decidedAt?: any;
+}) => ({
+  id: orderCase.id,
+  ...(orderCase.status ? { status: orderCase.status } : {}),
+  ...(orderCase.refundStatus ? { refundStatus: orderCase.refundStatus } : {}),
+  ...(orderCase.decidedAt ? { decidedAt: orderCase.decidedAt } : {}),
+  AND: [unset("handPayoutOverdueAt")],
+});
+
 /** Orders still marked frozen whose case is no longer open. */
 export const staleFreezeWhere = () => ({
   fundsFrozenAt: { not: null },
@@ -188,6 +257,8 @@ export type SweepResult = {
   refused: Array<{ caseId: string; reason: string }>;
   released: string[];
   frozen: string[];
+  /** Cases stamped this run as decided, past their deadline, with no payout recorded. */
+  overdue: string[];
   // One entry per case or order a write could not touch. A failure here is not
   // the run's failure: it is the record of what the next run has to retry.
   failed: Array<{ id: string; step: string; error: string }>;
@@ -215,7 +286,7 @@ export type SweepResult = {
  */
 const recordUnreadable = (
   result: SweepResult,
-  step: "due" | "answered" | "freeze",
+  step: "due" | "answered" | "overdue" | "freeze",
   documents: UnreadableCaseDocument[],
   runId: string,
 ) => {
@@ -238,7 +309,7 @@ const recordUnreadable = (
 const reportUnreadableDocuments = async (
   db: any,
   documents: Array<{ id: string; field: string }>,
-  step: "due" | "answered" | "freeze",
+  step: "due" | "answered" | "overdue" | "freeze",
   // The moment THIS page was read, not the run's start. A repair can land between two pages of one
   // run, and an observation dated to the run's start would date a later page's break before that
   // repair - hiding a real recurrence or closing a row it should not.
@@ -312,6 +383,7 @@ export const runCaseSweep = async (input: {
     refused: [],
     released: [],
     frozen: [],
+    overdue: [],
     failed: [],
     unreadable: [],
     incidentAlerts: emptyIncidentRun(),
@@ -405,6 +477,40 @@ export const runCaseSweep = async (input: {
       result.refused.push({ caseId: orderCase.id, reason: escalation.reason ?? "escalation_failed" });
       logger.error(
         `[case-sweep] run ${runId} could not hand answered case ${orderCase.id} to an admin: ${escalation.reason}. ${refusalFollowUp(escalation.reason)}`,
+      );
+    }
+  }
+
+  // The fourth pass: a decision that owes a hand payout and nothing has recorded one.
+  // It writes one column on the case and nothing on the order - no money column, no
+  // status, no close - because the fact it records is "a person still has to do this",
+  // and the money is already where the decision put it.
+  const overdueReadAt = new Date();
+  const overduePage = await readCasePage(db, {
+    where: handPayoutOverdueWhere(now),
+    orderBy: { decidedAt: "asc" },
+    take: AUTO_DECIDE_BATCH,
+  });
+  recordUnreadable(result, "overdue", overduePage.unreadable, runId);
+  await reportUnreadableDocuments(db, overduePage.unreadable, "overdue", { observedAt: overdueReadAt, runId }, incidentState);
+  for (const orderCase of overduePage.rows) {
+    try {
+      const claim = await db.order_cases.updateMany({
+        where: handPayoutOverdueClaimWhere(orderCase),
+        data: { handPayoutOverdueAt: now },
+      });
+      // A claim that misses is a case that moved, or one this run is not the first to
+      // stamp. Neither is a failure, so neither is recorded as one.
+      if (claim?.count !== 1) continue;
+      result.overdue.push(orderCase.id);
+    } catch (claimError: any) {
+      result.failed.push({
+        id: orderCase.id,
+        step: "overdue",
+        error: String(claimError?.message || claimError),
+      });
+      logger.error(
+        `[case-sweep] run ${runId} could not stamp case ${orderCase.id} as overdue; the next run retries: ${claimError}`,
       );
     }
   }
@@ -513,6 +619,7 @@ export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () =
       result.escalated.length ||
       result.released.length ||
       result.frozen.length ||
+      result.overdue.length ||
       result.refused.length ||
       result.failed.length ||
       result.unreadable.length

@@ -6476,11 +6476,23 @@ export const getRefundsNeedingAttention = async (
     // every screen from the moment the event lands until somebody opens the order.
     const casesAwaitingASettle = await prisma.order_cases.findMany({
       where: { refundStatus: "manual_pending", status: "decided" },
-      select: { orderId: true },
+      // The overdue clock rides this read rather than a second one: the queue already asks
+      // for these rows to decide whether a case owns the refund, and the stamp is on the
+      // same row. No extra read for the page.
+      select: { orderId: true, handPayoutOverdueAt: true },
     });
     const caseOrderIds = [
       ...new Set(casesAwaitingASettle.map((row: any) => row.orderId).filter(Boolean)),
     ];
+    // By order, because the row the queue builds is an order's. A case stamped overdue is
+    // the row that says a person still has to record a payout, and the screen cannot see
+    // the case's columns from the order.
+    const handPayoutOverdueByOrder = new Map<string, any>();
+    for (const row of casesAwaitingASettle as any[]) {
+      if (row?.orderId && row?.handPayoutOverdueAt) {
+        handPayoutOverdueByOrder.set(String(row.orderId), row.handPayoutOverdueAt);
+      }
+    }
 
     // A refusal writes nothing on the order, and the order-side arm below reads that
     // field and nothing else. settle-pending-refund marks a Cancelled order "manual"
@@ -6755,6 +6767,10 @@ export const getRefundsNeedingAttention = async (
         // still owed money is exactly that case: the provider paid, the case was
         // decided by hand, and only the case route can close it.
         settleThroughCase: caseOrderIds.includes(order.id),
+        // The case sweep's clock, when it has run out: a decided case whose hand payout
+        // nothing has recorded. Null on every row still inside its day and on every row
+        // with no case behind it, which is what keeps this from becoming a second status.
+        handPayoutOverdueAt: handPayoutOverdueByOrder.get(String(order.id)) ?? null,
         // The control on a capless row posts to the order's open case, and it renders only where
         // that case and the unattributed mark are both there - so the row cannot offer an action
         // the route would refuse with a 404 or a 409.

@@ -49,7 +49,9 @@ export const NO_REPAIR = "none";
 export type UnreadableObservation = {
   caseId: string;
   field: string;
-  step: "due" | "answered" | "freeze";
+  // One per page the sweep reads. `overdue` is the fourth pass's: a decided case whose hand
+  // payout nothing has recorded.
+  step: "due" | "answered" | "overdue" | "freeze";
 };
 
 export type IncidentOutcome =

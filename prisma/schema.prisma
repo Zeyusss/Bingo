@@ -1468,6 +1468,26 @@ model order_cases {
   // they had not just done. And the stamp is claimed before the send, so if no admin account can be
   // resolved the notice is lost with a warning rather than sent later - nothing re-sends it.
   refundOutcomeNotifiedAt DateTime?
+  // When the case sweep first saw this decided case still waiting for a hand payout
+  // past its deadline, and nothing has recorded one.
+  //
+  // A hand payout made off-platform and never recorded leaves a case at `manual_pending`
+  // for ever: the settled marker never moves, no notice goes out, and nothing has a clock.
+  // The buyer is told when a payout IS recorded, so the gap is only the never-recorded
+  // case, and this column is the whole of the fix - a clock, not a second writer of any
+  // money column. The sweep stamps it once; the admin refunds queue reads it and says the
+  // row is overdue.
+  //
+  // The exit has to be named wherever the stamp is shown, because a mark with no exit
+  // hands someone a problem with nowhere to go: if the reservation is gone,
+  // `settleManualRefund` refuses at its reservation check and the way out is `reopenCase`
+  // (controllers/order/cases.ts), one control away on the same screen.
+  //
+  // Claimed with the status and the clock it read, so a second run stamps nothing, and
+  // only on `status: "decided"` - no writer of `closed` exists in the order service, so a
+  // mark must never land on a status whose exit does not exist. If a writer of `closed` is
+  // ever added, that writer answers this, not the sweep.
+  handPayoutOverdueAt DateTime?
   // Set when the sweep asked for a full refund and the answer cannot change by
   // asking again (order_refund_blocked, nothing_left).
   //

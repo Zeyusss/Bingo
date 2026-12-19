@@ -49,6 +49,16 @@ export interface RefundQueueRow {
    */
   openCaseId?: string | null;
   /**
+   * When the case sweep first saw this case decided, past its payout deadline, with no
+   * payout recorded - null while a person is still inside the day.
+   *
+   * A hand payout made off-platform and never recorded leaves the case at
+   * `manual_pending` for ever, and nothing else on the row says so: the decision exists,
+   * the money is where the decision put it, and the only missing thing is the person. The
+   * stamp is the case's, so the server joins it onto the order's row.
+   */
+  handPayoutOverdueAt?: string | null;
+  /**
    * Whether a person can record a hand payout. The server requires a recorded price.
    */
   canSettle?: boolean | null;
@@ -267,6 +277,18 @@ export function refundReason(order: RefundQueueRow): string {
   // the server withholds canSettle on the same stamp - so the row cannot invite the payout
   // it is warning about.
   if (order.providerCheckNote) return order.providerCheckNote;
+  // The clock the sweep keeps. It sits after the two refusals above on purpose: on a row
+  // the bank has taken back, or one whose money the record cannot place, the answer is
+  // that refusal and not "pay this" - a single overdue badge would tell an admin to do the
+  // wrong thing. It sits before the price arms because the amount here is the case's
+  // decision, not the order's.
+  //
+  // The exit is named, because a mark with no exit hands someone a problem with nowhere to
+  // go: the settle control is on this row, and if the reservation is gone the case has to
+  // be reopened first.
+  if (order.handPayoutOverdueAt) {
+    return "This case was decided over a day ago and no payout has been recorded. Open the case to record it, or reopen it if the money cannot be settled there.";
+  }
   if (order.refundPriceMissing) {
     return order.canConfirmProvider
       ? "No refund amount is recorded. Check the provider. If it did not send a refund, leave this order in the queue."

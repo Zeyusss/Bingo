@@ -2121,6 +2121,11 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           escalatedAt: null,
           escalatedReason: null,
           sellerAnsweredAt: null,
+          // The hand-payout clock is the same kind of stamp: it says "this round's decision
+          // has waited a day", and the round it describes is the one being reopened. Left in
+          // place, a reopened case would carry a mark for a decision that no longer exists,
+          // and the refund queue would print it until the next decision cleared it.
+          handPayoutOverdueAt: null,
         },
       });
       if (moved?.count !== 1) {
