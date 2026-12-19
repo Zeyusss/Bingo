@@ -136,7 +136,6 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
           className="overflow-y-auto overflow-x-hidden"
           style={{
             height: "100dvh",
-            padding: "var(--content-padding)",
             background: "rgba(175,18,57,0.02)",
             borderRadius: "1.25rem 0 0 1.25rem",
           }}
