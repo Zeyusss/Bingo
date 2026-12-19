@@ -160,7 +160,12 @@ describe("the refund-status check", () => {
     // twenty-fifth is the case door's hand refund on a rail with no provider that can send: the
     // order-side record of the same refund the cancel door queues, written with that door's own
     // where and priced by that door's own function.
-    expect(declared).toBe(25);
+    // The twenty-sixth and twenty-seventh arrived with the cancel door's two arms: the
+    // `unattributable` write that was already here and the `provider-refused` arm beside it, which
+    // now writes the same record in the same vocabulary (rule 3060). They are two entries because
+    // this census keys on the statement and the two arms are two statements - one writer in a
+    // second arm of the same door, not a new writer.
+    expect(declared).toBe(27);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");

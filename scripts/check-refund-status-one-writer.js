@@ -129,7 +129,23 @@ const WRITE_KEYS = new Set(["data", "create", "update", "u", "$set", "$inc", "up
 const OPERATORS = /^(decrement|increment|set|multiply|divide|push)$/;
 
 const ALLOW = [
+  
   {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "cancelOrder",
+    stmt: "await prisma.orders.updateMany({ where: refundRecordWhere({ orderId: order.id, statusAsRead: order.refundStatus ?? null, refundedMinor: order.refundedMinor ?? null, refundSettledMinor: (order as any).refundSettledMinor ?? null, }), data: nothingToSend ? nothingOwedRecord() : { refundStatus: \"manual\", ...(queued.owedMinor === null || !isSendableRefundMinor(queued.owedMinor) ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: queued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: queued.baseMinor, }), refundNote: \"The payment provider's answer for this order could not be attributed to it, so the refund needs a person: check the provider before sending anything.\", }, });",
+    reason:
+      "Records the no-provider, partial and unattributable rail as the hand refund the refund queue reads, in the word the case door writes for the same rail (rule 3060). The where is the cancel door own record filter, pinned to the status and the two figures it read, so a settlement that moved the row in the provider round trip matches nothing rather than queueing a stale cap. It is not the reverted-cancellation arm: that row goes back to a pre-cancel status and would be on no clock, while this row stays Cancelled and the sweep still sees it. Re-keyed on 2026-12-19 because the statement changed in a way a reader has to know: the cap is now written only when it is sendable, and when there is nothing left to send the arm writes no refund record at all - `refundStatus: null` and a note saying nothing is owed - rather than a `manual` row with a zero cap. That is not bookkeeping: the record is a routing instruction, and an instruction with no money in it is not written. The decision rests on the status being null as well as the cap being zero, because a case reservation raises the committed figure with nothing moving and carries `manual_pending`, where a zero cap is a real debt.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "cancelOrder",
+    stmt: "await prisma.orders.updateMany({ where: refundRecordWhere({ orderId: order.id, statusAsRead: order.refundStatus ?? null, refundedMinor: order.refundedMinor ?? null, refundSettledMinor: (order as any).refundSettledMinor ?? null, }), data: refusedNothingToSend ? nothingOwedRecord() : { refundStatus: \"manual\", ...(refusedQueued.owedMinor === null || !isSendableRefundMinor(refusedQueued.owedMinor) ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: refusedQueued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: refusedQueued.baseMinor, }), refundNote: \"The payment provider refused the refund-state request permanently, so the refund needs a person: check the provider before sending anything.\", }, });",
+    reason:
+      "The same writer as the entry above, in the second arm of the same door: a provider that refuses the refund-state request permanently. Rule 3060 - two doors onto one rail speak one vocabulary - is why this arm writes the same word and the same record shape as the unattributable arm rather than a second dialect of its own; it is not a new writer, and the two entries exist because the allow-list keys on the statement and the two arms are two statements. It was `pending` until this cut, on a rail where its own comment said asking again would be refused again, which spent a day of sweep retries before a person saw it.",
+  },{
     rule: RULE,
     file: "scripts/backfill-refund-owed.js",
     fn: "finishSettledOrder",

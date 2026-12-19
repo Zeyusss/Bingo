@@ -12,6 +12,7 @@ import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import {
   cancelledInLogRefusesCancel,
   isSendableRefundMinor,
+  nothingLeftToSend,
   refundStateRefusesCancel,
 } from "@packages/utils/cancel-refusal";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
@@ -26,6 +27,7 @@ import {
   cancelOrderClaim,
   cancelRefundPriceArms,
   cancelSafetyArms,
+  refundCapThisCancelQueues,
 } from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
@@ -7573,6 +7575,22 @@ const cancelledMessage = (
 // refund did not go through and is now with a person, and it must not promise
 // automatic checking: the reconcile job only scans "pending", so a "manual"
 // order is never looked at again by any job.
+// The refund record is a routing instruction, and an instruction with no money in it is not
+// written. The order then says exactly what is true - cancelled, and nothing owed - which is a
+// shape this door already produces for the lost-chargeback rail (order-cancel.ts:417). The queue
+// selects on manual/manual_pending and the sweep on pending/unverified, so a null row is listed by
+// neither, which is the intent: there is nothing in it to send or to retry. The note stays,
+// because an admin opening a cancelled order with no refund and no reason is the state the
+// chargeback arm went out of its way to avoid.
+const nothingOwedRecord = () => ({
+  refundStatus: null,
+  refundOwedMinor: null,
+  refundOwedSource: null,
+  refundSettledBaseMinor: null,
+  refundNote:
+    "Nothing is owed on this cancellation: the order had already had the whole payment returned, so there is nothing left to send.",
+});
+
 const notifyCancellation = async (
   // Required, not optional: a row written before the column existed has `null` here rather than
   // nothing, and `orderReferenceOf` is what turns that null into the six-character fragment. Made
@@ -8161,17 +8179,47 @@ export const cancelOrder = async (
         });
       } else if (refundAnswer === "provider-refused") {
         // The provider refused the request itself, permanently: asking again will
-        // be refused again, so nothing is issued and a person settles it. Told
-        // apart from "provider-unreadable" below, because telling the buyer the
-        // next sweep will look again would be false.
+        // be refused again, so nothing is issued and a person settles it.
+        //
+        // This arm used to write `pending` and tell the buyer the pending sentence, while its own
+        // comment said asking again would be refused again. That is the same defect as the arm
+        // below, one branch up: a `pending` row is picked up by the reconcile sweep, asked four
+        // times over a day, and only then handed to a person - a day of retries that cannot change
+        // a permanent refusal. It is written as `manual` here for the same reason the arm below
+        // is, so the two branches onto this rail do not tell a buyer two different things about
+        // the same kind of dead end.
         logger.error(
-          `The payment provider refused the refund-state request for order ${order.id} (permanent); it stays Cancelled with a pending refund for manual settling.`,
+          `The payment provider refused the refund-state request for order ${order.id} (permanent); it stays Cancelled with the refund queued for a person to send.`,
         );
-        await notifyCancellation(order, req.user.id, "pending", by);
+        const refusedQueued = refundCapThisCancelQueues(order);
+        const refusedNothingToSend = nothingLeftToSend(order, refusedQueued);
+        await prisma.orders.updateMany({
+          where: refundRecordWhere({
+            orderId: order.id,
+            statusAsRead: order.refundStatus ?? null,
+            refundedMinor: order.refundedMinor ?? null,
+            refundSettledMinor: (order as any).refundSettledMinor ?? null,
+          }),
+          data: refusedNothingToSend
+            ? nothingOwedRecord()
+            : {
+                refundStatus: "manual",
+                ...(refusedQueued.owedMinor === null || !isSendableRefundMinor(refusedQueued.owedMinor)
+                  ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }
+                  : {
+                      refundOwedMinor: refusedQueued.owedMinor,
+                      refundOwedSource: "cap",
+                      refundSettledBaseMinor: refusedQueued.baseMinor,
+                    }),
+                refundNote:
+                  "The payment provider refused the refund-state request permanently, so the refund needs a person: check the provider before sending anything.",
+              },
+        });
+        await notifyCancellation(order, req.user.id, refusedNothingToSend ? "refunded" : "manual", by);
         return res.status(200).json({
           success: true,
-          message: cancelledMessage("pending", order, by, refundMethodFor(order)),
-          refund: { refunded: false, pending: true },
+          message: cancelledMessage(refusedNothingToSend ? "refunded" : "manual", order, by, refundMethodFor(order)),
+          refund: { refunded: refusedNothingToSend, pending: !refusedNothingToSend },
         });
       } else if (
         refundAnswer === "partial" ||
@@ -8179,20 +8227,70 @@ export const cancelOrder = async (
         refundAnswer === "no-provider"
       ) {
         // The provider answered, and the answer is not this order's to act on.
-        // Keep the cancellation with refundStatus "pending" so the order is
-        // found and settled by hand, instead of risking a refund on top of a
-        // live order.
-        logger.error(`Could not attribute the provider's refund state for order ${order.id} (${refundAnswer}); it stays Cancelled with a pending refund for manual settling.`);
+        //
+        // The order is recorded as a hand refund, which is the word the refund queue reads
+        // (`REFUND_QUEUE_STATUSES` is `["manual","manual_pending"]`).
+        //
+        // It used to stay `pending`. A `pending` row is not lost: the reconcile sweep selects it,
+        // asks the provider four times, and once the row is a day old it writes `manual` with a cap
+        // and tells an admin. So a person did see it - a day later. The defect is the day and the
+        // sentence: the door already knew a person would have to settle this, and the buyer was
+        // told the machine was still working. On this arm a second read can genuinely resolve an
+        // answer that could not be attributed, which is why the sweep re-asks; on the arm above
+        // the provider has refused permanently, so the day of retries buys nothing there. This is
+        // rule 3060: the two doors onto this rail speak one vocabulary, and this one now writes
+        // what the case door writes.
+        //
+        // The cap and the base are the cancel door's own function, and the where is its own
+        // document, so the figure a person is asked to send is the one this door would have
+        // computed for itself.
+        //
+        // A cap is only queued when it is sendable, the predicate the sweep's own hand-off asks
+        // before it writes one (`capRecorded` in settle-pending-refund.ts). Nothing between the
+        // read and this write checks the owed figure, so a Paid row already carrying a refund that
+        // covers its total would otherwise queue `refundOwedMinor: 0` with source "cap" - a figure
+        // the queue lists, because its read filters on status, case-refused ids and the chargeback
+        // clause, and on nothing about the amount.
+        //
+        // Not the same shape as the reverted-cancellation arm below (`refundStatus: "manual"` with
+        // a debt note): that arm writes `manual` because its row goes back to a pre-cancel status
+        // and a parked `pending` row would be on no clock and in no queue. This row stays
+        // Cancelled, so the sweep does still see it - this write is the queue half, not a second
+        // copy of that one.
+        logger.error(`Could not attribute the provider's refund state for order ${order.id} (${refundAnswer}); it stays Cancelled with the refund queued for a person to send.`);
+        const queued = refundCapThisCancelQueues(order);
+        const nothingToSend = nothingLeftToSend(order, queued);
+        await prisma.orders.updateMany({
+          where: refundRecordWhere({
+            orderId: order.id,
+            statusAsRead: order.refundStatus ?? null,
+            refundedMinor: order.refundedMinor ?? null,
+            refundSettledMinor: (order as any).refundSettledMinor ?? null,
+          }),
+          data: nothingToSend
+            ? nothingOwedRecord()
+            : {
+                refundStatus: "manual",
+                ...(queued.owedMinor === null || !isSendableRefundMinor(queued.owedMinor)
+                  ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }
+                  : {
+                      refundOwedMinor: queued.owedMinor,
+                      refundOwedSource: "cap",
+                      refundSettledBaseMinor: queued.baseMinor,
+                    }),
+                refundNote:
+                  "The payment provider's answer for this order could not be attributed to it, so the refund needs a person: check the provider before sending anything.",
+              },
+        });
         // The cancellation itself stands: the stock is back and the buyer's
         // order is closed. Both sides are told, and the response says what is
-        // true - the order is cancelled, the refund is not confirmed yet - so
-        // the buyer is not told the cancel failed when it did not.
-        await notifyCancellation(order, req.user.id, "pending", by);
+        // true - the order is cancelled, the refund is with a person - so the
+        // buyer is not told the cancel failed when it did not.
+        await notifyCancellation(order, req.user.id, nothingToSend ? "refunded" : "manual", by);
         return res.status(200).json({
           success: true,
-          message:
-            cancelledMessage("pending", order, by, refundMethodFor(order)),
-          refund: { refunded: false, pending: true },
+          message: cancelledMessage(nothingToSend ? "refunded" : "manual", order, by, refundMethodFor(order)),
+          refund: { refunded: nothingToSend, pending: !nothingToSend },
         });
       } else if (refundAnswer === "not-issued") {
         // definitely no refund at the provider: undo the cancellation so the
