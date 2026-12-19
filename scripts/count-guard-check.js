@@ -215,6 +215,17 @@ const STATE_NAME =
 const ALLOW = [
   {
     rule: "A",
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "decideCase",
+    stmt:
+      "tx.orders.updateMany({ where: refundRecordWhere({ orderId: existing.orderId, statusAsRead: null, refundedMinor: beforeProvider?.refundedMinor ?? null, refundSettledMinor: beforeProvider?.refundSettledMinor ?? null, }), data: { refundStatus: \"manual\", ...(queued.owedMinor === null ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: queued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: queued.baseMinor, }), refundNote: \"The refund needs a person: this order's payment method has no provider that can send it.\", }, })",
+    reason:
+      "The order-side record of a rail that has no provider that can send: it writes the hand refund the queue reads, which is the shape the cancel door writes for the same rail, priced by that door's own function and written with that door's own where. The count is not read because a zero means the order's refund status was already set and this write deliberately does not replace it - the where is guarded on that status being unset or absent, so a zero is the guard working rather than a lost write. The where also pins the two figures the cap and its base were priced from, in separate AND entries so neither can overwrite the other, so a settlement landing between the read and this write matches nothing and queues no stale cap. The case keeps its own failed record of what happened to this decision either way.",
+    fnHash: "c92ec05934bb3408",
+    claimHash: "674ec1d9e4b1de48",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/jobs/order-lifecycle.job.ts",
     fn: "confirmDeliveredReceiptsJob",
     stmt:

@@ -1491,6 +1491,99 @@ describe("a provider answer and a provider call that threw are recorded differen
     );
   });
 
+  // The queue reads orders, and `failed` is not a word it reads: a paymob refund recorded only on
+  // the case was invisible to the queue that exists to put a hand refund in front of a person. The
+  // cancel door records this rail as `manual` on the order, priced by `refundCapThisCancelQueues`,
+  // and this door now records the same shape - one rail, one vocabulary, whichever door the buyer
+  // came through.
+  it("records the order as a hand refund, the way the cancel door records this rail", async () => {
+    // A base that is not zero, so the field is load-bearing: with a zero base a write that dropped
+    // the marker entirely would still assert the same number.
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "paymob",
+      paymentIntentId: null,
+      refundSettledMinor: 5000,
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      // Guarded on an order whose refund status is unset or absent: the order's record is what the
+      // queue and the buyer both read, and a later decision must not replace one another path
+      // already set. A row that carries a settled marker and no status is one this write lands on,
+      // which is the shape the stronger sentence used to deny.
+      // The door's own where, asserted as a document rather than rebuilt from the helpers the code
+      // calls. The status arm is the two-branch absence filter - a bare null matches neither shape
+      // on this client - and the two figure pins are separate AND entries, so the one that is unset
+      // here asks for its absence instead of being overwritten by the one that is a number.
+      where: {
+        id: ORDER_ID,
+        AND: [
+          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+          { refundSettledMinor: 5000 },
+        ],
+      },
+      // The whole data object, not objectContaining: every field this status implies is named, so a
+      // write that drops one of them - the base a cap is measured from above all - reds here rather
+      // than passing on the fields that happen to be present.
+      data: {
+        refundStatus: "manual",
+        // The cap is the door's own function, not a second derivation of the same figure.
+        refundOwedMinor: 8000,
+        refundOwedSource: "cap",
+        // The marker the cap is measured from, from the row it was read from: a cap with the wrong
+        // base prices as though the whole history settled against it.
+        refundSettledBaseMinor: 5000,
+        refundNote: "The refund needs a person: this order's payment method has no provider that can send it.",
+      },
+    });
+  });
+
+  // The other half of the same write: a total that cannot be priced leaves no cap, and the three
+  // fields the status implies are written as nulls rather than dropped. Without this the data could
+  // be a spread that omits them on this row and every case would still pass.
+  it("writes the implied fields as nulls when the total prices no cap", async () => {
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "paymob",
+      paymentIntentId: null,
+      // A hundredfold overflow: `orderTotalMinor` multiplies by a hundred, so this is Infinity.
+      total: 1e308,
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      // Both figures unset at once: the ordinary order that was never refunded, which is most of the
+      // rows this write meets. All three clauses have to survive into the where. Two ORs spread into
+      // one object leave only the second, and on this row the write would then be pinned to nothing
+      // but its id - so this asserts three separate AND entries, not a rebuild of the same spreads.
+      where: {
+        id: ORDER_ID,
+        AND: [
+          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+          { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        ],
+      },
+      data: {
+        refundStatus: "manual",
+        refundOwedMinor: null,
+        refundOwedSource: null,
+        refundSettledBaseMinor: null,
+        refundNote: "The refund needs a person: this order's payment method has no provider that can send it.",
+      },
+    });
+  });
+
   it("says nothing was sent, rather than that the provider answered", async () => {
     // The assertion this cut exists for. Mapping the throw onto the refusal arm gets the state right
     // and prints "The provider answered, so no money moved" about a provider that was never called,
