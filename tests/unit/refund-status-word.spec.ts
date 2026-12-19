@@ -20,7 +20,8 @@ import path from "path";
 const { scanFile, scanForbiddenWord, FIELD, RULE, WORD_RULE, CASE_ONLY_WORD } = require("../../scripts/check-refund-status-one-writer");
 
 const writes = (text: string) => scanFile("fixture.ts", text).findings;
-const refused = (text: string) => writes(text).filter((finding: any) => finding.value === CASE_ONLY_WORD);
+// The rule's own filter: a word in the set the write can put on the column.
+const refused = (text: string) => writes(text).filter((finding: any) => (finding.words ?? []).includes(CASE_ONLY_WORD));
 
 describe("the rule reads the column it is named for", () => {
   it("names the column and a rule id of its own", () => {
@@ -90,11 +91,97 @@ describe("it leaves alone every shape that is not this defect", () => {
     expect(refused(text)).toEqual([]);
   });
 
-  it("a value the scan cannot read as a literal", () => {
+  // A conditional is read as the set of words its arms can write. That is not a guess at
+  // which arm runs - it is the honest reading of a value with two of them - and the rule
+  // refuses a word in the set, so a two-word choice at the write is covered rather than
+  // assumed away.
+  it("a two-arm value, as the set of words it can write", () => {
     const text = `async function promote(input) { await tx.orders.updateMany({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "pending" : "refunded" } }); }`;
     expect(writes(text)).toHaveLength(1);
+    expect(writes(text)[0].words).toEqual(["pending", "refunded"]);
     expect(writes(text)[0].value).toBeNull();
     expect(refused(text)).toEqual([]);
+  });
+
+  it("a two-arm value with the word in one arm", () => {
+    const text = `async function promote(input) { await tx.orders.updateMany({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "manual_settled" : "refunded" } }); }`;
+    expect(refused(text)).toHaveLength(1);
+    expect(refused(text)[0].words).toEqual(["manual_settled", "refunded"]);
+  });
+});
+
+describe("it follows a descriptor, because one descriptor is one point that fans out", () => {
+  // The shape the tree actually has: `refundStatusPromotion` returns `{ where, data }`, three
+  // writers reach it, and two of them read `.data.refundStatus` off a local. A rule that
+  // stopped at the call site would read a green over all three.
+  it("in the same file, through a local built from the call", () => {
+    const text = `
+      const refundStatusPromotion = (input) => ({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "pending" : "refunded" } });
+      async function clear(input) {
+        const statusPromotion = refundStatusPromotion({ orderId: input.orderId, pending: input.pending });
+        await tx.orders.updateMany({ where: statusPromotion.where, data: { refundStatus: statusPromotion.data.refundStatus } });
+      }`;
+    // Two findings in this source and both are the descriptor: its own definition is a
+    // "returned write descriptor" to RS1, which is why the real allow-list names it. The call
+    // site is the one carrying `via`.
+    const atTheWrite = writes(text).filter((finding: any) => finding.via);
+    expect(atTheWrite).toHaveLength(1);
+    expect(atTheWrite[0].via).toBe("refundStatusPromotion");
+    expect(atTheWrite[0].words).toEqual(["pending", "refunded"]);
+    expect(refused(text)).toEqual([]);
+  });
+
+  it("through a destructured hand-off", () => {
+    const text = `
+      const refundStatusPromotion = (input) => ({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "pending" : "refunded" } });
+      async function recover(input) {
+        const { where: promotionWhere, data: promotionData } = refundStatusPromotion({ orderId: input.orderId });
+        await tx.orders.updateMany({ where: promotionWhere, data: { refundStatus: promotionData.refundStatus } });
+      }`;
+    expect(writes(text).filter((finding: any) => finding.via)).toHaveLength(1);
+  });
+
+  it("and reds when one arm of that descriptor carries the word, naming the descriptor", () => {
+    const text = `
+      const refundStatusPromotion = (input) => ({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "manual_settled" : "refunded" } });
+      async function clear(input) {
+        const statusPromotion = refundStatusPromotion({ orderId: input.orderId, pending: input.pending });
+        await tx.orders.updateMany({ where: statusPromotion.where, data: { refundStatus: statusPromotion.data.refundStatus } });
+      }`;
+    const found = refused(text).filter((finding: any) => finding.via);
+    expect(found).toHaveLength(1);
+    expect(found[0].via).toBe("refundStatusPromotion");
+    expect(found[0].words).toEqual(["manual_settled", "refunded"]);
+  });
+
+  it("across an import, which is where two of the three real callers sit", () => {
+    const root = tree({
+      "descriptor.ts": `export const refundStatusPromotion = (input: any) => ({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "pending" : "refunded" } });`,
+      "clear.ts": `import { refundStatusPromotion } from "./descriptor";
+        export async function clear(tx: any, input: any) {
+          const { data: promotionData } = refundStatusPromotion({ orderId: input.orderId });
+          await tx.orders.updateMany({ where: { id: input.orderId }, data: { refundStatus: promotionData.refundStatus } });
+        }`,
+    });
+    const result = scanForbiddenWord({ rootDir: root, roots: ["."] });
+    expect(result.findings).toEqual([]);
+    // Two writes read: the descriptor's own definition, and the call site that spreads it.
+    expect(result.read).toBe(2);
+  });
+
+  it("and across an import when the descriptor carries the word", () => {
+    const root = tree({
+      "descriptor.ts": `export const refundStatusPromotion = (input: any) => ({ where: { id: input.orderId }, data: { refundStatus: input.pending ? "manual_settled" : "refunded" } });`,
+      "clear.ts": `import { refundStatusPromotion } from "./descriptor";
+        export async function clear(tx: any, input: any) {
+          const { data: promotionData } = refundStatusPromotion({ orderId: input.orderId });
+          await tx.orders.updateMany({ where: { id: input.orderId }, data: { refundStatus: promotionData.refundStatus } });
+        }`,
+    });
+    const result = scanForbiddenWord({ rootDir: root, roots: ["."] });
+    const atTheWrite = result.findings.filter((finding: any) => finding.via);
+    expect(atTheWrite).toHaveLength(1);
+    expect(atTheWrite[0].via).toBe("refundStatusPromotion");
   });
 });
 

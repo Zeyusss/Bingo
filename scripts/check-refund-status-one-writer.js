@@ -580,7 +580,152 @@ function literalValue(prop, source) {
   return null;
 }
 
-function scanFile(file, text) {
+// The arms a value expression can take, when the file says: a literal, or both arms of a
+// conditional. This is a set, not a guess - the rule refuses a word the expression CAN write
+// and never decides which arm runs.
+function wordsOf(value) {
+  if (!value) return null;
+  if (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) return [value.text];
+  if (ts.isConditionalExpression(value)) {
+    const whenTrue = wordsOf(unwrap(value.whenTrue));
+    const whenFalse = wordsOf(unwrap(value.whenFalse));
+    return whenTrue && whenFalse ? Array.from(new Set([...whenTrue, ...whenFalse])) : null;
+  }
+  return null;
+}
+
+// The words a same-file descriptor can put on the column. `refundStatusPromotion` returns
+// `{ where, data: { refundStatus: input.pending ? "pending" : "refunded" } }`, and three
+// writers reach that one descriptor - two of them through `.data.refundStatus` on a local.
+// Without following it the rule reads a green over all three, which is the shape a single
+// point that fans out always has: it looks like four gaps and it is one.
+function wordsInReturnedObject(node) {
+  let words = null;
+  const visit = (current) => {
+    if (words !== null) return;
+    if (ts.isPropertyAssignment(current) && propKey(current) === FIELD) {
+      words = wordsOf(unwrap(current.initializer));
+      return;
+    }
+    ts.forEachChild(current, visit);
+  };
+  visit(node);
+  return words;
+}
+
+function descriptorWords(source, fnName) {
+  let words = null;
+  const visit = (node) => {
+    if (words !== null) return;
+    let name = null;
+    let body = null;
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      name = node.name.text;
+      body = node.body;
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+    ) {
+      name = node.name.text;
+      body = node.initializer.body;
+    }
+    if (name === fnName) {
+      words = wordsInReturnedObject(body);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return words;
+}
+
+// The function a same-file `const x = fn(...)` was built from, which is what a descriptor
+// handed to a write looks like at the call site.
+function constInitialisedByCall(source, name) {
+  let callee = null;
+  const visit = (node) => {
+    if (callee !== null) return;
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer &&
+      ts.isCallExpression(node.initializer) &&
+      ts.isIdentifier(node.initializer.expression)
+    ) {
+      // `const promotion = refundStatusPromotion(...)` and
+      // `const { data: promotionData } = refundStatusPromotion(...)` are the same hand-off,
+      // and the destructured one is the shape case-decision.ts uses.
+      const binds =
+        (ts.isIdentifier(node.name) && node.name.text === name) ||
+        (ts.isObjectBindingPattern(node.name) &&
+          node.name.elements.some(
+            (element) =>
+              ts.isBindingElement(element) &&
+              ts.isIdentifier(element.name) &&
+              element.name.text === name &&
+              (element.propertyName === undefined ||
+                (ts.isIdentifier(element.propertyName) && element.propertyName.text === "data"))
+          ));
+      if (binds) {
+        callee = node.initializer.expression.text;
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return callee;
+}
+
+const rootIdentifier = (expression) => {
+  let current = expression;
+  while (current && ts.isPropertyAccessExpression(current)) current = current.expression;
+  return current && ts.isIdentifier(current) ? current.text : null;
+};
+
+// Every word this property can put on the column, and the descriptor it came through when it
+// came through one. Anything the file cannot name answers null: the rule refuses a word it can
+// read and does not guess at one it cannot.
+function resolvedWords(prop, source, options = {}) {
+  const value = unwrap(prop.initializer);
+  if (!value) return { words: null };
+  const direct = wordsOf(value);
+  if (direct) return { words: direct };
+  if (ts.isIdentifier(value)) {
+    const literal = constStringLiteral(source, value.text);
+    if (literal !== null) return { words: [literal] };
+    const callee = constInitialisedByCall(source, value.text);
+    if (callee) {
+      const words = descriptorWords(source, callee) ?? importedDescriptorWords(callee, options);
+      if (words) return { words, via: callee };
+    }
+    return { words: null };
+  }
+  if (ts.isPropertyAccessExpression(value) && value.name.text === FIELD) {
+    const root = rootIdentifier(value.expression);
+    const callee = root ? constInitialisedByCall(source, root) : null;
+    if (callee) {
+      const words = descriptorWords(source, callee) ?? importedDescriptorWords(callee, options);
+      if (words) return { words, via: callee };
+    }
+  }
+  return { words: null };
+}
+
+// A descriptor imported from another file is the same single point fanning out, one hop
+// further away: `refundStatusPromotion` lives in order-refund-record.ts and two of its three
+// callers import it. The hop is one import, resolved by name from the importing file, and it
+// is the only cross-file read this check does - a chain of them would be a module graph, and a
+// module graph in a source scan is a second compiler.
+function importedDescriptorWords(callee, options) {
+  if (!options.resolveImport) return null;
+  const imported = options.resolveImport(callee);
+  if (!imported) return null;
+  return descriptorWords(ts.createSourceFile(imported.file, imported.text, ts.ScriptTarget.Latest, true), callee);
+}
+
+function scanFile(file, text, options = {}) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const findings = [];
   const ignored = [];
@@ -610,9 +755,15 @@ function scanFile(file, text) {
             stmt: normalise(statement ? statement.getText(source) : node.getText(source)),
             line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
             how,
-            // The word this write puts on the column, when it names one. RS2 reads it; RS1
-            // ignores it, and carrying it on the finding is what keeps one walk serving both.
-            value: literalValue(node, source),
+            // The words this write can put on the column, and the descriptor they came
+            // through when they came through one. RS2 reads them; RS1 ignores them, and
+            // carrying them on the finding is what keeps one walk serving both.
+            value: (() => {
+              const resolved = resolvedWords(node, source, options);
+              return resolved.words && resolved.words.length === 1 ? resolved.words[0] : null;
+            })(),
+            words: resolvedWords(node, source, options).words,
+            via: resolvedWords(node, source, options).via ?? null,
           });
         }
       }
@@ -638,7 +789,7 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW } = {}) {
   for (const file of files.sort()) {
     const text = fs.readFileSync(file, "utf8");
     if (!text.includes(FIELD)) continue;
-    const scanned = scanFile(path.relative(rootDir, file), text);
+    const scanned = scanFile(path.relative(rootDir, file), text, { resolveImport: importResolver(file, text) });
     for (const finding of scanned.findings) findings.push(finding);
     for (const shape of scanned.ignored) ignored.push(shape);
   }
@@ -671,6 +822,50 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW } = {}) {
   return { findings, allow, problems, ignored };
 }
 
+// Resolve an imported binding to the file that declares it, one hop, by the specifier the
+// importing file writes. Extensions are tried in the order TypeScript resolves them.
+const SOURCE_EXTENSIONS = [".ts", ".tsx", ".js", ".mjs", ".cjs", "/index.ts", "/index.tsx"];
+
+function importResolver(realFile, text) {
+  return (name) => {
+    const spec = importSourceFor(text, name);
+    if (!spec || !spec.startsWith(".")) return null;
+    const base = path.resolve(path.dirname(realFile), spec);
+    for (const extension of SOURCE_EXTENSIONS) {
+      const candidate = base + extension;
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return { file: candidate, text: fs.readFileSync(candidate, "utf8") };
+      }
+    }
+    return null;
+  };
+}
+
+function importSourceFor(text, name) {
+  const source = ts.createSourceFile("imports.ts", text, ts.ScriptTarget.Latest, true);
+  let spec = null;
+  const visit = (node) => {
+    if (spec) return;
+    if (
+      ts.isImportDeclaration(node) &&
+      node.importClause &&
+      node.importClause.namedBindings &&
+      ts.isNamedImports(node.importClause.namedBindings)
+    ) {
+      for (const element of node.importClause.namedBindings.elements) {
+        const imported = element.propertyName ? element.propertyName.text : element.name.text;
+        if (imported === name) {
+          spec = node.moduleSpecifier.text;
+          return;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return spec;
+}
+
 // Every write of this column in the tree, with the word it writes. `read` is the positive
 // control: it is the number of writes the walk actually resolved to this column, so a scan
 // that resolved nothing cannot pass by finding no forbidden value in it. A rule that reports
@@ -688,14 +883,14 @@ function scanForbiddenWord({ rootDir = ".", roots = DEFAULT_ROOTS } = {}) {
     // the column cannot write it. Filtering on the word instead would be cheaper and would
     // make `read` a count of the files that mention it, which is the opposite of a control.
     if (!text.includes(FIELD)) continue;
-    const scanned = scanFile(path.relative(rootDir, file), text);
+    const scanned = scanFile(path.relative(rootDir, file), text, { resolveImport: importResolver(file, text) });
     for (const finding of scanned.findings) writes.push(finding);
   }
   return {
     rule: WORD_RULE,
     word: CASE_ONLY_WORD,
     read: writes.length,
-    findings: writes.filter((finding) => finding.value === CASE_ONLY_WORD),
+    findings: writes.filter((finding) => (finding.words ?? []).includes(CASE_ONLY_WORD)),
   };
 }
 
