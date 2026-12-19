@@ -236,7 +236,9 @@ describe("a hand payout after money already went back", () => {
     expect(debits).toHaveLength(1);
     // 300.00 decided, 200.00 back with the buyer after the decision: 100.00 is owed.
     expect(debits[0].amountMinor).toBe(100_00);
-    expect(debits[0].idempotencyKey).toBe("case-refund-case-1-settled");
+    // Keyed per payment: the reference is what tells a second instalment on the same decision
+    // from a replay of this one.
+    expect(debits[0].idempotencyKey).toBe("case-refund-case-1-settled-vodafone-1");
     // The case event carries the money that moved, and says why it is less than the
     // decision: months later that note is the only place a person can read it.
     const event = settlementEvents()[0];
@@ -427,7 +429,9 @@ describe("the payout in the order's own log", () => {
       orderId: ORDER_ID,
       // The settle's own identity, so a retry cannot append a second event and it cannot collide
       // with the decision's, which is keyed `case-decision:<case>[:<generation>]`.
-      idempotencyKey: `refund_settled:${ORDER_ID}:case-settled:case-1:0`,
+      // The payment, not only the decision: a part payment and the remainder after it are two
+      // movements, and one key for two movements drops the second from the order's log.
+      idempotencyKey: `refund_settled:${ORDER_ID}:case-settled:case-1:0:vodafone-1`,
       data: { amountMinor: 300_00, caseId: "case-1", refundKey: null },
     });
     // 300 of a 1000 order is not the whole of it, and `full` is read off the marker rather than

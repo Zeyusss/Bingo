@@ -1091,7 +1091,7 @@ const reportSyncOutcome = (
 export const syncSellerLedgerQuietly = async (
   orderId: string,
   log: { error: (message: string) => void },
-  options: { refundEventId?: string; refundSettled?: boolean } = {},
+  options: { refundEventId?: string; refundSettled?: boolean; refundSettledFromMarker?: boolean } = {},
 ): Promise<void> => {
   try {
     const result = await syncSellerLedgerForOrder(orderId, options);

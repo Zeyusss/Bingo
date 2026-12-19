@@ -1993,7 +1993,9 @@ describe("a cash refund settled through a case", () => {
     const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
     expect(reversals).toHaveLength(1);
     expect(reversals[0].amountMinor).toBe(50000);
-    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:case-settled:${caseId}:0`);
+    // The reversal is keyed on the payment, not only on the decision: the reference is what
+    // tells a second instalment on the same case from a replay of this one.
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:case-settled:${caseId}:0:VC-1`);
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
@@ -2116,8 +2118,8 @@ describe("a cash refund settled through a case", () => {
         .sort(),
     ).toEqual(
       [
-        `order:${orderId}:reversal:case-settled:${firstCase}:0`,
-        `order:${orderId}:reversal:case-settled:${secondCase}:0`,
+        `order:${orderId}:reversal:case-settled:${firstCase}:0:VC-1`,
+        `order:${orderId}:reversal:case-settled:${secondCase}:0:VC-2`,
       ].sort(),
     );
     const refusals = await prisma.ledger_refusals.findMany({ where: { orderId } });

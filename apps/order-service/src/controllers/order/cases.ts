@@ -2431,6 +2431,10 @@ export const settleRefund = async (req: Request, res: Response) => {
       caseId: String(req.params.id),
       adminId,
       reference: req.body?.reference ? String(req.body.reference).slice(0, 200) : null,
+      // Passed through raw, not parsed here: the settle reads it, refuses a figure it cannot
+      // read and names both the figure and the remainder. A route that dropped an unparseable
+      // amount would settle the whole decision on the strength of a field nobody read.
+      amountMinor: req.body?.amountMinor ?? null,
     });
     // The reason travels with the sentence: the panel reads a 409 differently when
     // the refusal is "someone else settled it" than when it is the route saying no.
