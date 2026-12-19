@@ -32,6 +32,7 @@ import { capsCommittedFor } from "../../utils/withdrawal-caps";
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
 import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
 import { shopWalletFigures } from "../../utils/shop-wallet-figures";
+import { shopsWithoutALiveDestination } from "../../utils/shops-without-a-live-destination";
 import { attachDestinationFacts, attachShopFigures } from "../../utils/withdrawal-queue-figures";
 import {
   notifyAdminsOfWithdrawalRequest,
@@ -637,6 +638,38 @@ export const adminWithdrawalQueue = async (req: any, res: Response, next: any) =
       // was cut - and the extra row read above is what makes the sentence true rather than a
       // guess.
       hasMore: rows.length > 100,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * The shops that cannot withdraw at all: every destination they saved is on a rail we no longer
+ * pay, or they saved none.
+ *
+ * Its own read, not a wider queue payload. The queue is request-shaped - one row per request,
+ * with the destination's age and the name on the account - and a shop with a balance and no
+ * request is not a row on it; putting that fact on the queue's response would have made one
+ * screen carry two shapes and one count mean two things. The selection lives in
+ * `shops-without-a-live-destination.ts` so it can be driven without HTTP.
+ */
+export const adminShopsWithoutALiveDestination = async (req: any, res: Response, next: any) => {
+  try {
+    const read = await shopsWithoutALiveDestination(prisma);
+    return res.status(200).json({
+      success: true,
+      shops: read.rows,
+      // Over the whole selection rather than the page: this is the figure that has to be able to
+      // say "there are three" when none of the three is in the rows the screen was given.
+      count: read.count,
+      limit: read.limit,
+      hasMore: read.hasMore,
+      types: [...RETIRED_DESTINATION_TYPES],
+      // Every figure here was read in this one request, so one timestamp covers them all. The
+      // screen prints it for the same reason the queue does: a balance read at page load goes
+      // stale while the tab sits open, and it can never be the guard.
+      figuresAsOf: new Date().toISOString(),
     });
   } catch (error) {
     return next(error);

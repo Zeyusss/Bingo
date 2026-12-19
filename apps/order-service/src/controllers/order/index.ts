@@ -61,6 +61,7 @@ export {
   requestWithdrawal,
   listShopWithdrawals,
   adminWithdrawalQueue,
+  adminShopsWithoutALiveDestination,
   adminDecideWithdrawal,
   adminVerifyWithdrawalDestination,
   sellerCancelWithdrawal,
