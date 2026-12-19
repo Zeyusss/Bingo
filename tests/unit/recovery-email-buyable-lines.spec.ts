@@ -46,9 +46,14 @@ jest.mock("@packages/utils/unsubscribe-token", () => ({
   unsubscribeUrlFor: () => "https://bingo.test/unsubscribe",
 }));
 
+// One logger for the file, so a case can read what the job said. The refusal this file is about is
+// a log line and nothing else - it sends no mail and writes nothing further - so a case that could
+// not read the log could only assert the absence of a send, which a job that had silently dropped
+// the row would also satisfy.
+const mockLogInfo = jest.fn();
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   __esModule: true,
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => ({ info: mockLogInfo, warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -166,6 +171,11 @@ const sentMail = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Explicit as well as inherited: `jest.clearAllMocks()` does empty this one too (measured - the
+  // refusal case sees two calls, both its own), but a shared mock whose emptiness depends on a
+  // global's scope is one config change away from accumulating calls, and a `toHaveBeenCalledWith`
+  // over an accumulating log passes on an earlier case's call.
+  mockLogInfo.mockClear();
   orders.updateMany.mockResolvedValue({ count: 1 });
   carts.findUnique.mockResolvedValue(null);
   carts.upsert.mockResolvedValue({});
@@ -243,6 +253,41 @@ describe("the recovery mail's lines", () => {
     await runSweep();
 
     expect(mail).not.toHaveBeenCalled();
+  });
+
+
+  it("refuses to defer a cart that moved since the page was read, and says so", async () => {
+    // The skip write is a compare-and-set: `updatedAt: order.updatedAt` sits in the where beside the
+    // recovery-page filter, so an order that moved between the page read and this write refuses
+    // instead of stamping a deferral onto a row it no longer describes. The refusal branch had no
+    // case anywhere - the integration case never moves an order mid-tick - so dropping the CAS term
+    // changed nothing any test could see, which is the row's finding.
+    const asRead = new Date("2026-12-01T10:00:00Z");
+    orders.findMany.mockResolvedValue([{ ...abandonedOrder([line(LAMP, 400)], 400), updatedAt: asRead }]);
+    orders.updateMany.mockResolvedValue({ count: 0 });
+
+    await runSweep();
+
+    // Nothing is sent for a cart with no buyable line, before or after the refusal.
+    expect(mail).not.toHaveBeenCalled();
+    // The write carried the row's own updatedAt: the term that makes it a compare-and-set rather
+    // than a write against whatever the row is now.
+    const defer = orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((arg: any) => arg.data?.recoveryEmailUnavailableAt);
+    expect(defer.where).toMatchObject({ id: "order-1", updatedAt: asRead });
+    // And the refusal is said out loud, with the reason a person needs: the page it was read from
+    // no longer matches.
+    const refusals = mockLogInfo.mock.calls.filter((call: any[]) =>
+      String(call[0]).includes("Did not defer recovery email for order order-1"),
+    );
+    expect(refusals).toHaveLength(1);
+    expect(mockLogInfo).toHaveBeenCalledWith(
+      expect.stringContaining("Did not defer recovery email for order order-1"),
+    );
+    expect(mockLogInfo).toHaveBeenCalledWith(
+      expect.stringContaining("no longer matches the recovery page as read"),
+    );
   });
 
   it("leaves a cart where every line is still buyable exactly as it was", async () => {
