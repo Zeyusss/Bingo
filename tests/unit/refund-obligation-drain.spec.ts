@@ -360,8 +360,10 @@ describe("row 727: the drain leaves an order whose refund decision is already ma
 
     // Both arms, and the decided states a close must not override. "pending" is
     // absent on purpose: that order is closed by the status-only write above.
+    // "manual_settled" is here because it is a decided state too: a refund paid by
+    // hand is on the record, and a close must not write over it as if none was.
     expect(refundNotDecided.OR).toEqual([
-      { refundStatus: { notIn: ["manual", "manual_pending", "refunded", "disputed", "unverified"] } },
+      { refundStatus: { notIn: ["manual", "manual_pending", "manual_settled", "refunded", "disputed", "unverified"] } },
       { refundStatus: { isSet: false } },
     ]);
     expect(tx.orders.findMany.mock.calls[0][0].where.AND).toContainEqual(refundCloseable);
