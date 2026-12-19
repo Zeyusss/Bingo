@@ -1,7 +1,7 @@
 // The receipt reminder is readable where a person looks at a stuck order.
 //
-// Row 669's second half added `deliveryConfirmReminderAttemptedAt` and made the day-7
-// auto-confirm require an attempt. A column written by a job and read by nothing is the
+// `deliveryConfirmReminderAttemptedAt` is written by the receipt-reminder job, and the day-7
+// auto-confirm requires an attempt. A column written by a job and read by nothing is the
 // mistake this repo has already made once (refundSettledAt), so the same cut puts both
 // receipt facts on the admin's order page - and on no other audience's payload, because the
 // buyer's page says what happened to their order, not how many times we tried to ask them.

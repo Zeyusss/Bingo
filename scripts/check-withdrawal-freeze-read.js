@@ -49,9 +49,11 @@
 // one way a file here could be invisible while the run stays green.
 //
 // The walk covers the whole service, not one directory, because the caps sums this guard exists
-// to watch are no longer only in the controllers. #1334's ceiling commit d22ab854 moved the
-// per-recipient sum into apps/order-service/src/utils/withdrawal-caps.ts, where a controller-only
-// walk could not see it. The four it newly reached - shop-wallet-figures.ts, withdrawal-caps.ts,
+// to watch are no longer only in the controllers. #1334 moved the per-recipient sum into
+// apps/order-service/src/utils/withdrawal-caps.ts, where a controller-only walk could not see it -
+// in that pull request's own commit 5ff6eeafb, not in its ceiling commit d22ab854, which
+// touched withdrawals.ts and the seller page.
+// The four it newly reached - shop-wallet-figures.ts, withdrawal-caps.ts,
 // withdrawal-commit.ts and withdrawal-decide.ts - are the class this file was written for, and
 // three of them are on the path a payout takes.
 //
@@ -113,7 +115,7 @@ const ALLOW = [
     status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
     exempts: 1,
     reason:
-      "the per-shop sum the request route subtracts before it offers a figure. Same class as the freeze, not a different question: it sums COUNTED_TOWARD_CAPS, so a value nobody has classified is not counted and the figure reads too high. Deferred to row 1207 because the safe default is the complement, and it moves the available figure across seven call sites, which needs its own row and its own tests. This entry declared 2 until row 1334: the per-recipient sum it also covered moved to apps/order-service/src/utils/withdrawal-caps.ts, outside the directory this guard walks, so that read - which builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline - is now watched by nothing here, and the count above it has to say 1 rather than keep a number the entry no longer covers",
+      "the per-shop sum the request route subtracts before it offers a figure. Same class as the freeze, not a different question: it sums COUNTED_TOWARD_CAPS, so a value nobody has classified is not counted and the figure reads too high. Deferred to row 1207 because the safe default is the complement, and it moves the available figure across seven call sites, which needs its own row and its own tests. This entry declared 2 until the per-recipient sum it also covered moved to apps/order-service/src/utils/withdrawal-caps.ts, outside the directory this guard walks, so that read - which builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline - is now watched by nothing here, and the count above it has to say 1 rather than keep a number the entry no longer covers",
   },
   {
     file: "apps/order-service/src/controllers/order/cases.ts",
@@ -140,7 +142,7 @@ const ALLOW = [
     status: "status: { in: [...OPEN_CAP_STATUSES] }, requestedAt: { gte: since } },",
     exempts: 1,
     reason:
-      "the per-recipient sum the request route refuses on, and the read row 1334 moved out of withdrawals.ts: it builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline, so a state nobody has classified is counted on neither clock and the recipient's ceiling reads low. This is the read that made this row necessary: the guard walked one directory and could not see it. Deferred to row 1207 with the other caps sums, because the complement has to move across all seven call sites at once",
+      "the per-recipient sum the request route refuses on, and the read that moved out of withdrawals.ts: it builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline, so a state nobody has classified is counted on neither clock and the recipient's ceiling reads low. This is the read that made this row necessary: the guard walked one directory and could not see it. Deferred to row 1207 with the other caps sums, because the complement has to move across all seven call sites at once",
   },
   {
     file: "apps/order-service/src/utils/withdrawal-commit.ts",

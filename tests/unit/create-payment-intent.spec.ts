@@ -593,8 +593,8 @@ describe("createPaymentIntent", () => {
 
   // A session that belongs to someone else is refused before any order is
   // read. The 403 has always been one condition in the handler; this pins the
-  // behaviour across the dead-code removal in row 563 (a separate `!userId`
-  // branch that could not fire), so the shape of the refusal is covered even
+  // behaviour across the dead-code removal (a separate `!userId` branch that
+  // could not fire), so the shape of the refusal is covered even
   // though the removal itself cannot change it.
   it("refuses a session that belongs to another buyer", async () => {
     mockedRedis.get.mockResolvedValueOnce(
