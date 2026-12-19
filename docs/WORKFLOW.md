@@ -157,6 +157,17 @@ has a usable signal. Exit 2 means it could not run - including a changed path un
 `packages/` that no project covers - and 2 is never a pass. It takes the same `--base` and `--files`
 arguments as the spec gate.
 
+One command looks right and checks nothing, and it is worth knowing before it is typed:
+
+    npx tsc -p apps/<service>
+
+That names the directory, so `tsc` reads `apps/<service>/tsconfig.json`, which is a solution file -
+`files: []` and a reference - and compiles no file at all. Measured on `apps/order-service`: 627 ms,
+no output, exit 0, nothing listed, while `-p apps/order-service/tsconfig.app.json --listFiles`
+takes 18 s and lists 834 files. A green in under a second is the shape to distrust. The project is
+`apps/<service>/tsconfig.app.json`; a `-ui` app is the other way round, and its own
+`apps/<name>-ui/tsconfig.json` is the project `next build` uses.
+
 One file, by hand, if the script itself is what is in question:
 
     printf '{"extends":"./tsconfig.specs.json","include":[],"files":["unit/<name>.spec.ts"]}\n' > tests/tsconfig.specs.one.json

@@ -8,6 +8,15 @@
 // @prisma/client's own permissive types stand in for the generated ones. Both
 // look exactly like a clean project, so each has to be asserted rather than
 // assumed.
+//
+// The trap is easy to walk into by hand, so it is measured here: on
+// apps/order-service, `npx tsc -p apps/order-service --noEmit` - the directory,
+// so tsconfig.json - answers in 627 ms with no output and exit 0 and lists no
+// file, while `-p apps/order-service/tsconfig.app.json --listFiles` takes 18 s
+// and lists 834 files. A person typing the directory name gets a green in under
+// a second that checked nothing. The project is apps/<service>/tsconfig.app.json;
+// a -ui app is the other way round, and its own tsconfig.json is what next build
+// uses.
 
 // The services CI does not type-check: none. blog-service, chatting-service and
 // logger-service sat here with real errors behind them (1, 7 and 4); the errors
