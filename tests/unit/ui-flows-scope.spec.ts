@@ -1,0 +1,67 @@
+// The decision that lets a spec-only pull request skip the browser checks, and - the part that
+// matters more - the cases where it must not. tests/ui selects by DOM, so a component change is
+// exactly what those checks exist to catch; every case below that names a production file is the
+// proof that the filter cannot swallow one.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const SCRIPT = path.join(__dirname, "../../scripts/ui-flows-scope.mjs");
+
+const decide = (files: string[], event = "pull_request") => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-flows-scope-"));
+  try {
+    const listFile = path.join(dir, "files.txt");
+    fs.writeFileSync(listFile, files.join("\n"));
+    const stdout = execFileSync(process.execPath, [SCRIPT, "--files", listFile, "--event", event], { encoding: "utf8" });
+    return { needed: !stdout.includes("ui-flows scope: skip"), stdout };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+describe("whether the browser checks run", () => {
+  it("runs them for a component change, because a page's DOM is what they read", () => {
+    const { needed, stdout } = decide(["apps/user-ui/src/components/button.tsx"]);
+    expect(needed).toBe(true);
+    expect(stdout).toContain("button.tsx is not a jest test");
+  });
+
+  it("runs them for a component and its spec, which is the cut the saving was asked about", () => {
+    expect(decide(["apps/user-ui/src/components/button.tsx", "apps/user-ui/src/components/button.spec.tsx"]).needed).toBe(true);
+  });
+
+  it("skips them when every changed file is a jest spec under apps/ or packages/", () => {
+    const { needed, stdout } = decide([
+      "apps/user-ui/src/components/button.spec.tsx",
+      "packages/ui/src/card.test.ts",
+      "apps/seller-ui/src/__tests__/helpers.ts",
+    ]);
+    expect(needed).toBe(false);
+    expect(stdout).toContain("every changed file is a jest test");
+  });
+
+  it("runs them for a change to the browser checks themselves", () => {
+    expect(decide(["tests/ui/click-flows.mjs"]).needed).toBe(true);
+    expect(decide(["tests/ui/click-flows.mjs", "apps/user-ui/src/x.spec.tsx"]).needed).toBe(true);
+  });
+
+  it("runs them for a dependency, config or workflow change", () => {
+    for (const file of ["package.json", "prisma/schema.prisma", ".github/workflows/ui-e2e.yml", "tsconfig.base.json"]) {
+      expect(decide([file]).needed).toBe(true);
+    }
+  });
+
+  it("runs them for a spec outside apps/ and packages/, rather than guessing that it is unrelated", () => {
+    expect(decide(["tests/unit/button.spec.ts"]).needed).toBe(true);
+  });
+
+  it("runs them on a push to master, where the run is the record that the sha passed", () => {
+    expect(decide(["apps/user-ui/src/components/button.spec.tsx"], "push").needed).toBe(true);
+  });
+
+  it("runs them when the diff is empty, because an unread diff is not evidence", () => {
+    expect(decide([]).needed).toBe(true);
+  });
+});
