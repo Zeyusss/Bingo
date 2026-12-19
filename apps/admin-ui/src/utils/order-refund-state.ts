@@ -11,13 +11,18 @@ import { REFUND_STATES, ledgerNamesAPayer, refundLabelFor, type RefundState } fr
 export const REFUND_SETTLED_PAYER_UNKNOWN = "Refund settled";
 
 /**
- * The word for a decision a person has paid part of, with the rest still owed.
+ * The word for a decision part of which has come back, with the rest still owed.
  *
- * The settle route takes an amount, so a hand payout can be smaller than the decision. Neither of
- * the other two words is true of that row: "Refund paid by hand" claims the whole decision went
- * back, and "Refund by hand" claims nothing has been paid, on a row the ledger says somebody paid.
+ * The settle route takes an amount, so a payout can be smaller than the decision. Neither of the other
+ * two words is true of that row: "Refund paid by hand" claims the whole decision went back, and
+ * "Refund by hand" claims nothing has come back at all.
+ *
+ * It names no payer on purpose. The figure this row is priced from is everything that settled since the
+ * decision - the order's marker less the base it stood at when the decision wrote its cap - and that
+ * money can come from the provider, from a person, or from both on one row. A word that said "by hand"
+ * would claim a person sent money a provider sent.
  */
-export const REFUND_PARTLY_PAID_BY_HAND = "Refund partly paid by hand";
+export const REFUND_PARTLY_SETTLED = "Refund partly settled";
 
 /**
  * The word for a case state in the panel's voice: the shared label for a state in the vocabulary, the
@@ -44,12 +49,12 @@ export const caseStateWords = (status?: string | null): string => {
 export const casePanelRefundWord = (
   status: string | null | undefined,
   handPayoutRecorded?: boolean,
-  partlyPaid?: boolean,
+  partlySettled?: boolean,
 ): string => {
-  // A ledger row on a decision that still owes money is a partial hand payout, and the settled
-  // word would claim the whole decision went back when part of it has not. The qualifier lives in
-  // the word rather than beside it, so the cell cannot print "paid by hand" over an amount owed.
-  if (handPayoutRecorded === true && partlyPaid === true) return REFUND_PARTLY_PAID_BY_HAND;
+  // Part of the decision has come back and part is still owed, so the settled word would claim the
+  // whole decision went back. The qualifier lives in the word rather than beside it, so the cell cannot
+  // print "paid by hand" over an amount still owed.
+  if (partlySettled === true) return REFUND_PARTLY_SETTLED;
   if (handPayoutRecorded === true) return caseStateWords("manual_settled");
   if ((status ?? "").trim() !== "manual_settled") return caseStateWords(status);
   return handPayoutRecorded === false ? caseStateWords("refunded") : REFUND_SETTLED_PAYER_UNKNOWN;

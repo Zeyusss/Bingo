@@ -648,24 +648,36 @@ export default function CaseRefundPanel({
   // The payer first, then the three answers: the ledger recorded one, it recorded none, or it did not
   // answer. The rule lives in `order-refund-state.ts` beside the card's, so the two surfaces cannot
   // hold two copies of it and a test can ask each reader what it says (row 2651).
-  // What the ledger says a person has paid against this decision, and whether that is part of it.
+  // How much of this decision has come back, and whether that is part of it.
   //
-  // The settle route takes an amount, so a hand payout can be smaller than the decision and the
-  // remainder stays owed. That row carries a payer AND an outstanding figure at once, which before
-  // the amount existed could not happen: a hand payout was whole or nothing, so the waiting arms
-  // could say "not paid out yet" without contradicting the ledger. They can now, and on this row
-  // they did - the card read "Amount to pay the buyer 50.00 EGP" beside "Refund paid by hand" over
-  // a sentence saying the refund "has not been paid out yet", about 30.00 that had been paid.
+  // The settle route takes an amount, so a payout can be smaller than the decision and the remainder
+  // stays owed. That row carries money that came back AND an outstanding figure at once, which a
+  // whole-or-nothing payout could not: the waiting arms could say "not paid out yet" without
+  // contradicting the ledger, and on this row they did - the card read "Amount to pay the buyer
+  // 50.00 EGP" beside "Refund paid by hand" over a sentence saying the refund "has not been paid out
+  // yet", about money that had come back.
   //
-  // The paid figure is the decision less what is still owed, which is the same arithmetic the
-  // settle route prices with (`caseHandRefundPrice`), so the sentence and the cell cannot disagree
-  // about how much of the decision went back. Gated on the ledger's own answer: a waiting row with
-  // no ledger row owes the whole decision and keeps the sentence that says so.
-  const paidTowardDecisionMinor =
+  // The figure is the decision less what is still owed, which by identity is the order's marker less
+  // the base it stood at when the decision wrote its cap - everything that settled since the
+  // decision, from the provider, from a person, or from both. So neither the sentence nor the word
+  // may call it a hand payment: the case's own record of a hand payout is a separate fact
+  // (`handPayoutRecorded`) and it carries no figure, so a row where the provider returned 20.00 and a
+  // person paid 30.00 has 50.00 here and one payer named on the case. The panel says what it can
+  // prove - this much of the decision is back, this much is still owed - and leaves who sent it to
+  // the case's own log.
+  const settledSinceDecisionMinor =
     payableMinor !== null ? Math.max(0, decisionMinor - payableMinor) : 0;
-  const partlyPaid = handPayoutRecorded === true && payableMinor !== null && paidTowardDecisionMinor > 0;
+  // Only on a waiting row. A decided case's state cell describes the case's own refund state, and the
+  // money that came back is what the figure cell prints there; the partial word is about a row that
+  // still owes a person's payout.
+  const partlySettled = waiting && payableMinor !== null && settledSinceDecisionMinor > 0;
+  // A ledger row with nothing settled since the decision: a person is on record as having paid this
+  // case, and none of this decision's money has come back. "Refund paid by hand" would claim the
+  // decision went back when the marker says none of it did, so the cell names the mechanism instead.
+  const payerButNothingSettled =
+    waiting && payableMinor !== null && settledSinceDecisionMinor === 0 && decisionMinor > 0;
   const settledWord = (status?: string | null): string =>
-    casePanelRefundWord(status, handPayoutRecorded, partlyPaid);
+    casePanelRefundWord(status, handPayoutRecorded, partlySettled);
   // A row this screen cannot price still has one exit on this screen: when the order reads
   // "refunded" the settle route closes the case without a figure (case-decision.ts, the
   // refunded branch, which runs before it prices anything and answers
@@ -1101,7 +1113,12 @@ export default function CaseRefundPanel({
     // route's debit still on it - the reinstated-refund path moves a settled case back to waiting
     // when the dispute behind it is won - and the arms below would then name the provider as the
     // payer of money a person paid, or head it "Refund by hand" with no figure behind it.
-    if (handPayoutRecorded) return settledWord("manual_settled");
+    if (handPayoutRecorded) {
+      return payerButNothingSettled ? stateWords("manual_pending") : settledWord("manual_settled");
+    }
+    // A row part of which has come back says so whether or not the ledger names a payer: the money is
+    // back either way, and "Refund by hand" beside an amount still owed reads as nothing having moved.
+    if (partlySettled) return settledWord("manual_pending");
     // The order's word, with the case's as the fallback - the same expression the decided
     // paragraph below prints, so the cell and that sentence answer one question with one word.
     // They used to read different fields: on a settled hand payout the order read "refunded" and
@@ -1166,14 +1183,15 @@ export default function CaseRefundPanel({
                             // pointer to it here made the same refusal the third time on one
                             // screen, in a paragraph that is about the missing figure.
                             : "")
-                    : partlyPaid
-                      // Both facts are real on this row, so the sentence says both rather than
-                      // picking one: the payer is on the ledger and the remainder is still owed.
-                      // The qualifier travels with the figure it belongs to, so "50.00 EGP is
-                      // still owed" cannot be read as the whole decision.
-                      ? `This order's refund was decided by hand, and part of it has been paid: ${formatEgp(
-                          paidTowardDecisionMinor / 100,
-                        )} is recorded as paid, and ${formatEgp(payableMinor / 100)} is still owed. The money moves outside this dashboard: pay the buyer the rest, then record it here.`
+                    : partlySettled
+                      // Both facts are real on this row, so the sentence says both rather than picking
+                      // one: this much of the decision has come back and this much is still owed. Each
+                      // figure carries its own word, so "30.00 EGP is still owed" cannot be read as
+                      // the whole decision, and the returned figure names no sender - it is the
+                      // marker's movement, and on a mixed row two senders made it.
+                      ? `This order's refund was decided by hand, and part of it has come back: ${formatEgp(
+                          settledSinceDecisionMinor / 100,
+                        )} of this decision is recorded as returned, and ${formatEgp(payableMinor / 100)} is still owed. The money moves outside this dashboard: pay the buyer the rest, then record it here.`
                       : "This order's refund was decided by hand and has not been paid out yet. The money moves outside this dashboard: pay the buyer, then record it here."}
           </p>
         ) : recorded ? null : taken ? (
