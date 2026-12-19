@@ -137,6 +137,27 @@ describe("a buyer's note on the case they already have", () => {
     expect(db.case_events.create).not.toHaveBeenCalled();
   });
 
+  it("refuses a status this build does not recognise without telling the buyer to reload", async () => {
+    // The status is in neither list, so the route cannot describe it and must not borrow either
+    // refusal. It used to end "Reload the page and try again", an instruction that cannot change a
+    // status this build does not read - the buyer's page gates the note box on the accepting list,
+    // so this arm is reached by a page opened before the status moved, or by a client that is not
+    // the page. Nothing notifies the shop or an operator here, so the sentence must not promise
+    // that it does: it says what did not change and names the contact page, which is the channel
+    // the shop actually reads.
+    ownOrderWithCase("in_review");
+
+    const res = await post(note);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = String(res.json.mock.calls[0][0].message);
+    expect(message).not.toMatch(/reload/i);
+    expect(message).toMatch(/nothing was written/);
+    expect(message).toMatch(/contact page/);
+    expect(message).not.toMatch(/told|notified|informed|let you know/i);
+    expect(db.case_events.create).not.toHaveBeenCalled();
+  });
+
   it("refuses a note shorter than the case-open minimum, before any read of the case", async () => {
     ownOrderWithCase("open");
 

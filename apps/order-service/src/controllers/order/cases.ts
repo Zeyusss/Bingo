@@ -1350,11 +1350,24 @@ export const caseNoteRefusal = (status: CaseNoteRefusedStatus): string => {
  *
  * The alternative was the with-the-team sentence, which claims a person is reading a case nobody
  * has described; and the closed one, which claims it is over. Neither is known here, so this says
- * only what is: the note cannot be added from this page, and reloading is the one thing the buyer
- * can do.
+ * only what is.
+ *
+ * It used to end "Reload the page and try again", and that instruction could not change the state
+ * that produced it: a reload re-reads a case whose status this build does not recognise and shows
+ * the same page, and the note box is not even drawn for such a status (the buyer's case page gates
+ * it on the same list the route refuses from, `case/page.tsx:347` and `:580`). So the arm is
+ * reached by a page that was opened while the status was an accepting one, or by a client that is
+ * not the page.
+ *
+ * Nothing here notifies the shop or an operator: the route refuses and writes nothing, and there
+ * is no monitor over case status values, so a sentence claiming the shop had been told would
+ * promise something nothing does. What the buyer genuinely has is the contact page, which is a
+ * real page and the channel the shop reads, so the sentence names it and says what to send. The
+ * case page itself does not link to it - the link is in the storefront footer - which is the
+ * reason the sentence has to name the destination rather than say "below".
  */
 export const CASE_NOTE_UNRECOGNISED_STATUS =
-  "A note cannot be added to this case right now. Reload the page and try again.";
+  "A note cannot be added to this case right now, and nothing was written. This page cannot act on the case in its current state, so use the contact page and tell us what you wanted to add.";
 
 /**
  * A buyer adding a fact to the case they already have (ruled 18 Dec).
