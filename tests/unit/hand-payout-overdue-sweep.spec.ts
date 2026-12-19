@@ -42,8 +42,6 @@ jest.mock("../../apps/order-service/src/utils/case-unreadable-incidents", () => 
   };
 });
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   HAND_PAYOUT_OVERDUE_AFTER_MS,
   handPayoutOverdueWhere,
@@ -261,10 +259,11 @@ describe("a second round", () => {
     // queue printed "decided over a day ago" about a decision made minutes earlier, and the
     // sweep could not correct it because its page excludes a stamped row.
     //
-    // The reopen's clear is driven for real: tests/unit/case-escalation-rounds.spec.ts runs
-    // `reopenCase` and asserts the row comes back with `handPayoutOverdueAt: null`. The
-    // decision's own clear is pinned below, because driving a whole decision to observe one
-    // cleared field would test the fake rather than the writer.
+    // Both clears are driven for real elsewhere: tests/unit/case-escalation-rounds.spec.ts
+    // runs `reopenCase`, and tests/unit/case-decision.spec.ts ("clears the hand-payout clock
+    // when it decides the case again") runs `decideCase` over a stamped row. Each asserts the
+    // row that comes back carries no stamp. This case starts from the row those leave behind,
+    // because what it is about is the sweep's reading of it.
     const cases = [caseRow({ id: "case-past" })];
     const prisma = db(cases);
 
@@ -293,26 +292,6 @@ describe("a second round", () => {
     expect(cases[0].handPayoutOverdueAt).toEqual(fresh);
   });
 
-  it("writes the clear in the decision itself, so a re-decision cannot carry the old mark", () => {
-    // A source pin, and the reason is stated rather than hidden: the decision path is a
-    // transaction over a dozen collections, and a fake store that let it run would prove the
-    // fake. What is asserted is the shape that matters - the write that sets `decidedAt` also
-    // clears the round's stamp - and it throws with what to do when the shape moves.
-    const source = readFileSync(
-      join(process.cwd(), "apps/order-service/src/utils/case-decision.ts"),
-      "utf8",
-    );
-    // The closing indentation is written `[ ]{8}` rather than eight spaces: a regex literal with
-    // a run of spaces in it is `no-regex-spaces`, and this file is linted.
-    const decisionWrite = /status: "decided",\s*decidedAt: now,([\s\S]*?)\n[ ]{8}\},/.exec(source);
-    if (!decisionWrite) {
-      throw new Error(
-        'the decision\'s write no longer reads `status: "decided", decidedAt: now,`, so this case ' +
-          "cannot see the object it pins. Read the new shape and assert the clear where it is now.",
-      );
-    }
-    expect(decisionWrite[1]).toContain("handPayoutOverdueAt: null");
-  });
 });
 
 describe("the deadline", () => {
