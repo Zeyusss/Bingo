@@ -131,11 +131,16 @@ describe("the pointer the cleanup relies on is preserved on a stamped order", ()
     return window.includes("?");
   };
 
+  // A movement entry is an ARRAY being pushed to, and the bracket is the whole of the evidence
+  // for it. `push:` alone is not: `push: entries` is a variable, and a pointer clear written
+  // after it in the same statement was read as a movement value and skipped - a real clear the
+  // scan never saw. The unclosed bracket is what makes the exemption true: the clear has to sit
+  // inside the array the push opens, before that array closes.
   const insideMovementEntry = (source: string, at: number) => {
     const listAt = source.lastIndexOf("refundSettledMovements", at);
     if (listAt === -1) return false;
     const between = source.slice(listAt, at);
-    return between.includes("push:") && !between.includes("]");
+    return /push:\s*\[/.test(between) && !between.includes("]");
   };
 
   /** Every clause in one source text that drops the pointer, scoped to the write it sits in. */
@@ -199,6 +204,18 @@ describe("the pointer the cleanup relies on is preserved on a stamped order", ()
     expect(
       clearsIn(`data: { refundSettledMovements: { push: [{ paymentIntentId: null }] } },`),
     ).toHaveLength(0);
+    // And a push by variable is not a movement entry. `push: entries` opens no array, so the
+    // clear after it is a pointer clear in a write that has to carry the guard - the exemption
+    // read the word `push:` and skipped it, which is a real clear the scan never saw.
+    //
+    // A case rather than a repair because no file writes the shape: every `refundSettledMovements`
+    // write in apps/ and packages/ pushes a literal array (`push: [movement]` in
+    // order-refund-record.ts and settle-pending-refund.ts, and a multi-line literal in cases.ts).
+    // That is the fact a green real-tree assertion cannot establish on its own - it would stay
+    // green on a variable push whose clear already carried the guard - so it was read.
+    expect(
+      clearsIn(`data: { refundSettledMovements: { push: entries }, paymentIntentId: null },`),
+    ).toHaveLength(1);
     // A multi-line clause is still a clause: the null follows the property, not a condition.
     expect(clearsIn(`data: {\n  paymentIntentId:\n    null,\n},`)).toHaveLength(1);
   });
