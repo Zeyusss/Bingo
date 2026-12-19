@@ -132,7 +132,7 @@ it("heals a log that is ahead by more than one, without leaving a hole behind", 
 // A heal is not a finding, but it is not silence either: the nightly line says how many rows
 // were repaired, because a version nobody could believe is exactly what this cut is about.
 it("says how many logs the replay found healed, and says nothing when it found none", () => {
-  const replay = (heals: number) => ({ orders: 0, compared: 0, findings: [], heals });
+  const replay = (heals: number) => ({ orders: 0, excludedFixtures: 0, compared: 0, findings: [], heals });
   expect(summariseReplayFindings(replay(3), 10).summary).toContain("3 log(s) healed to their version");
   expect(summariseReplayFindings(replay(0), 10).summary).not.toContain("healed");
   expect(summariseReplayFindings(replay(3), 10).heals).toBe(3);

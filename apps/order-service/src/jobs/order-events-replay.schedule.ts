@@ -38,13 +38,17 @@ export const orderEventsReplayJob = scheduleJob(
     const startedAt = new Date().toISOString();
     const started = Date.now();
     try {
-      const { orders, compared, findings, heals } = await findProjectionDrift(prisma);
+      const replay = await findProjectionDrift(prisma);
+      const { orders, compared, findings, heals } = replay;
       if (findings.length === 0) {
         await recordJobRun("order_events_replay", {
           status: "Success",
           startedAt,
           durationMs: Date.now() - started,
-          details: { orders, compared, withoutEvents: orders - compared, heals },
+          // The excluded count travels into the record too. A filtered baseline that does
+          // not name its filter reads as a clean one, and a quiet night that left out
+          // fifty-four fixture rows is not a quiet night.
+          details: { orders, compared, withoutEvents: orders - compared, heals, excludedFixtures: replay.excludedFixtures },
         });
         return;
       }
@@ -56,7 +60,11 @@ export const orderEventsReplayJob = scheduleJob(
       // scheduler; `refundedMinor` is one of the contradiction kinds there. It is handed the
       // whole replay, not the findings, because the line has to say how many orders were
       // compared and how many carry no events: a finding count alone reads as the whole table.
-      const { summary } = summariseReplayFindings({ orders, compared, findings, heals }, NAMED_IN_LOG);
+      // Handed the replay itself, not a literal rebuilt from four of its fields. The
+      // summary line says how many orders were compared AND how many fixture-marked rows
+      // were left out, and a reconstruction here is how the second count went missing when
+      // the type gained it: a copy of a type is a place that has to be updated with it.
+      const { summary } = summariseReplayFindings(replay, NAMED_IN_LOG);
       // Logged with the ids first, then recorded as a failed run: the log line is
       // for whoever is awake, the record is for whoever looks tomorrow.
       logger.error(`[order-events-replay] ${summary}`);
