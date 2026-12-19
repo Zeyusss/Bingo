@@ -66,6 +66,25 @@ Whoever reviews returns one of two answers:
 The author fixes its own PR, with at most two rounds. After two rounds it goes to Zeyad.
 A second opinion from an outside review service is welcome and is never a gate: nothing merges on it.
 
+### What a verdict line carries
+
+A verdict line names what was measured, not an adjective. The review half is the line itself -
+`Reviewed-by: <name>, head <sha>` - and a CI claim beside it has to carry the run id and the state
+word as the run page prints it: `queued`, `in_progress`, `completed`, and for a completed run
+`success`, `failure`, `cancelled` or `skipped`. A line that says "checks green" without a run id
+cannot be checked by the next reader, and one that cites a run on a different sha has cited a
+different commit.
+
+A cancelled run is neither red nor green. Nothing failed, so it is not a failure to investigate;
+nothing passed, so it is not evidence, and a line citing one has cited no evidence. When a run
+comes back cancelled, wait for a completed run on the same head and cite that, or write the line so
+it says CI did not complete and the verdict is on the code alone. The two are different claims and
+the body should not blur them.
+
+The ruleset already refuses a merge on a head whose required contexts are not successful, so this
+is not a second gate: it is the difference between a line a reader can verify and one that merely
+sounds verified.
+
 ## What "green" means
 
 - lint, build and typecheck always run.

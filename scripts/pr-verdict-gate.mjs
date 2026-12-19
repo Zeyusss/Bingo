@@ -93,6 +93,18 @@
 //     so a cut that would revert someone else's landing still reads as an unchanged patch-id. The
 //     file-scope check and the reviewer are what catch that, not this.
 //
+// On a cancelled run, which is the one state a reader most easily mistakes for a green: a cancelled
+// run is neither red nor green. Nothing failed, so there is nothing to investigate; nothing passed,
+// so it is no evidence. A CI claim in a verdict line therefore carries the run id and the state word
+// as the run page prints it - `queued`, `in_progress`, `completed`, and for a completed run
+// `success`, `failure`, `cancelled` or `skipped`. A line citing a cancelled run has cited no
+// evidence: wait for a completed run on the same head and cite that, or write the line so it says CI
+// did not complete and the verdict is on the code alone. Those are different claims and a body
+// should not blur them. This is not a second gate - the ruleset already refuses a merge on a head
+// whose required contexts are not successful - it is what makes the line checkable by the next
+// reader instead of merely sounding checked. docs/WORKFLOW.md says the same under "What a verdict
+// line carries".
+//
 // It fails closed on all of: no verdict line; a line that mentions Reviewed-by but does not
 // parse as a verdict; a sha that is not among the commits this pull request would merge and
 // is not the head's tree; a sha that is an older commit of it, which is a verdict on a tree
