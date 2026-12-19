@@ -31,12 +31,22 @@ import SellerPolicyPage from "../../apps/user-ui/src/app/(routes)/policies/selle
 
 const POLICIES = join(__dirname, "../..", "apps/user-ui/src/app/(routes)/policies");
 
-const pages = (dir: string): string[] => {
+// The file types the guard reads: the two that hold a page's code and JSX, and the three that hold
+// copy as text - a content file, a help-page body, a copy table, and an image's own prose.
+//
+// `.css` is out of scope by decision, and not because a stylesheet cannot carry text: it can, through
+// a `content:` value. A promise written into a declaration block is not a thing this guard is built
+// to find, and a walk that parses stylesheets for prose would have to decide what a promise looks
+// like inside a rule - a guard that lies in a new way rather than an old one. The one `.png` under
+// the tree is a bitmap and carries no text at all.
+const READABLE = /\.(tsx?|md|json|svg)$/;
+
+const filesUnder = (dir: string): string[] => {
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
     const path = join(dir, entry);
-    if (statSync(path).isDirectory()) out.push(...pages(path));
-    else if (/\.tsx?$/.test(entry)) out.push(path);
+    if (statSync(path).isDirectory()) out.push(...filesUnder(path));
+    else if (READABLE.test(entry)) out.push(path);
   }
   return out;
 };
@@ -77,33 +87,57 @@ export const stripComments = (src: string): string => {
   return out + stripTrivia(src.slice(cursor));
 };
 
-const liveCopy = (file: string): string => stripComments(readFileSync(file, "utf8"));
+/**
+ * What a reader sees in a file the walk returned, with the comments taken out.
+ *
+ * A `.ts`/`.tsx` file goes through the lexer below. A `.md` file is not code and has none of that
+ * syntax: its comment form is `<!-- -->`, stripped here for the same reason - a comment that records
+ * what was removed is the point of the exercise, and a guard that reds on the history would push the
+ * next person to delete the reason instead of the sentence. A `.json` file has no comment syntax at
+ * all, so it is read exactly as it stands.
+ */
+const liveCopy = (file: string): string => {
+  const text = readFileSync(file, "utf8");
+  if (/\.md$/.test(file)) return text.replace(/<!--[\s\S]*?-->/g, " ");
+  if (/\.json$/.test(file)) return text;
+  // An SVG is markup, and the prose in it is the text between the tags: a `<title>`, a `<desc>`, a
+  // `<text>` node. Attributes are not text a buyer reads - a path's `d` is a hundred characters of
+  // geometry - so they are dropped with the tags rather than searched.
+  if (/\.svg$/.test(file)) return text.replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]*>/g, " ");
+  return stripComments(text);
+};
 
-const all = pages(POLICIES).map((file) => ({ file: file.slice(POLICIES.length + 1), text: liveCopy(file) }));
+const all = filesUnder(POLICIES).map((file) => ({ file: file.slice(POLICIES.length + 1), text: liveCopy(file) }));
 
 /**
- * The tree the guard reads: every page and component the buyer can see under `apps/user-ui/src`,
- * not only the policies tree.
+ * The tree the guard reads: the source and copy files under `apps/user-ui/src`, not only the
+ * policies tree. Which files those are is `READABLE` above - `.ts`, `.tsx`, `.md`, `.json`, `.svg`.
  *
  * The promises were removed from the pages that made them, and the guard that keeps them gone was
  * scoped to those pages - so the same sentence re-added on a product page, a help page or the
  * footer stayed green. A promise is a promise wherever it is printed, and the scan reads one tree.
  *
- * Nothing is excluded. A directory exclusion is the thing that grows, and this one would have hidden
- * more than the coordinate it was written for: an SVG can carry buyer-visible prose in a `<title>`
- * or `<desc>`, and `assets/svgs` would have been skipped whole. The single collision - `365` inside a
- * path coordinate in `title-border.tsx` - is answered by the rule itself, which is a boundary, so
- * the asset is read like every other file and the number in it does not match.
+ * No directory is excluded. A directory exclusion is the thing that grows, and `assets/svgs` would
+ * have hidden more than the coordinate it was written for - the single collision, `365` inside a
+ * path in `title-border.tsx`, is answered by the rule itself, which is a boundary, so that file is
+ * read like every other. What is left out is left out by file type, and `READABLE` says which.
  */
 const USER_UI = join(__dirname, "../..", "apps/user-ui/src");
 
-const everyPage = pages(USER_UI).map((file) => ({
+const everyPage = filesUnder(USER_UI).map((file) => ({
   file: file.slice(USER_UI.length + 1),
   text: liveCopy(file),
 }));
 
 const offenders = (pattern: RegExp): string[] =>
   everyPage.filter((page) => pattern.test(page.text)).map((page) => page.file);
+
+// The same reader over a directory written for one case, so a case about a file type the tree does
+// not hold yet measures the walk and the reader rather than a string.
+const offendersIn = (dir: string, pattern: RegExp): string[] =>
+  filesUnder(dir)
+    .filter((file) => pattern.test(liveCopy(file)))
+    .map((file) => file.slice(dir.length + 1));
 
 describe("the policy pages promise nothing the product does not do", () => {
   it("describes no purchase-protection programme", () => {
@@ -147,7 +181,7 @@ describe("the policy pages promise nothing the product does not do", () => {
   });
 });
 
-describe("the guard reads the whole user UI, not only the policies tree", () => {
+describe("the guard reads the .ts, .tsx, .md, .json and .svg files under apps/user-ui/src", () => {
   it("scans pages and components outside the policies tree", () => {
     const files = everyPage.map((page) => page.file);
     // A product page and a shared component, so the widening is measured rather than assumed: a
@@ -160,7 +194,7 @@ describe("the guard reads the whole user UI, not only the policies tree", () => 
     expect(offenders(/Bingo/)).toContain("app/(routes)/products/page.tsx");
   });
 
-  it("reads the vector assets and does not mistake a path coordinate for the rule", () => {
+  it("reads the vector assets, including the SVGs, and does not mistake a path coordinate for the rule", () => {
     // The rule is a boundary, not a directory exclusion. `title-border.tsx` holds `-7.36586` in a
     // path, which the bare number matched and a boundary does not - and an exclusion would have
     // grown to cover whatever else landed under that directory, including an svg carrying
@@ -169,6 +203,79 @@ describe("the guard reads the whole user UI, not only the policies tree", () => 
     expect(files).toContain("assets/svgs/title-border.tsx");
     expect(liveCopy(join(USER_UI, "assets/svgs/title-border.tsx"))).toMatch(/365/);
     expect(offenders(/(?<![\d.])365(?![\d])/)).toEqual([]);
+  });
+
+  it("reads a copy file as well as a source file, and leaves a stylesheet alone", () => {
+    // The gap this row named: a `.md` or `.json` copy file under this tree was outside the walk, so
+    // a promise printed from a content file, a help-page body or a copy table would have stayed
+    // green. Written to a temporary directory because the tree has no copy file today - the day one
+    // lands, the walk reads it without this case changing.
+    const dir = mkdtempSync(join(tmpdir(), "promise-walk-"));
+    const markdown = join(dir, "help-page.md");
+    const table = join(dir, "copy.json");
+    const stylesheet = join(dir, "promise.css");
+    const promise = "A case unresolved for more than 365 days is a late delivery.";
+    writeFileSync(markdown, `${promise}\n`);
+    writeFileSync(table, `${JSON.stringify({ help: promise })}\n`);
+    writeFileSync(stylesheet, `.promise::after { content: "${promise}"; }\n`);
+    const rule = /(?<![\d.])365(?![\d])/;
+    try {
+      const walked = filesUnder(dir)
+        .map((file) => file.slice(dir.length + 1))
+        .sort();
+      expect(walked).toEqual(["copy.json", "help-page.md"]);
+      // And the promise is caught in both, through the reader the tree is read with: a walk that
+      // returned the file and a reader that could not see inside it would be the same gap twice.
+      expect(rule.test(liveCopy(markdown))).toBe(true);
+      expect(rule.test(liveCopy(table))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads an SVG's own text, and not its path geometry", () => {
+    // An SVG is text, and a promise in a `<title>` or a `<desc>` is plain text between tags - which is
+    // why the three flag icons under the tree are read rather than excused. A path's `d` is geometry,
+    // not copy: it is dropped with the tags, so the reader cannot mistake it for a sentence.
+    const dir = mkdtempSync(join(tmpdir(), "promise-svg-"));
+    const printed = join(dir, "icon.svg");
+    const geometry = join(dir, "border.svg");
+    writeFileSync(
+      printed,
+      '<svg xmlns="http://www.w3.org/2000/svg"><title>Purchase Protection</title><path d="M0 0L10 10"/></svg>\n',
+    );
+    writeFileSync(
+      geometry,
+      '<svg xmlns="http://www.w3.org/2000/svg"><path d="M-7.36586 0L10 10"/></svg>\n',
+    );
+    try {
+      expect(offendersIn(dir, /Purchase Protection/i)).toEqual(["icon.svg"]);
+      expect(liveCopy(printed)).toContain("Purchase Protection");
+      // The coordinate the boundary rule exists for: read as text it would still be excluded, but
+      // it is not read as text at all - the attribute goes with the tag.
+      expect(liveCopy(geometry)).not.toMatch(/365/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a markdown file as text rather than as code, and strips only its own comment form", () => {
+    // `.md` has no `//` or `/* */` syntax, so the lexer that strips a `.tsx` file would be reading a
+    // help page as if it were code - which is how a live sentence ends up inside what the reader
+    // thinks is a comment. Its comment form is `<!-- -->`, and that is the one stripped: a help page
+    // that records the removed promise in a comment is not the promise coming back.
+    const dir = mkdtempSync(join(tmpdir(), "promise-md-"));
+    const printed = join(dir, "printed.md");
+    const commented = join(dir, "commented.md");
+    writeFileSync(printed, "A case unresolved for more than 365 days is a late delivery.\n");
+    writeFileSync(commented, "<!-- A case unresolved for more than 365 days is a late delivery. -->\n");
+    const rule = /(?<![\d.])365(?![\d])/;
+    try {
+      expect(rule.test(liveCopy(printed))).toBe(true);
+      expect(rule.test(liveCopy(commented))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("catches a 365 sentence printed on a page, and not the same sentence in a comment", () => {
