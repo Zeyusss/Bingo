@@ -172,6 +172,7 @@ import { deriveOrderState } from "@packages/utils/order-state";
 import prisma from "@packages/libs/prisma";
 import { caseHandRefundPrice, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundRecord } from "../../apps/order-service/src/utils/order-refund-record";
+import { handPayoutRecordedCopy } from "../../apps/order-service/src/utils/buyer-refund-copy";
 import { cancelOrder, settleManualOrderRefund } from "../../apps/order-service/src/controllers/order";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/utils/case-decision";
 import { PENDING_REFUND_SELECT, settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
@@ -520,7 +521,28 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
     // The buyer hears about the money that was handed over, for the amount it
     // recorded.
     expect(db.notifications.create).toHaveBeenCalledTimes(1);
-    expect(String(db.notifications.create.mock.calls[0][0].data.message)).toMatch(/300\.00/);
+    const message = String(db.notifications.create.mock.calls[0][0].data.message);
+    expect(message).toMatch(/300\.00/);
+    // And in the same words the case route uses for the same event, built by the same function.
+    // Two builders for one payout is how the bell and the refunds surface came to describe one
+    // handover in two vocabularies; the scope is the only thing this route decides.
+    expect(db.notifications.create.mock.calls[0][0].data).toMatchObject(
+      handPayoutRecordedCopy({ amountMinor: 30000, scope: "order" })
+    );
+    // The lead names what was paid, not that the order was refunded: this route settles an
+    // amount, and a part payout over an "Order X was refunded" lead is the completeness claim
+    // #2171 removed from the order card.
+    expect(message).not.toMatch(/Order .* was refunded/);
+    // And the sentence beside the lead makes no completeness claim either: this route settles an
+    // amount, so "the payment was refunded" over a part payout repeats the claim the lead just
+    // stopped making, on the surface the cut exists to make accurate.
+    expect(message).not.toMatch(/The payment was refunded/);
+    // And it still names the figure the payout recorded, in the words the cash arm already used:
+    // the buyer reads the amount and who paid it, without a clause claiming the whole payment
+    // came back.
+    expect(message).toContain(
+      "300.00 EGP was paid back to you by our team rather than through your payment method"
+    );
   });
 });
 

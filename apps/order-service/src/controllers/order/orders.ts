@@ -120,6 +120,7 @@ import {
 import type { RefundIssuedAnswer } from "../../utils/processRefund";
 import {
   buyerRefundCopy,
+  handPayoutRecordedCopy,
   type BuyerRefundState,
   MANUAL_REFUND_PROMISE_SELLER,
   disputeRefundClause,
@@ -7500,13 +7501,12 @@ export const settleManualOrderRefund = async (
       if (order.userId && owedMinor > 0) {
         // moneyBack: a person recorded the handover, so the money is in the buyer's hand
         // rather than in flight.
-        const copy = buyerRefundCopy.refunded({
-          lead: `Order ${orderId} was refunded`,
-          scope: "order",
-          method: "cash",
-          amountMinor: owedMinor,
-          moneyBack: true,
-        });
+        // One builder for one payout: the case route sends this same copy through
+        // notifyBuyerHandPayoutRecorded, so the bell and the refunds surface cannot describe one
+        // handover in two vocabularies. The scope is the order's, because nothing was agreed on a
+        // case here, and the lead names the amount that was paid rather than saying the order was
+        // refunded - a part payout is not a refunded order.
+        const copy = handPayoutRecordedCopy({ amountMinor: owedMinor, scope: "order" });
         await prisma.notifications.create({
           data: {
             title: copy.title,
