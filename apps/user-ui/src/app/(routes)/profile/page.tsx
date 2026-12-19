@@ -2,6 +2,7 @@
 
 import { unreadCountOf } from "@packages/utils/notification-count";
 import { orderReferenceOf } from "@packages/utils/order-number";
+import { formatMoment } from "@packages/utils/date";
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import  useRequireAuth from 'apps/user-ui/src/hooks/useRequiredAuth';
 import  QuickActionCard  from 'apps/user-ui/src/shared/components/cards/quick-action.card';
@@ -341,15 +342,11 @@ function ProfileContent() {
       return matchesSearch && matchesStatus;
     });
 
-    const formatDate = (dateString: string) => {
-      return new Date(dateString).toLocaleDateString("en-US", {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    };
+    // The same moment rule as the seller's notification list, from the same formatter: a
+    // notification happened at an instant, so it is read in the reader's own clock at the
+    // product's 24-hour format. The private helper here pinned "en-US" and left the zone to the
+    // machine, so two buyers saw two different times for one row.
+    const formatDate = (dateString: string) => formatMoment(dateString);
 
     return (
       <Section 
