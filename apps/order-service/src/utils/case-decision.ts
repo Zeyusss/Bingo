@@ -521,6 +521,14 @@ export const settleManualRefund = async (input: {
   caseId: string;
   adminId: string;
   reference?: string | null;
+  /**
+   * What this payment actually handed over, in minor units.
+   *
+   * Absent means the whole payable remainder, which is the behaviour every caller had
+   * before the field existed, so a panel that sends no amount keeps working. Present is
+   * bounded by what the row still owes - see the arm that reads it.
+   */
+  amountMinor?: number | null;
   now?: Date;
 }): Promise<
   | { ok: true; closedWithoutPayout?: "chargeback" | "provider_refund" | "hand_payout_recorded" }
@@ -590,6 +598,11 @@ export const settleManualRefund = async (input: {
   // named once here because the seller's reversal below is keyed on it too.
   const generation = caseGeneration(orderCase.reopenedAt);
   const key = orderCase.refundKey || caseRefundKey(input.caseId, generation);
+  // The movement this payment is, for the writers that key a row on it: the ledger row below,
+  // the seller's reversal and the order's log. A part payment followed by the remainder is two
+  // movements, and one id for two movements is how a second refund loses its record - the
+  // seller-ledger writer's own comment records that failure under the constant it replaced.
+  const settleEventId = `${caseSettledRefundEventId(input.caseId, generation)}:${reference}`;
 
   // The decision recorded this amount as a reservation before the payout, so the
   // cap was already applied there and the money is already on the order. Settling
@@ -627,13 +640,39 @@ export const settleManualRefund = async (input: {
   // other is aborted at commit as a write conflict. So the conflict is read the
   // same way a duplicate is - by looking for the row the other settle wrote - and
   // only a conflict that left no row is retried.
+  //
+  // The key carries the payment's reference, so the question this probe asks is the one the
+  // insert answers: has THIS payment already written a row. A decision can owe two payments -
+  // a part of it handed over now and the rest later - and a key on the decision alone made the
+  // second one a duplicate of the first before it reached any money code, which is the
+  // one-way door this shape exists to keep open.
+  //
+  // The pair, not a prefix: the unique index is on the whole `idempotencyKey`, and `caseId`
+  // carries its own index, so this is the same question at the same cost.
+  //
+  // The null arm is not a supported shape and the insert never sees it: a payout with no usable
+  // reference is refused at HAND_PAYOUT_REFERENCE_REQUIRED, above the insert. It is here because
+  // the probe is asked from the catch as well, and with no reference there is no row of this
+  // payment's to find.
+  const settleRowKey = reference ? `${key}-settled-${reference}` : null;
   const settledAlready = async () =>
-    Boolean(await prisma.ledger_entries.findFirst({ where: { idempotencyKey: `${key}-settled` } }));
+    settleRowKey
+      ? Boolean(
+          await prisma.ledger_entries.findFirst({
+            where: { caseId: input.caseId, idempotencyKey: settleRowKey },
+          }),
+        )
+      : false;
   const alreadySettled = {
     ok: false as const,
     code: 409 as const,
     reason: "already_settled",
-    message: "This cash refund has already been settled, so nothing more was written.",
+    // The reference it matched, named: nothing validates a reference, so two genuine
+    // instalments both typed "cash" collide, and an operator who has just handed over money a
+    // second time must not read "already settled" as "your payment was recorded".
+    message: reference
+      ? `A cash refund under reference ${reference} is already recorded on this case, so nothing more was written. If this is a separate payment, record it under its own reference.`
+      : "This cash refund has already been settled, so nothing more was written.",
   };
   for (let attempt = 1; ; attempt++) {
   try {
@@ -1014,6 +1053,50 @@ export const settleManualRefund = async (input: {
       refusal = { ...HAND_PAYOUT_REFERENCE_REQUIRED };
       return;
     }
+    // What this payment handed over. Absent is the whole remainder - the behaviour every caller
+    // had before the field existed - and anything present is read here rather than at the route,
+    // so no caller can hand this function an amount it silently ignores.
+    //
+    // The bound is load-bearing rather than validation, and the reason is worth keeping beside
+    // it: a payment retyped under a different reference is indistinguishable from a genuine
+    // second instalment by any identifier - not the reference, not a sequence, not the amount -
+    // so what bounds the damage is that no payment may take the row past the decision. Relaxing
+    // it as redundant is how that bound would be lost.
+    const requestedMinor =
+      input.amountMinor === undefined || input.amountMinor === null
+        ? payoutMinor
+        : Number(input.amountMinor);
+    if (requestedMinor !== payoutMinor) {
+      const named = Number.isFinite(requestedMinor)
+        ? `${(requestedMinor / 100).toFixed(2)} EGP`
+        : String(input.amountMinor);
+      // A remainder of zero is not this arm's shape: a decision the provider has already covered
+      // is refused earlier, by the price arm that answers `covered`. What reaches here is a figure
+      // this route cannot use.
+      if (!Number.isInteger(requestedMinor) || requestedMinor <= 0) {
+        // Not a silent zero and not a rounded figure: an amount this route cannot read is a
+        // refusal that names what it refused and what it knows, because a caller whose field is
+        // quietly ignored believes a payment was recorded that never was.
+        refusal = {
+          code: 400,
+          reason: "amount_not_payable",
+          message: `This payment of ${named} cannot be recorded: an amount has to be a whole number of piastres, more than zero. Nothing was written. This case still owes ${(payoutMinor / 100).toFixed(2)} EGP by hand.`,
+        };
+        return;
+      }
+      if (requestedMinor > payoutMinor) {
+        refusal = {
+          code: 400,
+          reason: "amount_above_remainder",
+          message: `This payment is ${named} and the case still owes ${(payoutMinor / 100).toFixed(2)} EGP. A hand payment may not exceed what the row still owes, so nothing was written. Enter an amount up to ${(payoutMinor / 100).toFixed(2)} EGP.`,
+        };
+        return;
+      }
+    }
+    // A payment that covers the remainder is the close; one that does not leaves the case
+    // where it is. `requestedMinor <= payoutMinor` is the whole of that arithmetic, so there is
+    // no second coverage test to drift from it.
+    const partial = requestedMinor < payoutMinor;
     // The subtraction below is only attributable when this case is the order's only one still
     // holding a reservation. `refundedMinor` is the order's running total: with a second case
     // holding money, "this decision less what the provider settled" comes off a figure that also
@@ -1059,44 +1142,57 @@ export const settleManualRefund = async (input: {
       return;
     }
     const settledSinceDecisionMinor = Math.max(0, amountMinor - payoutMinor);
+    // The amount on this row is what the payment handed over - the whole remainder unless a part
+    // of it was given - because the row is the record of money that moved and not of the
+    // obligation it was measured against. It stays outside the object so the `direction` this
+    // file's own case scans for sits close to the call it belongs to.
     await tx.ledger_entries.create({
       data: {
         orderId: orderCase.orderId,
         caseId: input.caseId,
         account: "platform",
         entryType: "cod_settlement",
-        amountMinor: payoutMinor,
+        amountMinor: requestedMinor,
         currency: "EGP",
         direction: LEDGER_DIRECTION.debit,
         // `|| null`, not the empty string: a row that pays nothing has no reference to
         // carry, and an empty string on a money row reads as a field somebody filled.
         reference: reference || null,
-        idempotencyKey: `${key}-settled`,
+        idempotencyKey: settleRowKey,
       },
     });
-    await tx.order_cases.update({
-      where: { id: input.caseId },
-      // A hand payout is not a close without one, so the reason is written null rather than
-      // left to whatever the row carried: the seller's card reads this column alone, and a
-      // stale close reason over a settled case would explain money that was paid by hand.
-      data: { refundStatus: "manual_settled", refundReference: reference || null, refundCloseReason: null },
-    });
-    // The order leaves the queue in the same transaction that records the
-    // settlement: a row that cannot be cleared is a list nobody can finish.
-    // The notice stamp is per entry into "manual_pending", not per order: the admins
-    // are told about the hand refund this order is waiting on, and there is no longer
-    // one waiting once this settle lands. Cleared by its own compare-and-set ahead of
-    // the status write, because that write changes the value this one matches on, and
-    // its count is what decides whether the status write may run at all: a clear that
-    // matched nothing means the row was not the one this transaction read.
-    const rearmed = await tx.orders.updateMany({
-      where: { id: orderCase.orderId, refundStatus: "manual_pending" },
-      data: { refundNotifiedAt: null },
-    });
-    if (rearmed.count !== 1) {
-      throw new Error(
-        `order ${orderCase.orderId} was not waiting on a hand refund when this settle ran, so nothing was written`,
-      );
+    // The money this payment moved, held out of the transaction so the buyer's notice below can
+    // be sent once the payout has committed. Set for both arms: a part payment moves money too,
+    // and the notice is the buyer's only word that it arrived.
+    payoutRecordedMinor = requestedMinor;
+    // The movement this payment is, for the two writers below that key their row on it: the
+    // seller's reversal and the order's log. Computed above, outside the retry, because the
+    // after-commit sync needs the same id.
+    if (!partial) {
+      await tx.order_cases.update({
+        where: { id: input.caseId },
+        // A hand payout is not a close without one, so the reason is written null rather than
+        // left to whatever the row carried: the seller's card reads this column alone, and a
+        // stale close reason over a settled case would explain money that was paid by hand.
+        data: { refundStatus: "manual_settled", refundReference: reference || null, refundCloseReason: null },
+      });
+      // The order leaves the queue in the same transaction that records the
+      // settlement: a row that cannot be cleared is a list nobody can finish.
+      // The notice stamp is per entry into "manual_pending", not per order: the admins
+      // are told about the hand refund this order is waiting on, and there is no longer
+      // one waiting once this settle lands. Cleared by its own compare-and-set ahead of
+      // the status write, because that write changes the value this one matches on, and
+      // its count is what decides whether the status write may run at all: a clear that
+      // matched nothing means the row was not the one this transaction read.
+      const rearmed = await tx.orders.updateMany({
+        where: { id: orderCase.orderId, refundStatus: "manual_pending" },
+        data: { refundNotifiedAt: null },
+      });
+      if (rearmed.count !== 1) {
+        throw new Error(
+          `order ${orderCase.orderId} was not waiting on a hand refund when this settle ran, so nothing was written`,
+        );
+      }
     }
     // What the reservation added and the payout did not use. The provider settled that part inside
     // the decision's lifetime, so the settle pays the remainder and the committed figure has to come
@@ -1131,10 +1227,45 @@ export const settleManualRefund = async (input: {
     const markerBefore = fresh?.refundSettledMinor;
     const markerAfterMinor =
       markerBefore === null || markerBefore === undefined
-        ? payoutMinor
-        : Math.max(0, Math.round(Number(markerBefore))) + payoutMinor;
+        ? requestedMinor
+        : Math.max(0, Math.round(Number(markerBefore))) + requestedMinor;
     const committedAfterMinor = Math.max(reserved - settledSinceDecisionMinor, markerAfterMinor);
 
+    if (partial) {
+      // A part payment leaves the case where it is: the decision is not covered, so nothing
+      // closes. Three things the close below does are deliberately absent here, and each of them
+      // would be a lie on this row - the owed figure, its base and the note stay, because the
+      // remainder still owes them; the case stays `manual_pending` rather than `manual_settled`,
+      // because a person still has money to send; and the reservation stands, because the rest of
+      // the decision is still held on the order. No new column and no new state: the seven
+      // refund statuses have no partial on purpose, and the money that moved is the marker.
+      //
+      // The same compare-and-set as the close, on the same two figures: a row whose committed
+      // figure or marker moved since the read is not the row this payment was measured against,
+      // and a second part payment racing this one has to re-read rather than write over it.
+      const advanced = await tx.orders.updateMany({
+        where: {
+          id: orderCase.orderId,
+          refundStatus: "manual_pending",
+          ...sameNumberAsRead("refundedMinor", fresh?.refundedMinor),
+          ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
+        },
+        data: {
+          ...settledMarkerFor({
+            currentMarker: fresh?.refundSettledMinor,
+            statusBefore: "manual_pending",
+            amountMovedMinor: requestedMinor,
+            committedTotalAfterMinor: reserved,
+            now,
+          }).data,
+        },
+      });
+      if (advanced.count !== 1) {
+        throw new Error(
+          "the order this cash refund belongs to is no longer in the state the case recorded, so nothing was settled",
+        );
+      }
+    } else {
     const cleared = await tx.orders.updateMany({
       where: {
         id: orderCase.orderId,
@@ -1179,7 +1310,6 @@ export const settleManualRefund = async (input: {
         refundNote: null,
       },
     });
-    payoutRecordedMinor = payoutMinor;
     if (cleared.count !== 1) {
       // The case and its order were read above and a missing one answers 404, so a
       // zero match here means the row moved or was deleted out of band - manual DB
@@ -1192,12 +1322,20 @@ export const settleManualRefund = async (input: {
         "the order this cash refund belongs to is no longer in the state the case recorded, so nothing was settled",
       );
     }
+    }
     // The seller's reversal, in this transaction: the reservation hold stops at this commit
     // and the debit that replaces it lands at the same one. Outside it, the shop reads the
     // seller's share as available for as long as the writer takes - and forever if the
     // writer never runs, because a settled order transitions again for nobody.
     await syncSellerLedgerInTransaction(orderCase.orderId, tx, {
-      refundEventId: caseSettledRefundEventId(input.caseId, generation),
+      // The movement, not the kind of movement: the remainder paid after a part payment is a
+      // different refund, and one event id for two movements drops the second debit as a repeat.
+      refundEventId: settleEventId,
+      // The order's status stays `manual_pending` on a part payment, so the writer has to be told
+      // that money moved by the marker this write leaves. Without it the settled view is the raw
+      // row, and the seller keeps a share of money that has gone back to the buyer. On the close
+      // the status is already `refunded` and this flag is not read.
+      refundSettledFromMarker: true,
     });
     await tx.case_events.create({
       data: {
@@ -1206,13 +1344,22 @@ export const settleManualRefund = async (input: {
         actorType: "admin",
         actorId: input.adminId,
         kind: "refund_settled",
-        amountMinor: payoutMinor,
+        amountMinor: requestedMinor,
         // The decision's own figure is not the money that moved when the provider paid
         // part of it, and the case's events are what a person reads months later:
         // without this sentence the row says 100.00 against a 300.00 decision and
         // nothing on it explains the difference.
-        note:
-          payoutMinor < amountMinor
+        //
+        // A part payment says what it left behind, because the case is still on the queue and the
+        // next person to open it needs the remainder from the record rather than from arithmetic
+        // they have to reconstruct.
+        note: partial
+          ? `${reference ? `reference ${reference}. ` : ""}${(
+              requestedMinor / 100
+            ).toFixed(2)} EGP of this ${(amountMinor / 100).toFixed(2)} EGP decision was paid by hand, so ${(
+              (payoutMinor - requestedMinor) / 100
+            ).toFixed(2)} EGP of it is still owed.`
+          : payoutMinor < amountMinor
             ? `${reference ? `reference ${reference}. ` : ""}The payment provider returned ${(
                 settledSinceDecisionMinor / 100
               ).toFixed(2)} EGP of this ${(amountMinor / 100).toFixed(2)} EGP decision after it was made, so ${(
@@ -1255,12 +1402,16 @@ export const settleManualRefund = async (input: {
         kind: "refund_settled",
         actorType: "admin",
         actorId: input.adminId ?? null,
-        discriminator: caseSettledRefundEventId(input.caseId, generation),
+        discriminator: settleEventId,
         at: now,
         data: {
-          amountMinor: payoutMinor,
+          amountMinor: requestedMinor,
+          // A part payment never makes the order fully refunded, whatever the marker says: the
+          // decision is not covered and the case is still on the queue.
           full:
-            orderTotalMinorOf(order.total) > 0 && markerAfterMinor >= orderTotalMinorOf(order.total),
+            !partial &&
+            orderTotalMinorOf(order.total) > 0 &&
+            markerAfterMinor >= orderTotalMinorOf(order.total),
           caseId: input.caseId,
           refundKey: null,
         },
@@ -1277,8 +1428,11 @@ export const settleManualRefund = async (input: {
         // write that moved the status. A change to that literal is a change to this line.
         where: {
           id: orderCase.orderId,
-          refundStatus: "refunded",
-          refundedMinor: committedAfterMinor,
+          // The status and the figure this payment's own write left. A part payment leaves the
+          // row `manual_pending` with its committed figure untouched, so claiming `refunded`
+          // there would match nothing and refuse every part payment at the append.
+          refundStatus: partial ? "manual_pending" : "refunded",
+          refundedMinor: partial ? reserved : committedAfterMinor,
         },
         data: {},
       },
@@ -1335,7 +1489,8 @@ export const settleManualRefund = async (input: {
   // of writing a second reversal, and a second settlement on the same order writes
   // its own row instead of being mistaken for this one.
   await syncSellerLedgerQuietly(orderCase.orderId, logger, {
-    refundEventId: caseSettledRefundEventId(input.caseId, generation),
+    refundEventId: settleEventId,
+    refundSettledFromMarker: true,
   });
   // The buyer hears that the money arrived, in the same call that recorded it and after that
   // transaction committed. Until this line the only buyer notice on this route was the decision's,

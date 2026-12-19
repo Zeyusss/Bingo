@@ -710,7 +710,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
         entryType: "cod_settlement",
         amountMinor: 80_00,
         reference: "vodafone-1",
-        idempotencyKey: "case-refund-case-1-settled",
+        idempotencyKey: "case-refund-case-1-settled-vodafone-1",
       }),
     });
   });
@@ -742,7 +742,12 @@ describe("cash writes no ledger row until an admin settles it", () => {
 
     expect(first).toEqual({ ok: true });
     expect(second).toMatchObject({ ok: false, code: 409, reason: "already_settled" });
-    expect((second as any).message).toBe("This cash refund has already been settled, so nothing more was written.");
+    // The reference it matched, named: two genuine instalments both typed "cash" collide, and
+    // an operator who has just handed money over a second time must not read "already settled"
+    // as "your payment was recorded".
+    expect((second as any).message).toBe(
+      "A cash refund under reference vodafone-1 is already recorded on this case, so nothing more was written. If this is a separate payment, record it under its own reference.",
+    );
     expect((second as any).message).not.toMatch(/unique|constraint|prisma|idempotencyKey|\/src\//i);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
   });
@@ -766,13 +771,18 @@ describe("cash writes no ledger row until an admin settles it", () => {
     );
     prisma.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1", idempotencyKey: "case-refund-case-1-settled" });
 
-    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-2" });
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-2", reference: "vodafone-1" });
 
     expect(result).toMatchObject({ ok: false, code: 409, reason: "already_settled" });
-    expect((result as any).message).toBe("This cash refund has already been settled, so nothing more was written.");
+    expect((result as any).message).toBe(
+      "A cash refund under reference vodafone-1 is already recorded on this case, so nothing more was written. If this is a separate payment, record it under its own reference.",
+    );
     expect((result as any).message).not.toMatch(/conflict|prisma|P2034|\/src\//i);
+    // The pair the insert is keyed on, not a prefix scan: the unique index is the whole key, and
+    // caseId carries its own index. The reference is in the key, so this asks whether THIS
+    // payment wrote the row rather than whether the decision has ever been paid.
     expect(prisma.ledger_entries.findFirst).toHaveBeenCalledWith({
-      where: { idempotencyKey: "case-refund-case-1-settled" },
+      where: { caseId: "case-1", idempotencyKey: "case-refund-case-1-settled-vodafone-1" },
     });
   });
 
@@ -4163,5 +4173,213 @@ describe("the identity a decision hands the refund writer", () => {
       .map((call: any[]) => call[0])
       .find((args: any) => args?.data && "refundReference" in args.data);
     expect(caseWrite.data.refundReference).toBe("re_provider_1");
+  });
+});
+
+// A hand payout that covers part of a decision (todo-01MA3BWZXHY66PC3F9AYX81BP5).
+//
+// Before this, the route never read an amount at all: it paid the whole payable remainder by
+// construction, so an operator who handed over 30.00 of an 80.00 decision had two choices - settle
+// and have the record say 80.00 was paid, or record nothing and let the next person pay it again.
+// The cases below drive both halves of the shape: the payment that covers part of the decision
+// leaves the case where it is, and the one that covers the rest closes it.
+describe("a hand payout that covers part of the decision", () => {
+  const decidedCase = () => ({
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date(),
+    decisionAmountMinor: 80_00,
+    refundStatus: "manual_pending",
+    refundKey: "case-refund-case-1",
+    reopenedAt: null,
+  });
+  const orderWaiting = (over: Record<string, any> = {}) => ({
+    ...order,
+    refundedMinor: 80_00,
+    shopId: "shop-1",
+    ...over,
+  });
+  const settleRows = () => prisma.__tx.ledger_entries.create.mock.calls.map(([arg]: any[]) => arg.data);
+  const orderWrites = () => prisma.__tx.orders.updateMany.mock.calls.map(([arg]: any[]) => arg);
+  const markerWrites = () => orderWrites().filter((arg: any) => arg?.data?.refundSettledMinor !== undefined);
+  const caseEvents = () => prisma.__tx.case_events.create.mock.calls.map(([arg]: any[]) => arg.data);
+
+  it("records the amount it was given, raises the marker by it, and leaves the case on the queue", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue(decidedCase());
+    prisma.__tx.orders.findUnique.mockResolvedValue(orderWaiting());
+    // The buyer the notice goes to: without one the notice is skipped, and this case is about
+    // what the notice says.
+    prisma.orders.findUnique.mockResolvedValue({ ...orderWaiting(), total: 800, userId: "buyer-1" });
+
+    const result = await settleManualRefund({
+      caseId: "case-1",
+      adminId: "admin-1",
+      reference: "vodafone-1",
+      amountMinor: 30_00,
+    });
+
+    expect(result).toEqual({ ok: true });
+
+    // The ledger row is the movement: what was handed over, keyed per payment so the remainder
+    // is not refused as a duplicate of it.
+    expect(settleRows()).toEqual([
+      expect.objectContaining({
+        entryType: "cod_settlement",
+        amountMinor: 30_00,
+        reference: "vodafone-1",
+        idempotencyKey: "case-refund-case-1-settled-vodafone-1",
+      }),
+    ]);
+
+    // The marker rises by the payment, on the row that was read.
+    expect(markerWrites()).toHaveLength(1);
+    expect(markerWrites()[0].where).toMatchObject({ id: ORDER_ID, refundStatus: "manual_pending" });
+    expect(markerWrites()[0].data).toMatchObject({ refundSettledMinor: 30_00 });
+
+    // And nothing else on the order moves. The three columns the close clears stay, because the
+    // remainder still owes them; the committed figure stays, because the reservation is still
+    // holding the rest; the status stays manual_pending, because a person still has money to send.
+    const data = markerWrites()[0].data;
+    expect(data.refundOwedMinor).toBeUndefined();
+    expect(data.refundSettledBaseMinor).toBeUndefined();
+    expect(data.refundNote).toBeUndefined();
+    expect(data.refundedMinor).toBeUndefined();
+    expect(data.refundStatus).toBeUndefined();
+
+    // The case is not settled and not closed: no case write at all on this arm.
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+
+    // The record says what moved and what is left, because the row stays on the queue and the
+    // next person to open it needs the remainder from the event rather than from arithmetic.
+    const event = caseEvents().find((row: any) => row.kind === "refund_settled");
+    expect(event.amountMinor).toBe(30_00);
+    expect(event.note).toContain("30.00 EGP of this 80.00 EGP decision was paid by hand");
+    expect(event.note).toContain("50.00 EGP of it is still owed");
+
+    // The order's log carries the part payment, and not as a full refund.
+    const logged = (prisma as any).__orderEventRows.filter(
+      (row: any) => row?.kind === "refund_settled" && String(row.idempotencyKey).includes("vodafone-1"),
+    );
+    expect(logged).toHaveLength(1);
+    expect(logged[0].data).toMatchObject({ amountMinor: 30_00, full: false });
+
+    // The buyer is told what arrived, not what was decided.
+    expect(prisma.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ message: expect.stringContaining("30.00") }),
+    });
+  });
+
+  it("closes the case when the payment covers the rest, with no amount given at all", async () => {
+    // The control: a fix cannot pass by always going partial. No amount means the whole payable
+    // remainder, which is what every caller did before the field existed.
+    prisma.order_cases.findUnique.mockResolvedValue(decidedCase());
+    prisma.__tx.orders.findUnique.mockResolvedValue(orderWaiting());
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+    expect(result).toEqual({ ok: true });
+    expect(settleRows()).toEqual([
+      expect.objectContaining({ amountMinor: 80_00, idempotencyKey: "case-refund-case-1-settled-vodafone-1" }),
+    ]);
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: { refundStatus: "manual_settled", refundReference: "vodafone-1", refundCloseReason: null },
+    });
+    // The close is the arm that clears the owed figure and its base, and the one that leaves the
+    // order refunded.
+    const close = orderWrites().find((arg: any) => arg?.data?.refundStatus === "refunded");
+    expect(close).toBeTruthy();
+    expect(close.data.refundOwedMinor).toBeNull();
+    expect(close.data.refundSettledBaseMinor).toBeNull();
+  });
+
+  it("refuses an amount over what the row still owes, and names both figures", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue(decidedCase());
+    prisma.__tx.orders.findUnique.mockResolvedValue(orderWaiting());
+
+    const result = await settleManualRefund({
+      caseId: "case-1",
+      adminId: "admin-1",
+      reference: "vodafone-1",
+      amountMinor: 90_00,
+    });
+
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "amount_above_remainder" });
+    const message = String((result as any).message);
+    expect(message).toContain("90.00 EGP");
+    expect(message).toContain("80.00 EGP");
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an amount it cannot read rather than settling the whole decision", async () => {
+    // The field is read here and not at the route, so a caller that sends a figure this function
+    // cannot use is told so. A route that dropped it would settle the whole remainder on the
+    // strength of a field nobody read, which is the defect the row was opened about.
+    prisma.order_cases.findUnique.mockResolvedValue(decidedCase());
+    prisma.__tx.orders.findUnique.mockResolvedValue(orderWaiting());
+
+    for (const amountMinor of [12.5, 0, -30_00]) {
+      const result = await settleManualRefund({
+        caseId: "case-1",
+        adminId: "admin-1",
+        reference: "vodafone-1",
+        amountMinor,
+      });
+      expect(result).toMatchObject({ ok: false, code: 400, reason: "amount_not_payable" });
+      expect(String((result as any).message)).toContain("80.00 EGP");
+    }
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("records a second payment under its own reference, and keys the seller's reversal on the payment", async () => {
+    // The remainder, after a part payment, is a second movement. Two writers key on it: the ledger
+    // row (keyed on the decision alone it would be refused as a duplicate of the first before it
+    // reached any money code, which is the one-way door this shape keeps open) and the seller's
+    // reversal, whose id has to identify the movement rather than the kind of movement - the
+    // seller-ledger writer's own comment records what one id for two movements costs, which is the
+    // second debit dropped as a repeat of the first.
+    //
+    // Two payments on one decision differ in exactly one thing, the reference, so an id that
+    // carries the reference is what makes them two movements. The assertion below is the id the
+    // writer was handed: take the reference off it and this reds, which is the property.
+    const { syncSellerLedgerInTransaction } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    const reversalIds = () =>
+      syncSellerLedgerInTransaction.mock.calls.map((call: any[]) => call[2]?.refundEventId);
+
+    prisma.order_cases.findUnique.mockResolvedValue(decidedCase());
+    prisma.orders.findUnique.mockResolvedValue({ ...orderWaiting(), total: 800, userId: "buyer-1" });
+    // The marker the first payment left, against the base this decision recorded: the 30.00 landed
+    // after the decision, so 50.00 of it is still owed by hand.
+    prisma.__tx.orders.findUnique.mockResolvedValue(
+      orderWaiting({ refundSettledMinor: 30_00, refundSettledBaseMinor: 0 }),
+    );
+
+    const result = await settleManualRefund({
+      caseId: "case-1",
+      adminId: "admin-1",
+      reference: "instapay-2",
+      amountMinor: 50_00,
+    });
+
+    expect(result).toEqual({ ok: true });
+    // The platform's row for the remainder, under its own reference.
+    const rows = settleRows();
+    expect(rows.filter((row: any) => row.entryType === "cod_settlement")).toEqual([
+      expect.objectContaining({ amountMinor: 50_00, idempotencyKey: "case-refund-case-1-settled-instapay-2" }),
+    ]);
+    // It covers the rest, so the case closes - and the marker moves by the payment that was given,
+    // on a row that already carries one.
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalled();
+    expect(markerWrites()[0].data).toMatchObject({ refundSettledMinor: { increment: 50_00 } });
+    // The order's log names the movement, not the kind of movement: the second payment appends its
+    // own event rather than being read as a retry of the first.
+    const logged = (prisma as any).__orderEventRows.filter(
+      (row: any) => row?.kind === "refund_settled" && String(row.idempotencyKey).includes("instapay-2"),
+    );
+    expect(logged).toHaveLength(1);
+    expect(logged[0].data).toMatchObject({ amountMinor: 50_00 });
+    // And the seller's reversal was handed this payment's id, not the decision's.
+    expect(reversalIds()).toEqual(["case-settled:case-1:0:instapay-2"]);
   });
 });
