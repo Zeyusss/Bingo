@@ -1,0 +1,413 @@
+#!/usr/bin/env node
+// Every page that can show an empty state asks the read's status before it states one.
+//
+// The defect this exists to stop is one shape, repeated: a react-query page guards its empty arm
+// with a loading flag (`isLoading ? spinner : "No orders found"`), and `isLoading` is
+// `isPending && isFetching`, so it is false for a read that has been paused with nothing behind it.
+// The empty sentence then prints about a read nobody has heard from. `!isError` is no better: it is
+// true for a paused read as well. The rule and its five answers live in
+// packages/utils/query-read-state.ts, and the fix is that a page asks it rather than a boolean.
+//
+// WHAT THIS COVERS, stated as the population rather than as a verdict. The script prints the
+// number of react-query files it read, the number that carry an empty arm, the number of those that
+// ask the predicate, and the number exempt with the reason attached. A check that covers two of
+// thirty-four arms and prints "ok" is a check that reports success over a population it did not
+// examine, which is the defect it is meant to prevent - so the numbers it does not cover are
+// printed on every run, not only when it fails.
+//
+// AN EXEMPTION IS A CLAUSE, NOT A FILE. Each entry names the exact line it excuses, and the entry
+// dies when that line changes: a substitution at the same line does not inherit the exemption, and
+// an exemption whose clause is gone - because the file was converted, deleted, or edited - is a
+// finding rather than a quiet pass. That is what keeps the list from becoming a record of places
+// the guard cannot see.
+//
+// Exit 1 on a file that carries an arm, does not ask the predicate and is not exempt, and on any
+// exemption that no longer matches. Exit 0 otherwise.
+//
+//     node scripts/check-paused-empty-arms.js [--json]
+const fs = require("node:fs");
+const path = require("node:path");
+
+const ROOT = path.join(__dirname, "..");
+const ROOTS = ["apps/seller-ui/src", "apps/admin-ui/src", "apps/user-ui/src"];
+const PREDICATE = "query-read-state";
+
+// The line that carries the empty arm, as it was when the exemption was written.
+const ARM_CLAUSE = /length\s*===\s*0|===\s*0\s*\?/;
+
+// Files that carry a matched clause and do not ask the predicate yet, each keyed to the exact line
+// it excuses. `unconverted` is debt with a row behind it; `notAnEmptyArm` is the detector matching a
+// length check that states no fact about a read, recorded so the match is visible rather than
+// silently ignored.
+const EXEMPT = new Map([
+  [
+    "apps/admin-ui/src/app/dashboard/chats/page.tsx",
+    {
+      clause: ") : chats.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/admin-ui/src/app/dashboard/events/page.tsx",
+    {
+      clause: ") : table.getRowModel().rows.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/admin-ui/src/app/dashboard/notifications/page.tsx",
+    {
+      clause: ") : filteredNotifications.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/admin-ui/src/app/dashboard/products/page.tsx",
+    {
+      clause: ") : filteredProducts.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/admin-ui/src/app/dashboard/users/page.tsx",
+    {
+      clauses: [
+        { clause: ") : filteredEntities.length === 0 ? (", kind: "unconverted", why: "the admin users table empty state; named for the sweep" },
+        { clause: "{viewDetails.data.shop.products.length === 0 ? (", kind: "unconverted", why: "a sub-list inside the seller drawer, fed by the drawer's own detail query rather than the page's, so converting it needs that query's status; named for the sweep" },
+        { clause: "{viewDetails.data.orders.length === 0 ? (", kind: "unconverted", why: "the drawer's orders sub-list, same detail query as the products list above; named for the sweep" },
+      ],
+    },
+  ],
+  [
+    "apps/admin-ui/src/app/dashboard/verifications/page.tsx",
+    {
+      clause: ") : filteredVerifications.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/admin-ui/src/app/dashboard/withdraw/page.tsx",
+    {
+      clause: ") : sellers.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/seller-ui/src/app/(routes)/dashboard/all-events/page.tsx",
+    {
+      clause: ") : table.getRowModel().rows.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/seller-ui/src/app/(routes)/dashboard/all-products/page.tsx",
+    {
+      clause: ") : table.getRowModel().rows.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/seller-ui/src/app/(routes)/dashboard/create-event/page.tsx",
+    {
+      clauses: [
+        { clause: "return Object.keys(newErrors).length === 0;", kind: "not-an-empty-arm", why: "the length is of the field errors the submit validator collected; it decides whether the form is sent and renders nothing" },
+        { clause: ") : allProducts.length === 0 ? (", kind: "unconverted", why: "the product picker on the create-event form shows its empty state without asking whether the read was paused; named for the sweep, not converted here" },
+        { clause: ") : filteredProducts.length === 0 ? (", kind: "unconverted", why: "the same picker after the search filter, and it says the same thing for two different facts: nothing matched the filter, or nothing was read; named for the sweep" },
+      ],
+    },
+  ],
+  [
+    "apps/seller-ui/src/app/(routes)/dashboard/discount-codes/page.tsx",
+    {
+      clause: ") : discountCodes.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/seller-ui/src/app/(routes)/dashboard/inbox/page.tsx",
+    {
+      clauses: [
+        { clause: "if (!ws || ws.readyState !== WebSocket.OPEN || keys.length === 0) return 0;", kind: "not-an-empty-arm", why: "the length is of the message keys a MARK_AS_SEEN frame would name; nothing rendered means nothing was seen, so no frame goes and the helper returns a count" },
+        { clause: "if (rows.length === 0) return;", kind: "not-an-empty-arm", why: "an early return in the scroll-anchoring effect, which renders nothing at all" },
+        { clause: ") : chats.length === 0 ? (", kind: "unconverted", why: "the seller inbox empty state; named for the sweep" },
+      ],
+    },
+  ],
+  [
+    "apps/seller-ui/src/app/(routes)/dashboard/notifications/page.tsx",
+    {
+      clause: "{filteredNotifications.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/seller-ui/src/app/(routes)/dashboard/page.tsx",
+    {
+      clause: ") : notifications.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/seller-ui/src/app/page.tsx",
+    {
+      clauses: [
+        { clause: "{products?.length === 0 && (", kind: "unconverted", why: "the storefront products strip; named for the sweep" },
+        { clause: "{events?.length === 0 && (", kind: "unconverted", why: "the storefront events strip; named for the sweep" },
+        { clause: "{reviews?.length === 0 && (", kind: "unconverted", why: "the storefront reviews strip; named for the sweep" },
+      ],
+    },
+  ],
+  [
+    "apps/user-ui/src/app/(routes)/cart/page.tsx",
+    {
+      clause: "if (!cart || cart.length === 0) {",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/app/(routes)/inbox/page.tsx",
+    {
+      clauses: [
+        { clause: "if (!ws || ws.readyState !== WebSocket.OPEN || keys.length === 0) return 0;", kind: "not-an-empty-arm", why: "the same MARK_AS_SEEN helper as the seller inbox; the length is of the keys the frame would name" },
+        { clause: "if (rows.length === 0) return;", kind: "not-an-empty-arm", why: "an early return in the scroll-anchoring effect, which renders nothing at all" },
+        { clause: ") : chats.length === 0 ? (", kind: "unconverted", why: "the buyer inbox empty state; named for the sweep" },
+      ],
+    },
+  ],
+  [
+    "apps/user-ui/src/app/(routes)/offers/page.tsx",
+    {
+      clause: ") : displayedProducts.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/app/(routes)/products/page.tsx",
+    {
+      clause: ") : displayedProducts.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/app/(routes)/profile/page.tsx",
+    {
+      clause: ") : filteredNotifications.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/app/(routes)/todays-deals/page.tsx",
+    {
+      clause: ") : displayedProducts.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/app/(routes)/trending/page.tsx",
+    {
+      clause: ") : displayedProducts.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/shared/components/notifications/NotificationDropdown.tsx",
+    {
+      clause: ") : notifications.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/shared/components/profile/FollowingSection.tsx",
+    {
+      clause: "if (categories.length === 0) return 'General Store';",
+      kind: "notAnEmptyArm",
+      why: "the match picks a display label from a category list, not an empty state",
+    },
+  ],
+  [
+    "apps/user-ui/src/shared/components/shippingAddress/index.tsx",
+    {
+      clause: ") : addresses.length === 0 ? (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/shared/modules/product/ProductReviews.tsx",
+    {
+      clause: "{reviews?.length === 0 && (",
+      kind: "unconverted",
+      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
+    },
+  ],
+  [
+    "apps/user-ui/src/shared/modules/seller/seller-profile.tsx",
+    {
+      clauses: [
+        { clause: ") : products?.length === 0 ? (", kind: "unconverted", why: "the seller profile products tab; named for the sweep" },
+        { clause: ") : events?.length === 0 ? (", kind: "unconverted", why: "the seller profile events tab; named for the sweep" },
+        { clause: "{reviews?.length === 0 && (", kind: "unconverted", why: "the seller profile reviews tab, in the same file and a different arm from the products tab above; named for the sweep" },
+      ],
+    },
+  ],
+]);
+
+const walk = (dir, out = []) => {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name === ".next") continue;
+      walk(full, out);
+    } else if (/\.(tsx|ts)$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+};
+
+// EVERY matching line, not the first one. A file can carry several empty arms, and an exemption
+// that names one of them used to excuse the rest by saying nothing about them.
+const clausesOf = (source) => {
+  const out = [];
+  for (const line of source.split("\n")) {
+    if (!ARM_CLAUSE.test(line)) continue;
+    // Every arm, not every distinct text: two arms in one file can read exactly the same, and a
+    // comparison over distinct texts cannot tell the second copy from the first.
+    out.push(line.trim());
+  }
+  return out;
+};
+
+const clauseOf = (source) => clausesOf(source)[0] ?? null;
+
+// An entry may name one clause or a list. A single-clause entry is a list of one, so the comparison
+// below is the same for both and no hand-written reason has to be rewritten to change shape.
+const clausesNamedBy = (entry) => entry.clauses ?? [{ clause: entry.clause, kind: entry.kind, why: entry.why }];
+
+const files = ROOTS.flatMap((r) => walk(path.join(ROOT, r)));
+const queryFiles = [];
+const armFiles = [];
+const asking = [];
+const exempt = [];
+const stale = [];
+const findings = [];
+const seenExempt = new Set();
+
+for (const file of files) {
+  const rel = path.relative(ROOT, file).split(path.sep).join("/");
+  const source = fs.readFileSync(file, "utf8");
+  if (!source.includes("@tanstack/react-query")) continue;
+  queryFiles.push(rel);
+  const clauses = clausesOf(source);
+  if (clauses.length === 0) continue;
+  armFiles.push(rel);
+  const exemption = EXEMPT.get(rel);
+  if (source.includes(PREDICATE)) {
+    asking.push(rel);
+    // Converted but still exempt: the entry is dead weight and would excuse a future regression.
+    if (exemption) stale.push(`${rel}: now asks the predicate, so its exemption is spent`);
+    continue;
+  }
+  if (!exemption) {
+    findings.push(`${rel}: carries an empty arm and does not ask ${PREDICATE}`);
+    continue;
+  }
+  seenExempt.add(rel);
+  const named = clausesNamedBy(exemption);
+  const namedClauses = named.map((n) => n.clause);
+  // Sorted and compared with multiplicity. Two identical arms are two arms: a list that dedupes
+  // cannot see the second copy, which is the first-match defect wearing a different word.
+  const here = [...clauses].sort();
+  const namedSorted = [...namedClauses].sort();
+  if (here.join("\n") !== namedSorted.join("\n")) {
+    const countOf = (list, c) => list.filter((x) => x === c).length;
+    const gained = [...new Set(here)].filter((c) => countOf(here, c) > countOf(namedSorted, c));
+    const lost = [...new Set(namedSorted)].filter((c) => countOf(namedSorted, c) > countOf(here, c));
+    const parts = [];
+    if (gained.length) parts.push(`carries ${gained.map((c) => JSON.stringify(c)).join(", ")} with no exemption naming it`);
+    if (lost.length) parts.push(`no longer carries ${lost.map((c) => JSON.stringify(c)).join(", ")}`);
+    // A clause that was re-described is a gain and a loss in one edit, and reporting only the gain
+    // reads as an appended arm. Both sides, or the message misleads the person fixing it.
+    if (gained.length) {
+      findings.push(`${rel}: ${parts.join(", and ")} - the exemption names ${namedClauses.length} clause(s), the file now carries ${clauses.length}`);
+      continue;
+    }
+    stale.push(`${rel}: ${parts.join(", and ")}`);
+    continue;
+  }
+  exempt.push(rel);
+}
+
+// An exemption that matched nothing at all: the file was deleted, renamed, or lost its arm.
+for (const rel of EXEMPT.keys()) {
+  if (!seenExempt.has(rel)) {
+    if (stale.some((s) => s.startsWith(`${rel}:`))) continue;
+    stale.push(`${rel}: exempt, and no matching clause was found`);
+  }
+}
+
+const json = process.argv.includes("--json");
+const kindsOf = (rel) => clausesNamedBy(EXEMPT.get(rel)).map((n) => n.kind);
+const unconverted = [...EXEMPT.keys()].filter((rel) => kindsOf(rel).includes("unconverted") && exempt.includes(rel));
+const notAnEmptyArm = [...EXEMPT.keys()].filter(
+  (rel) => exempt.includes(rel) && kindsOf(rel).every((k) => k === "not-an-empty-arm"),
+);
+const clausesNamed = exempt.reduce((n, rel) => n + clausesNamedBy(EXEMPT.get(rel)).length, 0);
+const report = {
+  reactQueryFiles: queryFiles.length,
+  filesWithAnEmptyArm: armFiles.length,
+  asking: asking.length,
+  exempt: exempt.length,
+  exemptUnconverted: unconverted.length,
+  exemptNotAnEmptyArm: notAnEmptyArm.length,
+  exemptClauses: clausesNamed,
+  staleExemptions: stale.length,
+  findings: findings.length,
+  findingPaths: findings,
+  stalePaths: stale,
+};
+
+if (json) {
+  process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+} else {
+  console.log(
+    `paused empty arms: ${asking.length} of ${armFiles.length} files that carry a match ask the predicate, ` +
+      `${exempt.length} exempt over ${clausesNamed} named clause(s) ` +
+      `(${unconverted.length} file(s) still carrying an unconverted arm, ${notAnEmptyArm.length} whose every clause is not an empty arm), ` +
+      `${stale.length} stale exemption(s), ${findings.length} finding(s)`,
+  );
+  console.log(`  population: ${queryFiles.length} react-query files read across ${ROOTS.join(", ")}`);
+  for (const rel of exempt) {
+    for (const n of clausesNamedBy(EXEMPT.get(rel))) {
+      console.log(`  ${n.kind}: ${rel} - ${JSON.stringify(n.clause)} - ${n.why}`);
+    }
+  }
+  for (const line of stale) console.log(`  STALE EXEMPTION ${line}`);
+  for (const line of findings) console.log(`  FINDING ${line}`);
+}
+
+process.exit(findings.length || stale.length ? 1 : 0);

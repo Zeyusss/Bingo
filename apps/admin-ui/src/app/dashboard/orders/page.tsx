@@ -15,6 +15,7 @@ import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { hasReleaseRefusal } from "@packages/utils/release-refusal";
 import ReleaseRefusalNote from "./ReleaseRefusalNote";
 import { formatDay } from "@packages/utils/date";
+import { readStateHasAnswer, readStateOf } from "@packages/utils/query-read-state";
 
 type OrdersApiResponse = {
   orders: any[];
@@ -167,7 +168,9 @@ const OrdersPage = () => {
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
-  const { data, isLoading, isError, refetch } = useQuery<
+  // `fetchStatus` beside the other three, because `!isError` is true for a paused read as well: the
+  // empty arm under it printed "No orders found" about a list nobody had read.
+  const { data, isLoading, isError, fetchStatus, refetch } = useQuery<
     OrdersApiResponse,
     Error,
     OrdersApiResponse
@@ -224,6 +227,11 @@ const OrdersPage = () => {
   // The search and the status filter are the server's now: filtering here only
   // ever saw the ten rows of the current page.
   const filteredOrders = orders;
+  // Data present is an answer whatever the fetch is doing; only a read with nothing behind it can
+  // be `paused`, and the empty arm is gated on the read having answered at all. There is no failed
+  // arm in the table: the banner above it already says the read failed and offers the retry, and a
+  // second sentence inside the table would be one failure stated twice on one screen.
+  const ordersState = readStateOf({ data, isLoading, isError, fetchStatus }, (d: any) => !(d?.orders?.length));
   // A page can sit past the end when the data behind it shrinks - the sweep
   // soft-deletes rows, or a filter in another tab moved them - and the pager
   // then says "Page 3 of 2" until something is touched. Clamp on loaded data
@@ -324,7 +332,7 @@ const OrdersPage = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {ordersState === "reading" ? (
               <TableRow>
                 <TableCell colSpan={8} className="text-center py-8">
                   <div className="flex items-center justify-center space-x-2">
@@ -333,7 +341,14 @@ const OrdersPage = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : !isError && filteredOrders.length === 0 ? (
+            ) : ordersState === "paused" ? (
+              <TableRow>
+                <TableCell colSpan={8} className="text-center py-8 text-gray-500">
+                  These orders have not been read yet. They are read again when the connection comes
+                  back.
+                </TableCell>
+              </TableRow>
+            ) : readStateHasAnswer(ordersState) && filteredOrders.length === 0 ? (
               <TableRow>
                 <TableCell
                   colSpan={8}
