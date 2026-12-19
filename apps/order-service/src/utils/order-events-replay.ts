@@ -95,7 +95,7 @@ export const summariseReplayFindings = (
    * the line says how many. Zero is the ordinary night and stays out of the sentence.
    */
 ): { contradicting: number; silent: number; structural: number; heals: number; summary: string } => {
-  const { orders, compared, findings, heals } = replay;
+  const { orders, compared, findings, heals, excludedFixtures } = replay;
   const contradictingKinds = new Set(["status", "deliveryStatus", "refundSettledMinor"]);
   const contradicting = findings.filter((finding) => contradictingKinds.has(finding.kind)).length;
   const silent = findings.filter((finding) => finding.kind === "log-silent").length;
@@ -116,10 +116,16 @@ export const summariseReplayFindings = (
   // could believe that was repaired, so the line says how many, and says nothing on the
   // ordinary night when the count is zero.
   const healed = heals > 0 ? `; ${heals} log(s) healed to their version` : "";
+  // Rows left out because they are fixtures rather than the product's (see FIXTURE_SESSION_MARKER).
+  // Said out loud, because a filtered baseline that does not name its filter reads as a clean one.
+  const excluded =
+    excludedFixtures > 0
+      ? `; ${excludedFixtures} fixture-marked order(s) left out (sessionId starts with mizan-)`
+      : "";
   const summary =
     `${findings.length} finding(s) across ${ordersWithFindings} order(s): ${contradicting} where the log contradicts the row, ` +
     `${silent} where the log never named the column, ${structural} structural. ${compared} of ${orders} order(s) ` +
-    `compared, ${withoutEvents} carry no events and were not compared - ${named.join(", ")}${
+    `compared, ${withoutEvents} carry no events and were not compared${excluded} - ${named.join(", ")}${
       findings.length > namedLimit ? `, and ${findings.length - namedLimit} more` : ""
     }${healed}`;
   return { contradicting, silent, structural, heals, summary };
@@ -145,6 +151,12 @@ export type ProjectionDrift = {
 
 export type ProjectionReplay = {
   orders: number;
+  /**
+   * Orders left out of the comparison because they are fixtures rather than the product's rows
+   * (see FIXTURE_SESSION_MARKER). Reported, never silently dropped: a baseline that excludes rows
+   * has to say how many, or the next reader cannot tell a quiet night from a filtered one.
+   */
+  excludedFixtures: number;
   compared: number;
   findings: ProjectionDrift[];
   /** Log rows that say the writer moved a row's version up to its log's next number. */
@@ -158,11 +170,25 @@ export type ReplayOptions = {
   orderId?: string;
 };
 
+/**
+ * A fixture is not the product's row.
+ *
+ * Every fixture this lane builds is marked in the `sessionId` (`mizan-<run>-...`), and those rows
+ * are driven, mutated and deleted by hand - so a replay that counts them reports drift about an
+ * experiment rather than about the product, and its baseline moves every time another lane runs.
+ * They are left out of the comparison here rather than deleted anywhere, because a lane loses its
+ * fixtures mid-run if they are cleaned up, and the count travels back so the exclusion is never
+ * invisible. A caller naming one order explicitly still gets that order replayed: an ask about a
+ * row is an ask about that row, fixture or not.
+ */
+const FIXTURE_SESSION_MARKER = /^mizan-/i;
+
 export const findProjectionDrift = async (db: any, options: ReplayOptions = {}): Promise<ProjectionReplay> => {
-  const orders: any[] = await db.orders.findMany({
+  const read: any[] = await db.orders.findMany({
     where: options.orderId ? { id: options.orderId } : {},
     select: {
       id: true,
+      sessionId: true,
       status: true,
       deliveryStatus: true,
       stateVersion: true,
@@ -177,7 +203,12 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
     ...(options.limit ? { take: options.limit } : {}),
   });
 
-  if (orders.length === 0) return { orders: 0, compared: 0, findings: [], heals: 0 };
+  const orders = options.orderId
+    ? read
+    : read.filter((order) => !FIXTURE_SESSION_MARKER.test(String(order.sessionId ?? "")));
+  const excludedFixtures = read.length - orders.length;
+
+  if (orders.length === 0) return { orders: 0, compared: 0, findings: [], heals: 0, excludedFixtures };
 
   // One read for the whole page, then grouped in memory: a per-order query turns a
   // replay of a large table into a round trip per row, which is how a nightly check
@@ -406,5 +437,5 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
     }
   }
 
-  return { orders: orders.length, compared, findings, heals };
+  return { orders: orders.length, compared, findings, heals, excludedFixtures };
 };

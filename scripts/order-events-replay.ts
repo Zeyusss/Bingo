@@ -42,9 +42,18 @@ const main = async (): Promise<number> => {
     return 2;
   }
 
-  const { orders, compared, findings } = replay;
+  const { orders, compared, findings, excludedFixtures } = replay;
 
   if (orders === 0) {
+    // A page that held rows and compared none of them is not an empty table, and saying so is
+    // the whole difference between an operator checking the data and an operator believing the
+    // instrument: with a small --limit, one fixture row in the page reaches this branch.
+    if (excludedFixtures > 0 && !orderId) {
+      console.log(
+        `Nothing to compare: the page held ${excludedFixtures} order(s) and all of them were fixture-marked (sessionId starts with mizan-).`,
+      );
+      return 0;
+    }
     console.log(orderId ? `No order ${orderId}.` : "No orders to replay.");
     return 0;
   }
@@ -55,10 +64,19 @@ const main = async (): Promise<number> => {
     console.log(
       `Every order agrees with its log: ${compared} of ${orders} compared` +
         (compared < orders ? ` (${orders - compared} carry no events)` : "") +
+        (excludedFixtures > 0
+          ? ` (${excludedFixtures} fixture-marked order(s) left out: sessionId starts with mizan-)`
+          : "") +
         ".",
     );
   } else {
-    console.log(`${findings.length} finding(s) across ${orders} order(s):\n`);
+    console.log(
+      `${findings.length} finding(s) across ${orders} order(s)` +
+        (excludedFixtures > 0
+          ? ` (${excludedFixtures} fixture-marked order(s) left out: sessionId starts with mizan-)`
+          : "") +
+        ":\n",
+    );
     for (const finding of findings) {
       const event = finding.lastEvent
         ? ` [last event seq ${finding.lastEvent.seq} ${finding.lastEvent.kind} ${finding.lastEvent.at ?? "no time"} by ${finding.lastEvent.actorType ?? "unknown"}]`

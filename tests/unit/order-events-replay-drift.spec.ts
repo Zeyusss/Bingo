@@ -423,7 +423,16 @@ describe("the nightly summary", () => {
     const findings = [{ orderId: ORDER, kind: "seq-gap" as const, column: null, derived: null, detail: "hole", lastEvent: null }];
     // `heals: 0` because this case is about the buckets, not about repairs: a replay object that
     // omits the field is not a replay object at all, and the type-check job says so.
-    const { contradicting, structural, summary } = summariseReplayFindings({ orders: 1, compared: 1, findings, heals: 0 });
+    // `excludedFixtures: 0` because this case is about the buckets and not about the filter:
+    // a replay object that omits a required field is not a replay object at all, and jest
+    // transpiles without saying so - the type-check job is what refuses it.
+    const { contradicting, structural, summary } = summariseReplayFindings({
+      orders: 1,
+      compared: 1,
+      findings,
+      heals: 0,
+      excludedFixtures: 0,
+    });
     expect(contradicting).toBe(0);
     expect(structural).toBe(1);
     expect(summary).toMatch(/1 structural/);
@@ -482,5 +491,60 @@ describe("the nightly summary", () => {
     // @ts-expect-error a findings array is not a replay: the counts cannot be left out
     const call = () => summariseReplayFindings(findings, 10);
     expect(call).toThrow(TypeError);
+  });
+});
+
+// A fixture is not the product's row. The landing database carries orders this lane built and
+// drove, marked in the sessionId, and a replay that counted them would report drift about an
+// experiment - and its baseline would move every time another lane ran. The exclusion has to be
+// visible (the count travels on the result) and escapable (an explicit order id is replayed), or
+// it is a filter nobody can audit.
+describe("fixture-marked rows", () => {
+  const FIXTURE = "64b7f0f0f0f0f0f0f0f0f0f3";
+
+  it("leaves a fixture out of the comparison and says how many it left out", async () => {
+    const result = await findProjectionDrift(
+      db(
+        [
+          row({ status: "Paid", deliveryStatus: "Shipped" }),
+          row({ id: FIXTURE, sessionId: "mizan-1747-a", status: "Paid", deliveryStatus: "Ordered" }),
+        ],
+        [
+          event(ORDER, 1, "order_placed"),
+          event(ORDER, 2, "payment_settled"),
+          event(ORDER, 3, "shipped"),
+          event(FIXTURE, 1, "order_placed"),
+        ],
+      ),
+    );
+    expect(result.orders).toBe(1);
+    expect(result.excludedFixtures).toBe(1);
+    expect(result.findings.map((finding) => finding.orderId)).not.toContain(FIXTURE);
+    const { summary } = summariseReplayFindings(result);
+    expect(summary).toMatch(/1 fixture-marked order\(s\) left out/);
+  });
+
+  it("replays a fixture when a caller names it, because an ask about a row is an ask about that row", async () => {
+    const result = await findProjectionDrift(
+      db(
+        [row({ id: FIXTURE, sessionId: "mizan-1747-a", status: "Paid", deliveryStatus: "Ordered" })],
+        [event(FIXTURE, 1, "order_placed")],
+      ),
+      { orderId: FIXTURE },
+    );
+    expect(result.orders).toBe(1);
+    expect(result.excludedFixtures).toBe(0);
+    // Compared, not skipped: the row's column says Paid and its log holds only the placement, so
+    // the replay has something to say about it - which is the point of the escape.
+    expect(result.findings.length).toBeGreaterThan(0);
+    expect(result.findings.every((finding) => finding.orderId === FIXTURE)).toBe(true);
+  });
+
+  it("says nothing about fixtures when the set holds none", async () => {
+    const result = await findProjectionDrift(
+      db([row({ status: "Paid", deliveryStatus: "Shipped" })], [event(ORDER, 1, "order_placed"), event(ORDER, 2, "payment_settled"), event(ORDER, 3, "shipped")]),
+    );
+    expect(result.excludedFixtures).toBe(0);
+    expect(summariseReplayFindings(result).summary).not.toMatch(/fixture-marked/);
   });
 });
