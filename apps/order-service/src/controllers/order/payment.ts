@@ -1451,6 +1451,16 @@ export const createPaymentSession = async (
               Math.max(0, orderTotalBeforeDiscount - shopDiscount),
             );
 
+            // The whole-table replay in utils/order-events-replay.ts decides which rows
+            // are the product's by inclusion: a row whose sessionId is a bare UUID is
+            // compared, and every other shape is left out as a fixture. A replay given a
+            // single orderId compares that row whatever its shape. The inclusion rule is
+            // safe only while this is the one place a product row is created and it writes
+            // the minted id, so a second create path, or a placeholder here, silently drops
+            // real orders out of the nightly comparison. The fix is a field on the row
+            // that says which it is; this comment and the spec below are the guard that
+            // keeps the current rule safe until then, not the fix.
+            // order-session-id-create-site.spec.ts holds this line to that.
             let placed: any;
             try {
               placed = await tx.orders.create({
