@@ -648,7 +648,24 @@ export default function CaseRefundPanel({
   // The payer first, then the three answers: the ledger recorded one, it recorded none, or it did not
   // answer. The rule lives in `order-refund-state.ts` beside the card's, so the two surfaces cannot
   // hold two copies of it and a test can ask each reader what it says (row 2651).
-  const settledWord = (status?: string | null): string => casePanelRefundWord(status, handPayoutRecorded);
+  // What the ledger says a person has paid against this decision, and whether that is part of it.
+  //
+  // The settle route takes an amount, so a hand payout can be smaller than the decision and the
+  // remainder stays owed. That row carries a payer AND an outstanding figure at once, which before
+  // the amount existed could not happen: a hand payout was whole or nothing, so the waiting arms
+  // could say "not paid out yet" without contradicting the ledger. They can now, and on this row
+  // they did - the card read "Amount to pay the buyer 50.00 EGP" beside "Refund paid by hand" over
+  // a sentence saying the refund "has not been paid out yet", about 30.00 that had been paid.
+  //
+  // The paid figure is the decision less what is still owed, which is the same arithmetic the
+  // settle route prices with (`caseHandRefundPrice`), so the sentence and the cell cannot disagree
+  // about how much of the decision went back. Gated on the ledger's own answer: a waiting row with
+  // no ledger row owes the whole decision and keeps the sentence that says so.
+  const paidTowardDecisionMinor =
+    payableMinor !== null ? Math.max(0, decisionMinor - payableMinor) : 0;
+  const partlyPaid = handPayoutRecorded === true && payableMinor !== null && paidTowardDecisionMinor > 0;
+  const settledWord = (status?: string | null): string =>
+    casePanelRefundWord(status, handPayoutRecorded, partlyPaid);
   // A row this screen cannot price still has one exit on this screen: when the order reads
   // "refunded" the settle route closes the case without a figure (case-decision.ts, the
   // refunded branch, which runs before it prices anything and answers
@@ -1149,7 +1166,15 @@ export default function CaseRefundPanel({
                             // pointer to it here made the same refusal the third time on one
                             // screen, in a paragraph that is about the missing figure.
                             : "")
-                    : "This order's refund was decided by hand and has not been paid out yet. The money moves outside this dashboard: pay the buyer, then record it here."}
+                    : partlyPaid
+                      // Both facts are real on this row, so the sentence says both rather than
+                      // picking one: the payer is on the ledger and the remainder is still owed.
+                      // The qualifier travels with the figure it belongs to, so "50.00 EGP is
+                      // still owed" cannot be read as the whole decision.
+                      ? `This order's refund was decided by hand, and part of it has been paid: ${formatEgp(
+                          paidTowardDecisionMinor / 100,
+                        )} is recorded as paid, and ${formatEgp(payableMinor / 100)} is still owed. The money moves outside this dashboard: pay the buyer the rest, then record it here.`
+                      : "This order's refund was decided by hand and has not been paid out yet. The money moves outside this dashboard: pay the buyer, then record it here."}
           </p>
         ) : recorded ? null : taken ? (
           // Someone else settled it while this page was open: the money is recorded,

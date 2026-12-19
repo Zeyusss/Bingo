@@ -1086,3 +1086,77 @@ it("offers no close on a row the read says was settled by another case", async (
   expect(screen.queryByText("Close without a hand payout")).toBeNull();
   expect(screen.queryByText(/can be closed from here without a hand payout/)).toBeNull();
 });
+
+// A hand payout can be smaller than the decision: the settle route takes an amount, so a person can
+// pay part of it and leave the rest owed. That row carries a payer on the ledger AND an outstanding
+// figure at once, which could not happen while a hand payout was whole-or-nothing - and the panel
+// printed "Refund paid by hand" beside "Amount to pay the buyer 50.00 EGP" over a sentence saying the
+// refund "has not been paid out yet", about the 30.00 somebody had paid.
+const partialCase = () =>
+  panelBody(handCase({ decisionAmountMinor: 8000, refundOwedMinor: 8000 }), {
+    orderRefundStatus: "manual_pending",
+    refundSettledMinor: 3000,
+    refundSettledBaseMinor: 0,
+    refundSettledAt: "2026-12-10T06:00:00.000Z",
+    handPayoutRecorded: true,
+  });
+
+const cellUnder = (label: string): string =>
+  screen.getByText(label).parentElement?.querySelector("dd")?.textContent ?? "";
+
+it("names the payer and the remainder on a hand refund a person paid part of", async () => {
+  getMock.mockResolvedValue(partialCase());
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
+
+  // The payer is real and the remainder is real, so the screen says both rather than picking one.
+  expect(cellUnder("Refund state")).toBe("Refund partly paid by hand");
+  expect(cellUnder("Amount to pay the buyer")).toBe("50.00 EGP");
+  // Each figure carries the word it belongs to: the paid part is what the ledger records, and the
+  // qualifier sits on the figure that is still owed rather than floating beside it.
+  expect(
+    screen.getByText(
+      /part of it has been paid: 30\.00 EGP is recorded as paid, and 50\.00 EGP is still owed/,
+    ),
+  ).toBeTruthy();
+  // The sentence this row used to print claimed nothing had been paid, about money that had.
+  expect(screen.queryByText(/has not been paid out yet/)).toBeNull();
+});
+
+it("keeps the not-paid-yet sentence on a waiting row the ledger names no payer for", async () => {
+  // The same row with no payout behind it: nothing of this decision has gone back, so the sentence
+  // that says so is true and the partial word would be a claim about money nobody sent.
+  getMock.mockResolvedValue(
+    panelBody(handCase({ decisionAmountMinor: 8000, refundOwedMinor: 8000 }), {
+      orderRefundStatus: "manual_pending",
+      refundSettledMinor: 0,
+      refundSettledBaseMinor: 0,
+      handPayoutRecorded: false,
+    }),
+  );
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
+
+  expect(cellUnder("Refund state")).toBe("Refund by hand");
+  expect(cellUnder("Amount to pay the buyer")).toBe("80.00 EGP");
+  expect(screen.getByText(/has not been paid out yet/)).toBeTruthy();
+  expect(screen.queryByText(/part of it has been paid/)).toBeNull();
+});
+
+it("keeps the paid-by-hand word when the decision is covered, not partly paid", async () => {
+  // A case moved back to waiting with its payout already on the ledger: the whole decision went
+  // back, so nothing is owed and the word may not become "partly".
+  getMock.mockResolvedValue(
+    panelBody(handCase({ decisionAmountMinor: 8000, refundOwedMinor: 8000 }), {
+      orderRefundStatus: "manual_pending",
+      refundSettledMinor: 8000,
+      refundSettledBaseMinor: 0,
+      handPayoutRecorded: true,
+    }),
+  );
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+
+  expect(cellUnder("Refund state")).toBe("Refund paid by hand");
+  expect(screen.queryByText(/part of it has been paid/)).toBeNull();
+});
