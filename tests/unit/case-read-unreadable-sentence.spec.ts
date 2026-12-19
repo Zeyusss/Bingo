@@ -123,6 +123,34 @@ describe("a case the database cannot convert", () => {
     expect(message).not.toMatch(/in the database/);
   });
 
+  it("sends an admin to the dashboard by name, because the route cannot know which screen asked", async () => {
+    // `GET /cases/:orderId` is called from two admin screens - the cases dashboard, where the panel
+    // is, and the admin order page, where it is not. The sentence said "on this screen", which was
+    // true on the page it was written from and false on the other one: an admin whose case read
+    // failed on an order was told to use a panel that is not on that screen. The destination is
+    // true from both, and the buyer's half of this pair is the case above.
+    db.order_cases.aggregateRaw.mockRejectedValue(conversionFailure());
+    const res = makeRes();
+
+    await getCase(
+      { params: { orderId: ORDER_ID }, user: { id: "admin-1", role: "admin" } } as any,
+      res,
+      jest.fn(),
+    );
+
+    const message = bodyOf(res).message;
+    // The sidebar's own words, not ours: the entry at `/dashboard/cases` reads "Cases to decide",
+    // and a sentence naming the place in our words is one step short of the fix - the reader has to
+    // be able to look up and see it. If that label ever changes, this line reds, which is what
+    // keeps the sentence pointing at something a person can find.
+    expect(message).toContain("on the Cases to decide page in the dashboard");
+    expect(message).not.toMatch(/on this screen/);
+    expect(message).not.toMatch(/cases dashboard/);
+    // Still the two steps, and still not the panel as the repair.
+    expect(message).toMatch(/repaired in the database/);
+    expect(message).toMatch(/recorded in the unreadable cases panel/);
+  });
+
   it("names the case when the route knows which one it is", async () => {
     db.order_cases.aggregateRaw.mockRejectedValue(conversionFailure());
     const res = makeRes();
