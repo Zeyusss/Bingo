@@ -3,15 +3,18 @@
  */
 // The cases queue names an order by its number, the way every other screen does.
 //
-// The route has sent `orderNumber` beside `orderId` since the numbers landed - its own comment
-// says why ("so a support agent reading this queue and a buyer reading their order are naming one
-// order with one word") - and this page ignored it and printed six characters of the id. That is
-// the same defect the reconciliation queue had one screen over: the field was on the wire and the
-// screen did not read it.
+// This page printed six characters of the order's id, and the fix is that it now names the order
+// through `orderReferenceOf` like every other screen.
 //
-// Display only, unlike the reconciliation queue: the payload already carries the column, so there
-// is no select to guard here, and the case that would red if the field were dropped again is the
-// one below, which renders a row with a number and reads the link's name.
+// What this file cannot prove, and does not: that the number reaches it. The first version of this
+// header claimed the route had sent `orderNumber` beside `orderId` since the numbers landed, citing
+// a comment in `cases.ts` - but that comment belongs to `listSellerHelpRequests`, a different
+// handler that sends a formatted `orderRef`, and `listCases` (the handler behind
+// `GET /order/api/cases`) selected neither the column nor the field. So the page read a field
+// nothing sent, every row fell back to the id fragment, and this spec passed anyway because it
+// mocks the transport and hands the page a number. The select and the response are pinned in
+// `cases-queue-sends-order-number.spec.ts`; what is left here is display, and the case below reds
+// if the cell stops reading the number a row carries.
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 const getMock = jest.fn();

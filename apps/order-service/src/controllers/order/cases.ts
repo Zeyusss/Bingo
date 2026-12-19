@@ -1271,7 +1271,7 @@ export const listCases = async (req: Request, res: Response, next: NextFunction)
     const orders = orderIds.length
       ? await prisma.orders.findMany({
           where: { id: { in: orderIds } },
-          select: { id: true, openCaseId: true },
+          select: { id: true, openCaseId: true, orderNumber: true },
         })
       : [];
     const orderById = new Map((orders ?? []).map((order: any) => [String(order.id), order]));
@@ -1287,6 +1287,13 @@ export const listCases = async (req: Request, res: Response, next: NextFunction)
         // Null rather than the row's own id when the mark is this case's: a row cannot
         // read as held by itself.
         heldByAnotherCaseId: mark && mark !== String(row.id) ? mark : null,
+        // The number the buyer's page prints, which is what the queue's Order cell names a
+        // case by. The screen read `orderNumber` off the row from the day that cut landed
+        // and this select never asked the order for it, so every row fell back to six
+        // characters of the id and nothing said so: a field the screen reads and the route
+        // does not send is a screen that looks finished. Null, not a fragment, when the
+        // order predates the numbers - the screen holds that fallback, in one place.
+        orderNumber: order?.orderNumber ?? null,
       };
     });
     return res.status(200).json({ cases: rows, page, total, totalPages: Math.max(1, Math.ceil(total / limit)) });
