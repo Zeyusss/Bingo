@@ -147,6 +147,38 @@ it("asks each row the question its own kind calls for", async () => {
   expect(screen.queryByText(/Have you already refunded the buyer by hand\?/)).toBeNull();
 });
 
+// The shape between the two cases around it, and the one my gate broke: a card row that carries a
+// figure AND a payment intent has both controls, so it can open the provider-only dialog, which
+// renders no reference field - and a gate keyed on the row's figure disabled "Check provider" there
+// with nothing on screen that could enable it. Measured on the rendered page at 1a633eb89:
+// disabled=true, referenceField=absent. The route answers providerOnly before it reads a
+// reference, so this arm never needed one. Drive: pass settleNeedsReference(row) on this arm too
+// and the first assertion fails.
+it("checks a priced card refund at the provider, and that arm needs no reference", async () => {
+  await mount([row({
+    paymentMethod: "Credit Card",
+    refundStatus: "unverified",
+    refundOwedMinor: 20000,
+    settleKind: "confirm_provider_first",
+    canSettle: true,
+    canConfirmProvider: true,
+    refundPriceMissing: false,
+  })]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Check provider refund" }));
+  const check = await screen.findByRole("button", { name: /^Check provider$/ });
+  expect((check as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByLabelText(/Transfer or receipt reference/)).toBeNull();
+
+  post.mockResolvedValue({ data: { settled: true, providerRefund: true, amountMinor: 20000 } });
+  fireEvent.click(check);
+  await waitFor(() => expect(post).toHaveBeenCalledWith(
+    "/order/api/admin-settle-refund/66f1a2b3c4d5e6f708091234",
+    { providerOnly: true },
+    { requestOptions: { quiet: true } },
+  ));
+});
+
 it("checks an unpriced card refund at the provider without offering a hand payout", async () => {
   await mount([row({
     paymentMethod: "Credit Card",
@@ -209,6 +241,53 @@ it("refuses the click until a reference is typed, then sends it trimmed", async 
 // Drive: drop the acknowledgeUnverified spread from the settle body and the route refuses every
 // press from this screen; give the row the kind's own sentence and it tells an admin the provider
 // may already have sent a refund nobody has read.
+// The reference is required where the route requires it, and the route requires it whenever the
+// row still owes money - not only on the hand-payout kind. A confirm-first row that owes a figure
+// used to open with "Record it" enabled and an empty field, so the only thing refusing the click
+// was the route, one round trip later. Drive: put the gate back on `settleKind === "pay_by_hand"`
+// and the first assertion below fails, because this row's kind is confirm_provider_first.
+it("refuses the click on a confirm-first row that owes money until a reference is typed", async () => {
+  await mount([
+    row({
+      id: "unverified-1",
+      orderNumber: "ORD-1044",
+      refundStatus: "unverified",
+      settleKind: "confirm_provider_first",
+      refundOwedMinor: 20000,
+      refundedMinor: 0,
+    }),
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Confirm, then record it" }));
+  const record = await screen.findByRole("button", { name: "Record it" });
+  expect((record as HTMLButtonElement).disabled).toBe(true);
+
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), {
+    target: { value: "bank-778812" },
+  });
+  expect((screen.getByRole("button", { name: "Record it" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+// The other half, so the case above is not "the button is always disabled": a row the screen has no
+// figure for keeps the button live, because the route prices a row this screen cannot and the route
+// is the guard. Drive: make the predicate disable on a null reading too and this case fails.
+it("leaves the button live on a row the screen has no figure for", async () => {
+  await mount([
+    row({
+      id: "no-figure",
+      orderNumber: "ORD-1044",
+      refundStatus: "manual",
+      settleKind: "confirm_provider_first",
+      refundOwedMinor: null,
+      refundedMinor: 0,
+    }),
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Confirm, then record it" }));
+  const record = await screen.findByRole("button", { name: "Record it" });
+  expect((record as HTMLButtonElement).disabled).toBe(false);
+});
+
 it("sends the acknowledgement an unverified row needs, beside the reference", async () => {
   await mount([
     row({
