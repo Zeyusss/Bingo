@@ -35,7 +35,7 @@ jest.mock("@packages/libs/job-runs", () => ({
     recordJobRun(...(args as [string, any]));
     return jobRunGate ?? Promise.resolve();
   },
-  // scheduleJob marks a run as in flight for the cron dashboard (row 1387),
+  // scheduleJob marks a run as in flight (row 290), which the cron dashboard reads,
   // so a mock of this module has to carry these two or every registered job
   // throws.
   recordJobStart: jest.fn(),

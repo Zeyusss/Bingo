@@ -105,7 +105,7 @@ jest.mock("@packages/libs/prisma", () => {
 jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn() }));
 jest.mock("@packages/libs/job-runs", () => ({
   recordJobRun: jest.fn(),
-  // scheduleJob marks a run as in flight for the cron dashboard (row 1387), so a
+  // scheduleJob marks a run as in flight (row 290), which the cron dashboard reads, so a
   // mock of this module has to carry those two or every registered job throws.
   recordJobStart: jest.fn(),
   clearJobStart: jest.fn(),

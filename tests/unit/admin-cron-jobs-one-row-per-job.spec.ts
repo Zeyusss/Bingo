@@ -24,7 +24,7 @@ jest.mock("@packages/libs/job-runs", () => ({
   // Nothing is in flight in these cases; they are about joining two spellings of
   // one job's id.
   getJobStartedAt: jest.fn(async () => null),
-  // scheduleJob marks a run as in flight for the cron dashboard (row 1387),
+  // scheduleJob marks a run as in flight (row 290), which the cron dashboard reads,
   // so a mock of this module has to carry these two or every registered job
   // throws.
   recordJobStart: jest.fn(),

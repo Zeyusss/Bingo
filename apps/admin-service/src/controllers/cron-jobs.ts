@@ -199,7 +199,7 @@ type CronJobRow = {
   intervalMs: number | null;
   // When the run in flight started, for the row that reads Running. A run is
   // recorded only when it finishes, so without this a slow run measured from the
-  // last completed one reads Overdue while it is working (row 1387).
+  // last completed one reads Overdue while it is working.
   runningSince: string | null;
   errorMessage?: string;
   // What the last run reported about its own work, when it reported anything. A

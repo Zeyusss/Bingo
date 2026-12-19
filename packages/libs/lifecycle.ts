@@ -131,8 +131,8 @@ export const scheduleJob = (
     job.running += 1;
     // Published so the cron dashboard can tell a run that is working from a job
     // that stopped: the run itself is only recorded when it finishes, and a slow
-    // run measured from the last completed one reads late while it is fine
-    // (row 1387). Not awaited: a Redis hiccup must not delay the job. The mark is
+    // run measured from the last completed one reads late while it is fine.
+    // Not awaited: a Redis hiccup must not delay the job. The mark is
     // refreshed for as long as the run is alive, so it survives a run longer than
     // its own interval and stops being believed within about three minutes of a
     // process dying, whichever cadence the job runs on.
