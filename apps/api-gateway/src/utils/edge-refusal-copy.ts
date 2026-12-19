@@ -16,9 +16,17 @@
 // Kept out of `main.ts` so the words can be read and checked without booting a server, which is
 // what lets the money-refusal case cover them with the same ban it applies to the module.
 export const EDGE_REFUSALS = {
-  /** The body could not be parsed. Nothing downstream ran. */
+  /**
+   * The body could not be parsed. Nothing downstream ran.
+   *
+   * This is the one arm of the three that cannot name a control: the gateway refuses before it
+   * knows which page asked, and the apps behind it share no control to point at. What it can
+   * name is the action the reader just took, which is the control that exists on every one of
+   * those pages. "Reload the page" was not that: a reload re-renders the page that built the
+   * body and builds the same body again, so it changed nothing in the state that produced this.
+   */
   bodyUnreadable:
-    "We could not read this request, so nothing was done with it. Reload the page and try again.",
+    "We could not read this request, so nothing was done with it. Try that again.",
   /**
    * The body was over the parser's limit. Same arm as above with a different cause, and the one
    * next step that is true for the shapes that reach it is about the attachment.

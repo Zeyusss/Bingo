@@ -754,10 +754,14 @@ export const repairVerificationStatus = async (
     //   unreadable one.
     const storedValue = typeof stored.value === "string" ? stored.value : null;
     if (stored.error) {
+      // The repair control sits inside the seller's details panel, and that panel is read once when
+      // it opens: a refusal leaves it showing what it showed before, so "reload the seller" named
+      // an action with no control behind it. Closing the panel and opening the seller again is the
+      // read this refusal wants, and both halves are on the screen the admin is already on.
       return res.status(409).json({
         success: false,
         message:
-          "The stored verification status could not be read, so nothing was written. Reload the seller and check the row before trying again.",
+          "The stored verification status could not be read, so nothing was written. Close this panel and open the seller again before trying the repair.",
       });
     }
     if (!storedValue || (VERIFICATION_STATUSES as readonly string[]).includes(storedValue)) {

@@ -30,7 +30,7 @@ const SITES: { site: string; sentence: string }[] = [
   { site: "checkout.ts and payment.ts - the checkout was started by a different account", sentence: "This checkout was started from a different account, so it cannot be used here. Nothing was charged from this page. Sign in with the account you started it with." },
   { site: "withdrawals.ts - a repeated request from this shop that asks for something different", sentence: "This did not go through: it repeats an earlier withdrawal you asked for, but with a different amount or destination. Nothing new was created and nothing was changed. Start the request again from this page." },
   { site: "withdrawals.ts - another shop's request is holding the id this one sent", sentence: "This request was not created and nothing was changed. Start it again from this page." },
-  { site: "checkout.ts and payment.ts - the request carried no checkout to act on", sentence: "We could not tell which checkout this was, so nothing was charged and no order was placed. Reload the page and try again; if it still does not work, start a new checkout from your cart." },
+  { site: "checkout.ts and payment.ts - the request carried no checkout to act on", sentence: "We could not tell which checkout this was, so nothing was charged and no order was placed. Go back to your cart and start the checkout again." },
   { site: "payment.ts - the same on the route that reports whether a payment went through", sentence: "We could not tell which checkout this is, so this page cannot confirm whether your payment went through. Check your orders, where the order shows whether it did. If that does not make it clear, use the contact page and tell us when you paid." },
   { site: "withdrawals.ts - another request from this shop is in flight", sentence: "Another withdrawal from this shop is in progress right now, so this one was not started and nothing was changed. Try again in a moment." },
   { site: "cases.ts - a buyer's report met another change to the order at the same moment", sentence: "Something else changed this order while your report was on its way, so the report was not filed and nothing was changed. Send it again, and add the photos again if you attached any." },
@@ -64,7 +64,7 @@ const SITES: { site: string; sentence: string }[] = [
  * route lands.
  */
 const EDGE_SITES: { site: string; sentence: string }[] = [
-  { site: "main.ts - the request body could not be parsed", sentence: "We could not read this request, so nothing was done with it. Reload the page and try again." },
+  { site: "main.ts - the request body could not be parsed", sentence: "We could not read this request, so nothing was done with it. Try that again." },
   { site: "main.ts - the request body was over the parser's limit", sentence: "This request was too large, so none of it was acted on. If you attached a file, send a smaller one and try again." },
   { site: "main.ts - an error the gateway did not expect", sentence: "Something went wrong on our side before this request went anywhere, so nothing was done with it. Try again in a moment." },
 ];
@@ -157,6 +157,28 @@ describe("the refusals a money screen sends", () => {
     // dead end, and one that promises a person is a promise this path does not keep.
     for (const { sentence } of [...SITES, ...EDGE_SITES]) {
       expect(sentence).not.toMatch(/support|contact us|our team|a person|an agent/i);
+    }
+  });
+
+  it("sends the reader to a control, not to a reload", () => {
+    // The class this holds: an instruction that cannot change the state that produced it. A
+    // refusal is answered on a page that has already read what it read, so "reload the page and
+    // try again" is either a no-op - the page re-reads the same URL and lands on the same screen,
+    // which is exactly what the checkout does with its session id - or a second telling of a
+    // control that is already on the screen. Each of these three now names the thing that does
+    // something: the cart on the checkout, the action the reader just took on the gateway, and
+    // the seller's own panel on the admin repair.
+    //
+    // Out of this set's reach and named so the next reader knows: `CASE_NOTE_UNRECOGNISED_STATUS`
+    // in `apps/order-service/src/controllers/order/cases.ts` still tells a buyer to reload, and
+    // that one is not settled the same way - there the reload is what re-reads a case status this
+    // build does not recognise. It is not in `MONEY_REFUSALS` or `EDGE_REFUSALS`, so this ban
+    // does not cover it, and widening the ban means answering that case first.
+    for (const { site, sentence } of [...SITES, ...EDGE_SITES]) {
+      expect({ site, reload: /reload|refresh the page/i.test(sentence) }).toEqual({
+        site,
+        reload: false,
+      });
     }
   });
 });
