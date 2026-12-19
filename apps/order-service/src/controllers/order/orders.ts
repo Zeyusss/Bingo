@@ -7554,6 +7554,9 @@ const cancelledMessage = (
   // toast was the one place that did not, so the screen said the money was back
   // while the row underneath said nothing had happened (row 599).
   unrecorded = false,
+  // The same fact the notification carries: the provider could not be read, so the pending arm
+  // must not tell the buyer the refund was accepted. The toast and the notice say one thing.
+  unreadable = false,
 ): string =>
   buyerRefundCopy[refund]({
     orderId: order.id,
@@ -7561,6 +7564,7 @@ const cancelledMessage = (
     by,
     method,
     unrecorded,
+    unreadable,
     // The same fact the notification for this refund reads: the settle state is the provider's
     // own answer here, so "refunded" means the money went back.
     moneyBack: refund === "refunded",
@@ -7609,6 +7613,10 @@ const notifyCancellation = async (
   // record that does not carry it. The dispute path already refuses to say that
   // for the same condition, in the same words.
   refundRecorded = true,
+  // The provider could not be READ at the door. The refund is pending because nobody asked
+  // successfully, not because the provider accepted something, and the buyer's sentence must not
+  // borrow the arm that was read. Defaults false so every existing caller keeps its words.
+  refundUnreadable = false,
 ) => {
   const byOperator = by === "operator";
   const sellerTitle = byOperator ? "Order cancelled by our team" : "Order cancelled by the buyer";
@@ -7643,6 +7651,7 @@ const notifyCancellation = async (
     by,
     method: refundMethodFor(order),
     unrecorded: !refundRecorded,
+    unreadable: refundUnreadable,
     // This module's settle state is the provider's own answer, not a projection: "refunded" is
     // only ever the arm a caller reaches after the refund was paid out.
     moneyBack: refund === "refunded",
@@ -8170,11 +8179,11 @@ export const cancelOrder = async (
         // read, and telling the buyer a person has taken it over would be false
         // while the next sweep will simply look again.
         logger.warning(`Could not read the refund state of order ${order.id} at the provider; it stays Cancelled with the refund pending and the reconciliation job will ask again.`);
-        await notifyCancellation(order, req.user.id, "pending", by);
+        await notifyCancellation(order, req.user.id, "pending", by, true, true);
         return res.status(200).json({
           success: true,
           message:
-            cancelledMessage("pending", order, by, refundMethodFor(order)),
+            cancelledMessage("pending", order, by, refundMethodFor(order), false, true),
           refund: { refunded: false, pending: true },
         });
       } else if (refundAnswer === "provider-refused") {

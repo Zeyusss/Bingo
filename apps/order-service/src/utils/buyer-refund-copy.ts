@@ -1,4 +1,5 @@
 import {
+  REFUND_PENDING_SENTENCE,
   REFUND_WAITING_TIME,
   refundedCardSentence,
   refundedCardTitle,
@@ -87,6 +88,19 @@ export type BuyerRefundCopyOptions = {
   lead?: string;
   /** Defaults to "reconciled", the cancellation and the job. */
   followUp?: RefundFollowUp;
+  /**
+   * The provider could not be read at the door, so nothing here says it accepted or declined: the
+   * refund stays pending, the sweep keeps asking, and a person takes it over only if it cannot be
+   * confirmed. The one thing this arm must not print is a promise that a person already has the row
+   * - the next sweep looks again first - and on a cash order it must not print the hand-payment
+   * sentence either, which is the promise the `unverified` state exists to stop.
+   *
+   * So the flag routes EVERY method and every follow-up to the watching sentence: a card order with
+   * no follow-up loses the acceptance claim and its window, and a cash order loses "our team pays
+   * these back by hand". Both were false on a read nobody made. Defaults false, so every existing
+   * caller keeps its current words and only the branch that knows opts in.
+   */
+  unreadable?: boolean;
   /**
    * "order" when the whole payment went back, which is the cancellation and the
    * job. "agreed" when a case agreed an amount that may be less than the payment:
@@ -235,8 +249,9 @@ export const buyerRefundCopy: Record<
     return {
     // The title has to match the branch: where nothing watches the refund, no
     // confirmation is happening, so the message must not announce one.
-    title:
-      options.method === "cash"
+    title: options.unreadable
+      ? "We are still checking your refund"
+      : options.method === "cash"
         ? followUp === "none"
           ? "Your refund is still owed"
           : "We are still arranging your refund"
@@ -247,13 +262,22 @@ export const buyerRefundCopy: Record<
     // nobody can say whether it moved - as long as something is actually
     // watching it. Where nothing is, the message says only what is known.
     message:
-      options.method === "cash"
+      // One sentence for this arm on every path, and it is the watching sentence the pending state
+      // already owns: a second constant saying the same thing is a second copy of one sentence, and
+      // the next edit moves one of them. What the flag buys is the routing - card and cash alike
+      // stop claiming something nobody read.
+      options.unreadable
+        ? `${openingClause(options)}. ${REFUND_PENDING_SENTENCE}`
+        : options.method === "cash"
         ? `${openingClause(options)}. ${cashPendingSentence({ ...options, followUp })}`
         : followUp === "none"
           ? `${openingClause(options)}. The refund has been accepted by the payment provider and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
           : // The same rule as the page's pending line: the provider may never have had
-            // this refund, and the day was a promise the escalation clock cannot keep,
-            // because the sweep's own attempts are what move the age it measures.
+            // this refund. The reason this used to give - that the day was a promise the
+            // escalation clock could not keep, because the sweep's own attempts moved the age it
+            // measures - has expired: the clock now reads the `refund_unverified` event's own
+            // timestamp, which nothing rewrites. The sentence is kept for the reason that did not
+            // expire: a watch exists and an escalation exists, and it names no window.
             `${openingClause(options)}. We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
     };
   },
