@@ -61,6 +61,12 @@ describe("order filters on optional fields", () => {
             i--;
           }
           const before = src.slice(Math.max(0, i - 40), i);
+          // A function that RETURNS the object a write uses is a write descriptor, not a filter:
+          // `nothingOwedRecord()` is the record the cancel door writes when there is nothing left
+          // to send, and its `refundStatus: null` is data. Read the text in front of the brace -
+          // `=> (` or `return ` - rather than the nearest `data:`, because the descriptor is
+          // defined away from the call that consumes it.
+          if (/=>\s*\(?\s*$/.test(before) || /\breturn\s*$/.test(before)) continue;
           const line = src.slice(0, m.index).split("\n").length;
           const text = src.split("\n")[line - 1] ?? "";
           if (/^\s*(\/\/|\*)/.test(text)) continue;
