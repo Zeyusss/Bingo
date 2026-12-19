@@ -587,7 +587,13 @@ describe("a page the sweep could not read", () => {
           ? []
           : where?.status === "awaiting_seller"
             ? dueDocuments
-            : freezeDocuments;
+            : // The overdue page is its own read: a decided case whose hand payout nothing has
+              // recorded. It returns nothing here, because this fake's subject is the due and
+              // freeze pages - and returning `freezeDocuments` for it would have put a freeze
+              // document on a page this case never meant to model.
+              where?.status === "decided"
+              ? []
+              : freezeDocuments;
         if (where?.id?.in) rows = rows.filter((row: any) => where.id.in.includes(String(row.id)));
         if (where?.id?.notIn) rows = rows.filter((row: any) => !where.id.notIn.includes(String(row.id)));
         if (typeof take === "number") rows = rows.slice(0, take);
@@ -742,7 +748,9 @@ describe("a page the sweep could not read", () => {
           // second page is read: that is the window a repair can land in.
           if (reads === 2) jest.setSystemTime(t1);
           // The freeze page is not part of this: it reads nothing, so the run reports two pages.
+          // The overdue page is not either, and it is told apart by its own clock.
           if (orderBy?.openedAt) return [];
+          if (orderBy?.decidedAt) return [];
           if (!select) throw conversionError();
           return orderBy?.sellerAnsweredAt ? [{ id: "case-answered" }] : [{ id: "case-due" }];
         }),

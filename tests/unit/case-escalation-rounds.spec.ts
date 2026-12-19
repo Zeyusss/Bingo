@@ -312,6 +312,9 @@ it("reopens a case with the previous round's stamp and answer cleared", async ()
       escalatedAt: new Date("2026-03-03T09:00:00Z"),
       escalatedReason: "seller_answered",
       sellerAnsweredAt: new Date("2026-03-03T08:00:00Z"),
+      // The hand-payout clock is the third per-round stamp, and a reopen is one of the writes
+      // that starts a round.
+      handPayoutOverdueAt: new Date("2026-03-04T10:00:00Z"),
       refundStatus: null,
     }),
   ];
@@ -330,6 +333,10 @@ it("reopens a case with the previous round's stamp and answer cleared", async ()
     escalatedAt: null,
     escalatedReason: null,
     sellerAnsweredAt: null,
+    // Left set, the refund queue would print "decided over a day ago and no payout has been
+    // recorded" about a case that is open again, and the sweep would never re-stamp it - its
+    // page excludes a stamped row, so the next decision would lose its whole day of grace.
+    handPayoutOverdueAt: null,
   });
 });
 

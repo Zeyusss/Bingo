@@ -2318,6 +2318,15 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           refundKey: check.refunds ? refundKey : null,
           refundError: providerError,
           fundsReleasedAt: now,
+          // A decision is a new round of the case's life, and the overdue clock belongs to
+          // the round that ended. Left set, a case reopened and decided again would carry the
+          // first decision's stamp into the second: the refund queue would print "decided over
+          // a day ago and no payout has been recorded" about a decision made minutes earlier,
+          // and the sweep would never correct it - its page excludes a stamped row, so the new
+          // decision would lose its whole day of grace. Same rule as escalatedAt and
+          // sellerAnsweredAt in `reopenCase`: the writes that start a round clear the round's
+          // stamps.
+          handPayoutOverdueAt: null,
         },
       });
       if (moved?.count !== 1) {
