@@ -157,6 +157,41 @@ describe("a limiter is a thing, not a name", () => {
     ).toContain("dead-before-guard-entry");
   });
 
+  it("refuses a limiter between the session guard and the role guard", () => {
+    // The session guard is what sets the account; the role guard only checks the role that
+    // session already carries. A limiter in between can key on the account, so whether it does
+    // is a decision - and a limiter that reads req.seller there reads the address instead.
+    expect(rulesOf("limiter-between-guards")).toContain("limiter-before-role");
+  });
+
+  it("passes the same limiter behind the role guard (positive control)", () => {
+    expect(rulesOf("limiter-after-role")).toEqual([]);
+  });
+
+  it("passes it in that position when the register names it there", () => {
+    expect(
+      rulesOf("limiter-between-guards", [
+        { name: "probeRateLimiter", position: "before-role", reason: "a probe limiter registered for this case" },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("does not let a before-role entry answer for the in-front-of-every-guard position", () => {
+    const rules = rulesOf("limiter-before-guard", [
+      { name: "probeRateLimiter", position: "before-role", reason: "a probe limiter registered for this case" },
+    ]);
+    expect(rules).toContain("limiter-before-account");
+    expect(rules).toContain("dead-before-guard-entry");
+  });
+
+  it("fails a before-role entry once its limiter moves behind the role guard", () => {
+    expect(
+      rulesOf("limiter-after-role", [
+        { name: "probeRateLimiter", position: "before-role", reason: "a probe limiter registered for this case" },
+      ]),
+    ).toContain("dead-before-guard-entry");
+  });
+
   it("holds every real entry to a reason", () => {
     for (const entry of LIMITER_BEFORE_GUARD) {
       expect(typeof entry.reason).toBe("string");

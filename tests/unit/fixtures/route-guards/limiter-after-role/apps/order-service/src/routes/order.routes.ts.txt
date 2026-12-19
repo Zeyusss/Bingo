@@ -1,0 +1,11 @@
+// The same limiter behind the role guard, where nothing about the key is in doubt.
+import express, {Router} from "express";
+import { probeRateLimiter } from "../middleware/rateLimiter";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+import { isSeller } from "@packages/middleware/authorizeRoles";
+
+const router: Router = express.Router();
+
+router.get("/limiter-role-probe", isAuthenticated, isSeller, probeRateLimiter, readThing);
+
+export default router;

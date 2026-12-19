@@ -175,6 +175,15 @@ const LIMITER_FACTORIES = new Set([
 // as one. A name that is a claim and not the thing it claims is reported by rule 6a.
 const LIMITER_FACTORY_CALL =
   /^(?:rateLimit|expressRateLimit|createRateLimiter|createAdminWriteLimiter|create[A-Za-z]*Limiter)$/;
+//
+// Known false positive, and the shape it takes: a limiter imported from a module whose path
+// does not say limiter - `import { writeLimiter } from "../middleware/guards"` - is bound to a
+// real limiter and is still reported by rule 6a and by missing-limiter, because this reads the
+// module's path rather than what the module exports. No route in the tree does it today. The
+// remedy is to name the module for what it holds (`rateLimiters.ts`), or to extend the import
+// arm to recognise a limiter-shaped export from a module that also exports a limiter factory.
+// A register entry is the wrong fix: LIMITER_BEFORE_GUARD is about position, and this is about
+// binding.
 const LIMITER_MODULE = /(?:^|\/)[^"']*(?:limiter|rate-?limit)/i;
 const limiterBindingCache = new Map();
 
@@ -292,6 +301,12 @@ const LIMITER_BEFORE_GUARD = [
     path: "/order/api/admin-reconciliation-work-items/:id/decide",
     reason:
       "The reconciliation door's address bucket on the decide route: in front of the guards it bounds unauthenticated load, and the account bucket sits behind the role guard and the CSRF check.",
+  },
+  {
+    name: "changePasswordLimiter",
+    position: "before-role",
+    reason:
+      'The limiter\'s own comment: "Keyed on the account, whichever kind it is: a seller token has no req.user, so without req.seller the seller route would fall back to the address and five tries per seller would become five per network." It sits after isAuthenticatedFresh and before isSeller, and the account is already there: isAuthenticated sets req.seller for a seller token (packages/middleware/isAuthenticated.ts:262), so req.user?.id ?? req.seller?.id resolves to the account on all three routes. The role guard only checks the role the session already carries.',
   },
   {
     name: "reviewWriteRateLimiter",
@@ -2878,6 +2893,11 @@ function checkRouteGuards(
   //     (CSRF_BINDING: the name alone is not a check). A name bound to nothing is reported
   //     here, and it also stops counting in carriesLimiter, so rules 6 and 7 judge the route
   //     as the unlimited route it is.
+  //
+  //     What this proves is binding, never behaviour: a bound createNoopLimiter() passes, and so
+  //     does a direct import of a passthroughLimiter, because both are bound to something that
+  //     builds a limiter. The rule's claim is about binding and position, not that anything
+  //     actually limits.
   for (const route of routes) {
     const bound = limiterBindings(root, route.file);
     for (const name of route.middleware ?? []) {
@@ -2909,7 +2929,11 @@ function checkRouteGuards(
       if (!(LIMITER_NAME.test(base) || LIMITER_FACTORIES.has(base))) continue;
       if (!LIMITER_FACTORIES.has(base) && !LIMITER_FACTORY_CALL.test(base) && !bound.has(base)) continue; // 6a's
       const at = beforeGuard.findIndex((entry) =>
-        entry.name ? entry.name === base : entry.method === route.method && entry.path === route.path,
+        (entry.position ?? "before-guard") !== "before-guard"
+          ? false
+          : entry.name
+            ? entry.name === base
+            : entry.method === route.method && entry.path === route.path,
       );
       if (at >= 0) {
         usedBeforeGuard.add(at);
@@ -2922,6 +2946,39 @@ function checkRouteGuards(
       });
     }
   }
+  // 6c. The position one step in: a limiter that runs after the session guard but before the
+  //     role guard. The session guard is what sets the account (isAuthenticated sets req.user
+  //     or req.seller from the token), and the role guard only checks the role that session
+  //     already carries - so a limiter there can key on the account, and whether it does is a
+  //     decision. A limiter that reads req.seller and runs in front of isSeller keys on the
+  //     address instead, which is one bucket for every seller behind a proxy.
+  const ROLE_GUARDS = new Set(["isAdmin", "isSeller", "isVerifiedSeller", "isUser", "hasUserAccount"]);
+  const SESSION_GUARDS = new Set(["isAuthenticated", "isAuthenticatedFresh"]);
+  for (const route of routes) {
+    const bound = limiterBindings(root, route.file);
+    const middleware = route.middleware ?? [];
+    const sessionAt = middleware.findIndex((name) => SESSION_GUARDS.has(name));
+    const roleAt = middleware.findIndex((name) => ROLE_GUARDS.has(name));
+    if (sessionAt < 0 || roleAt < 0 || roleAt < sessionAt) continue;
+    for (let index = sessionAt + 1; index < roleAt; index += 1) {
+      const base = middleware[index].split("(")[0].trim();
+      if (!(LIMITER_NAME.test(base) || LIMITER_FACTORIES.has(base))) continue;
+      if (!LIMITER_FACTORIES.has(base) && !LIMITER_FACTORY_CALL.test(base) && !bound.has(base)) continue;
+      const at = beforeGuard.findIndex(
+        (entry) => entry.position === "before-role" && Boolean(entry.name) && entry.name === base,
+      );
+      if (at >= 0) {
+        usedBeforeGuard.add(at);
+        continue;
+      }
+      violations.push({
+        rule: "limiter-before-role",
+        route,
+        message: `${route.method} ${route.path} runs ${base} after its ${middleware[sessionAt]} session guard and before its ${middleware[roleAt]} role guard, so a limiter keyed on the role's account reads the address instead; move it behind ${middleware[roleAt]}, or add ${base} to LIMITER_BEFORE_GUARD with position "before-role" and the reason the account is already there`,
+      });
+    }
+  }
+
   // Only where the register is the one this check ships with, or where a caller passed its own:
   // a fixture tree holds one or two routes, so every real entry would read as stale there. That
   // is the same reason LIMITER_STANDALONE's own dead-entry rule runs against the real tree only.
