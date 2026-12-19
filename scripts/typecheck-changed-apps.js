@@ -92,7 +92,10 @@ const ownerOf = (config) => config.split("/").slice(0, 2).join("/");
 const fallbackProject = (dir, projects) => {
   if (projects.some((project) => ownerOf(project.config) === dir)) return null;
   const config = `${dir}/tsconfig.json`;
-  return fs.existsSync(path.join(ROOT, config)) ? { kind: "package", name: dir, config } : null;
+  // The `source` field is what every other entry carries and what the coverage assertion below
+  // reads. Without it this entry could compile a solution file - `files: []` and a reference -
+  // and pass in silence, which is the shape ci.yml already asserts against sixteen times.
+  return fs.existsSync(path.join(ROOT, config)) ? { kind: "package", name: dir, config, source: `/${dir}/` } : null;
 };
 
 /**
@@ -335,7 +338,7 @@ const generate = () => {
 };
 
 const compile = (config) => {
-  const result = spawnSync(process.execPath, [...HEAP, tscBin(), "-p", config, "--noEmit"], {
+  const result = spawnSync(process.execPath, [...HEAP, tscBin(), "-p", config, "--noEmit", "--listFiles"], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -350,7 +353,23 @@ const compile = (config) => {
   if (result.status === 2 && errors.length === 0) {
     throw new CannotRun(`${config}: the compiler reported errors (exit 2) and printed no error line, so there is nothing to compare.`);
   }
-  return errors;
+  return { errors, listed: output.replace(/\\/g, "/") };
+};
+
+/**
+ * Whether the project's program contained its own source.
+ *
+ * A config that compiles nothing exits 0 and looks exactly like a clean project - the same trap
+ * ci.yml asserts against on each of its sixteen steps, and the reason `tsc -p apps/<service>`
+ * answers in under a second. Every entry this script compiles carries a `source` path, so the
+ * question is answerable for all of them rather than for the sixteen CI happens to name.
+ */
+const coverageProblem = (project, listed) => {
+  if (!project.source) return `${project.name}: the project carries no source path, so this run cannot tell whether it compiled anything`;
+  if (!listed.includes(project.source)) {
+    return `${project.name}: type-check covered no files - ${project.source} was not in the program, which is what a config with no files does`;
+  }
+  return null;
 };
 
 const parseArgs = (argv) => {
@@ -375,7 +394,9 @@ const main = () => {
   const findings = [];
   let outside = 0;
   for (const project of chosen) {
-    const errors = compile(project.config);
+    const { errors, listed } = compile(project.config);
+    const uncovered = coverageProblem(project, listed);
+    if (uncovered) throw new CannotRun(uncovered);
     const result = verdict({ changed, errors });
     outside += result.outside;
     findings.push(...result.added);
@@ -400,4 +421,16 @@ if (require.main === module) {
   }
 }
 
-module.exports = { changedPaths, projectsFor, describeSet, verdict, verdictLine, plan, ownerOf, reExportedByIndex, compilerDidNotFinish, CannotRun };
+module.exports = {
+  changedPaths,
+  projectsFor,
+  describeSet,
+  verdict,
+  verdictLine,
+  plan,
+  ownerOf,
+  reExportedByIndex,
+  compilerDidNotFinish,
+  coverageProblem,
+  CannotRun,
+};

@@ -19,6 +19,7 @@ const {
   verdict,
   verdictLine,
   plan,
+  coverageProblem,
   CannotRun,
 } = require("../../scripts/typecheck-changed-apps");
 
@@ -96,6 +97,31 @@ describe("typecheck-changed-apps", () => {
     const chosen = projectsFor(["packages/error-handler/generic-messages.ts"], projects);
     expect(chosen.map((project: { config: string }) => project.config)).toContain("packages/error-handler/tsconfig.json");
     expect(describeSet(chosen)).not.toContain("nothing to check");
+  });
+
+  // The fallback is the one project whose config CI never names, so it is the one a solution file
+  // could hide in: `tsc -p packages/error-handler` compiles nothing and exits 0, and before this
+  // the script would have called that clean. Its selection had a case; its compilation had none.
+  it("gives the fallback project a source path, so its compile can be told from a config that compiled nothing", () => {
+    const chosen = projectsFor(["packages/error-handler/generic-messages.ts"], projects);
+    const fallback = chosen.find((project: { config: string }) => project.config === "packages/error-handler/tsconfig.json");
+    expect(fallback).toBeTruthy();
+    expect(fallback.source).toBe("/packages/error-handler/");
+  });
+
+  it("refuses a project whose program held none of its own files, rather than reading it as clean", () => {
+    const project = { kind: "service", name: "order-service", config: "apps/order-service/tsconfig.app.json", source: "/apps/order-service/src/" };
+    // A solution file lists no project file at all - only the compiler's own libs and any
+    // node_modules the config pulls in.
+    const solutionListing = "/repo/node_modules/typescript/lib/lib.es2020.d.ts /repo/node_modules/typescript/lib/lib.dom.d.ts";
+    expect(coverageProblem(project, solutionListing)).toContain("covered no files");
+    expect(coverageProblem(project, "/repo/apps/order-service/src/index.ts")).toBeNull();
+  });
+
+  it("refuses a project that carries no source path at all, because then nothing can be asserted", () => {
+    expect(coverageProblem({ kind: "package", name: "x", config: "packages/x/tsconfig.json" }, "/repo/packages/x/a.ts")).toContain(
+      "carries no source path",
+    );
   });
 
   it("chooses the consumers of a changed shared package, not only the package", () => {
