@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan, report, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar, claimHashOf, resolvedReading } = require("../../scripts/count-guard-check");
+const { scan, report, entryFor, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar, claimHashOf, resolvedReading } = require("../../scripts/count-guard-check");
 
 const FIXTURES = path.join(__dirname, "fixtures/count-guard");
 
@@ -774,5 +774,43 @@ describe("the hash writer", () => {
       expect(out).toContain("allowed but unreadable: 0");
       expect(out).not.toContain("cannot read:");
     });
+  });
+});
+
+// The gate that refuses must be satisfiable from its own output. An unlisted finding is a write
+// somebody has to allow-list, the entry is keyed on the statement, and the two hashes are what
+// the gate holds the entry to - so the run has to print the statement in full, under the key's
+// own name, with the hashes beside it. fnHash is known at scan time. claimHash is a hash of the
+// reason, which is why the mode that prints an entry asks for the sentence instead of printing a
+// placeholder: a placeholder reds the gate on its next run saying the claim moved.
+describe("an unlisted finding, and the entry that would satisfy the gate", () => {
+  const root = () => materialise("caught-plural-guard");
+
+  it("prints the statement under the entry's own key, with the function hash", () => {
+    const result = scan({ rootDir: root(), roots: ["."], allow: [] });
+    const finding = result.findings[0];
+    const lines: string[] = [];
+    const spy = jest.spyOn(console, "log").mockImplementation((...args: any[]) => {
+      lines.push(args.join(" "));
+    });
+    try {
+      report(result, { strict: true });
+    } finally {
+      spy.mockRestore();
+    }
+    const out = lines.join("\n");
+    expect(out).toContain(`stmt: ${finding.statement}`);
+    expect(out).toMatch(/fnHash: [0-9a-f]{16}/);
+  });
+
+  it("prints an entry whose round trip through the scan produces no problems", () => {
+    // The instrument checking its own output: the entry is built from the finding, and the
+    // only thing that can show it is right is the same scan reading it back.
+    const first = scan({ rootDir: root(), roots: ["."], allow: [] });
+    const entry = entryFor(first.findings[0], "the count is read by the caller, not by this statement");
+    const second = scan({ rootDir: root(), roots: ["."], allow: [entry] });
+    expect(second.problems).toEqual([]);
+    expect(second.findings).toHaveLength(1);
+    expect(second.findings[0].allow).toBeTruthy();
   });
 });

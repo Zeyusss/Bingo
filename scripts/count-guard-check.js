@@ -2567,6 +2567,46 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
   return { findings, problems, counts, allow, state, unreadableEntries };
 }
 
+// The entry a person would write for this finding, given the sentence that says why the
+// write is safe. It is one function so the printed entry and the gate cannot disagree: the
+// claimHash here is the same call the check makes when it reads an entry back.
+function entryFor(finding, reason) {
+  return {
+    rule: finding.rule,
+    file: finding.file,
+    fn: finding.fn,
+    stmt: finding.statement,
+    reason,
+    fnHash: finding.fnHash,
+    claimHash: claimHashOf(reason, finding.resolvedReading),
+  };
+}
+
+// A gate that refuses has to be satisfiable from its own output. The statement is the entry's
+// key, fnHash is already known, and claimHash needs the reason - so this asks for the reason
+// rather than printing an entry with a hash of nothing in it.
+function printEntries(reason) {
+  const result = scan();
+  const unlisted = result.findings.filter((finding) => !finding.allow);
+  if (unlisted.length === 0) {
+    console.log(
+      "no unlisted findings: every write in this tree is either guarded or allow-listed, so there is no entry to write."
+    );
+    return 0;
+  }
+  console.log(`${unlisted.length} unlisted finding(s), each with the entry it would take. Paste the entry into ALLOW, then run --write-fn-hashes so the pair is regenerated and printed for a reader.`);
+  for (const finding of unlisted) {
+    const entry = entryFor(finding, reason);
+    console.log(`\n  // ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`);
+    console.log("  {");
+    for (const key of ["rule", "file", "fn", "stmt", "reason", "fnHash", "claimHash"]) {
+      console.log(`    ${key}: ${JSON.stringify(entry[key])},`);
+    }
+    console.log("  },");
+  }
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
@@ -2605,6 +2645,8 @@ function report(result, { strict = false, json = false } = {}) {
             unreadable: finding.unreadable || null,
             caught: finding.caught || null,
             statement: finding.statement,
+            fnHash: finding.fnHash,
+            reading: finding.resolvedReading || null,
           })),
           state: result.state.map((item) => ({
             file: item.file,
@@ -2634,7 +2676,14 @@ function report(result, { strict = false, json = false } = {}) {
       console.log(
         `  UNLISTED ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`
       );
-      console.log(`      [${finding.line}] ${finding.statement.slice(0, 180)}`);
+      // The entry's key is this statement, so it is printed in full and under the name the
+      // entry uses: a slice is an entry nobody can write. The hashes follow it for the same
+      // reason - fnHash is known here, and claimHash is a hash of the reason, which is what
+      // `--entry --reason` asks for rather than printing a placeholder that would red the gate
+      // on its next run saying the claim moved.
+      console.log(`      stmt: ${finding.statement}`);
+      console.log(`      fnHash: ${finding.fnHash}`);
+      console.log(`      reading: ${finding.resolvedReading}`);
       if (finding.unreadable) console.log(`      [${finding.line}] cannot read: ${finding.unreadable}`);
       if (finding.caught) console.log(`      [${finding.line}] catch: ${finding.caught}`);
     }
@@ -2840,11 +2889,24 @@ function writeFnHashes({ file = __filename } = {}) {
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (args.includes("--write-fn-hashes")) process.exit(writeFnHashes());
+  if (args.includes("--entry")) {
+    const at = args.indexOf("--reason");
+    const reason = at >= 0 ? args[at + 1] : undefined;
+    if (!reason || !String(reason).trim() || String(reason).startsWith("--")) {
+      console.error(
+        '--entry needs a sentence: --entry --reason "<why this write is safe>". The claim hash is a hash of that sentence, so an entry printed without one would be an entry the gate refuses on its next run with "claim moved".'
+      );
+      process.exit(2);
+    }
+    process.exit(printEntries(reason));
+  }
   process.exit(report(scan(), { strict: args.includes("--strict"), json: args.includes("--json") }));
 }
 
 module.exports = {
   scan,
+  entryFor,
+  printEntries,
   claimHashOf,
   resolvedReading,
   writeFnHashes,
