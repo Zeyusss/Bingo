@@ -182,10 +182,19 @@ export const readOrderLog = async (
     // No collapse on this arm: a double's rows are the log it wrote, in one id type, so there is
     // nothing to reconcile - and collapsing them would fold a hand-built log by a rule the fake
     // never modelled. The pipeline arm above is where the union and the refusals live.
-    return (Array.isArray(found) ? found : [])
+    const doubled = (Array.isArray(found) ? found : [])
       .filter((row: OrderLogRow) => match.every(([field, value]) => row?.[field] === value))
-      .sort((a: OrderLogRow, b: OrderLogRow) => Number(a?.seq ?? 0) - Number(b?.seq ?? 0))
-      .slice();
+      .sort((a: OrderLogRow, b: OrderLogRow) => Number(a?.seq ?? 0) - Number(b?.seq ?? 0));
+    // `take` and `direction` are honoured here as well, and they have to be: a double that ignored
+    // them answered the whole log in seq order whichever way the caller asked, so a reader that
+    // takes `[0]` got the OLDEST row while asking for `desc` - and every spec built on that double
+    // was blind to the direction, which is a claim about production code that the suite could not
+    // see. The rows stay uncollapsed (a double's log is one id type, and folding it by a rule the
+    // fake never modelled would invent a reconciliation), but the ordering the caller asked for is
+    // not the fake's to ignore.
+    const take = options.take;
+    if (take === undefined) return doubled;
+    return options.direction === "desc" ? doubled.slice(-take) : doubled.slice(0, take);
   }
 
   const ordered = collapseOrderLog(rows, typeOf);

@@ -1331,6 +1331,40 @@ describe("an unverified refund", () => {
     ]);
   });
 
+  it("dates the wait from the newest unverified event, not the oldest", async () => {
+    // The read behind the escalation is `direction: 'desc', take: 1`, and nothing pinned the
+    // direction: every fixture in this file holds one refund_unverified event, and with one event
+    // take:1 answers the same row whichever way it is ordered. Flipping desc to asc left the whole
+    // suite green.
+    //
+    // A row can carry more than one. A refund goes unreadable, is read, goes unreadable again - the
+    // second transition writes a second event - and then the direction decides whether a person is
+    // told about a wait that has just restarted or one that was already served. Read oldest-first,
+    // this row would be thirty hours into a wait that began ten minutes ago.
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      refundNote: UNVERIFIED_REFUND_NOTE,
+    });
+    deps.prisma.order_events.findMany.mockResolvedValue([
+      { kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 30 * HOUR) },
+      { kind: "refund_unverified", seq: 2, at: new Date(Date.now() - 10 * MINUTE) },
+    ]);
+
+    const result = await settlePendingRefund(order, deps);
+
+    expect(result.state).toBe("pending");
+    // Ten minutes is inside the two-hour band for a 20,000 EGP row, so nobody is told yet. The
+    // control is in the file already: the case above sends the same row with one event three hours
+    // old and expects the escalation, so this case cannot pass by never escalating at all.
+    expect(titles(deps)).toEqual([]);
+    const escalated = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((arg: any) => arg.data?.refundNote === UNVERIFIED_REFUND_ESCALATED_NOTE);
+    expect(escalated).toEqual([]);
+  });
+
   it("names what the row still owes, not the order total, when part of it already went back", async () => {
     // The escalation sentence is the one place two figures are both in scope: what the
     // row still owes (the cap less what settled) and what the order was for. Every other
