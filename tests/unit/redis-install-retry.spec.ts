@@ -195,6 +195,15 @@ describe("the Redis build step in ci.yml", () => {
     expect(commands).toContain("--retry 3");
   });
 
+  it("cannot be skipped or made non-fatal without reddening this file", () => {
+    // This step is the single point every push to main passes through, and the failure it
+    // prevents is a green run that tested nothing. A skip key changes no command, so every
+    // case above stays green under it: at a3d6f76b2, with `if: ${{ false }}` inserted under
+    // the step name, this file was 11 of 11 before this case existed.
+    expect(body).not.toMatch(/^\s*if:/m);
+    expect(body).not.toMatch(/^\s*continue-on-error:/m);
+  });
+
   it("still runs the unit suite after the build, and never skips it", () => {
     const buildAt = ci.indexOf("Build redis-server for the unit suites");
     const unitAt = ci.indexOf("npm run test:unit");
