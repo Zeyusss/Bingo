@@ -546,3 +546,54 @@ it("drives the door's unreadable arm, so the flag it passes is pinned by a case 
   // goes back to "We are still confirming your refund".
   expect(buyerNote.title).toContain("checking");
 });
+
+it("drives the door's OTHER unreadable arm, where the send returns instead of throwing", async () => {
+  // The door has two unreadable paths and they are not the same kind of thing. The case above mocks
+  // the throw, where `refundAlreadyIssued` cannot answer either; this one is a returned result
+  // carrying `manualReason: "provider-unreadable"`, which never enters the catch and never reaches
+  // `refundAnswer`. Only the first was routed, so this arm still told the buyer the money would be
+  // sent back by hand on a refund the provider may already have sent - the double payment the
+  // `unverified` state exists to prevent, promised in the sentence meant to prevent it.
+  processRefund.mockResolvedValue({
+    refunded: false,
+    pending: false,
+    manual: true,
+    manualReason: "provider-unreadable",
+    message: "The provider could not be reached to check the refund.",
+  });
+
+  const res = await cancel();
+  const body = await res.json();
+
+  expect(res.status).toBe(200);
+  expect(body.message).toContain("could not reach your payment provider");
+  expect(body.message).toContain("Our team will check with the provider before sending anything.");
+  // The promise this arm must not make on an unreadable read.
+  expect(body.message).not.toContain("You will still be refunded");
+
+  const buyerNote = db.notifications.create.mock.calls
+    .map((c: any) => c[0].data)
+    .find((d: any) => d.receiverId === "buyer-1");
+  expect(buyerNote).toBeTruthy();
+  expect(buyerNote.message).toContain("Our team will check with the provider before sending anything.");
+  expect(buyerNote.message).not.toContain("You will still be refunded");
+  expect(buyerNote.title).toContain("checking");
+});
+
+it("keeps the hand-refund promise on a manual arm the door did not read", async () => {
+  // The control: a manual row whose provider answer WAS read still says the money will be paid
+  // back, because that is true there. Only the unread arm moves.
+  processRefund.mockResolvedValue({
+    refunded: false,
+    pending: false,
+    manual: true,
+    manualReason: "provider-refused",
+    message: "The provider refused the refund.",
+  });
+
+  const res = await cancel();
+  const body = await res.json();
+
+  expect(body.message).toContain("You will still be refunded");
+  expect(body.message).not.toContain("could not reach your payment provider");
+});

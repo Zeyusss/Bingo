@@ -291,6 +291,23 @@ export const HAND_PAYOUT_ARMS = {
 export const REFUND_PENDING_SENTENCE =
   "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.";
 
+/**
+ * The provider could not be read, and the refund is queued for a person to send.
+ *
+ * This is the arm where a hand refund is the plan, so the promise that the money will be paid back
+ * is true - what is not true is that nothing has already gone out. The send failed and the re-check
+ * could not answer, so the provider may already have the refund. The buyer is told that rather than
+ * that they will be refunded.
+ *
+ * What earns the second clause is a route guard, not a note on the row: `settleManualOrderRefund`
+ * reads the provider before it pays, answers 409 and writes nothing when the state is `inflight`,
+ * and answers 409 when the state is anything other than `none` - which is where an unreadable read
+ * lands. Only a provider answer of `none` reaches the hand payout, so nobody can send this money
+ * without the provider having been read and having said no refund exists.
+ */
+export const REFUND_UNREADABLE_HAND_REFUND_SENTENCE =
+  "We could not reach your payment provider to check this refund, so we cannot yet say whether it has already been sent. Our team will check with the provider before sending anything.";
+
 /** The provider could not be reached to check it. */
 export const REFUND_UNVERIFIED_SENTENCE =
   "We could not reach your payment provider to check this refund. We will try again, and this page will show the answer once we have it.";
