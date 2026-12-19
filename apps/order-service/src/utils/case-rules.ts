@@ -481,8 +481,8 @@ export const caseEligibility = (input: {
   // the request that opened the case still carries it and would answer "a case is open"
   // for a case that is over - which is the sentence the buyer's page prints. The freeze is
   // cleared when the decision is written, so it cannot describe a decided case either.
-  // "closed" counts as decided: the status machine moves a decided case to closed when it
-  // is finished, and neither is open any more.
+  // "closed" counts as decided too, and nothing in this tree writes it: a decided case rests
+  // at decided, and a closed row can only come from outside this code. Neither is open.
   if (input.decidedCase) return { allowed: false, reason: "case_already_decided" };
   // The flag keeps its guard for the one state it can still be reached in: a request
   // marked caseOpenedAt with no case row at all, which is a data fault and not a buyer's
