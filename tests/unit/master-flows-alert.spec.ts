@@ -247,11 +247,22 @@ describe("the alert keys on workflow names, and each check name means one suite"
   });
 
   it("gives each suite its own check name, so evidence citing one names one suite", () => {
-    // Both workflows named their only job `flows` until 2026-12-09. The rename
-    // waited until the required status checks could be read: they are `main`,
-    // `typecheck` and `CodeQL`, so renaming this job changes no required check.
-    expect(jobIdsIn("ui-e2e.yml")).toEqual(["ui-flows"]);
-    expect(jobIdsIn("e2e.yml")).toEqual(["flows"]);
+    // Both workflows named their only job `flows` until 2026-12-09. The rename waited until the
+    // required status checks could be read: they are `main`, `typecheck` and `CodeQL`, so renaming
+    // this job changes no required check.
+    //
+    // The invariant is that no two gating workflows answer to the same check name, so a reviewer
+    // citing one is naming one suite - not that a workflow carries exactly one job. The browser
+    // workflow gained `ui-scope` beside `ui-flows` (#2156) and this case reddened on a job the
+    // alert never reads: an equality against a one-element list is a copy of the file, and it
+    // fails on the next correct change. The names stay pinned as containment, because they are the
+    // names evidence cites and a rename has to be a deliberate act.
+    // The two files the watched names come from - a job id lives in a file, and the case above
+    // pins each file's `name:` to the name the alert watches.
+    const everyJob = ["ui-e2e.yml", "e2e.yml"].flatMap((file) => jobIdsIn(file));
+    expect(new Set(everyJob).size).toBe(everyJob.length);
+    expect(jobIdsIn("ui-e2e.yml")).toContain("ui-flows");
+    expect(jobIdsIn("e2e.yml")).toContain("flows");
   });
 
   it("keys a push run by its sha in both suites, so neither can supersede a push run", () => {

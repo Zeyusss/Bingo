@@ -1,0 +1,86 @@
+// Whether the browser checks have anything to look at in this pull request.
+//
+// Every UI landing pays ui-flows, eleven to thirteen minutes of it, and the job
+// builds ten services and starts three UIs before it looks at a page. A change
+// that touches only a jest spec under apps/ or packages/ cannot change what the
+// browser loads - a spec is not in the bundle - so paying that cost for it is
+// paying it for nothing. This decides that one class and nothing else.
+//
+// What it deliberately does not decide, and why the answer to "skip a component
+// and its spec" is no: tests/ui selects by DOM (click-flows.mjs alone is 69
+// selector reads), so a component, a class name or a markup change is exactly the
+// class those checks exist to catch. Whether a component is rendered on a page
+// they visit is a fact about the component graph, not about the path, and no
+// path predicate can tell "cosmetic" from "renamed the button the check clicks".
+// The same goes for a service change: the checks run against the real services,
+// and a response shape that moves breaks the flow.
+//
+// So the rule is a whole-PR test, not a per-file one: skip only when every
+// changed file is a jest test file under apps/ or packages/. One production file,
+// one workflow, one config, one spec under tests/ui or tests/e2e, or a list it
+// cannot read - and the job runs.
+//
+// It fails closed in every direction, and one of those directions is a rename:
+// `git diff --name-only` reports a pure rename as its NEW path alone, so a
+// production page renamed to `page.spec.tsx` reads as a jest spec and the whole
+// PR decides skip. The diff is therefore read with `--no-renames`, which lists
+// the old path as a deletion and the new one as an addition - and the old path is
+// not a spec, so the checks run.
+//
+// Usage (the ui-e2e.yml ui-scope job):
+//   node scripts/ui-flows-scope.mjs --base origin/master --event pull_request [--github-output <file>]
+// Exit: 0 always for a decision; 1 only when the diff itself cannot be read, which
+// the caller treats as "run" because an unread diff is not evidence of a spec-only
+// change.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+
+const TEST_FILE = /(^|\/)(__tests__\/|[^/]+\.(spec|test)\.(ts|tsx|js|jsx|mjs|cjs)$)/;
+const SCOPE = /^(apps|packages)\//;
+
+/**
+ * The decision, as a pure function of the changed paths and the event, so it has
+ * cases that do not need a git repository.
+ * @param {{ files: string[], event: string }} input
+ */
+export const scope = ({ files, event }) => {
+  // A push to master is the record that this sha's browser checks passed, and it
+  // costs one run per merge rather than one per edit. Filtering there would trade
+  // a few minutes for a hole in that record.
+  if (event !== "pull_request") return { needed: true, reason: "not a pull request: the master record runs in full" };
+  if (files.length === 0) return { needed: true, reason: "no changed files could be read" };
+  const outside = files.filter((file) => !(SCOPE.test(file) && TEST_FILE.test(file)));
+  if (outside.length > 0) return { needed: true, reason: `${outside[0]} is not a jest test under apps/ or packages/`, outside };
+  return { needed: false, reason: `every changed file is a jest test under apps/ or packages/ (${files.length})`, outside: [] };
+};
+
+const invokedDirectly = () => process.argv[1] && process.argv[1].endsWith("ui-flows-scope.mjs");
+
+if (invokedDirectly()) {
+  const args = process.argv.slice(2);
+  const argOf = (flag, fallback) => {
+    const at = args.indexOf(flag);
+    return at >= 0 && args[at + 1] ? args[at + 1] : fallback;
+  };
+  const base = argOf("--base", "origin/master");
+  // A file of paths, so the decision has cases that do not need a repository.
+  const filesFile = argOf("--files", null);
+  const event = argOf("--event", process.env.GITHUB_EVENT_NAME ?? "pull_request");
+  const outputFile = argOf("--github-output", null);
+  let files = [];
+  try {
+    files = filesFile
+      ? fs.readFileSync(filesFile, "utf8").split("\n").map((line) => line.trim()).filter(Boolean)
+      : execFileSync("git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`], { encoding: "utf8" })
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean);
+  } catch (error) {
+    // A base that cannot be resolved is not an empty diff. Say so, and run.
+    console.log(`ui-flows scope: the diff against ${base} could not be read (${String(error?.message ?? error).split("\n")[0]}), so the checks run.`);
+    process.exit(0);
+  }
+  const decision = scope({ files, event });
+  console.log(`ui-flows scope: ${decision.needed ? "run" : "skip"} - ${decision.reason}`);
+  if (outputFile) fs.appendFileSync(outputFile, `needed=${decision.needed}\n`);
+}
