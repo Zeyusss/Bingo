@@ -109,6 +109,25 @@ it("gives the rows a scrolling ancestor inside the page", async () => {
 // Drive: have the page pass a fixed status and kind into settleConfirmText, or swap the two
 // branches in the helper - either way one of the two rows shows the other's question and the case
 // fails on the sentence it must not contain.
+// The figure cell names the order's cap only when there is a cap to name. On a row where nothing
+// has gone back the two figures are the same number, and the queue printed "still owed 500.00 EGP
+// of 500.00 EGP": the second figure is the first one again, on a row where the person has no
+// decision to make about the distance between them. Drive: drop the condition and the row with
+// nothing refunded prints "of 500.00 EGP" too, so both figures appear twice.
+it("names the order's cap only when it is above what is still owed", async () => {
+  await mount([
+    // The first row keeps the harness's own order number, which is what mount waits for.
+    row({ id: "none-back", orderNumber: "ORD-1044", total: 500, refundOwedMinor: 50000, refundedMinor: 0 }),
+    row({ id: "part-back", orderNumber: "ORD-3002", total: 500, refundOwedMinor: 20000, refundedMinor: 0 }),
+  ]);
+
+  // Both rows still say what is owed.
+  expect(screen.getByText("ORD-1044")).toBeTruthy();
+  expect(screen.getByText("ORD-3002")).toBeTruthy();
+  // The cap is printed once, on the row that has a distance between the two figures.
+  expect(screen.getAllByText("of 500.00 EGP").length).toBe(1);
+});
+
 it("asks each row the question its own kind calls for", async () => {
   await mount([
     row({ id: "hand-1", orderNumber: "ORD-1044", settleKind: "pay_by_hand" }),

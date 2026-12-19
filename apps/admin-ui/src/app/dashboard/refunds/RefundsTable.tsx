@@ -241,9 +241,16 @@ const RefundsTable = ({
                   {/* The cap it is out of starts its own line below lg rather than
                       wrapping mid-figure ("of 251.00" / "EGP"): the two numbers read as two
                       numbers, and from lg up the line is one line again. */}
-                  <span className="block text-xs text-gray-500 lg:ml-1 lg:inline">
-                    of {formatEgp(Number(row.total ?? 0))}
-                  </span>
+                  {/* The cap is only a cap when it is above what is still owed. On a row where
+                      nothing has gone back the two figures are the same number, and "still owed
+                      500.00 EGP of 500.00 EGP" reads as a puzzle: the second one adds nothing a
+                      person can act on. It stays when a part was refunded, which is the row where
+                      the distance between the two is the fact. */}
+                  {Number(row.total ?? 0) > owed ? (
+                    <span className="block text-xs text-gray-500 lg:ml-1 lg:inline">
+                      of {formatEgp(Number(row.total ?? 0))}
+                    </span>
+                  ) : null}
                 </div>
               ) : (
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">Nothing left to refund</div>

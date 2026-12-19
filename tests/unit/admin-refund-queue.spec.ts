@@ -2693,7 +2693,14 @@ describe("an unverified refund in the queue", () => {
     expect(String(body(res).message)).toContain("Confirm, then record it");
     // Named as the queue's control, not as a field on the order: the words a person can act on
     // are the ones printed on the button they are looking at.
-    expect(String(body(res).message)).toMatch(/refund queue/i);
+    //
+    // And it must not name the queue it is printed on. This case used to require the words
+    // "refund queue" here, on the reasoning that a direct caller needs to be told where the
+    // control lives. On the queue screen that sentence is a loop: it tells the person to go to
+    // the refund queue and use "Confirm, then record it", and both are directly below the box
+    // saying it (frames 2209-refused-1280 and 2209-refused-390). The control's name is what a
+    // direct caller cannot guess; the page it is on is where that caller already is.
+    expect(String(body(res).message)).not.toMatch(/refund queue/i);
     // Nothing was asked and nothing was written: this refusal is before the provider read.
     expect(refundStateAtProvider).not.toHaveBeenCalled();
     expect(db.orders.updateMany).not.toHaveBeenCalled();
