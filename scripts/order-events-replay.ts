@@ -21,22 +21,24 @@
 import { PrismaClient } from "@prisma/client";
 import { findProjectionDrift } from "../apps/order-service/src/utils/order-events-replay";
 
-const prisma = new PrismaClient();
+// The arguments and the client are handed in, so the branch below can be driven by a case. Built
+// at import time, this file read process.argv and opened a client the moment anything imported it,
+// which is why the message an operator reads had no case for as long as it was wrong.
+export type ReplayDeps = { prisma: Parameters<typeof findProjectionDrift>[0] };
 
-const argOf = (name: string): string | undefined => {
-  const index = process.argv.indexOf(`--${name}`);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-};
+export const main = async (argv: string[], deps: ReplayDeps): Promise<number> => {
+  const argOf = (name: string): string | undefined => {
+    const index = argv.indexOf(`--${name}`);
+    return index >= 0 ? argv[index + 1] : undefined;
+  };
+  const asJson = argv.includes("--json");
 
-const asJson = process.argv.includes("--json");
-
-const main = async (): Promise<number> => {
   const limit = Number(argOf("limit") ?? 0) || undefined;
   const orderId = argOf("order");
 
   let replay;
   try {
-    replay = await findProjectionDrift(prisma, { limit, orderId });
+    replay = await findProjectionDrift(deps.prisma, { limit, orderId });
   } catch (error) {
     console.error(`Could not replay the order logs: ${error}`);
     return 2;
@@ -91,13 +93,16 @@ const main = async (): Promise<number> => {
   return findings.length === 0 ? 0 : 1;
 };
 
-main()
-  .then(async (code) => {
-    await prisma.$disconnect();
-    process.exit(code);
-  })
-  .catch(async (error) => {
-    console.error(error);
-    await prisma.$disconnect();
-    process.exit(2);
-  });
+if (require.main === module) {
+  const prisma = new PrismaClient();
+  main(process.argv.slice(2), { prisma })
+    .then(async (code) => {
+      await prisma.$disconnect();
+      process.exit(code);
+    })
+    .catch(async (error) => {
+      console.error(error);
+      await prisma.$disconnect();
+      process.exit(2);
+    });
+}
