@@ -1087,40 +1087,81 @@ it("offers no close on a row the read says was settled by another case", async (
   expect(screen.queryByText(/can be closed from here without a hand payout/)).toBeNull();
 });
 
-// A hand payout can be smaller than the decision: the settle route takes an amount, so a person can
-// pay part of it and leave the rest owed. That row carries a payer on the ledger AND an outstanding
-// figure at once, which could not happen while a hand payout was whole-or-nothing - and the panel
-// printed "Refund paid by hand" beside "Amount to pay the buyer 50.00 EGP" over a sentence saying the
-// refund "has not been paid out yet", about the 30.00 somebody had paid.
-const partialCase = () =>
+// A payout can be smaller than the decision: the settle route takes an amount, so part of it can come
+// back and the rest stay owed. That row carries money returned AND an outstanding figure at once,
+// which could not happen while a hand payout was whole-or-nothing - and the panel printed "Refund paid
+// by hand" beside "Amount to pay the buyer 50.00 EGP" over a sentence saying the refund "has not been
+// paid out yet", about money that had come back.
+//
+// The returned figure is everything that settled since the decision - the order's marker less the base
+// it stood at when the decision wrote its cap - so it can be money from the provider, from a person, or
+// from both on one row. That is why neither the word nor the sentence calls it a hand payment: on the
+// row below, 30.00 was paid by hand and 20.00 came back from the provider.
+const partialCase = (settledMinor: number, handPayoutRecorded: boolean | undefined) =>
   panelBody(handCase({ decisionAmountMinor: 8000, refundOwedMinor: 8000 }), {
     orderRefundStatus: "manual_pending",
-    refundSettledMinor: 3000,
+    refundSettledMinor: settledMinor,
     refundSettledBaseMinor: 0,
     refundSettledAt: "2026-12-10T06:00:00.000Z",
-    handPayoutRecorded: true,
+    ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }),
   });
 
 const cellUnder = (label: string): string =>
   screen.getByText(label).parentElement?.querySelector("dd")?.textContent ?? "";
 
-it("names the payer and the remainder on a hand refund a person paid part of", async () => {
-  getMock.mockResolvedValue(partialCase());
+it("says how much of the decision has come back and how much is still owed", async () => {
+  getMock.mockResolvedValue(partialCase(3000, true));
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
 
-  // The payer is real and the remainder is real, so the screen says both rather than picking one.
-  expect(cellUnder("Refund state")).toBe("Refund partly paid by hand");
+  // Both facts are real on this row, so the screen says both rather than picking one.
+  expect(cellUnder("Refund state")).toBe("Refund partly settled");
   expect(cellUnder("Amount to pay the buyer")).toBe("50.00 EGP");
-  // Each figure carries the word it belongs to: the paid part is what the ledger records, and the
-  // qualifier sits on the figure that is still owed rather than floating beside it.
+  // Each figure carries the word it belongs to, so the remainder cannot be read as the whole decision.
   expect(
     screen.getByText(
-      /part of it has been paid: 30\.00 EGP is recorded as paid, and 50\.00 EGP is still owed/,
+      /part of it has come back: 30\.00 EGP of this decision is recorded as returned, and 50\.00 EGP is still owed/,
     ),
   ).toBeTruthy();
-  // The sentence this row used to print claimed nothing had been paid, about money that had.
+  // The sentence this row used to print claimed nothing had come back, about money that had.
   expect(screen.queryByText(/has not been paid out yet/)).toBeNull();
+  // And it names no sender: the figure is the marker's movement, which the provider can make too.
+  expect(screen.queryByText(/recorded as paid/)).toBeNull();
+  expect(screen.queryByText(/paid by hand: /)).toBeNull();
+});
+
+it("prices a row the provider partly returned as the marker's movement, not as a hand payment", async () => {
+  // The row the reviewer drove: 20.00 back from the provider and 30.00 paid by hand, so 50.00 of the
+  // decision is returned and 30.00 is still owed. A sentence that called the 50.00 "paid by hand" - or
+  // subtracted only the hand part - would disagree with the case's own event about the same money.
+  getMock.mockResolvedValue(partialCase(5000, true));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
+
+  expect(cellUnder("Refund state")).toBe("Refund partly settled");
+  expect(cellUnder("Amount to pay the buyer")).toBe("30.00 EGP");
+  expect(
+    screen.getByText(
+      /part of it has come back: 50\.00 EGP of this decision is recorded as returned, and 30\.00 EGP is still owed/,
+    ),
+  ).toBeTruthy();
+  // The returned figure is the marker's movement, not a hand payment: the case's own event is the only
+  // record of who sent the 30.00, and the panel does not claim the 50.00 for a person.
+  expect(screen.queryByText(/recorded as paid/)).toBeNull();
+});
+
+it("says nothing has been paid when the ledger names a payer and no money has come back", async () => {
+  // A payer name is not a payment. The ledger's yes can sit on a row whose marker has not moved - the
+  // debit is written against the case, not against the decision's clock - and on that row the sentence
+  // that says nothing has come back is the true one.
+  getMock.mockResolvedValue(partialCase(0, true));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
+
+  expect(cellUnder("Refund state")).toBe("Refund by hand");
+  expect(cellUnder("Amount to pay the buyer")).toBe("80.00 EGP");
+  expect(screen.getByText(/has not been paid out yet/)).toBeTruthy();
+  expect(screen.queryByText(/part of it has come back/)).toBeNull();
 });
 
 it("keeps the not-paid-yet sentence on a waiting row the ledger names no payer for", async () => {
