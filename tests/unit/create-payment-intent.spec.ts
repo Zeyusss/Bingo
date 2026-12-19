@@ -158,7 +158,7 @@ describe("createPaymentIntent", () => {
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "We could not tell which checkout this was, so nothing was charged and no order was placed. Reload the page and try again; if it still does not work, start a new checkout from your cart." }),
+      expect.objectContaining({ message: "We could not tell which checkout this was, so nothing was charged and no order was placed. Go back to your cart and start the checkout again." }),
     );
     expect(mockedRedis.get).not.toHaveBeenCalled();
   });

@@ -58,9 +58,22 @@ export const MONEY_REFUSALS = {
   /**
    * The request carried no checkout for us to act on, and this is a route that would have
    * started one: nothing was charged and no order was placed.
+   *
+   * It names the cart, not the reload it used to. A reload of the page that prints this sentence
+   * re-reads the same URL and lands on the same screen, so it could not change anything in the
+   * state that produces the answer. The control that does exist on both screens that print it is
+   * the cart - the card screen's "Back to Cart" button and the cash box's inline "Back to cart" -
+   * so the sentence names that instead.
+   *
+   * This arm cannot be reached from the shipped page. The checkout page reads its checkout from
+   * the session in its own URL (`searchParams.get("sessionId")`, `checkout/page.tsx:96`); with no
+   * session id it sets `unconfirmed` (`:101`) and returns the unconfirmed screen at `:284` before
+   * any form renders, so nothing on that page posts the body this refusal answers. The sentence is
+   * for a client that posts to the route without going through the page, and the one instruction
+   * in it - the cart - is still the true one for a person reading it there.
    */
   checkoutNotIdentified:
-    "We could not tell which checkout this was, so nothing was charged and no order was placed. Reload the page and try again; if it still does not work, start a new checkout from your cart.",
+    "We could not tell which checkout this was, so nothing was charged and no order was placed. Go back to your cart and start the checkout again.",
   /**
    * The same condition on the route that reports whether a payment went through. It cannot say
    * nothing was charged: the buyer may have paid and be asking about it, which is the case the
