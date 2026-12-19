@@ -62,3 +62,29 @@ describe("the unreadable door says the read failed, not that the provider accept
     expect(copy.title).toBe("We are still arranging your refund");
   });
 });
+
+describe("the manual arm on an unreadable read stops promising the money back", () => {
+  it("prints the check-before-sending sentence instead of the hand-refund promise", () => {
+    const copy = buyerRefundCopy.manual({ order: order(), unreadable: true } as never);
+    expect(copy.title).toBe("We are still checking your refund");
+    expect(copy.message).toContain("Our team will check with the provider before sending anything.");
+    expect(copy.message).not.toContain("You will still be refunded");
+  });
+
+  it("moves the cash arm too, where the promise was the one thing that was true", () => {
+    const copy = buyerRefundCopy.manual({
+      order: order({ paymentMethod: "Cash on Delivery" }),
+      method: "cash",
+      unreadable: true,
+    } as never);
+    expect(copy.message).toContain("Our team will check with the provider before sending anything.");
+    expect(copy.message).not.toContain("We will arrange the refund with you");
+  });
+
+  it("keeps the promise when the flag is not passed, on both methods", () => {
+    expect(buyerRefundCopy.manual({ order: order() } as never).message).toContain("You will still be refunded");
+    expect(
+      buyerRefundCopy.manual({ order: order({ paymentMethod: "Cash on Delivery" }), method: "cash" } as never).message,
+    ).toContain("You will still be refunded");
+  });
+});

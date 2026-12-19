@@ -1,5 +1,6 @@
 import {
   REFUND_PENDING_SENTENCE,
+  REFUND_UNREADABLE_HAND_REFUND_SENTENCE,
   REFUND_WAITING_TIME,
   refundedCardSentence,
   refundedCardTitle,
@@ -292,15 +293,21 @@ export const buyerRefundCopy: Record<
   },
 
   manual: (options) => ({
-    title: "We still owe you this refund",
+    // The same flag as the pending arm. Promising the money back here would invite a second payment
+    // on a refund the provider may already have sent; what makes the replacement sentence honest is
+    // the settle route's own guard (`settleManualOrderRefund`), which refuses to pay until the
+    // provider has been read and answered `none`. The note on the row is documentation; the route is
+    // the guard.
+    title: options.unreadable ? "We are still checking your refund" : "We still owe you this refund",
     // The money is still owed: the order records the amount and the refund queue
     // exists to pay it. Saying only what is happening reads as a refusal, which
     // is the one thing this message must not do.
     // Cash on delivery is handed over, not sent to a card: telling that buyer to
     // watch a statement for the card's waiting time describes a mechanism the
     // money is not going through.
-    message:
-      options.method === "cash"
+    message: options.unreadable
+      ? `${openingClause(options)}. ${REFUND_UNREADABLE_HAND_REFUND_SENTENCE}`
+      : options.method === "cash"
         ? // The notice this sentence promises now exists, and it is built in two places: the case route
           // (settleManualRefund) sends the words `handPayoutRecordedCopy` below builds, and the
           // order-level settle route builds its own call at orders.ts:7185 with its own lead and

@@ -8912,6 +8912,10 @@ export const cancelOrder = async (
     // a card order with no intent on record still had a payment attempted from
     // the buyer's side, and a person is settling it, so it is not "nothing was
     // paid".
+    // The send returned rather than threw, and its own answer says the provider could not be read.
+    // The state that comes out of that is the state a person settles, but the READ failed, so the
+    // buyer must not be told the money will be sent back: it may already have gone.
+    const refundUnreadable = (refundResult as any)?.manualReason === "provider-unreadable";
     const outcome: "refunded" | "pending" | "manual" | "none" =
       refundStatus === "refunded"
         ? "refunded"
@@ -8938,7 +8942,7 @@ export const cancelOrder = async (
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
-    await notifyCancellation(order, actorId, outcome, by, refundRecorded);
+    await notifyCancellation(order, actorId, outcome, by, refundRecorded, refundUnreadable);
 
     // The operator's action is recorded as an admin action, with the id of the
     // order and what the money did. The reason itself stays on the order: the
@@ -8972,7 +8976,7 @@ export const cancelOrder = async (
       success: true,
       message: lossRecorded
         ? CHARGEBACK_LOSS_NO_REFUND_NOTE
-        : cancelledMessage(outcome, order, by, refundMethodFor(order), !refundRecorded),
+        : cancelledMessage(outcome, order, by, refundMethodFor(order), !refundRecorded, refundUnreadable),
       refund:
         buyerOutcome !== outcome && refundResult
           ? { ...refundResult, buyerOutcome }
