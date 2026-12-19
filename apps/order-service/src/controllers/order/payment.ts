@@ -1473,6 +1473,13 @@ export const createPaymentSession = async (
 
                 total: orderTotal,
                 status: "pending_payment",
+                // The version this row is born at. Written rather than left to the schema
+                // default, because a row that arrives without one cannot be pinned by any
+                // typed filter (stateVersion is a required Int, so Prisma will not build a
+                // null one), and a write that cannot pin a row drops the caller's update
+                // with no error anywhere. A create that leaves it out is what the
+                // create-site pin reds on (order-state-version-create-site.spec.ts).
+                stateVersion: 0,
                 sessionId,
                 // The abandonment cron uses this instead of createdAt, so a
                 // buyer who keeps the checkout page open keeps their hold.

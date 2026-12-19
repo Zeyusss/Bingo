@@ -164,6 +164,26 @@ describe("a cancellation reverted and claimed again", () => {
     expect(events).toHaveLength(1);
     expect(events[0].idempotencyKey).toContain(":from:Paid:v0");
   });
+
+  it("cancels a row that stores an explicit null version, keyed at the same position 0", async () => {
+    // The other shape a version-less row arrives in: not an absent field, but an explicit null,
+    // which is what an increment over a missing field leaves behind. The writer passes the row's
+    // value through as it read it and `positionedDiscriminator` decides what a missing version
+    // means, so both shapes land on position 0 - and neither becomes the string "vnull", which
+    // would be stable across every transition and would be this defect wearing a number.
+    const { tx, events, row } = liveTx({
+      id: "o1",
+      status: "Paid",
+      deliveryStatus: "Ordered",
+      stateVersion: null,
+    });
+    const result = await cancelOrderClaim(tx, { ...row }, [], { unitsAlreadyReturned: true });
+
+    expect(result).not.toBe(false);
+    expect(events).toHaveLength(1);
+    expect(events[0].idempotencyKey).toContain(":from:Paid:v0");
+    expect(events[0].idempotencyKey).not.toContain("vnull");
+  });
 });
 
 describe("every transition key in the chain is positioned by the writer", () => {

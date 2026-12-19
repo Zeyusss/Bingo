@@ -133,7 +133,11 @@ const EXEMPT: { file: string; line: number; field: string; text: string; reason:
     // Moved by ten when the create-site comment block landed above `let placed` in the same file:
     // the clause is unchanged, and it was re-read at its new line - the sweep's
     // `sessionId: { not: sessionId }`, still the clause the reason describes.
-    line: 1767,
+    // Moved by seven when the order row's create began writing its `stateVersion` - a comment
+    // above that statement and one field inside it, seven lines, nothing else - and the clause was
+    // re-read at its new line rather than bumped blind: it is still the sweep's
+    // `sessionId: { not: sessionId }` on `orders.sessionId`.
+    line: 1774,
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
     reason:

@@ -115,7 +115,7 @@ const positionedEvent = <T extends { discriminator: string; position?: "rowVersi
   row: { stateVersion?: number | null } | null | undefined,
 ): T =>
   event.position === "rowVersion"
-    ? { ...event, discriminator: positionedDiscriminator(event.discriminator, row?.stateVersion ?? 0) }
+    ? { ...event, discriminator: positionedDiscriminator(event.discriminator, row?.stateVersion) }
     : event;
 
 /**
@@ -468,8 +468,10 @@ export const recordOrderEvent = async (
   // the heal existed, on rows that predate the column, and a write that can race beats a write
   // that silently does not happen.
   const versionAsRead = before?.stateVersion ?? null;
-  const versionBefore = Number(versionAsRead ?? 0);
-  const landed = versionBefore + 1;
+  // A row with no version has nothing behind it, so this write lands on the first one.
+  // Spelled as the two cases rather than as `Number(versionAsRead ?? 0)`: the number is the
+  // same, and a reader no longer has to work out whether the 0 is a version the row holds.
+  const landed = versionAsRead === null ? 1 : Number(versionAsRead) + 1;
   const logHighest = await highestSeqInLog(db, event.orderId);
   const heals = logHighest + 1 > landed;
   // The heal records its own row first, so the log stays continuous: the marker takes the
@@ -594,8 +596,10 @@ export const recordOrderEventOnly = async (
   // the heal existed, on rows that predate the column, and a write that can race beats a write
   // that silently does not happen.
   const versionAsRead = before?.stateVersion ?? null;
-  const versionBefore = Number(versionAsRead ?? 0);
-  const landed = versionBefore + 1;
+  // A row with no version has nothing behind it, so this write lands on the first one.
+  // Spelled as the two cases rather than as `Number(versionAsRead ?? 0)`: the number is the
+  // same, and a reader no longer has to work out whether the 0 is a version the row holds.
+  const landed = versionAsRead === null ? 1 : Number(versionAsRead) + 1;
   const logHighest = await highestSeqInLog(db, event.orderId);
   const heals = logHighest + 1 > landed;
   const seq = heals ? logHighest + 2 : landed;
