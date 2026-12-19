@@ -256,7 +256,10 @@ describe("repairing the value", () => {
   });
 
   it("tells the admin the row moved rather than overwriting a repair", async () => {
-    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    db.sellers.findUnique
+      .mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") })
+      // The flags read after the zero count: the row is live, so the version is what moved.
+      .mockResolvedValueOnce({ isBlocked: false, isDeleted: false });
     db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: "Verified" }]);
     db.sellers.updateMany.mockResolvedValue({ count: 0 });
 
@@ -265,6 +268,39 @@ describe("repairing the value", () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(String(res.json.mock.calls[0][0].message)).toMatch(/changed while it was being repaired/);
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("tells a blocked seller's admin the block, not that the row moved", async () => {
+    // Nothing changed: the row is blocked, and the where pins isBlocked false. The old sentence
+    // sent the admin to reload and retry, which reproduces the same refusal for the same reason.
+    db.sellers.findUnique
+      .mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") })
+      .mockResolvedValueOnce({ isBlocked: true, isDeleted: false });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: "Verified" }]);
+    db.sellers.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = String(res.json.mock.calls[0][0].message);
+    expect(message).toMatch(/blocked/);
+    expect(message).not.toMatch(/changed while it was being repaired/);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("tells a deleted seller's admin the row is deleted, not that it moved", async () => {
+    db.sellers.findUnique
+      .mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") })
+      .mockResolvedValueOnce({ isBlocked: false, isDeleted: true });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: "Verified" }]);
+    db.sellers.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = String(res.json.mock.calls[0][0].message);
+    expect(message).toMatch(/deleted/);
+    expect(message).not.toMatch(/changed while it was being repaired/);
   });
 
   it("does not claim a repair the row cannot prove", async () => {
