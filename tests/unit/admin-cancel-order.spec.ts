@@ -56,7 +56,10 @@ jest.mock("@packages/libs/prisma", () => ({
     // The cancel route now reads the order's log (order-cancel-refund-on-record.ts). These fixtures
     // carry no events, so an empty log is the answer a real empty log gives.
     findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-    orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
+    // The unattributable arm queues the row for a person with a conditional update, so the double
+    // has to answer that operator: without it the branch threw and the case read 500, which is the
+    // loud version of a double that does not model the write the code makes.
+    orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     order_items: { findMany: jest.fn() },
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
@@ -389,14 +392,58 @@ it("says the provider could not be read, not that a person must settle it", asyn
   mockLogger.warning.mockClear();
   mockLogger.error.mockClear();
   refundAlreadyIssued.mockResolvedValue("unattributable");
+  db.orders.updateMany.mockClear();
   const again = await cancel();
   expect(again.status).toBe(200);
+  // The row is queued in the word the refund queue reads, and the write is pinned to the state the
+  // handler read: a settlement that lands between the read and this write makes the update match
+  // nothing rather than overwrite it.
+  expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+  const queuedWrite = db.orders.updateMany.mock.calls[0][0];
+  expect(queuedWrite.data.refundStatus).toBe("manual");
+  // The where is the pin, and this is the case for it: the write matches the row only while it
+  // still reads what this handler read. Unpinned - `{ id }` - a settlement that lands between the
+  // read and this write is overwritten instead of missed, and the money it moved is lost from the
+  // record while the buyer is told a person has the rest.
+  expect(queuedWrite.where.id).toBeTruthy();
+  expect(Array.isArray(queuedWrite.where.AND)).toBe(true);
+  expect(queuedWrite.where.AND.length).toBe(3);
+  // The values, not just the field names: a where pinned to the wrong figures would still be
+  // shaped like a pin and would still let a settlement through.
+  const readRow = paidOrder();
+  expect(queuedWrite.where.AND[0]).toEqual(
+    readRow.refundStatus === null || readRow.refundStatus === undefined
+      ? { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }
+      : { refundStatus: readRow.refundStatus },
+  );
+  expect(JSON.stringify(queuedWrite.where.AND[1])).toContain(String(readRow.refundedMinor));
+  expect(JSON.stringify(queuedWrite.where.AND[2])).toContain("refundSettledMinor");
   expect(mockLogger.error.mock.calls.map((c: any[]) => c[0]).join("\n")).toMatch(
     /Could not attribute the provider's refund state/,
   );
   expect(mockLogger.warning.mock.calls.map((c: any[]) => c[0]).join("\n")).not.toMatch(
     /could not read the refund state/i,
   );
+
+  // A row whose payment has already been returned in full, with no refund status on it: the door
+  // cancels and writes no refund record at all. The refund record routes money to a person, and a
+  // record with no money in it teaches the queue that rows with nothing to do are normal.
+  db.orders.findUnique.mockResolvedValue(paidOrder({ refundedMinor: 10000, refundStatus: null }));
+  refundAlreadyIssued.mockResolvedValue("unattributable");
+  db.orders.updateMany.mockClear();
+  const covered = await cancel();
+  expect(covered.status).toBe(200);
+  const coveredWrite = db.orders.updateMany.mock.calls[0][0];
+  expect(coveredWrite.data.refundStatus).toBeNull();
+  expect(coveredWrite.data.refundOwedMinor).toBeNull();
+  // The note stays: a cancelled order with no refund and no reason is the state the chargeback
+  // arm went out of its way to avoid.
+  expect(String(coveredWrite.data.refundNote)).toMatch(/Nothing is owed/i);
+  // And the buyer is told the money is back, not that a person will send it.
+  expect(await covered.json()).toEqual(
+    expect.objectContaining({ success: true, refund: { refunded: true, pending: false } }),
+  );
+
 });
 
 it("refuses to run for a caller who is not an admin, even when asked to", async () => {

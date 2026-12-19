@@ -1188,7 +1188,12 @@ describe("cancelOrder", () => {
       // Read from the module that owns the words rather than retyped: the sentence is one
       // string in the product, and a spec that writes it out again is a second copy of it.
       refunded: `${oidText} ${refundedSettledSentence()}`,
-      pending: `${oidText} We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
+      // The provider answered with something that is not this order's to act on (`unattributable`),
+      // which is the same arm as `no-provider`: the refund is with a person, so the buyer reads the
+      // manual sentence. It used to read the pending one, and the order used to be written
+      // `pending` - which the reconcile sweep retries four times and then abandons, and which the
+      // refund queue never lists. A row on no clock, telling the buyer the machine was watching it.
+      unattributable: `${oidText} You will still be refunded; our team has been told and will review it. Our team pays these back by hand rather than through your payment method.`,
       manual: `${oidText} You will still be refunded; our team has been told and will review it. Our team pays these back by hand rather than through your payment method.`,
       none: `${oidText} Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
     } as const;
@@ -1203,7 +1208,7 @@ describe("cancelOrder", () => {
         processRefund.mockResolvedValue({ refunded: true, message: "ok" });
         return run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
       }
-      if (state === "pending") {
+      if (state === "unattributable") {
         processRefund.mockRejectedValue(new Error("timeout"));
         refundAlreadyIssued.mockResolvedValue("unattributable");
         return run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
@@ -1222,6 +1227,15 @@ describe("cancelOrder", () => {
         .find((d: any) => d.receiverId === "user-1");
       // What the buyer is told, and the same sentence in the toast.
       expect(buyer.message).toBe(expected[state]);
+      if (state === "unattributable") {
+        // And the row itself, in the status the queue reads: this is the assertion that cannot
+        // pass while the arm writes `pending`, which is the defect the sentence change is part of.
+        const written = db.orders.updateMany.mock.calls
+          .map((c: any[]) => c[0].data)
+          .find((d: any) => d && "refundStatus" in d && d.refundStatus === "manual");
+        expect(written).toBeDefined();
+        expect(REFUND_QUEUE_STATUSES).toContain(written.refundStatus);
+      }
       expect(res.json.mock.calls[0][0].message).toBe(expected[state]);
       // And nothing it cannot keep.
       expect(buyer.message).not.toMatch(

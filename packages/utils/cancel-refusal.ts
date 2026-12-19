@@ -90,6 +90,27 @@ export type CancelRefundRecord = {
   refundedMinor?: number | null;
 };
 
+/**
+ * Whether a cancellation has nothing left to send, and so writes no refund record at all.
+ *
+ * Two things, not one. The door refuses any order that already carries a refund status
+ * (`orders.ts:7840`, `refundStateRefusesCancel`), so today this arm only runs on a statusless row.
+ * The status test is here because a relaxation of that refusal would hand this arm a
+ * `manual_pending` row, and writing no record on such a row would drop it out of the queue - the
+ * queue selects `manual` and `manual_pending` - and leave the debt it carries invisible, since the
+ * committed figure is the debt and the cap is only a routing figure.
+ *
+ * That is the harm the status test prevents: not a task nobody should do, but a debt nobody can
+ * see. The cap is a routing figure and `refundPayoutPrice` falls through to the committed figure,
+ * so clearing a cap cannot clear a debt.
+ */
+export const nothingLeftToSend = (
+  order: { refundStatus?: string | null },
+  priced: { owedMinor: number | null },
+): boolean =>
+  (order.refundStatus ?? null) === null &&
+  (priced.owedMinor === null || !isSendableRefundMinor(priced.owedMinor));
+
 export const refundOnRecordRefusesCancel = (order: CancelRefundRecord): boolean => {
   const moneyCameBack =
     Math.round(Number(order.refundSettledMinor ?? 0)) > 0 ||
