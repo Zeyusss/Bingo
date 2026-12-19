@@ -38,13 +38,6 @@ export type WithdrawalBinding =
 export type WithdrawalCeiling = {
   /** The largest amount the route would accept, in minor units. Zero when nothing can be asked for. */
   ceilingMinor: number;
-  /**
-   * False when the caller did not supply the available figure. The ceiling is then zero because
-   * nothing can be checked, not because the seller has nothing left - the two states print
-   * different sentences, and a screen that says "you have nothing left" when it could not read the
-   * balance is stating a fact about the seller's money that it does not have.
-   */
-  availableKnown: boolean;
   /** Which figure set the ceiling, so the sentence can name it. */
   binding: WithdrawalBinding;
   /** The channel's floor, for the caller that wants to print it on its own. */
@@ -173,11 +166,12 @@ export const withdrawalCeiling = (input: {
     typeof input.availableMinor === "number" && Number.isFinite(input.availableMinor);
   const available = availableKnown ? Math.max(0, Math.round(input.availableMinor as number)) : 0;
   if (!availableKnown) {
-    // Nothing to check the amount against. Zero with `availableKnown: false` says exactly that:
-    // the field cannot offer a figure, and neither sentence claims the wallet is empty.
+    // Nothing to check the amount against. A zero ceiling with no figure named says exactly that:
+    // the field cannot offer a figure, and neither sentence claims the wallet is empty. The flag
+    // that used to carry this was read by nothing - the sentence is what distinguishes the two
+    // states, and it is printed, so the distinction is now only where a reader can see it.
     return {
       ceilingMinor: 0,
-      availableKnown: false,
       binding: "balance",
       minimumMinor: 0,
       noun: "available",
@@ -204,7 +198,6 @@ export const withdrawalCeiling = (input: {
       // hole this arm was printing - and says instead why the button is disabled.
       return {
         ceilingMinor: available,
-        availableKnown: true,
         // The balance binds this rail: the wallet rules price no cap for it, so there is no
         // channel rule for `binding` to name. Nothing reads this field except the page's cooling
         // check, which is why a wrong value here would not have printed anything - the same small
@@ -238,7 +231,6 @@ export const withdrawalCeiling = (input: {
     // that reason, and forcing `railChosen` true reds it.
     return {
       ceilingMinor: available,
-      availableKnown: true,
       binding: "channel",
       minimumMinor: 0,
       noun: "available",
@@ -256,7 +248,6 @@ export const withdrawalCeiling = (input: {
   if (cooling) {
     return {
       ceilingMinor: 0,
-      availableKnown: true,
       binding: "cooling",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -290,7 +281,6 @@ export const withdrawalCeiling = (input: {
     const capBound = ceiling < available;
     return {
       ceilingMinor: 0,
-      availableKnown: true,
       binding: "minimum",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -307,7 +297,6 @@ export const withdrawalCeiling = (input: {
   if (ceiling === perTransaction) {
     return {
       ceilingMinor: ceiling,
-      availableKnown: true,
       binding: "transaction",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -321,7 +310,6 @@ export const withdrawalCeiling = (input: {
   if (ceiling === remainingDaily) {
     return {
       ceilingMinor: ceiling,
-      availableKnown: true,
       binding: "daily",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -333,7 +321,6 @@ export const withdrawalCeiling = (input: {
   if (ceiling === remainingMonthly) {
     return {
       ceilingMinor: ceiling,
-      availableKnown: true,
       binding: "monthly",
       minimumMinor: minimum,
       noun: "you can ask for right now",
@@ -344,7 +331,6 @@ export const withdrawalCeiling = (input: {
   }
   return {
     ceilingMinor: ceiling,
-    availableKnown: true,
     binding: "balance",
     minimumMinor: minimum,
     noun: "available",

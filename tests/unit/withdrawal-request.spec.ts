@@ -842,9 +842,11 @@ describe("an unread balance is not a zero balance", () => {
     });
   });
 
+  // The flag that used to say which of the two this was (`availableKnown`) is gone: nothing read
+  // it, so it was a guard nobody held. The sentences below are the distinction now, and they are
+  // the thing a seller reads - which is the only place the difference was ever visible.
   it("and the ceiling the page prints says which of the two it is", () => {
     const unread = withdrawalCeiling({ issuer: "vodafone", availableMinor: undefined });
-    expect(unread.availableKnown).toBe(false);
     expect(unread.ceilingMinor).toBe(0);
     expect(unread.sentence).toBe(
       "We could not read your available balance just now, so the amount cannot be checked. Nothing has been sent.",
@@ -852,7 +854,6 @@ describe("an unread balance is not a zero balance", () => {
     expect(unread.sentence).not.toContain("withdraw up to");
 
     const empty = withdrawalCeiling({ issuer: "vodafone", availableMinor: 0 });
-    expect(empty.availableKnown).toBe(true);
     // A genuine zero under a channel's floor: the page names the figure it read and the floor it
     // cannot reach, which is a fact about the seller's money - and the opposite of the sentence
     // above, which names no figure at all because there is none to name.
