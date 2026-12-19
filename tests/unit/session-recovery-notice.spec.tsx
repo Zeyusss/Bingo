@@ -15,11 +15,11 @@ import path from "path";
 import { render, screen, act, cleanup } from "@testing-library/react";
 import {
   clearSessionRecoveryNotice,
-  sessionRecoveryNotice,
   setSessionRecoveryNotice,
   subscribeToSessionRecovery,
 } from "../../apps/seller-ui/src/utils/session-recovery";
 import { SessionRecoveryBanner } from "../../apps/seller-ui/src/shared/components/ui/SessionRecoveryBanner";
+import { refreshRecoveryMessage } from "../../packages/utils/http/refresh-outcome";
 
 const SENTENCE = "This browser blocked the session refresh. Reload the page to continue.";
 
@@ -30,23 +30,33 @@ afterEach(() => {
 });
 
 it("stays set for as long as the condition lasts", () => {
-  setSessionRecoveryNotice(SENTENCE);
+  render(<SessionRecoveryBanner />);
+  act(() => setSessionRecoveryNotice(SENTENCE));
+  expect(screen.getByRole("status").textContent).toContain(SENTENCE);
 
   // A toast's duration was four seconds. Nothing here is on a clock, so a minute
-  // later the sentence is still there - which is the row.
+  // later the sentence is still on the screen - which is the row.
+  //
+  // Read off the screen, not out of the module. `sessionRecoveryNotice()` returning what this case
+  // had just put into it proves the store remembers, and says nothing about whether the seller is
+  // shown anything: with the banner cut down to the first 20 characters of the message, this case
+  // stayed green and the only red was the banner case below.
   jest.useFakeTimers();
   act(() => {
     jest.advanceTimersByTime(60_000);
   });
 
-  expect(sessionRecoveryNotice()).toBe(SENTENCE);
+  expect(screen.getByRole("status").textContent).toContain(SENTENCE);
 });
 
 it("clears when a refresh works", () => {
-  setSessionRecoveryNotice(SENTENCE);
-  clearSessionRecoveryNotice();
+  render(<SessionRecoveryBanner />);
+  act(() => setSessionRecoveryNotice(SENTENCE));
+  expect(screen.getByRole("status")).toBeTruthy();
 
-  expect(sessionRecoveryNotice()).toBeNull();
+  act(() => clearSessionRecoveryNotice());
+
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 it("hands the current state to a subscriber that arrives late", () => {
@@ -94,6 +104,16 @@ it("shows a banner that stays up, with the way out on it", () => {
   jest.useRealTimers();
   act(() => clearSessionRecoveryNotice());
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+// The sentence above is written out in this file, so it is pinned here: if the refresh-failure path
+// changes its words, this reds and whoever changed them re-reads the cases that use the sentence.
+//
+// The pin sits in the file that uses the sentence rather than beside the function, because the spec
+// that owns the function (refresh-failure-not-refusal.spec.ts) asserts only that the message is
+// truthy and contains "Reload" - a substring, which is not a guard on the words.
+it("uses the sentence the refresh-failure path actually raises", () => {
+  expect(refreshRecoveryMessage({ response: { status: 403 } })).toBe(SENTENCE);
 });
 
 // The wiring, read from source. A banner nothing raises, or a sentence still
