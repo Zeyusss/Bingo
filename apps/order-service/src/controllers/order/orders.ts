@@ -6647,7 +6647,14 @@ export const getRefundsNeedingAttention = async (
           paymentIntentId: { in: driftedPaymentIntentIds },
         },
         {
-          refundUnattributedAt: { isSet: true },
+          // `not: null`, not `isSet: true`: Prisma's isSet matches a field that holds an explicit
+          // null, and the clear writes exactly that (`clearUnattributedRefund`, `cases.ts:2712`, sets
+          // `refundUnattributedAt: null`). So every order ever cleared stayed in this queue for ever.
+          // Measured on a real mongod and written down twice in this tree before this line departed
+          // from it - `seller-ledger-write.ts:1164-1169` for `fundsFrozenAt`, and
+          // `dispute-stamp-sweep.ts` uses `{ isSet: true, not: null }` at four sites. Absent is
+          // matched by `isSet: false` and not by `isSet: true`; explicit null is matched by both.
+          refundUnattributedAt: { not: null },
           // The row the record cannot place, whatever its refund status: that is what this arm
           // selects, and it is why it is keyed on the stamp alone.
           //

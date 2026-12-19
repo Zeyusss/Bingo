@@ -131,6 +131,48 @@ beforeEach(() => {
   (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
 });
 
+
+/**
+ * Every field asked for with `isSet: true` in this where, whether or not it is paired with `not: null`.
+ *
+ * Walks the document rather than its text, because the pairing is a property of one clause object and
+ * a regex over the serialised filter cannot tell `{ isSet: true }` from `{ isSet: true, not: null }`
+ * in a way that survives a key being reordered.
+ */
+const isSetFieldsIn = (where: any): string[] => {
+  const found: string[] = [];
+  const walk = (node: any) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) return node.forEach(walk);
+    for (const [field, clause] of Object.entries(node)) {
+      if (clause && typeof clause === "object" && !Array.isArray(clause) && "isSet" in (clause as any)) {
+        found.push(field);
+      }
+      walk(clause);
+    }
+  };
+  walk(where);
+  return found;
+};
+
+/** The fields asked for with `isSet: true` that do not also say `not: null` in the same clause. */
+const bareIsSetFields = (where: any): string[] => {
+  const found: string[] = [];
+  const walk = (node: any) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) return node.forEach(walk);
+    for (const [field, clause] of Object.entries(node)) {
+      if (clause && typeof clause === "object" && !Array.isArray(clause)) {
+        const c = clause as any;
+        if (c.isSet === true && c.not !== null) found.push(field);
+      }
+      walk(clause);
+    }
+  };
+  walk(where);
+  return found;
+};
+
 describe("getRefundsNeedingAttention", () => {
   // Row 1292. The queue's chargeback exclusion asked the marker alone, while the
   // hand-payout guard asks `chargebackLossRecorded`, which answers true on the amount by
@@ -251,14 +293,23 @@ describe("getRefundsNeedingAttention", () => {
     // document that has no isDeleted. The backfill repairs those in raw Mongo.
     expect(where.isDeleted).toBe(false);
     expect(where).not.toHaveProperty("AND");
-    // The only absent-column pair in the filter is the chargeback's. isDeleted is
-    // required, where Prisma refuses `isSet` outright, so it stays a plain false.
-    const isSetFields = [...JSON.stringify(where).matchAll(/"([A-Za-z]+)":\{"isSet"/g)].map(
-      (match) => match[1],
-    );
-    // The drift arm's own absent-column test joins them: refundUnattributedAt is optional on the
-    // row, and the arm exists to find the rows where it is set.
-    expect(isSetFields).toEqual(["chargebackLostAt", "chargebackLostMinor", "refundUnattributedAt"]);
+    // The rule this filter has to keep, rather than a list of the fields that happen to keep it.
+    //
+    // `isSet: true` is not "the column is not null" on this client: it matches a field that holds an
+    // explicit null as well as one that holds a value, and absent is the only shape it does not match
+    // (`seller-ledger-write.ts:1164-1169` measured it; `dispute-stamp-sweep.ts` pairs every one of its
+    // four clauses for the same reason). So a field asked for with `isSet: true` and no `not: null`
+    // beside it selects every row that was ever cleared as though it were still set - which is what
+    // `refundUnattributedAt` did here: the clear writes an explicit null, so every order ever cleared
+    // stayed in this queue for ever, and the old assertion below recorded that as a fact about the
+    // filter rather than as the defect it was.
+    expect(bareIsSetFields(where)).toEqual([]);
+    // Named as well as ruled: the fields this filter asks an absent-column question about at all, so
+    // a clause that disappears from the filter is a red rather than a quieter rule.
+    // Both of these ask `isSet: false` - the absence side of the chargeback pair, spelled by `unset()`.
+    // The side that asks for a value uses `not: null` and appears in no clause here, which is the
+    // point: nothing in this filter asks "is set" any more.
+    expect(isSetFieldsIn(where).sort()).toEqual(["chargebackLostAt", "chargebackLostMinor"]);
     // The owed-refund statuses, minus the orders the bank already took the money
     // back on: a lost chargeback is recorded on the order and carried in the ledger,
     // so a row here would ask a person to send money that is not owed. Both loss
@@ -1137,7 +1188,11 @@ describe("which queue rows a person can settle", () => {
     // list. And no loss clause, because this is a display arm: a drifted row that also carries a
     // recorded loss is still a row where the two records disagree, and the hand-payout guard refuses
     // the payout on the loss. Only the refused case is excluded, because nothing is owed there.
-    expect(driftClause).toMatchObject({ refundUnattributedAt: { isSet: true } });
+    // `not: null`, not `isSet: true`: the clear writes an explicit null (`cases.ts:2712`), and isSet
+    // matches that, so the old clause listed every order that had ever been cleared. This is the
+    // filter that sorts a drifted row from an ordinary one, so it has to be the clause that matches a
+    // value and not the one that also matches the cleared shape.
+    expect(driftClause).toMatchObject({ refundUnattributedAt: { not: null } });
     expect(driftClause).not.toHaveProperty("refundStatus");
     expect(JSON.stringify(driftClause)).not.toContain("chargebackLost");
     // The one thing it does exclude, read out of the same clause.
