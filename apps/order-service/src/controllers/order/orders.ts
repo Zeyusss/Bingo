@@ -88,6 +88,7 @@ import { pathParam } from "@packages/middleware/params";
 import {
   HAND_PAYOUT_REFERENCE_REQUIRED,
   REFUND_AMOUNT_NOT_RECORDED,
+  UNVERIFIED_REFUND_PROVIDER_UNREADABLE,
   handPayoutReference,
 } from "@packages/utils/hand-payout-reference";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
@@ -7098,7 +7099,7 @@ export const settleManualOrderRefund = async (
         order.refundStatus === "pending"
           ? "The reconciliation job is still retrying this refund, so it is not a person's yet."
           : order.refundStatus === "unverified"
-            ? "Nobody has been able to read this refund at the payment provider. Check the provider, then record it from the refund queue with \"Confirm, then record it\" - this route asks the provider again, and refuses if it still cannot read it."
+            ? UNVERIFIED_REFUND_PROVIDER_UNREADABLE
             : "This order has no refund waiting for a person, so there is nothing to settle."
       );
     }

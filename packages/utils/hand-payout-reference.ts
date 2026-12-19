@@ -24,6 +24,21 @@ export const handPayoutReference = (raw: unknown): string => {
   return text ? text.slice(0, HAND_PAYOUT_REFERENCE_MAX) : "";
 };
 
+/**
+ * What the settle route answers when an unverified refund is acknowledged and the provider still
+ * cannot be read.
+ *
+ * The sentence used to open with the same clause as the queue's own confirm text and to send the
+ * person to "the refund queue with \"Confirm, then record it\"" - the control they had just pressed,
+ * on the screen that owns it. The confirm text above the button already says why nobody could read
+ * the refund and that the route asks again; this is what the route says afterwards, so it says what
+ * happened and what is left to do, and it names the control without pointing at the queue it is on.
+ * A caller reaching the route directly still learns which control records this, which is the part
+ * that cannot be guessed from the field name.
+ */
+export const UNVERIFIED_REFUND_PROVIDER_UNREADABLE =
+  'The provider still cannot be read, so nothing was recorded and this row is still in the queue. Use "Confirm, then record it" once it can be read.';
+
 export const REFUND_AMOUNT_NOT_RECORDED = {
   code: 409 as const,
   reason: "refund_amount_not_recorded",

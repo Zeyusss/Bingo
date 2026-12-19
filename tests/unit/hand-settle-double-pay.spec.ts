@@ -1173,7 +1173,12 @@ describe("an unverified row, settled by a person who read the provider", () => {
     // field the screen posts. A refusal that names only a field tells the person nothing they can
     // act on: the field name exists nowhere they can read it.
     expect(message).toContain("Confirm, then record it");
-    expect(message).toContain("refund queue");
+    // The pointer is gone. The sentence is printed on the refund queue itself, so naming "the refund
+    // queue" sent a person back to the screen they were already on; what it keeps is the fact the row
+    // is still there and the control that records it. This is the second case in the repo that pinned
+    // the pointer rather than the fact - admin-refund-queue.spec.ts carried the first.
+    expect(message).not.toContain("refund queue");
+    expect(message).toContain("still in the queue");
     expect(message).not.toContain("acknowledgeUnverified");
     // Nothing was paid and nothing was read: the refusal comes before the provider question.
     expect(mockRefundState).not.toHaveBeenCalled();
