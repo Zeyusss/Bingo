@@ -1548,11 +1548,30 @@ const WithdrawalsPage = () => {
           </div>
           <div className="mt-2 text-3xl font-semibold tracking-tight text-gray-900">
             <span data-testid="available-balance-figure">
-              {walletState === "reading" || walletState === "paused" || availableMinor === undefined
+              {walletState === "reading" ||
+              walletState === "paused" ||
+              availableMinor === undefined
                 ? "—"
                 : `${formatEgp(availableMinor / 100)}${walletIsStale ? " as of the last read" : ""}`}
             </span>
           </div>
+          {/* The dash above says only that there is no number, and it said it for three different
+              facts: a read still in flight, a read paused with nothing behind it, and a read that
+              answered and found nothing. The card was the one block on this page that left the
+              reader to infer which, from the dash alone and from the neighbours that do name their
+              state - so the state is named here, in a line rather than in the figure, because the
+              figure's own type is the number's and a word set at that size changes the card's
+              height at 390. Each arm is a different sentence: a settled absence is not a read that
+              has not happened, and neither is the amount line's "Reading your balance…" repeated. */}
+          {walletState === "reading" ? (
+            <p className="mt-1 text-sm text-gray-500">Your balance is still being read.</p>
+          ) : walletState === "paused" ? (
+            <p className="mt-1 text-sm text-gray-500">
+              Your balance has not been read yet. It is read again when the connection comes back.
+            </p>
+          ) : availableMinor === undefined || !Number.isFinite(availableMinor) ? (
+            <p className="mt-1 text-sm text-gray-500">Nothing is available to withdraw.</p>
+          ) : null}
           {owedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-amber-700">
               {shortfallSentenceOf({ owedMinor, heldMinor, reservedMinor: refundReservedMinor })}

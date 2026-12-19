@@ -414,3 +414,55 @@ it("prints the gateway's own 502 refusal, not an empty state, when order-service
   expect(screen.queryByText(/You can enter an amount once withdrawals open/)).toBeNull();
   expect(screen.queryByText(/Available balance/)).toBeNull();
 });
+
+// The dash in the balance card stood for three different facts - a read in flight, a read paused
+// with nothing behind it, and a read that answered and found nothing - and the card was the one
+// block on the page that named none of them, leaving the reader to infer the state from the
+// neighbours that do. The frame this row was filed from is the paused one: "Available balance" and
+// a bare dash, with "Reading your money movements…" and "Checking your payout destinations…" in the
+// blocks around it.
+it("names the state under the dash when the wallet read is paused, rather than leaving it to the neighbours", async () => {
+  onlineManager.setOnline(false);
+  try {
+    http.get.mockImplementation(() => new Promise(() => {}));
+    renderPage();
+
+    await waitFor(() => expect(screen.getByText(/Your balance has not been read yet/)).toBeTruthy());
+    // The dash stays, because it says there is no number; the line under it says which kind of none.
+    expect(screen.getByTestId("available-balance-figure").textContent).toBe("\u2014");
+    // A paused read is not a settled absence, so the sentence for one must not print beside it.
+    expect(screen.queryByText(/Nothing is available to withdraw/)).toBeNull();
+  } finally {
+    onlineManager.setOnline(true);
+  }
+});
+
+// The other arm of the same line: a read that answered and left no figure is an absence, which the
+// card may state - and it must not borrow the words the reading arm uses, because a seller with
+// nothing to withdraw and a seller whose balance has not been read are in different situations and
+// one of them can act.
+//
+// WHAT THIS CASE ASSUMES, and no case in the tree had driven it before this one: that a wallet
+// answer carrying no availableMinor reaches the card as a settled read rather than as an error.
+// The page's own status helper decides that - data present is an answer whatever the fetch is
+// doing - so the assumption is checkable here rather than only arguable: the assertion below IS
+// the check. If the page treated a figureless answer as a failure, the arm would print the failed
+// sentence instead and this line would not be on the screen. A wrong assumption therefore reds
+// here rather than shipping a "Nothing is available to withdraw" onto a read that failed, which
+// would be a worse lie than the bare dash it replaces.
+//
+// Unexecuted in this lane - jest is not runnable here - so its first execution is CI's.
+it("says nothing is available when the wallet read answered with no figure, in words the reading arm does not use", async () => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/wallet")) return Promise.resolve({ data: {} });
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({ data: { destinations: [], hasArchivedDestinations: false } });
+    }
+    return Promise.resolve({ data: { withdrawals: [] } });
+  });
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/Nothing is available to withdraw/)).toBeTruthy());
+  expect(screen.queryByText(/Your balance has not been read yet/)).toBeNull();
+  expect(screen.queryByText(/Your balance is still being read/)).toBeNull();
+});
