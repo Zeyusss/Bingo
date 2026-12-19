@@ -223,4 +223,15 @@ describe("the script register", () => {
     const result = tree({ scripts: ["count-guard-check.js", SELF], manifest, steps: baseSteps });
     expect(codes(result)).toContain("SELF_UNWIRED");
   });
+
+  it("names the boundary of the class guard's vocabulary in its entry", () => {
+    // The entry is the only place a reader learns what the guard does not prove. Its vocabulary is
+    // read from string literals under apps/ and packages/, so a class that lives only in a style
+    // file or a CSS-in-JS block outside those roots is invisible, and that boundary belongs in the
+    // entry rather than in someone's memory.
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "scripts/guard-manifest.json"), "utf8"),
+    );
+    expect(manifest.scripts["check-class-contains.js"].doesNotCover).toMatch(/style file|CSS-in-JS/);
+  });
 });
