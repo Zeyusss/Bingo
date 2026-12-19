@@ -22,6 +22,17 @@
 // at 390x844 covers the composition; the reason it takes a person rather than a spec is that the
 // focus ring lands behind an opaque panel, so a frame of focus inside the sheet and a frame of focus
 // on the page behind it render identically.
+//
+// That walk has now been made at 4cfb65956, at 390x844 and again at 1280x900, with the facets this
+// file's fixture renders: thirteen stops, the same list at both widths - Close filters, Sort By, the
+// sort option, Category, the category group (one stop however many options it holds), Price Range,
+// Min Price, Max Price, the range, Tags, In Stock Only, Clear All, Apply Filters - and then round
+// from the top, with Shift+Tab from the panel landing on Apply Filters.
+//
+// What that does not cover: a section opened before the walk. Tags starts collapsed, so its options
+// enter the order only once someone opens it, and the count moves with the facets and with which
+// sections are open. It is a measurement of that head with those facets; re-run it at another head,
+// or with a different facet set, rather than trusting the number there.
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({

@@ -62,7 +62,8 @@ const ANSWER_FILE = path.join(ROOT, "apps/order-service/src/utils/help-request-a
  * What this still cannot see: a tail taken some other way - a regex like `/....$/`, a
  * `padStart`, or a destructured `slice` called without a dot. The scan covers the three methods
  * JavaScript spells for this and the missing call; a reviewer should read the file for anything
- * stranger, and the file is 90 lines.
+ * stranger, and the file is 281 lines - the size of the reading the blind spot costs. The first
+ * version of this comment said 90, which is what a reviewer who trusted it would have budgeted for.
  */
 const secondCopy = (source: string): string | null => {
   if (/\.(slice|substring|substr)\s*\(/.test(source)) return "it computes a string tail of its own";
