@@ -15,6 +15,28 @@ export const isConversionFailure = (error: any): boolean =>
   error?.code === "P2032" || /Error converting field/i.test(String(error?.message ?? ""));
 
 /**
+ * The value the database held, as Prisma quotes it back.
+ *
+ * Two shapes, and both are Prisma's own: a required column it could not deserialize says
+ * `found incompatible value of "null"`, and an inconsistent column says
+ * `Failed to convert '"not-a-date-mizan-1901"' to 'DateTime'` - the value wrapped in its own
+ * quotes inside the message's quotes. A reader that wants to tell a person *what* is stored
+ * needs this half as much as the field, and answering "a field is wrong" is the report this
+ * exists to replace.
+ *
+ * Null rather than a guess when neither shape is there: a sentence that says the value is
+ * unknown is honest, and one that invents a value sends someone looking for it.
+ */
+export const conversionValueOf = (error: any): string | null => {
+  const message = String(error?.message ?? "");
+  const incompatible = /found incompatible value of "([^"]*)"/.exec(message);
+  if (incompatible) return incompatible[1];
+  const failed = /Failed to convert '"?([^"']*)"?' to/.exec(message);
+  if (failed) return failed[1];
+  return null;
+};
+
+/**
  * The field the failure names, as the error spells it.
  *
  * Prisma's message is `Error converting field "helpRequestId" of expected non-nullable type
@@ -24,6 +46,11 @@ export const isConversionFailure = (error: any): boolean =>
  */
 export const conversionFieldOf = (error: any): string => {
   const message = String(error?.message ?? "");
+  // P2023's shape, which names the field at the end of the sentence: `Failed to convert
+  // '"not-a-date"' to 'DateTime' for the field 'openedAt'.` Single quotes, and the value carries
+  // its own pair inside them.
+  const named = /for the field '([^']+)'/.exec(message);
+  if (named) return named[1];
   const quoted = /Error converting field "([^"]+)"/.exec(message);
   if (quoted) return quoted[1];
   // The unquoted form only counts when a connective follows it, which is Prisma's own sentence

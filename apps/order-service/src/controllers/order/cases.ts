@@ -11,6 +11,8 @@ import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { caseUnreadableMessage } from "@packages/error-handler/unreadable-record";
+import { conversionFieldOf, conversionValueOf } from "../../utils/conversion-failure";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../utils/case-refusal-messages";
 import { handPayoutRecordedForCase, handPayoutRecordedForOrder } from "../../utils/case-hand-payout";
@@ -1194,6 +1196,56 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
 };
 
 /** The admin queue: oldest deadline first, because that is the one about to be missed. */
+/**
+ * Answer a case read the database could not convert, or hand the error on.
+ *
+ * A conversion failure is the one class of read failure an operator can act on, and the shared
+ * middleware's sentence cannot say which field or what value because it does not know what was
+ * being read. Here the caller does, and on a single-case read so does the id.
+ *
+ * Everything that is not a conversion failure still goes to next(error): the middleware's other
+ * arms - the wallet's code, a bad body, a missing row - are not this case's to answer, and
+ * answering them here would put a second vocabulary on failures that already have one.
+ *
+ * The raw error goes to the log with the case id, which is what pairs the sentence the operator
+ * reads with the developer text that says where it came from. It never goes in the response.
+ */
+const answerUnreadableCase = (
+  res: Response,
+  next: NextFunction,
+  error: any,
+  input: { caseId?: string | null; audience?: "admin" | "reader" } = {},
+): Response | void => {
+  // Two codes, one class: P2032 is "failed to deserialize a column" and P2023 is "inconsistent
+  // column data", and the shared predicate names only the first. The middleware answers both with
+  // the same vocabulary, so this route answers both too - the sentence is the only thing that
+  // differs, and it is the half the middleware cannot write.
+  if (!isConversionFailure(error) && error?.code !== "P2023") return next(error);
+  const field = conversionFieldOf(error);
+  const stored = conversionValueOf(error);
+  logger.error(
+    `[cases] case ${input.caseId ?? "(page)"} could not be converted on the field "${field}" ` +
+      `(stored ${stored === null ? "unknown" : JSON.stringify(stored)}): ${error?.message ?? error}`,
+  );
+  // The audience travels with the sentence, not with the route's own idea of who is reading: the
+  // unreadable-cases panel exists only on the admin dashboard, and `GET /cases/:orderId` is
+  // authenticated rather than admin-only, so a buyer or a seller must not be sent to it.
+  return sendApiError(
+    res,
+    409,
+    caseUnreadableMessage({
+      field,
+      stored,
+      caseId: input.caseId ?? null,
+      audience: input.audience ?? "reader",
+    }),
+    {
+      code: "RECORD_UNREADABLE",
+      field,
+    },
+  );
+};
+
 export const listCases = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const status = String(req.query.status ?? "open,awaiting_seller");
@@ -1239,7 +1291,13 @@ export const listCases = async (req: Request, res: Response, next: NextFunction)
     });
     return res.status(200).json({ cases: rows, page, total, totalPages: Math.max(1, Math.ceil(total / limit)) });
   } catch (error: any) {
-    return next(error);
+    // The page's own row is not named: a `findMany` that throws does not say which document it
+    // failed on, and `case-page-read.ts` is the reader that bisects a page for the id. Naming the
+    // field and the value is what a reader can act on; naming a case this cannot identify would be
+    // a guess.
+    //
+    // Admin-only route (`order.routes.ts`: `isAdmin`), so this reader has the panel.
+    return answerUnreadableCase(res, next, error, { audience: "admin" });
   }
 };
 
@@ -1630,7 +1688,14 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",
     });
   } catch (error: any) {
-    return next(error);
+    // The case's own id is the one a conversion failure can name here: this route is asked about
+    // one order, and the id the operator needs is the one the panel is already showing.
+    // Authenticated, not admin-only: this route answers a buyer and a seller too, and the panel is
+    // the admin's. The sentence follows the role the route itself computed a line above.
+    return answerUnreadableCase(res, next, error, {
+      caseId: (req.params?.orderId as string) ?? (req.params?.id as string) ?? null,
+      audience: (req as any).user?.role === "admin" ? "admin" : "reader",
+    });
   }
 };
 
