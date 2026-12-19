@@ -382,6 +382,53 @@ describe("a number that names a pull is not a commit that belongs to it", () => 
     expect(run.stderr).not.toContain("this repository has no pull #7");
   });
 
+  // The rewrite: what a rebase-merge lands. #2139's own landing is the measurement - 4bd5ae36 on
+  // master and 50a48da0 at refs/pull/2139/head are one patch-id and neither is an ancestor of the
+  // other - so a gate that asks only ancestry refuses every landing this repository makes.
+  it("passes a landing that is a rewrite of the pull's own commit, which no ancestor test can see", () => {
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    // A commit with a real diff: an empty one has no patch-id, and this case is about content.
+    fs.writeFileSync(path.join(dir, "cut.txt"), "the pull's change\n");
+    git(dir, "add", "cut.txt");
+    const cut = commit(dir, "A cut with content (#7)");
+    git(dir, "push", "--quiet", "--force", "origin", `${cut}:refs/pull/7/head`);
+    // The same change, rewritten: same tree and parent, a new committer date, so a new sha and the
+    // same patch-id. This is what a rebase-merge puts on master.
+    execFileSync("git", ["checkout", "--quiet", cut], { cwd: dir, encoding: "utf8", env: env() });
+    execFileSync("git", ["commit", "--quiet", "--amend", "--no-edit"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: env({ GIT_COMMITTER_DATE: "2026-12-19T00:00:00Z", GIT_AUTHOR_DATE: "2026-12-19T00:00:00Z" }),
+    });
+    const rewritten = git(dir, "rev-parse", "HEAD");
+    expect(rewritten).not.toBe(cut);
+
+    const run = check(dir, [`${base}..${rewritten}`], {}, undefined, { publish: false });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+
+  it("still refuses a borrowed number when the content is not the pull's", () => {
+    // The other half of the rewrite case, and the reason membership is not loosened to "a number
+    // this pull also uses": the commit's patch matches nothing the pull adds, so it is refused
+    // even though the pull exists and its ref is there.
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    fs.writeFileSync(path.join(dir, "pull.txt"), "what the pull adds\n");
+    git(dir, "add", "pull.txt");
+    const pullHead = commit(dir, "The pull's own cut (#7)");
+    git(dir, "push", "--quiet", "--force", "origin", `${pullHead}:refs/pull/7/head`);
+    fs.writeFileSync(path.join(dir, "other.txt"), "something else entirely\n");
+    git(dir, "add", "other.txt");
+    commit(dir, "A cut that borrowed a number (#7)");
+
+    const run = check(dir, [`${base}..HEAD`], {}, undefined, { publish: false });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("subject names pull #7");
+    expect(run.stderr).toContain("is not one of its commits");
+  });
+
   it("passes the same commit when the pull's head contains it", () => {
     // The other half, so the case above cannot pass on a gate that refuses every commit: same
     // subject, same commit, and the only thing that changed is where pull #7's head points.
