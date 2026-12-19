@@ -490,6 +490,36 @@ describe("clearing a reconciliation stamp", () => {
     );
   });
 
+  it("appends the refund's order event with the increment, not the figure the row now holds", async () => {
+    // The clear moves the column from a provider reading and, before this cut, appended nothing, so
+    // the row carried a settled figure with no event behind it. The assertion is against what the
+    // writer actually recorded - the event's own fields - rather than against the fact that a call
+    // happened.
+    refundStateAtProvider.mockResolvedValue("succeeded");
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({ refundedMinor: 20000, refundSettledMinor: 20000 }),
+    );
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    // The log already carries the earlier settlement, which is what gives the increment something to
+    // be an increment of: 20000 recorded before, 30000 after, so the event says 10000.
+    db.order_events.findMany.mockResolvedValue([
+      { seq: 1, kind: "refund_settled", actorType: "system", at: new Date("2026-12-01T10:00:00Z"), data: { amountMinor: 20000, full: false } },
+    ]);
+
+    const { res } = await call();
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const recorded = db.order_events.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .filter((d: any) => d?.kind === "refund_settled");
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].data).toMatchObject({ amountMinor: 10000 });
+    // The log's sum is the column's figure: the 20000 it already carried plus this write's 10000.
+    const written = db.orders.updateMany.mock.calls[0][0].data.refundedMinor;
+    expect(written).toBe(30000);
+    expect(recorded[0].data.amountMinor + 20000).toBe(written);
+  });
+
   it("closes it when the provider shows a refund the order does not know about", async () => {
     refundStateAtProvider.mockResolvedValue("succeeded");
     db.orders.findUnique.mockResolvedValue(stampedOrder());

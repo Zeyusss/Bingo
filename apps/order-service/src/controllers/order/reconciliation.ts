@@ -12,6 +12,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { releaseExcessUnits } from "../../utils/stock-reservation";
+import { appendRefundSettledIn } from "../../utils/order-refund-record";
 import { chargebackLossIdsOf, chargebackLossIdsToName } from "@packages/utils/reconciliation-chargeback";
 import { recomputeChargebackLoss } from "../../utils/chargeback-loss-rollup";
 import {
@@ -320,6 +321,19 @@ export const clearReconciliation = async (
           },
         });
         if (result.count !== 1) return result;
+        // The order's log hears about this money in the same transaction that records it. The clear
+        // moves `refundedMinor` from a provider reading and, before this, appended nothing, so the
+        // row carried a settled figure with no `refund_settled` event behind it. The append carries
+        // the increment, not the figure the row now holds, so the log's sum is the column's figure
+        // rather than a second copy of it - and the refund ids, because one refund is one fact and a
+        // second refund on this order must append as its own.
+        await appendRefundSettledIn(tx, {
+          orderId: order.id,
+          markerBeforeMinor: Number(order.refundSettledMinor ?? 0),
+          markerAfterMinor: (money.data as any).refundSettledMinor ?? order.refundSettledMinor ?? 0,
+          totalMinor: Number(refund.totalMinor ?? 0),
+          refundIds: reading.refundIds,
+        });
         closedQueueRow = await closeSupersededExpiryWorkItem(
           tx,
           order.id,

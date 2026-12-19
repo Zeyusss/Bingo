@@ -536,9 +536,15 @@ export const recordOrderEvent = async (
 /**
  * Record a fact about an order whose columns this call does not move.
  *
- * One caller: the order's creation, where the row is written with its first
- * state by `orders.create` and the placement event has to say so. Everything
- * else moves a column and uses recordOrderEvent.
+ * Two callers. The order's creation, where the row is written with its first state by
+ * `orders.create` and the placement event has to say so. And a refund writer appending
+ * `refund_settled` from inside the transaction that has ALREADY moved the row's business columns:
+ * what that caller avoids is the business-column write and the claim `recordOrderEvent` makes -
+ * `projection.data` under `projection.where` - not the projection write, which this function performs
+ * along with the row's version move. On the reconciliation clear it also avoids a second claim where
+ * the pin is that the close and the refund on it are one write. The reason is positional, not
+ * general: this is for a caller already inside the transaction that moved the row. A caller outside
+ * one moves a column and uses recordOrderEvent.
  */
 export const recordOrderEventOnly = async (
   db: any,
