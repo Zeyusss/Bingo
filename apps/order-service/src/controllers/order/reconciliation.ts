@@ -47,7 +47,7 @@ import {
   RESERVATION_HOLDING_REFUND_STATUSES,
 } from "../../utils/case-release";
 import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
-import { positionedDiscriminator, recordOrderEvent } from "../../utils/order-events";
+import { recordOrderEvent } from "../../utils/order-events";
 import { countOrderCasesWhere } from "../../utils/order-case-rows";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 
@@ -113,7 +113,6 @@ class ChargebackCloseMovedOn extends Error {
  */
 const isChargebackCloseMovedOn = (error: unknown): boolean =>
   Boolean(error && (error as { code?: unknown }).code === CHARGEBACK_CLOSE_MOVED_ON_CODE);
-
 
 const logger = createLogger("order-service");
 
@@ -288,7 +287,8 @@ export const clearReconciliation = async (
             kind: "order_closed",
             actorType: "admin",
             actorId: req.user.id,
-            discriminator: positionedDiscriminator(`close:${order.status}`, order.stateVersion ?? 0),
+            discriminator: `close:${order.status}`,
+            position: "rowVersion",
             data: { reason: reason.slice(0, 500) },
           },
           {
@@ -1422,7 +1422,6 @@ export const closeLostChargeback = async (
     // row closed and change nothing, so the seller would never hear either. Once only: the
     // close's own stamp guard means this write matched once for this row.
     await tellSellerChargebackClosedOrder({ id: order.id, shopId: order.shopId });
-
 
     logger.warning(
       `Reconciliation closed as a lost chargeback for order ${order.id} by admin ${req.user.id}: ${formatEgp(amountMinor / 100)} of ${formatEgp(totalMinor / 100)} taken, status left ${order.status}. Reason: ${reason.slice(0, 200)}`,

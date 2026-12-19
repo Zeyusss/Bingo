@@ -147,14 +147,7 @@ import {
   type ReinstatedWallet,
 } from "../../utils/chargeback-reinstated-notice";
 import { LEDGER_DIRECTION, refundEventIdOf } from "@packages/utils/seller-ledger";
-import {
-  deliveryStepEventKind,
-  positionedDiscriminator,
-  recordOrderEvent,
-  recordOrderEventIn,
-  withOrderEvent,
-  type OrderEventInput,
-} from "../../utils/order-events";
+import { deliveryStepEventKind, recordOrderEvent, recordOrderEventIn, withOrderEvent, type OrderEventInput } from "../../utils/order-events";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { driftStampFor, unclearedDriftWhere } from "@packages/utils/payment-drift";
 
@@ -3970,7 +3963,6 @@ export const getSellerOrders = async (
       return next(new NotFoundError(MONEY_REFUSALS.noShopOnRead));
     }
 
-
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
     const search = (req.query.search as string || "").trim();
@@ -3982,7 +3974,6 @@ export const getSellerOrders = async (
     const dateTo = req.query.dateTo as string || "";
 
     const skip = (page - 1) * limit;
-
 
     let whereClause: any = {
       shopId: shop.id,
@@ -4396,7 +4387,6 @@ type CloseCodFor<A extends OrderAudience> = ByAudience<
   typeof ORDER_STAFF_CLOSE_COD_VIEW,
   typeof ORDER_STAFF_CLOSE_COD_VIEW
 >[A];
-
 
 /**
  * The columns an order page may see. `shippingAddressId` is the buyer's own, and
@@ -5237,10 +5227,8 @@ export const updateDeliveryStatus = async (
         actorId: asAdmin ? req.user?.id ?? null : req.seller?.id ?? null,
         // The step it moved from: a step can only be taken once, so this is what
         // makes a retried click the same fact rather than a second one.
-        discriminator: positionedDiscriminator(
-          `from:${existingOrder.deliveryStatus ?? "none"}`,
-          existingOrder.stateVersion ?? 0,
-        ),
+        discriminator: `from:${existingOrder.deliveryStatus ?? "none"}`,
+        position: "rowVersion",
         data: {
           from: existingOrder.deliveryStatus ?? null,
           estimatedDeliveryAt: promisedAt ? promisedAt.toISOString() : null,
@@ -5482,7 +5470,8 @@ export const resolveDeliveryDispute = async (
             kind: "dispute_resolved",
             actorType: "admin",
             actorId: req.user?.id ?? null,
-            discriminator: positionedDiscriminator(resolution, order.stateVersion ?? 0),
+            discriminator: resolution,
+            position: "rowVersion",
             data: { outcome: resolution === "delivered" ? "delivered" : "cancelled" },
           },
           {
@@ -6133,7 +6122,6 @@ export const getRecentOrders = async (
         items: { take: 1, select: orderItemView("admin") },
       },
     });
-
 
     const productIds = orders
       .filter((order) => order.items.length > 0)
@@ -7554,7 +7542,6 @@ const notifyCancellation = async (
     moneyBack: refund === "refunded",
   });
 
-
   try {
     const shop = await prisma.shops.findUnique({
       where: { id: order.shopId },
@@ -8112,7 +8099,8 @@ export const cancelOrder = async (
                 kind: "cancellation_reverted",
                 actorType: "admin",
                 actorId: req.user?.id ?? null,
-                discriminator: positionedDiscriminator(`undo:${order.status}`, order.stateVersion ?? 0),
+                discriminator: `undo:${order.status}`,
+                position: "rowVersion",
                 data: { status: order.status, deliveryStatus: order.deliveryStatus ?? null },
               },
               {
@@ -8465,7 +8453,8 @@ export const cancelOrder = async (
         // provider's refusal reverted and a later one are two facts rather than one
         // retried: the second is a new commitment, and a key built from the kind alone
         // would make it read as a duplicate of the first and append nothing.
-        discriminator: positionedDiscriminator("cancel", order.stateVersion ?? 0),
+        discriminator: "cancel",
+        position: "rowVersion",
         data: {
           // The increment this cancellation commits, which is the figure a person hands
           // back - not the order's total. The claim below raises `refundedMinor` from what
@@ -8848,10 +8837,8 @@ export const closeUncollectedCodOrder = async (
         // Positioned on the status it was read from, like every other transition key: a second
         // call after the close matches nothing on the claim below, and a row that somehow came
         // back would write a second, differently keyed fact rather than a duplicate.
-        discriminator: positionedDiscriminator(
-          `close-uncollected-cod:${order.status}`,
-          order.stateVersion ?? 0
-        ),
+        discriminator: `close-uncollected-cod:${order.status}`,
+        position: "rowVersion",
         data: { reason, cause: "cod_uncollected" },
       },
       {

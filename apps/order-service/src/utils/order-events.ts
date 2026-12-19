@@ -51,6 +51,15 @@ export type OrderEventInput = {
    * conditional update it replaced answered with count 0.
    */
   discriminator: string;
+  /**
+   * Set when the discriminator names a transition and the key must carry the position the fact is
+   * recorded at. The writer appends `:v<the row's stateVersion>` to the discriminator, read inside
+   * the transaction that writes - so the number in the key is the row's, not the caller's. A caller
+   * that positioned its own discriminator from the row it read put a fact about its read into the
+   * key: a read at `v1` overtaken by a cancel-and-revert cycle still at `v5` appended
+   * `from:Paid:v1` on a row that was never at `v1`.
+   */
+  position?: "rowVersion";
   at?: Date;
   /** The facts: amounts in minor units, a promised date, an outcome, a reason. */
   data?: Record<string, unknown> | null;
@@ -94,6 +103,20 @@ export const orderEventKey = (event: {
   orderId: string;
   discriminator: string;
 }): string => `${event.kind}:${event.orderId}:${event.discriminator}`;
+
+/**
+ * The event as it will be keyed: an event that asks to be positioned takes the row's version into
+ * its discriminator, and every other event is keyed exactly as its caller wrote it.
+ *
+ * The version comes from the row read inside the transaction that writes it, never from the caller.
+ */
+const positionedEvent = <T extends { discriminator: string; position?: "rowVersion" }>(
+  event: T,
+  row: { stateVersion?: number | null } | null | undefined,
+): T =>
+  event.position === "rowVersion"
+    ? { ...event, discriminator: positionedDiscriminator(event.discriminator, row?.stateVersion ?? 0) }
+    : event;
 
 /**
  * A discriminator that names the position the fact was recorded at, not only the
@@ -380,7 +403,16 @@ export const recordOrderEvent = async (
   projection: OrderProjectionWrite,
 ): Promise<RecordOrderEventResult> => {
   const at = event.at ?? new Date();
-  const key = orderEventKey(event);
+
+  // The row first, because the key may need its position: an event that asks to be positioned is
+  // keyed at the version the row holds inside this transaction, which is the version the fact is
+  // recorded from. Reading the row before the courtesy read is what lets the key name that number
+  // rather than the number the caller happened to read.
+  const before = await modelOf(db, "orders").findUnique({
+    where: { id: event.orderId },
+    select: { stateVersion: true, stateProjection: true, lastEventAt: true },
+  });
+  const key = orderEventKey(positionedEvent(event, before));
 
   // A retry of the same fact moves nothing. This is a courtesy read: the unique
   // index is the refusal, and a genuine concurrent duplicate aborts the whole
@@ -394,10 +426,6 @@ export const recordOrderEvent = async (
   // is the version this write will land on. If a second writer commits between this read
   // and this write, the row ends one version past the stamp and a reader refuses the
   // snapshot - it is never printed as if it had folded the log it sits on.
-  const before = await modelOf(db, "orders").findUnique({
-    where: { id: event.orderId },
-    select: { stateVersion: true, stateProjection: true, lastEventAt: true },
-  });
   const readable = readOrderStateProjection(before?.stateProjection ?? null);
   // A row at version 0 has no events behind it, so the identity is its whole log and there
   // is nothing to read. Anything past 0 has a history, and a snapshot this build cannot
@@ -517,12 +545,8 @@ export const recordOrderEventOnly = async (
   event: OrderEventInput,
 ): Promise<RecordOrderEventResult> => {
   const at = event.at ?? new Date();
-  const key = orderEventKey(event);
-  const seen = await alreadyRecorded(db, key);
-  if (seen) return { count: 0, seq: seen.seq ?? null };
-
-  // The row is created with its first state by `orders.create`, so this is the event that
-  // says so and there is no snapshot to fold from but the identity.
+  // The row first, for the same reason as `recordOrderEvent`: an event that asks to be positioned
+  // is keyed at the row's version, and that number is only known after the read.
   const before = await modelOf(db, "orders").findUnique({
     where: { id: event.orderId },
     // `lastEventAt` is here because the heal below pins on it, and a read that did not select it
@@ -532,6 +556,12 @@ export const recordOrderEventOnly = async (
     // empty log), which is exactly why this is a word now rather than a cut later.
     select: { stateVersion: true, stateProjection: true, lastEventAt: true },
   });
+  const key = orderEventKey(positionedEvent(event, before));
+  const seen = await alreadyRecorded(db, key);
+  if (seen) return { count: 0, seq: seen.seq ?? null };
+  // The row is created with its first state by `orders.create`, so this is the event that
+  // says so and there is no snapshot to fold from but the identity.
+  //
   // The same two numbers `recordOrderEvent` takes, for the same reason: the log's next number
   // wins when a row arrives carrying a log its version never caught up with.
   // What the row actually holds, kept apart from the number the stamp is computed from. A row
