@@ -159,6 +159,19 @@ export type WorkQueueProps = {
   items: WorkItemRow[];
   now: Date;
   busyId?: string | null;
+  /**
+   * Whether the read behind this list failed. An empty list is two different facts - nothing is
+   * waiting, or nothing was read - and the screen said the first while meaning the second, under an
+   * error card that most people scroll past. The component cannot tell them apart from `items`, so
+   * the caller that made the read says which it was.
+   */
+  readFailed?: boolean;
+  /**
+   * Whether a read is in flight. A read that has not finished has not succeeded either, so the empty
+   * card waits for it: on the first paint of this screen the list is empty and nothing has been read
+   * yet, and "Nothing is waiting" was printed for that stretch too.
+   */
+  loading?: boolean;
   onTake: (id: string) => void;
   onDecide: (id: string, decision: WorkItemDecision, note: string) => void;
 };
@@ -167,6 +180,8 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
   items,
   now,
   busyId = null,
+  readFailed = false,
+  loading = false,
   onTake,
   onDecide,
 }) => {
@@ -190,8 +205,39 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
     : null;
 
   if (items.length === 0) {
+    // The read comes first: while one is in flight the last answer is not the current one, so the
+    // card says that a read is happening - the same precedence the header uses, because two lines
+    // on one screen disagreeing about the same fact is the defect this row is about.
+    //
+    // A failed read is not an empty queue. The card that says "nothing is waiting" is a statement
+    // about every order the sweep could not settle, and a screen that could not reach the queue
+    // knows nothing about them - so the same zero is read as the same fact, and the operator moves
+    // on. The unread card says only what the screen knows: the list was not read.
+    if (loading) {
+      return (
+        <div
+          data-testid="work-queue-reading"
+          className="rounded-lg border border-gray-200 bg-white p-6 text-sm text-gray-600"
+        >
+          Reading the queue...
+        </div>
+      );
+    }
+    if (readFailed) {
+      return (
+        <div
+          data-testid="work-queue-unread"
+          className="rounded-lg border border-gray-200 bg-white p-6 text-sm text-gray-600"
+        >
+          This list could not be read, so nothing here says the queue is empty.
+        </div>
+      );
+    }
     return (
-      <div className="rounded-lg border border-gray-200 bg-white p-6 text-sm text-gray-600">
+      <div
+        data-testid="work-queue-empty"
+        className="rounded-lg border border-gray-200 bg-white p-6 text-sm text-gray-600"
+      >
         Nothing is waiting. Every order the expiry sweep could not settle has a decision
         recorded against it.
       </div>
@@ -391,9 +437,15 @@ const ReconciliationWorkPage: React.FC = () => {
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
   const [heldTotal, setHeldTotal] = useState(0);
-  const [loading, setLoading] = useState(false);
+  // True from the first paint: this screen opens by reading, and a `false` here said "not loading"
+  // for the frame before the effect ran - which is the frame the empty card was printed in.
+  const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Kept apart from `error`, because a decision that fails to record is an error on a screen whose
+  // read succeeded: the count above it is still a real count, and the queue below is still the rows
+  // it read. Only a failed read makes the number and the empty card untrustworthy.
+  const [readFailed, setReadFailed] = useState(false);
   const now = useMemo(() => new Date(), [items]);
 
   const load = useCallback(async (nextPage: number) => {
@@ -408,8 +460,10 @@ const ReconciliationWorkPage: React.FC = () => {
       setTotalPages(Math.max(1, res.data.totalPages ?? 1));
       setTotal(res.data.total ?? 0);
       setHeldTotal(res.data.held?.total ?? 0);
+      setReadFailed(false);
     } catch (loadError: any) {
       setError(loadError?.response?.data?.message ?? "The queue could not be read.");
+      setReadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -454,10 +508,23 @@ const ReconciliationWorkPage: React.FC = () => {
       <div className="mb-4 flex items-center justify-between">
         <div>
           <h1 className="text-xl font-semibold text-gray-900">Expiry decisions</h1>
-          <p className="text-sm text-gray-600">
-            {total} row{total === 1 ? "" : "s"} waiting for a person.
-            {heldTotal > 0 ? ` ${heldTotal} of them held open because the money could not be read.` : ""}
-          </p>
+          {loading ? (
+            <p data-testid="work-queue-count-reading" className="text-sm text-gray-600">
+              Reading the queue...
+            </p>
+          ) : readFailed ? (
+            // No count rather than a zero: the number in `total` is whatever the last successful
+            // read left there, and printing it as this screen's answer is how a failed read becomes
+            // "0 rows waiting for a person".
+            <p data-testid="work-queue-count-unread" className="text-sm text-gray-600">
+              The queue could not be read, so no count is shown.
+            </p>
+          ) : (
+            <p data-testid="work-queue-count" className="text-sm text-gray-600">
+              {total} row{total === 1 ? "" : "s"} waiting for a person.
+              {heldTotal > 0 ? ` ${heldTotal} of them held open because the money could not be read.` : ""}
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -476,7 +543,15 @@ const ReconciliationWorkPage: React.FC = () => {
         </div>
       ) : null}
 
-      <ReconciliationWorkQueue items={items} now={now} busyId={busyId} onTake={take} onDecide={decide} />
+      <ReconciliationWorkQueue
+        items={items}
+        now={now}
+        busyId={busyId}
+        readFailed={readFailed}
+        loading={loading}
+        onTake={take}
+        onDecide={decide}
+      />
 
       {totalPages > 1 ? (
         <div className="mt-4 flex items-center justify-center gap-3 text-sm">
