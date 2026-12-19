@@ -114,7 +114,23 @@ describe("applyProductImages", () => {
     });
     db.images.updateMany.mockResolvedValue({ count: 0 });
     const del = jest.fn();
-    await expect(run(db, [img("n")], del)).rejects.toMatchObject({ status: 409 });
+    // Captured rather than matched three times: one call, so the assertions are about one refusal
+    // and the run cannot be re-driven into a different state by the second expect.
+    let refused: any = null;
+    try {
+      await run(db, [img("n")], del);
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toMatchObject({ status: 409 });
+    // The sentence the seller reads, asserted because the branch knows one thing and not two: the
+    // file is not free to attach for this shop, and the read cannot say whether another product of
+    // this shop holds it or the row belongs elsewhere. So it offers both causes and both ways out
+    // instead of asserting a product it cannot identify, and it does not send the seller to a
+    // reload that re-reads the same conflict.
+    expect(refused.message).toContain("This image was not added");
+    expect(refused.message).toContain("remove it from the product that has it");
+    expect(refused.message).not.toMatch(/Reload/i);
     expect(del).not.toHaveBeenCalled();
     expect(db.images.deleteMany).not.toHaveBeenCalled();
     // the old image is never detached
