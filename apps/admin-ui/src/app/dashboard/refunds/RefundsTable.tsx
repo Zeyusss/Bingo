@@ -8,6 +8,7 @@ import { formatEgp } from "../../../utils/format-currency";
 import {
   recordOwedWouldBeRead,
   refundOutstanding,
+  settleNeedsReference,
   providerSent,
   reasonStatesTheHandNote,
   refundReason,
@@ -47,6 +48,7 @@ const RefundsTable = ({
     id: string,
     refundStatus?: string | null,
     settleKind?: RefundQueueRow["settleKind"],
+    needsReference?: boolean,
   ) => void;
   settling?: string;
   /**
@@ -279,7 +281,7 @@ const RefundsTable = ({
                 <>
                   {row.canSettle && onSettle && (
                     <button
-                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind)}
+                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, settleNeedsReference(row))}
                       disabled={settling === row.id}
                       className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                     >
@@ -289,7 +291,10 @@ const RefundsTable = ({
                   {row.canConfirmProvider && onSettle && (
                     <button
                       type="button"
-                      onClick={() => onSettle(row.id, row.refundStatus, "confirm_provider_only")}
+                      // No reference requirement on this arm: the route answers a provider-only
+                      // request before it reads a reference, and this dialog renders no field to
+                      // type one in, so a gate here would disable the control permanently.
+                      onClick={() => onSettle(row.id, row.refundStatus, "confirm_provider_only", false)}
                       disabled={settling === row.id}
                       className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                     >

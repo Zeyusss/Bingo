@@ -46,6 +46,13 @@ const RefundsNeedingAttentionPage = () => {
     id: string;
     refundStatus?: string | null;
     settleKind?: RefundQueueRow["settleKind"];
+    /**
+     * Whether this row still owes money, from the row's own reading (settleNeedsReference). The
+     * route refuses a payout with no reference exactly when it has something to pay, so the button
+     * asks the same question before the press rather than letting the person type nothing and read
+     * a refusal. It is a copy of the route's condition, and the util's comment says so.
+     */
+    needsReference?: boolean;
   } | null>(null);
   const [reference, setReference] = useState("");
   const providerOnly = pendingSettle?.settleKind === "confirm_provider_only";
@@ -270,7 +277,10 @@ const RefundsNeedingAttentionPage = () => {
               onClick={() => void settle(pendingSettle.id, reference, providerOnly)}
               disabled={
                 settling === pendingSettle.id ||
-                (pendingSettle.settleKind === "pay_by_hand" && reference.trim().length === 0)
+                // The reference is required where the route requires it: whenever this row still
+                // owes money, not only on the hand-payout kind. A confirm-first row that owes a
+                // figure was pressable with an empty field and the route was what refused it.
+                (pendingSettle.needsReference && reference.trim().length === 0)
               }
               className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-500 disabled:opacity-60"
             >
@@ -293,11 +303,11 @@ const RefundsNeedingAttentionPage = () => {
           rows={rows}
           loading={loading}
           error={error}
-          onSettle={(id, status, kind) => {
+          onSettle={(id, status, kind, needsReference) => {
             setSettleError("");
             setNotice("");
             setReference("");
-            setPendingSettle({ id, refundStatus: status, settleKind: kind });
+            setPendingSettle({ id, refundStatus: status, settleKind: kind, needsReference });
           }}
           settling={settling}
           onRecordOwed={(row, amountText) => void recordOwed(row, amountText)}

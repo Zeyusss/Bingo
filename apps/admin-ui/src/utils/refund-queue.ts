@@ -426,6 +426,32 @@ export function refundOutstanding(order: RefundQueueRow): number | null {
 }
 
 /**
+ * Whether the settle route will refuse this row's payout for carrying no reference.
+ *
+ * It is about ONE arm: the payout a person records. The route answers the provider-only arm
+ * ("check whether the provider already sent it") before it ever reads a reference, so that arm
+ * carries no such requirement and this predicate must not be applied to it - doing so disables a
+ * control the route would have accepted, with no field on screen to satisfy it.
+ *
+ * On the payout arm the route asks two things: something is still owed
+ * (`refundPayoutPrice(order).owedMinor > 0`, packages/utils/order-status.ts) and a reference came
+ * with the body (`handPayoutReference`, packages/utils/hand-payout-reference.ts). This is the
+ * screen's half of that question, and it is a COPY of the route's condition rather than a shared
+ * reader: the route prices from `refundPayoutPrice`, this screen from `refundOwedOf` inside
+ * `refundOutstanding` above, and that function's own comment records that the two can name
+ * different figures for one order (row 1275).
+ *
+ * The copy is deliberately the LENIENT half - not the conservative one. It disables only when this
+ * screen's own figure is above zero and leaves the button live when it has no figure at all,
+ * because the route prices a row this screen cannot; a conservative gate would block in the
+ * doubtful case, and on this screen blocking is the expensive direction. So on the payout arm it
+ * is a convenience that never blocks an action the route would allow, and where the two figures
+ * disagree the route is still the guard.
+ */
+export const settleNeedsReference = (row: RefundQueueRow): boolean =>
+  (refundOutstanding(row) ?? 0) > 0;
+
+/**
  * "3 days ago", "just now": how long the money has been waiting.
  *
  * `notBefore` is the order's own creation, and it is the floor an attempt cannot be under: a
