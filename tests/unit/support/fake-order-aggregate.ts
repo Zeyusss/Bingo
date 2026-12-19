@@ -86,21 +86,65 @@ const resolve = (expr: any, doc: any): any => {
 const equals = (actual: any, expected: any) =>
   actual === (expected && typeof expected === "object" && "$oid" in expected ? expected.$oid : expected);
 
-// Plain equality, plus the few operators the refund read uses: OR, gt, isSet and not.
+// Plain equality, plus the operators these reads actually use, and a default-deny for everything
+// else: a filter this double cannot evaluate throws rather than answering "the column equals this
+// object", which is false for every row and indistinguishable from a filter that matched nothing.
+//
+// The deny is on the operator, not on a list of names it happens to know. A list misses the next
+// one: `some`, `every`, `none` and `search` are Prisma operators and none was on the first version of
+// this list, so a clause using one skipped the field branch entirely and landed on equality. A
+// top-level `AND` or `NOT` did the same, and six specs in this tree build AND-wheres.
+//
+// Which layer this models: the driver's `$match`. So a range comparison against a column that is not
+// there matches nothing - `{ missing: { gte: 0 } }` is false for `{}` - and `not: null` is
+// `$ne: null`, which is true only for a field that exists and holds a value, false for absent and
+// false for an explicit null. That is the driver's rule and the client's rule for this one; they
+// part company on `{ not: <a value> }`, which the client also refuses on an absent field. No filter
+// in these specs writes that shape, and the header says which layer this is so the day one does is
+// not the day the double is read as the client.
+const OPERATORS = new Set(["gt", "gte", "lt", "lte", "in", "notIn", "equals", "isSet", "not"]);
+
+const deny = (operator: string): never => {
+  throw new Error(
+    `fake aggregate: the filter operator "${operator}" is not implemented by this double. ` +
+      "Implement it here, or the case using it is testing an empty selection rather than the filter.",
+  );
+};
+
+/** A column that is not there cannot satisfy a comparison, which is the driver's rule. */
+const present = (doc: any, key: string) => doc[key] !== undefined && doc[key] !== null;
+
+export const matchesFilter = (doc: any, where: Record<string, any>): boolean => matches(doc, where);
+
 const matches = (doc: any, where: Record<string, any>): boolean =>
   Object.entries(where).every(([key, expected]) => {
     if (key === "OR") return (expected as any[]).some((arm) => matches(doc, arm));
+    if (key === "AND") return (expected as any[]).every((arm) => matches(doc, arm));
+    if (key === "NOT") return !matches(doc, expected as Record<string, any>);
     if (expected && typeof expected === "object" && !("$oid" in expected)) {
-      if ("gt" in expected) return Number(doc[key] ?? 0) > expected.gt;
-      if ("isSet" in expected) return (doc[key] !== undefined && doc[key] !== null) === expected.isSet;
-      // `not: null` is the clause the drift arms ask for a value with, and it is not the same
-      // question as `isSet: true`: absent fails both, an explicit null fails `not: null` and passes
-      // `isSet: true`. A double that answered it as equality refused every stamped row, which made
-      // a case about an unattributed refund pass by not matching the row it was about.
-      if ("not" in expected) {
-        if (expected.not === null) return doc[key] !== undefined && doc[key] !== null;
-        return !equals(doc[key], expected.not);
+      const clause = expected as Record<string, any>;
+      for (const operator of Object.keys(clause)) {
+        if (!OPERATORS.has(operator)) deny(operator);
       }
+      if ("isSet" in clause) {
+        const set = doc[key] !== undefined && doc[key] !== null;
+        if (clause.isSet !== set) return false;
+      }
+      if ("not" in clause) {
+        // `not: null` is "holds a value": absent fails it, an explicit null fails it.
+        if (clause.not === null) return present(doc, key);
+        return !equals(doc[key], clause.not);
+      }
+      if ("gt" in clause) return present(doc, key) && Number(doc[key]) > Number(clause.gt);
+      if ("gte" in clause) return present(doc, key) && Number(doc[key]) >= Number(clause.gte);
+      if ("lt" in clause) return present(doc, key) && Number(doc[key]) < Number(clause.lt);
+      if ("lte" in clause) return present(doc, key) && Number(doc[key]) <= Number(clause.lte);
+      // `in` compares each candidate the way equality does, so an id list of `{ $oid }` documents
+      // matches the plain string on the row - which is the shape most where-clauses here use.
+      if ("in" in clause) return (clause.in as any[]).some((one) => equals(doc[key], one));
+      if ("notIn" in clause) return !(clause.notIn as any[]).some((one) => equals(doc[key], one));
+      if ("equals" in clause) return equals(doc[key], clause.equals);
+      return true;
     }
     return equals(doc[key], expected);
   });
