@@ -6,7 +6,12 @@
 // subtraction the page should have done. These cases pin the three figures, the
 // conversion between the column's major units and the log's minor ones, and the
 // figures that must not print when the number behind them is missing.
-import { cashOwedLineFor, paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
+import {
+  CASE_STATES_WITH_SHOP,
+  cashOwedLineFor,
+  paymentFiguresOf,
+  paymentLineOf,
+} from "@packages/utils/payment-copy";
 
 const figures = (rows: { label: string; value: string }[]) =>
   rows.map((row) => `${row.label}: ${row.value}`);
@@ -228,6 +233,52 @@ describe("the outstanding figure on a refund that is owed or unconfirmed", () =>
 
     expect(labels).toContain("Remaining");
     expect(labels).not.toContain("Not yet back");
+  });
+
+  it("says where the money is when a case the build reads as live is open, and keeps Remaining otherwise", () => {
+    // The same figure, seven rows. A state the build names as a live case moves the word from the
+    // arithmetic remainder to the party holding it. `closed` is filed away, and a state the build
+    // cannot read - `in_review` is how the payload reports a live row in a status nothing writes,
+    // and `awaiting_admin` is that status arriving raw - keeps the neutral word: the label would
+    // otherwise be a claim about who holds the money, made from a state nothing can read.
+    const labelOn = (caseState: string | null) =>
+      paymentFiguresOf({
+        state: { moneyState: "partly_refunded", refundedMinor: 15000 },
+        totalMajor: 5000,
+        moneyArrived: true,
+        caseState,
+      }).map((row) => row.label);
+
+    expect(labelOn("awaiting_seller")).toContain("Still with the shop");
+    expect(labelOn("awaiting_seller")).not.toContain("Remaining");
+    expect(labelOn("open")).toContain("Still with the shop");
+    expect(labelOn("decided")).toContain("Still with the shop");
+    expect(labelOn("in_review")).toContain("Remaining");
+    expect(labelOn("in_review")).not.toContain("Still with the shop");
+    expect(labelOn("awaiting_admin")).toContain("Remaining");
+    expect(labelOn("closed")).toContain("Remaining");
+    expect(labelOn(null)).toContain("Remaining");
+    // The figure is the same arithmetic under either word.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "partly_refunded", refundedMinor: 15000 },
+          totalMajor: 5000,
+          moneyArrived: true,
+          caseState: "awaiting_seller",
+        })
+      )
+    ).toEqual([
+      "Order total: 5,000.00 EGP",
+      "Refunded: 150.00 EGP",
+      "Still with the shop: 4,850.00 EGP",
+    ]);
+  });
+
+  it("moves the word only for the states the case model lists as live", () => {
+    // A status added to the model must be decided here rather than joining the money word by
+    // default: the list is the model's own, less the one status it lists as filed away.
+    expect(CASE_STATES_WITH_SHOP).toEqual(["open", "awaiting_seller", "decided"]);
   });
 
   it("reads the row's own status when the order has no log", () => {

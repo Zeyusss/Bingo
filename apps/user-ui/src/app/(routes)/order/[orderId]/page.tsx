@@ -1050,6 +1050,12 @@ const page = () => {
     // The committed figure the hand arm subtracts from: what the refund was for, beside the
     // settled column that says how much of it has actually reached the buyer.
     refundedMinor: order?.refundedMinor ?? null,
+    // Whether a case is open, so the part-refunded figure can say where the money is rather than
+    // naming a remainder: on a row the shop is answering a problem about, "Remaining" reads as an
+    // amount still being argued over. The state comes from the same payload the case sentence
+    // above this block reads, so the two cannot disagree about whether a case exists. Which states
+    // move the word is the label's own rule: one this build cannot read keeps the neutral word.
+    caseState: support.caseState ?? null,
   });
   // The status block's last job: not saying what the money block already says. The fold's own
   // refund line states the amount that came back, and on the hand-payout and part-refund shapes
