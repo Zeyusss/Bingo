@@ -138,9 +138,16 @@ export const caseRefundWord = (
   if (!isRefundState(state)) return null;
   // The payer first, because the ledger is the only record of it and the case state is not: a case
   // that reads `manual_settled` says the refund is settled, and two of the three writers that set it
-  // pay nobody. This is the rule the case panel holds on the same screen (`settledWord`), so the card
-  // and the panel name one payout one way (row 2617).
-  if (ledgerNamesAPayer(handPayoutRecorded)) return `${refundLabelFor("manual_settled")} (case on this order)`;
+  // pay nobody (row 2617).
+  //
+  // The word is the mechanism, not the completeness. This row is the card's summary and the case panel
+  // below it is the detail: the settle route takes an amount, so a hand payout can be the whole
+  // decision or part of it, and this card's payload carries the ledger's yes-or-no and none of the
+  // figures that would tell the two apart. A summary that cannot tell them apart must not pick one -
+  // "Refund paid by hand" over money still owed is what it used to print - so it says how the money
+  // moves and claims nothing about how much of it has. "Refund by hand" is true of a waiting row, a
+  // partial and a whole alike; the panel prices the row, so "partly settled" is said there and only there.
+  if (ledgerNamesAPayer(handPayoutRecorded)) return `${refundLabelFor("manual_pending")} (case on this order)`;
   // Every other state's word is the same whether or not a person paid, so the ledger's silence about
   // them costs nothing and the row keeps the word it has always printed.
   if (state !== "manual_settled") return `${refundLabelFor(state)} (case on this order)`;

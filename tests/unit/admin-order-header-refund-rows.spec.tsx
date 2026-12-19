@@ -202,17 +202,23 @@ it.each([...REFUND_STATES].filter((state) => state !== "manual_settled"))("draws
 // hand" for every case that read `manual_settled`, and three writers set that state while only one of
 // them pays anybody: the lost-chargeback close and the provider-paid close both settle with no hand
 // payout at all.
-it("names the hand payout the ledger records", async () => {
+//
+// The payer's word is "Refund by hand", the mechanism, because this card cannot say how much of the
+// decision went back: the settle route takes an amount, so a hand payout can be a part of it, and this
+// row's payload carries the ledger's yes-or-no and no figures. A summary that cannot tell a whole from
+// a part states the mechanism, which is true of both; the panel below prices the row and says "partly
+// settled" there.
+it("names the hand refund's mechanism, not how much of it went back, when the ledger records a payout", async () => {
   await renderHeader(order({ refundCaseStatus: "manual_settled", handPayoutRecorded: true }));
-  expect(screen.getByText("Refund paid by hand (case on this order)")).toBeTruthy();
+  expect(screen.getByText("Refund by hand (case on this order)")).toBeTruthy();
 });
 
-it("names the hand payout the ledger records even when the case reads refunded", async () => {
+it("names the hand refund's mechanism even when the case reads refunded", async () => {
   // The panel's rule, and the card now holds it too: the money fact outranks the case token, because
   // the ledger is the only record of who sent it. Two screens describing one payout two ways is the
   // defect, and this is the pair that proves they agree.
   await renderHeader(order({ refundCaseStatus: "refunded", handPayoutRecorded: true }));
-  expect(screen.getByText("Refund paid by hand (case on this order)")).toBeTruthy();
+  expect(screen.getByText("Refund by hand (case on this order)")).toBeTruthy();
 });
 
 it("says the refund was issued, not paid by hand, when the case settled with no hand payout", async () => {
@@ -300,7 +306,7 @@ it("shows the bank's loss rather than the payer word when a row carries both", a
   // below legitimately prints "Refund paid by hand" for a case that records one - this harness wires
   // the case read to a 404, so a screen-wide absence assertion would be asserting the harness rather
   // than the product, and would red for the wrong reason the day it served a case.
-  expect(screen.queryByText("Refund paid by hand (case on this order)")).toBeNull();
+  expect(screen.queryByText("Refund by hand (case on this order)")).toBeNull();
 });
 
 it("draws no refund row for a case state nobody has written copy for", async () => {
