@@ -563,7 +563,7 @@ describe("a cancel on an order that has already had money back", () => {
   // and it is what lets the buyer be told one was.
   it("records a refused check as a hand refund of its own, with no refusal stamp", async () => {
     const refusedCheck =
-      "The payment provider refused the refund request (a permanent failure, not an outage), so a person has to send it.";
+      "The payment provider refused the refund-state check (a permanent failure, not an outage), so nobody can say whether a refund already exists for this order. Check the provider's dashboard before sending anything: if a refund is already there, paying by hand pays the buyer twice.";
     mockProcessRefund.mockResolvedValueOnce({
       refunded: false,
       pending: false,

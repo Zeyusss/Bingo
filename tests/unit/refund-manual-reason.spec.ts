@@ -2,8 +2,9 @@
 // axis was lost at.
 //
 // `manual: true` covers two different instructions. The provider could not be read,
-// so the money may already be back and the next step is to ask again; or the
-// provider answered and said no, so the money is owed and a person has to send it.
+// so the money may already be back and the next step is to ask again; or the provider
+// refused the check itself, so nobody can say whether a refund exists and a person has
+// to look before sending anything.
 // Both used to reach the row as `refundStatus: "manual"` with a sentence in
 // `refundNote`, and the sweep overwrites that sentence on the next failed attempt,
 // so the fact did not survive the write. These cases pin the typed answer that
@@ -58,7 +59,7 @@ describe("why a refund is manual", () => {
     expect(mockRefunds.create).not.toHaveBeenCalled();
   });
 
-  it("says provider-refused when the provider answered no, and that one may not be asked again", async () => {
+  it("says provider-refused when the check was refused, and tells the person to look before sending", async () => {
     mockRefunds.list.mockRejectedValue(Object.assign(new Error("stripe 400"), { statusCode: 400 }));
 
     const result = await processRefund(order());
@@ -67,6 +68,15 @@ describe("why a refund is manual", () => {
     expect(result.manual).toBe(true);
     expect(mayBeAskedAgain(result.manualReason)).toBe(false);
     expect(mockRefunds.create).not.toHaveBeenCalled();
+    // What the person reading this row is told to do, asserted as the fact rather than as the
+    // wording: the CHECK was refused, so nobody can say whether a refund already exists; the
+    // control they have to open is named; and so is the consequence of sending anyway. That last
+    // one is not colour - `settleManualRefund` asks the provider nothing before recording a hand
+    // payment, so this sentence is the only guard on the one action that pays a buyer twice.
+    expect(result.message).toContain("refused the refund-state check");
+    expect(result.message).toContain("nobody can say whether a refund already exists");
+    expect(result.message).toContain("dashboard");
+    expect(result.message).toContain("pays the buyer twice");
   });
 
   it("keeps the two answers distinct, which is the whole point of the field", async () => {
