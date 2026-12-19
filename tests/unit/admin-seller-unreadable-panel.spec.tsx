@@ -26,16 +26,43 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   default: { get: jest.fn(), post: (...args: any[]) => post(...(args as [])), patch: jest.fn(), delete: jest.fn() },
 }));
 const useQueryMock = jest.fn();
+// Shared rather than a fresh double per call: the error branch's re-read is the thing one case
+// below asserts, and a new jest.fn() each call records nothing anyone can look at.
+const invalidateQueries = jest.fn();
 jest.mock("@tanstack/react-query", () => ({
   useQuery: (options: any) => useQueryMock(options),
   // The real hook is what runs the mutation function on mutate, so the click below reaches the
   // axios double rather than a stub that records nothing.
-  useMutation: (options: any) => ({
-    mutate: (vars: any) => options.mutationFn(vars),
-    mutateAsync: (vars: any) => options.mutationFn(vars),
-    isPending: false,
-  }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useMutation: (options: any) => {
+    // The real hook runs the callbacks the component passed, and every case about the refusal branch
+    // depends on it: without onError the branch is never entered, and a case would pass against any
+    // behaviour at all. Both entry points run them - `mutateAsync` used to call the mutation function
+    // and nothing else, so a case written against it would have been vacuous in exactly the way this
+    // double was fixed for.
+    const run = (vars: any) => {
+      const pending = Promise.resolve().then(() => options.mutationFn(vars));
+      return pending
+        .then(
+          (data: any) => {
+            options.onSuccess?.(data, vars);
+            return data;
+          },
+          (error: any) => {
+            options.onError?.(error, vars);
+            throw error;
+          },
+        )
+        .finally(() => options.onSettled?.(undefined, undefined, vars));
+    };
+    return {
+      mutate: (vars: any) => {
+        run(vars).catch(() => undefined);
+      },
+      mutateAsync: (vars: any) => run(vars),
+      isPending: false,
+    };
+  },
+  useQueryClient: () => ({ invalidateQueries }),
 }));
 
 import UsersPage from "../../apps/admin-ui/src/app/dashboard/users/page";
@@ -50,6 +77,7 @@ const unreadable = {
 beforeEach(() => {
   cleanup();
   post.mockClear();
+  invalidateQueries.mockClear();
   useQueryMock.mockImplementation((options: any) => {
     if (options.queryKey?.[0] === "view-details") {
       return {
@@ -96,5 +124,26 @@ it("names the stored value and offers the repair, instead of a status it cannot 
       { verificationStatus: "RequiresResubmission" },
       { withCredentials: true }
     )
+  );
+});
+
+it("re-reads the seller when the repair is refused, so the panel is not left on the row the refusal is about", async () => {
+  // The refusal says the stored value could not be read. Leaving the panel on the row it read
+  // before is the same defect as a refused cancel leaving a live Cancel button: the screen knows
+  // the write failed, and the row under the message is the thing the message is about.
+  post.mockRejectedValueOnce({
+    response: { data: { message: "The stored verification status could not be read, so nothing was written." } },
+  });
+
+  render(<UsersPage />);
+  fireEvent.click(screen.getByRole("button", { name: "View details" }));
+  await waitFor(() => expect(screen.getByText(/Verification record cannot be read/)).toBeTruthy());
+
+  fireEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+  await waitFor(() =>
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ["view-details", "seller", "s1"],
+    })
   );
 });

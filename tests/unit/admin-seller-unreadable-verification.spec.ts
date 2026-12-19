@@ -243,6 +243,15 @@ describe("repairing the value", () => {
     const { res } = await repair({ verificationStatus: "Pending" });
 
     expect(res.status).toHaveBeenCalledWith(409);
+    // The 409 that carried the instruction. It used to end "Reload the seller and check the row
+    // before trying again", and the panel now re-reads the seller itself on that branch, so the
+    // sentence was asking a person to do what the code can do. This is the arm the sentence was
+    // on - the ban covers MONEY_REFUSALS and EDGE_REFUSALS, and this admin sentence is in
+    // neither - so the absence of the instruction is pinned here, on the message this case
+    // actually receives. Putting it back reds this case and nothing else.
+    const message = String(res.json.mock.calls[0][0].message);
+    expect(message).toMatch(/could not be read/);
+    expect(message).not.toMatch(/reload/i);
     expect(db.sellers.updateMany).not.toHaveBeenCalled();
     expect(audit).not.toHaveBeenCalled();
   });

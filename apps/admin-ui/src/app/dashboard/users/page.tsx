@@ -405,6 +405,13 @@ const UsersPage = () => {
       toast.success(data?.message || "Verification status repaired");
     },
     onError: (error: any) => {
+      // A refused repair leaves the panel showing the row it read before, and that row is the
+      // thing the refusal is about: the admin is told the stored value could not be read and then
+      // looks at a panel still presenting it. The read is the screen's job, so the refusal
+      // re-reads rather than asking the reader to close the panel and open the seller again.
+      queryClient.invalidateQueries({
+        queryKey: ["view-details", viewEntityType, viewEntityId],
+      });
       toast.error(
         error?.response?.data?.message || "Failed to repair the verification status"
       );
