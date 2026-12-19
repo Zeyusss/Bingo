@@ -229,4 +229,17 @@ describe("a status the refusing list does not name", () => {
     expect(caseNoteRefusal("awaiting_admin")).toBe(CASE_NOTE_WITH_TEAM);
     expect(CASE_NOTE_CLOSED).not.toBe(CASE_NOTE_WITH_TEAM);
   });
+
+  it("sends both refusals to the contact page, not to a control the buyer's page cannot draw", () => {
+    // Both sentences used to end "message the seller from the order page". The page draws that
+    // button only when `canMessageSeller` holds, which requires `!hasSupportLink`, and
+    // `hasSupportLink` is true for `view_case` and `view_request` - the two actions an order with a
+    // case carries. So the sentence named the one control the screen could not show in the states
+    // that print it, and the assertion is on the name rather than on a render because the sentence
+    // is served here and printed by whichever screen reads the refusal.
+    for (const sentence of [CASE_NOTE_CLOSED, CASE_NOTE_WITH_TEAM]) {
+      expect(sentence).toContain("use the contact page");
+      expect(sentence).not.toContain("message the seller");
+    }
+  });
 });

@@ -1308,9 +1308,24 @@ const byOpenedAtAsc = (a: { openedAt?: Date | string | null }, b: { openedAt?: D
 const byDecidedAtDesc = (a: { decidedAt?: Date | string | null }, b: { decidedAt?: Date | string | null }) =>
   (b.decidedAt ? new Date(b.decidedAt).getTime() : 0) - (a.decidedAt ? new Date(a.decidedAt).getTime() : 0);
 
-/** What a buyer is told when the case they want to add to is closed. */
+/**
+ * What a buyer is told when the case they want to add to is closed.
+ *
+ * Both refusing sentences used to end "message the seller from the order page", and that control
+ * cannot be on screen in either state that prints them. The buyer's page renders "Message the
+ * seller" only when `canMessageSeller` holds, which requires `!hasSupportLink`, and
+ * `hasSupportLink` is true for `view_case` and `view_request` - the two actions an order with a
+ * case carries. These sentences are reachable only from an order that has a case, so the payload
+ * carries one of those two actions and the control is absent by construction - the sentence
+ * pointed at the one thing the screen cannot show.
+ *
+ * The contact page is the channel that is there: a real route, reachable at every width and from
+ * every state, needing no prior relationship with the shop. The inbox was considered and is not
+ * this destination: it is reachable, but nothing in the buyer's app starts a conversation, so it
+ * only works for a buyer who already has a thread - which these sentences cannot assume.
+ */
 export const CASE_NOTE_CLOSED =
-  "This case is closed, so a note added now would not be read by anyone. Nothing on your side reopens a case; message the seller from the order page if something has changed.";
+  "This case is closed, so a note added now would not be read by anyone. Nothing on your side reopens a case; use the contact page and tell us what has changed.";
 
 /**
  * What a buyer is told when the case is live but not taking notes: it is in front of a person.
@@ -1322,7 +1337,7 @@ export const CASE_NOTE_CLOSED =
  * their case is finished at the moment it is being decided.
  */
 export const CASE_NOTE_WITH_TEAM =
-  "This case is with our team right now, and they are reading it as it stands. A note added while they are deciding is not how to add to it; message the seller from the order page if something has changed.";
+  "This case is with our team right now, and they are reading it as it stands. A note added while they are deciding is not how to add to it; use the contact page and tell us what has changed.";
 
 /**
  * The sentence for the state that refused, never for the fact of a refusal.
