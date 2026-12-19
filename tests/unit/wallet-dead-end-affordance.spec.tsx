@@ -272,3 +272,28 @@ it("prints the figures paragraph for a read that failed with no answer to read a
   // and this state does not establish that anything was read at all.
   expect(screen.queryByText(/We cannot confirm what changed on your account/)).toBeNull();
 });
+
+it("shows a refusal the server already sent without waiting out the retries", async () => {
+  // Every case above renders with `retry: false`, which is why the delay never showed up here: the
+  // page's own queries carried no policy, so in the app react-query's three retries held the panel
+  // back for the 16-20 seconds the live drive measured while the sentence sat in hand. This one
+  // renders with the client's defaults, so a page that retries an answered refusal takes seconds
+  // and reds the 1.5s budget below.
+  refuse(409, {
+    status: "error",
+    code: "WALLET_FIGURES_UNREADABLE",
+    message: "The figures behind this page could not be read, so nothing is shown.",
+  });
+
+  const client = new QueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <WithdrawalsPage />
+    </QueryClientProvider>,
+  );
+
+  await waitFor(
+    () => expect(screen.getByText(/The figures behind this page could not be read/)).toBeTruthy(),
+    { timeout: 1500 },
+  );
+});

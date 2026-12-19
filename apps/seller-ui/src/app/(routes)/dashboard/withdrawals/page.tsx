@@ -868,6 +868,14 @@ const SAYS_A_RETRY_CANNOT_CLEAR = /\b(?:will not|won't|will never|cannot) (?:be 
 const saysBothFacts = (body: string): boolean =>
   SAYS_SUPPORT.test(body) && SAYS_A_RETRY_CANNOT_CLEAR.test(body);
 
+// A refusal is an answer, and an answer does not improve by being asked again. react-query's
+// default three retries held this page's panel back for the 16-20 seconds the live drive measured,
+// with the server's sentence already in hand. These three reads carry no retry for that reason: the
+// panel says what failed and offers its own way forward, so the retry the seller chooses is the
+// retry that happens. A read that never answered is covered by the same rule - the panel's
+// "the server could not send" arm is the honest thing to print while nothing is answering.
+const REFUSAL_BEARING_QUERY = { retry: false as const };
+
 const readRefusalOf = (
   error: unknown,
   // When the failure happened, from the query that holds it. The deadline is a property of the
@@ -932,6 +940,7 @@ const WithdrawalsPage = () => {
   const wallet = useQuery({
     queryKey: SELLER_WALLET_QUERY_KEY,
     queryFn: fetchSellerWallet,
+    ...REFUSAL_BEARING_QUERY,
   });
 
   // Read-only: nothing on this screen saves a destination. Whoever builds the create form has
@@ -941,6 +950,7 @@ const WithdrawalsPage = () => {
   // stale immediately after.
   const destinations = useQuery({
     queryKey: ["seller-payout-destinations"],
+    ...REFUSAL_BEARING_QUERY,
     queryFn: async () => {
       const res = await axiosInstance.get("/order/api/seller/payout-destinations");
       return {
@@ -955,6 +965,7 @@ const WithdrawalsPage = () => {
 
   const requests = useQuery({
     queryKey: ["seller-withdrawals"],
+    ...REFUSAL_BEARING_QUERY,
     queryFn: async () => {
       const res = await axiosInstance.get("/order/api/seller/withdrawals");
       return (res.data?.withdrawals ?? []) as Withdrawal[];
