@@ -101,13 +101,13 @@ const openTheOrder = (handPayoutRecorded?: boolean) => {
 
 it("names the hand payout on both readers and on both surfaces when the ledger records one", async () => {
   // The readers first: one case state, one ledger answer, the two words the admin's screen prints.
-  expect(caseRefundWord("manual_settled", true)).toBe("Refund paid by hand (case on this order)");
+  expect(caseRefundWord("manual_settled", true)).toBe("Refund by hand (case on this order)");
   expect(casePanelRefundWord("manual_settled", true)).toBe("Refund paid by hand");
 
   openTheOrder(true);
   // Waited for the case, because the panel below the card is the second half of this assertion.
   await waitFor(() => expect(screen.getByText("Case on this order")).toBeTruthy());
-  expect(screen.getByText("Refund paid by hand (case on this order)")).toBeTruthy();
+  expect(screen.getByText("Refund by hand (case on this order)")).toBeTruthy();
   expect(screen.getByText("Refund paid by hand")).toBeTruthy();
 });
 
@@ -127,7 +127,7 @@ it("says the refund was issued on both readers and both surfaces when no hand pa
   // a denial, and a rule that forbade the phrase outright would forbid the true sentence with it - so
   // what is asserted absent is the claim itself, in either reader's words.
   expect(screen.queryByText("Refund paid by hand")).toBeNull();
-  expect(screen.queryByText("Refund paid by hand (case on this order)")).toBeNull();
+  expect(screen.queryByText("Refund by hand (case on this order)")).toBeNull();
 });
 
 it("names no payer on either reader or either surface when the read did not answer", async () => {
@@ -143,7 +143,7 @@ it("names no payer on either reader or either surface when the read did not answ
   expect(screen.getByText("Refund settled")).toBeTruthy();
   // And neither surface picks one of the other two words for it.
   expect(screen.queryByText("Refund paid by hand")).toBeNull();
-  expect(screen.queryByText("Refund paid by hand (case on this order)")).toBeNull();
+  expect(screen.queryByText("Refund by hand (case on this order)")).toBeNull();
   expect(screen.queryByText("Refund issued (case on this order)")).toBeNull();
 });
 
@@ -158,7 +158,7 @@ it("reads a padded status as the settled state, and both readers say the same wo
   expect(casePanelRefundWord("manual_settled ", false)).toBe("Refund issued");
   // And the payer branch does not depend on the token at all: with the ledger's yes, the padded row
   // prints the payer word on both readers, so the trim can only ever decide the settled word.
-  expect(caseRefundWord("manual_settled ", true)).toBe("Refund paid by hand (case on this order)");
+  expect(caseRefundWord("manual_settled ", true)).toBe("Refund by hand (case on this order)");
   expect(casePanelRefundWord("manual_settled ", true)).toBe("Refund paid by hand");
 });
 
@@ -167,7 +167,7 @@ it("names the payer on both surfaces after a settle that also wrote the order's 
   // well as the case, so the order reads "refunded" and the card's `refundWord` is "Refund issued" -
   // which used to win the row over a panel saying "Refund paid by hand" directly below it. No order
   // refund state names a payer, so the ledger's word has to outrank the order's here.
-  expect(caseRefundWord("manual_settled", true)).toBe("Refund paid by hand (case on this order)");
+  expect(caseRefundWord("manual_settled", true)).toBe("Refund by hand (case on this order)");
   expect(casePanelRefundWord("manual_settled", true)).toBe("Refund paid by hand");
 
   const settledOrder = { ...theOrder(true), refundStatus: "refunded", refundedMinor: 8000 };
@@ -178,7 +178,8 @@ it("names the payer on both surfaces after a settle that also wrote the order's 
   render(React.createElement(OrderPage));
 
   await waitFor(() => expect(screen.getByText("Case on this order")).toBeTruthy());
-  expect(screen.getByText("Refund paid by hand (case on this order)")).toBeTruthy();
+  expect(screen.getByText("Refund by hand (case on this order)")).toBeTruthy();
   expect(screen.getByText("Refund paid by hand")).toBeTruthy();
   expect(screen.queryByText("Refund issued (case on this order)")).toBeNull();
 });
+
