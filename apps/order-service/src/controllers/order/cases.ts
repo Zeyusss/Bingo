@@ -33,7 +33,11 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT, CASE_NOTE_TOO_SHORT_TO_OPEN } from "@packages/utils/case-note";
-import { CASE_NOTE_ACCEPTING_STATUSES } from "@packages/utils/case-status";
+import {
+  CASE_NOTE_ACCEPTING_STATUSES,
+  isCaseNoteRefusedStatus,
+  type CaseNoteRefusedStatus,
+} from "@packages/utils/case-status";
 import {
   isStoredCasePhotoPath,
   signedCasePhotoUrl,
@@ -1270,8 +1274,29 @@ export const CASE_NOTE_WITH_TEAM =
  * One sentence cannot say both without being false on one of them, which is how the closed words
  * came to be printed on a case an admin was reading.
  */
-export const caseNoteRefusal = (status: string): string =>
-  status === "closed" ? CASE_NOTE_CLOSED : CASE_NOTE_WITH_TEAM;
+export const caseNoteRefusal = (status: CaseNoteRefusedStatus): string => {
+  // Exhaustive over the refusing list, with no default: a status the list does not name cannot
+  // reach this function, because `isCaseNoteRefusedStatus` is the only door and it narrows. A
+  // status added to the list without a case here fails `tsc` rather than answering with a
+  // sentence nobody chose - which is the failure this whole cut exists to make impossible.
+  switch (status) {
+    case "closed":
+      return CASE_NOTE_CLOSED;
+    case "awaiting_admin":
+      return CASE_NOTE_WITH_TEAM;
+  }
+};
+
+/**
+ * What a buyer is told when the case is in a state this code does not recognise.
+ *
+ * The alternative was the with-the-team sentence, which claims a person is reading a case nobody
+ * has described; and the closed one, which claims it is over. Neither is known here, so this says
+ * only what is: the note cannot be added from this page, and reloading is the one thing the buyer
+ * can do.
+ */
+export const CASE_NOTE_UNRECOGNISED_STATUS =
+  "A note cannot be added to this case right now. Reload the page and try again.";
 
 /**
  * A buyer adding a fact to the case they already have (ruled 18 Dec).
@@ -1311,7 +1336,12 @@ export const addBuyerCaseNote = async (req: Request, res: Response, next: NextFu
 
     const status = String((orderCase as any).status ?? "");
     if (!(CASE_NOTE_ACCEPTING_STATUSES as readonly string[]).includes(status)) {
-      return sendApiError(res, 409, caseNoteRefusal(status));
+      // Refused from the list rather than from the complement of the accepting one: a status in
+      // neither list is not a refusal this code can describe, and it must not borrow a sentence.
+      const refusal = isCaseNoteRefusedStatus(status)
+        ? caseNoteRefusal(status)
+        : CASE_NOTE_UNRECOGNISED_STATUS;
+      return sendApiError(res, 409, refusal);
     }
 
     await prisma.case_events.create({
