@@ -78,7 +78,11 @@ const planFor = (services) => {
     checked: [
       ...backend
         .filter((name) => !UNCHECKED.includes(name))
-        .map((name) => ({ kind: "service", name, config: serviceConfigFor(name) })),
+        // The source path is the assertion, not decoration: a service config that compiles no
+        // file exits 0 and looks clean, and `-p apps/<service>` does exactly that. ci.yml asserts
+        // this same path on every service step; carrying it here lets the local scripts assert it
+        // from the one list rather than each keeping its own copy.
+        .map((name) => ({ kind: "service", name, config: serviceConfigFor(name), source: `/apps/${name}/src/` })),
       // The UI apps are CI's third type-check step: each from its own
       // tsconfig.json, which is the project `next build` uses. The service loop
       // skips those directories, so a plan without them left the one step CI
