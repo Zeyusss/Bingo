@@ -428,6 +428,38 @@ it("decides a refund on the card label Stripe checkout stored and sends it to St
   });
 });
 
+it("clears the hand-payout clock when it decides the case again", async () => {
+  // A decision starts a new round of the case's life, so the overdue stamp from the round that
+  // ended must not survive into it. Left set, the refund queue prints "decided over a day ago and
+  // no payout has been recorded" about a decision made minutes earlier, and the sweep can never
+  // correct it - its page excludes a stamped row, so the new decision would lose its whole day of
+  // grace.
+  //
+  // Driven, not pinned: this runs the real decision over a row that carries the stamp and asserts
+  // what the write leaves. A source pin that read `case-decision.ts` for the line would pass with
+  // the write no longer happening.
+  // The row is the one the decision read, and the guarded write lands on it, so the
+  // assertions below are about the row that comes back rather than about the shape of a
+  // mock's argument.
+  const storedRow: any = { ...openCase, handPayoutOverdueAt: new Date("2026-12-18T09:00:00.000Z") };
+  prisma.order_cases.findUnique.mockResolvedValue(storedRow);
+  prisma.__tx.order_cases.updateMany.mockImplementation(async ({ data }: any) => {
+    if (data && "decidedAt" in data) Object.assign(storedRow, data);
+    return { count: 1 };
+  });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: true });
+  const decisionWrite = prisma.__tx.order_cases.updateMany.mock.calls
+    .map(([args]: any[]) => args)
+    .find((args: any) => args?.data && "decidedAt" in args.data);
+  expect(decisionWrite).toBeDefined();
+  expect(storedRow.decidedAt).toBeInstanceOf(Date);
+  // The row that comes back carries no stamp from the round that just ended.
+  expect(storedRow.handPayoutOverdueAt).toBeNull();
+});
+
 describe("a provider that could not be read leaves the decision open", () => {
   it("records the refund as owed, not as money that is on its way", async () => {
     // The real processRefund, so this pins what the shipped arm does to a decision rather
