@@ -810,3 +810,47 @@ describe("a raise that has no provider refund behind it", () => {
     });
   });
 });
+
+describe("a failure's own amount is not the entry's", () => {
+  // The provider's refund object carries the refund's amount, and on a whole-intent refund covering
+  // several orders that figure is the intent's, not one order's share of it. This row counted its
+  // own share, so the marker has to come off by what the entry moved: the failure's amount is a
+  // figure the provider never took back from THIS order, and subtracting it takes off money a
+  // different order's refund accounted for.
+  //
+  // The fixture models a whole-intent refund allocated across orders: the failure names 10_000
+  // because that is what the provider refunded, and this order's entry is 3_000 of it. It is not
+  // evidence that the payload lies about its own amount.
+  const allocatedAcrossOrders = () =>
+    row({
+      refundedMinor: 10_000,
+      refundSettledMinor: 10_000,
+      refundSettledIds: ["re_1"],
+      refundSettledMovements: [
+        { refundId: "re_1", amountMinor: 3_000, landedMinor: 3_000 },
+        { refundId: null, amountMinor: 7_000, landedMinor: 10_000 },
+      ],
+    });
+
+  it("lowers the marker by the entry's amount, not by the failure's", async () => {
+    const { state, tx } = install(allocatedAcrossOrders());
+
+    const released = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+    });
+
+    // 7_000 left, not 0: the 7_000 movement on this order is money that really moved.
+    expect(released).toEqual({ ok: true, settledMinor: 7_000 });
+    expect(state.row.refundSettledMinor).toBe(7_000);
+    // The entry that failed is gone and the one that did not is still standing, with its own figures.
+    expect(state.row.refundSettledMovements).toEqual([
+      { refundId: null, amountMinor: 7_000, landedMinor: 10_000 },
+    ]);
+    // The tombstone is written in the same update as the figure, so the two cannot disagree about
+    // which refund this write was about.
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+  });
+});
