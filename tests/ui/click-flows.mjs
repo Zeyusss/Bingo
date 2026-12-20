@@ -4,6 +4,7 @@
 // Test data only. The image upload is answered by the browser here because ImageKit is not
 // reachable in CI, everything else goes to the real services.
 import { createRequire } from "module";
+import { totp } from "../e2e/totp.mjs";
 import fs from "fs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -96,15 +97,50 @@ const login = async (p, url, emailPh, passPh, email, password) => {
 // orders page itself and retries the sign-in once. If it still never renders, the
 // error carries the page's own text and URL, so the next failure says what was on
 // screen instead of only that a locator was missing.
+// The admin account has a second factor, so the password is one step of two. A fresh admin is
+// shown the key once and enrols; a later sign-in enters a code. Both are done here the way the
+// page does them - the key is read off the screen, the code computed from it, and the form
+// submitted - rather than by calling the API behind the UI, because this harness exists to
+// drive what a person drives.
+const completeAdminFactor = async (p) => {
+  const enrol = p.getByText("Set up your authenticator", { exact: false });
+  const codeStep = p.getByText("One more step", { exact: false });
+  await Promise.race([
+    p.waitForURL((u) => /\/dashboard/.test(u.pathname), { timeout: 20000 }).catch(() => {}),
+    enrol.waitFor({ timeout: 20000 }).catch(() => {}),
+    codeStep.waitFor({ timeout: 20000 }).catch(() => {}),
+  ]);
+
+  if (await enrol.isVisible().catch(() => false)) {
+    const shown = await p.locator("code").first().innerText();
+    const secret = shown.replace(/[^A-Za-z2-7]/g, "").toUpperCase();
+    expect(secret.length >= 16, `the enrolment screen showed no usable key: ${JSON.stringify(shown.slice(0, 40))}`);
+    data.admin.secret = secret;
+    await p.getByPlaceholder("123456").fill(totp(secret));
+    await p.getByRole("button", { name: /turn on the authenticator/i }).click();
+    // The ten recovery codes are shown once; the page moves on only after they are acknowledged.
+    await p.getByRole("button", { name: /i have saved them/i }).click({ timeout: 20000 });
+    await p.waitForURL((u) => /\/dashboard/.test(u.pathname), { timeout: 20000 }).catch(() => {});
+    return;
+  }
+
+  if (await codeStep.isVisible().catch(() => false)) {
+    expect(data.admin.secret, "the admin's authenticator key was never captured in this run");
+    await p.getByPlaceholder("123456").fill(totp(data.admin.secret));
+    await p.getByRole("button", { name: /^continue$/i }).click();
+    await p.waitForURL((u) => /\/dashboard/.test(u.pathname), { timeout: 20000 }).catch(() => {});
+  }
+};
+
 const loginAdmin = async (p) => {
   for (let attempt = 1; attempt <= 2; attempt++) {
     await open(p, `${ADMIN_UI}/`);
     await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
     await p.getByPlaceholder("***********").fill(data.admin.password);
     await p.locator('button[type="submit"]').first().click();
-    // The admin form is served at "/", so leaving /login proves nothing. Only a
-    // /dashboard URL means a session exists.
-    await p.waitForURL((u) => /\/dashboard/.test(u.pathname), { timeout: 20000 }).catch(() => {});
+    // The password step does not sign anyone in: it leaves a challenge, and the page then asks
+    // for a code (or for enrolment). Only a /dashboard URL means a session exists.
+    await completeAdminFactor(p);
     await open(p, `${ADMIN_UI}/dashboard/orders`);
     try {
       await p.getByPlaceholder(/search by full order id/i).waitFor({ timeout: 20000 });
@@ -489,6 +525,8 @@ async function main() {
     await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
     await p.getByPlaceholder("***********").fill(data.admin.password);
     await p.locator('button[type="submit"]').first().click();
+    // The password is the first of two steps; the code (or the enrolment) is the second.
+    await completeAdminFactor(p);
     // First hit compiles the admin dashboard on demand; under CI load that
     // alone used to eat the whole 30s URL wait and flake the run. Give the
     // redirect more room, then anchor on the rendered sidebar nav instead of
@@ -625,6 +663,7 @@ async function main() {
     await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
     await p.getByPlaceholder("***********").fill(data.admin.password);
     await p.locator('button[type="submit"]').first().click();
+    await completeAdminFactor(p);
     await p.waitForURL(/dashboard/, { timeout: 90000 });
     await p.locator("nav").first().waitFor({ state: "visible", timeout: 60000 });
     await p.route("**/admin/api/chats?*", (route) =>

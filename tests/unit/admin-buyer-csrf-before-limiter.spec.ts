@@ -26,7 +26,11 @@ jest.mock("@packages/libs/redis", () => ({
     pttl: jest.fn().mockResolvedValue(60_000),
     decr: jest.fn().mockResolvedValue(0),
     del: jest.fn().mockResolvedValue(1),
-    get: jest.fn().mockResolvedValue(null),
+    // The money routes ask for the step-up marker this session wrote when a code was entered.
+    // It is recent, so these cases measure the ordering they are about and not that guard.
+    get: jest.fn(async (key: string) =>
+      String(key).startsWith("recent-admin-mfa:") ? new Date().toISOString() : null,
+    ),
     set: jest.fn().mockResolvedValue("OK"),
   },
 }));
@@ -78,8 +82,10 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
 });
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { once } from "events";
 import redis from "@packages/libs/redis";
+import { sessionFor } from "../helpers/csrf-session";
 
 const r = redis as any;
 
@@ -135,6 +141,7 @@ beforeAll(async () => {
   const router = require("../../apps/order-service/src/routes/order.routes").default;
   const app = express();
   app.use(express.json());
+  app.use(cookieParser());
   app.use("/order/api", router);
   server = app.listen(0);
   await once(server, "listening");
@@ -150,8 +157,16 @@ beforeEach(() => {
   r.pttl.mockResolvedValue(60_000);
 });
 
+// A signed-in admin browser: the money guard on six of these routes is keyed on this browser's
+// refresh session, and a request without one is refused before it reaches anything this file
+// measures. The CSRF guard here is doubled on a header, so only the cookie is needed.
+const adminSession = sessionFor("admin");
+
 const call = (route: { method: string; path: string }, headers: Record<string, string> = {}) =>
-  fetch(`${base}${route.path}`, { method: route.method, headers });
+  fetch(`${base}${route.path}`, {
+    method: route.method,
+    headers: { cookie: adminSession.cookie, ...headers },
+  });
 
 describe.each(routes)("$method $path", (route) => {
   it("refuses a forged request without spending the account's allowance", async () => {

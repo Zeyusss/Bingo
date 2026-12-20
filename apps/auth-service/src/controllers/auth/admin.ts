@@ -1,6 +1,4 @@
-import { signAccessToken } from "../../utils/access-token";
 import { omitPassword } from "../../utils/omit-password";
-import { issueRefreshToken } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
@@ -11,9 +9,11 @@ import { clearAccountFailures, recordAccountFailure } from "../../middleware/acc
 import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
 import {
   clearAuthCookies,
-  setAccessCookie,
-  setRefreshCookie,
+  setMfaChallengeCookie,
 } from "../../utils/cookies/setCookie";
+import { MFA_CHALLENGE_TTL_SECONDS, issueMfaChallenge } from "../../utils/mfa-challenge";
+import { adminMfaKeyRefusal } from "../../utils/admin-mfa-key";
+import { MFA_REQUIRED_CODE, adminMfaSatisfied } from "@packages/libs/auth/admin-mfa";
 
 // login admin
 export const loginAdmin = async (
@@ -97,6 +97,15 @@ export const loginAdmin = async (
         );
       }
     }
+    // The sealing key moved under the enrolled seeds: nothing can be verified until it is
+    // restored or the rotation is accepted, so the refusal is the runbook's sentence rather
+    // than a failed code that looks like a wrong code. After the password check, so the state
+    // of the deployment is not something an unauthenticated caller can read.
+    const keyRefusal = adminMfaKeyRefusal();
+    if (keyRefusal) {
+      return res.status(503).json({ message: keyRefusal, code: "ADMIN_MFA_KEY_MISMATCH" });
+    }
+
     // Only someone who proved the password hears the account is restricted.
     if (user.isBlocked || user.isDeleted) {
       return res.status(403).json({
@@ -121,16 +130,30 @@ export const loginAdmin = async (
       );
     }
 
+    // The password is checked; the session is not minted here.
+    //
+    // The admin account is the one that moves money, so a password on its own gets a
+    // challenge - a short-lived, single-use, httpOnly cookie (utils/mfa-challenge.ts) that
+    // can only be answered with a code from the authenticator. An account with no factor
+    // yet gets the enrolment challenge instead, which is the only door it has until one is
+    // set up. Either way nothing is signed in until a code is accepted, and the guard on
+    // every admin route refuses a token that has not proved one.
     clearAuthCookies(res);
-
-    const accessToken = signAccessToken(user.id, "admin", (user as any).tokenVersion);
-    const refreshToken = await issueRefreshToken(user.id, "admin", (user as any).tokenVersion);
-    setRefreshCookie(res, "admin", refreshToken);
-    setAccessCookie(res, "admin", accessToken);
+    const enrolled = Boolean((user as any).totpEnrolledAt && (user as any).totpSecretSealed);
+    const purpose = enrolled ? "verify" : "enrol";
+    const challenge = await issueMfaChallenge({
+      userId: user.id,
+      purpose,
+      tokenVersion: Number((user as any).tokenVersion ?? 0),
+    });
+    setMfaChallengeCookie(res, challenge, MFA_CHALLENGE_TTL_SECONDS[purpose] * 1000);
 
     res.status(200).json({
-      message: "Login successful!",
-      user: { id: user.id, email: user.email, name: user.name },
+      message: enrolled
+        ? "Enter the code from your authenticator app."
+        : "Set up an authenticator app to finish signing in.",
+      mfaRequired: enrolled,
+      mfaEnrolmentRequired: !enrolled,
     });
   } catch (error) {
     return next(error);
@@ -146,6 +169,16 @@ export const getLoggedInAdmin = async (
     const user = req.user;
     if (!user || user.role !== "admin") {
       return res.status(401).json({ message: "Not authenticated as admin" });
+    }
+    // A password-only admin session does not get to sit inside the shell: the app reads
+    // this route to decide whether it is signed in, so answering it would put an operator
+    // in front of a dashboard whose every request the guard refuses. 401 with its own
+    // code sends them to the sign-in screen, which is where the code is asked for.
+    if (!adminMfaSatisfied(req.authMethods?.[user.id])) {
+      return res.status(401).json({
+        message: "Confirm a code from your authenticator app. Sign in again to enter one.",
+        code: MFA_REQUIRED_CODE,
+      });
     }
     res.status(200).json({
       success: true,

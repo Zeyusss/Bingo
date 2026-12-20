@@ -34,7 +34,8 @@ UIs pick it up on their next read.
 Copy `.env.example` and fill every value that has no default. Required in production:
 
 - `DATABASE_URL`, `REDIS_DATABASE_URL`
-- `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET` (long random values, different from each other)
+- `ACCESS_TOKEN_SECRET`: signs access tokens. It is also where the admin second factor's sealing key is derived from when `ADMIN_TOTP_KEY` is unset (`packages/libs/auth/secret-box.ts`), so rotating it re-derives that key and the fingerprint row makes the next boot refuse until the rotation is accepted (`ADMIN_TOTP_KEY_ROTATED=accept`). Long and random.
+- `REFRESH_TOKEN_SECRET`: long and random, and different from the access token secret.
 - `INTERNAL_SERVICE_TOKEN`: the shared token every service presents to every other one. Long and random, different from the two above. auth-service requires it on everything except `GET /`, `/health` and `/ready`, so a service started without it answers 403 to its siblings; the gateway refuses to start when it is unset.
 - `EMAIL_UNSUBSCRIBE_SECRET`: signs the one-click unsubscribe links in emails, which have to work without a login. Long and random, and deliberately not the internal service token: sharing it would mean rotating one silently invalidates every unsubscribe link already sent. `requireEnv` throws at boot when it is unset, and any service that sends mail calls it.
 - `CONTACT_INBOX_EMAIL`: the address the user-ui contact form delivers to. **Required** - the route refuses with 503 and logs why when it is unset, because it used to fall back to a real personal address and mail every message there. Set it per environment; there is no default.

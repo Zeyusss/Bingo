@@ -4,6 +4,8 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
+import { assertAdminTotpKeyUsable } from "@packages/libs/auth/secret-box";
+import { adminMfaKeyRefusal, checkSealingKeyAtBoot } from "./utils/admin-mfa-key";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "STRIPE_SECRET_KEY");
 
@@ -40,6 +42,18 @@ if (cookieProblem) {
   process.exit(1);
 }
 
+// The admin second factor's seed is sealed with a key that comes from ADMIN_TOTP_KEY or,
+// when that is not set, from ACCESS_TOKEN_SECRET through HKDF. A key that cannot be
+// resolved is a service that cannot enrol or verify an admin, so it is refused here, at
+// boot, naming the variable - not discovered on the first sign-in after a deploy.
+try {
+  const source = assertAdminTotpKeyUsable();
+  console.log(`[auth-service] admin second factor sealed with a key from ${source}`);
+} catch (error) {
+  console.error(`[auth-service] ${(error as Error).message}`);
+  process.exit(1);
+}
+
 app.use(cors({
   origin: corsOrigins,
   allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token'],
@@ -57,7 +71,10 @@ applyExpress4Compat(app);
 app.use(cookieParser());
 
 
-mountHealthRoutes(app, "auth-service", { database: prisma, redis });
+// The readiness hook is where a sealing-key mismatch becomes a rolled-back deploy rather
+// than a silent one: /ready answers 503, the release's own smoke test fails, and the process
+// keeps serving buyers and sellers while the admins are refused with the runbook's sentence.
+mountHealthRoutes(app, "auth-service", { database: prisma, redis, readiness: adminMfaKeyRefusal });
 app.use(createLoggingMiddleware('auth-service'));
 
 app.use(checkInternalToken);
@@ -83,6 +100,18 @@ app.use(createErrorLoggingMiddleware('auth-service'));
 app.use(errorMiddleware)
 
 const port = process.env.PORT || 6001;
+
+// Before the port opens: does the key this process resolved match the one the deployment
+// enrolled its admin second factor with? A failure does not exit (this service serves buyers
+// and sellers too); it holds a refusal that fails /ready and every admin sign-in.
+const boot = async () => {
+  try {
+    await checkSealingKeyAtBoot();
+  } catch (error) {
+    console.error(`[auth-service] admin second factor: the boot check could not run: ${(error as Error)?.message ?? error}`);
+  }
+};
+
 const server = app.listen(port, () => {
     console.log(`Auth Service is running at http://localhost:${port}/api`);
     console.log(`Swagger UI is available at http://localhost:${port}/api-docs`);
@@ -94,3 +123,5 @@ server.on('error', (err) => {
 });
 
 installGracefulShutdown({ service: "auth-service", server });
+
+void boot();

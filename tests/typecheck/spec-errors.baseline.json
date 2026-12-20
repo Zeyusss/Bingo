@@ -25,13 +25,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/admin-login-clears-latch.spec.tsx",
-      "line": 10,
-      "code": "TS6133",
-      "message": "'React' is declared but its value is never read.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/admin-product-missing-images.spec.tsx",
       "line": 1,
       "code": "TS6133",

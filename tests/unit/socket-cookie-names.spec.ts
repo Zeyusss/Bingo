@@ -30,7 +30,10 @@ const db = prisma as any;
 const SECRET = "test-access-token-secret";
 process.env.ACCESS_TOKEN_SECRET = SECRET;
 
-const token = (id: string, role: string) => jwt.sign({ id, role, tv: 0 }, SECRET);
+// An admin token carries the methods its session proved; the socket refuses an admin
+// identity without a second factor (docs/security/admin-2fa.md).
+const token = (id: string, role: string) =>
+  jwt.sign(role === "admin" ? { id, role, tv: 0, amr: ["pwd", "totp"] } : { id, role, tv: 0 }, SECRET);
 
 const cookieHeader = (pairs: Record<string, string>) =>
   Object.entries(pairs)

@@ -7,6 +7,7 @@
 // search. Each state is written to tests/ui/out/screens-*.png with what the page
 // said around it in screens-results.md.
 import { createRequire } from "module";
+import { adminSignIn } from "../e2e/admin-factor.mjs";
 import fs from "fs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -233,7 +234,15 @@ async function main() {
 
   // 7. The admin search
   const adminCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  await loginViaApi(adminCtx, "/api/login-admin", data.adminEmail);
+  // The admin sign-in is two steps now: the password leaves a challenge, and a fresh admin
+  // enrols before a session exists. The helper does both and hands the cookies over.
+  const adminSession = await adminSignIn({
+    gateway: GATEWAY,
+    email: data.adminEmail,
+    password: PASSWORD,
+    ip: freshIp(),
+  });
+  await adminCtx.addCookies(adminSession.cookies);
   const adminPage = await adminCtx.newPage();
   await adminPage.goto(`${ADMIN_UI}/dashboard/abandoned-carts`, { waitUntil: "domcontentloaded" });
   await adminPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});

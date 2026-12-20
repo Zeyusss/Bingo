@@ -29,6 +29,15 @@ import {
   verifyUserRegistrationOtp,
   loginAdmin,
   getLoggedInAdmin,
+  adminMfaStatus,
+  adminStepUp,
+  confirmAdminTotpEnrolment,
+  confirmAdminTotpReplacement,
+  regenerateAdminRecoveryCodes,
+  startAdminTotpEnrolment,
+  startAdminTotpReplacement,
+  verifyAdminRecoveryCode,
+  verifyAdminTotp,
   logoutUser,
   logoutSeller,
   uploadUserImage,
@@ -43,10 +52,11 @@ import {
 import { issueCsrfCookie, requireCsrf } from '@packages/middleware/csrf';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 import isAuthenticatedFresh from '@packages/middleware/isAuthenticatedFresh';
-import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
+import { hasUserAccount, isAdmin, isSeller } from '@packages/middleware/authorizeRoles';
 import { changePasswordLimiter, loginRateLimiter, logoutLimiter, otpRateLimiter, refreshRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 import { accountAttemptGate } from '../middleware/accountAttemptLimiter';
 import { accountWriteLimit } from '../middleware/accountWriteLimiter';
+import { adminMfaRateLimiter } from '../middleware/mfaRateLimiter';
 
 
 const router: Router = express.Router();
@@ -63,6 +73,9 @@ const router: Router = express.Router();
 // token.
 const userCsrf = requireCsrf(["user"]);
 const sellerCsrf = requireCsrf(["seller"]);
+// The admin second factor's in-session writes: the browser holds an admin session, so the
+// token is the admin one.
+const adminCsrf = requireCsrf(["admin"]);
 const anyCsrf = requireCsrf(undefined, { skipWhenNoSession: true });
 
 
@@ -110,7 +123,21 @@ router.post("/change-password-seller",isAuthenticatedFresh,changePasswordLimiter
 // on the token version, so this route cannot be used to keep a dead session alive.
 router.post("/re-auth-seller", isAuthenticated, changePasswordLimiter, sellerCsrf, isSeller, reAuthSeller);
 router.post("/login-admin", loginRateLimiter, accountAttemptGate, loginAdmin);
+// The admin second factor (docs/security/admin-2fa.md). The four routes below the sign-in
+// run on the challenge cookie the password step leaves behind and on nothing else - no
+// session exists yet, which is why they carry no guard. Everything under /admin-mfa that
+// is not one of those four runs inside a session, behind the admin guard, and its writes
+// carry the admin CSRF token.
+router.post("/admin-mfa/verify", adminMfaRateLimiter, verifyAdminTotp);
+router.post("/admin-mfa/recovery", adminMfaRateLimiter, verifyAdminRecoveryCode);
+router.post("/admin-mfa/enrol/start", adminMfaRateLimiter, startAdminTotpEnrolment);
+router.post("/admin-mfa/enrol/confirm", adminMfaRateLimiter, confirmAdminTotpEnrolment);
 router.get("/logged-in-admin", issueCsrfCookie(["admin"]), isAuthenticated, getLoggedInAdmin);
+router.get("/admin-mfa/status", isAuthenticated, isAdmin, adminMfaStatus);
+router.post("/admin-mfa/step-up", isAuthenticated, adminCsrf, isAdmin, adminMfaRateLimiter, adminStepUp);
+router.post("/admin-mfa/replace/start", isAuthenticated, adminCsrf, isAdmin, adminMfaRateLimiter, startAdminTotpReplacement);
+router.post("/admin-mfa/replace/confirm", isAuthenticated, adminCsrf, isAdmin, adminMfaRateLimiter, confirmAdminTotpReplacement);
+router.post("/admin-mfa/recovery-codes", isAuthenticated, adminCsrf, isAdmin, adminMfaRateLimiter, regenerateAdminRecoveryCodes);
 router.post("/logout-user", logoutLimiter, anyCsrf, logoutUser);
 router.post("/logout-seller", logoutLimiter, anyCsrf, logoutSeller);
 // Avatar writes store an image rather than a column, so they get the tighter

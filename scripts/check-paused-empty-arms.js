@@ -41,6 +41,23 @@ const ARM_CLAUSE = /length\s*===\s*0|===\s*0\s*\?/;
 // silently ignored.
 const EXEMPT = new Map([
   [
+    "apps/admin-ui/src/app/dashboard/security/page.tsx",
+    {
+      clauses: [
+        {
+          clause: "disabled={busy || password.length === 0}",
+          kind: "notAnEmptyArm",
+          why: "the password field is empty, so the submit button is disabled: a control state, not an empty arm, and it states nothing about a read",
+        },
+        {
+          clause: "disabled={busy || password.length === 0 || code.length === 0}",
+          kind: "notAnEmptyArm",
+          why: "the password or the code field is empty, so the confirm button is disabled: the same control state as the arm above, not a read that came back empty",
+        },
+      ],
+    },
+  ],
+  [
     "apps/admin-ui/src/app/dashboard/chats/page.tsx",
     {
       clause: ") : chats.length === 0 ? (",

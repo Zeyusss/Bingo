@@ -105,8 +105,10 @@ it("keeps a buyer session a buyer session when the account's row says admin", as
     { id: "user-1", role: "admin", tokenVersion: 0, isBlocked: false, isDeleted: false },
   );
 
-  // The session is still the buyer session it was signed in as.
-  expect(signAccessToken).toHaveBeenCalledWith("user-1", "user", 0);
+  // The session is still the buyer session it was signed in as. The fourth argument is the
+  // methods the session proved: a refresh carries them and can never add one, and this fixture
+  // carries none, so it is undefined rather than a list.
+  expect(signAccessToken).toHaveBeenCalledWith("user-1", "user", 0, undefined);
   expect(setAccessCookie).toHaveBeenCalledWith(res, "user", "access-for-user");
   // The promotion is what broke chat and the blog routes: the admin cookie is
   // read first, so writing it here is what made every later request an admin one.
@@ -125,7 +127,7 @@ it("still drops an admin session to user when the account is no longer an admin"
     { id: "user-2", role: "user", tokenVersion: 0, isBlocked: false, isDeleted: false },
   );
 
-  expect(signAccessToken).toHaveBeenCalledWith("user-2", "user", 0);
+  expect(signAccessToken).toHaveBeenCalledWith("user-2", "user", 0, undefined);
   expect(setAccessCookie).toHaveBeenCalledWith(res, "user", "access-for-admin");
   expect(setAccessCookie).not.toHaveBeenCalledWith(res, "admin", expect.anything());
   expect(setRefreshCookie).toHaveBeenCalledWith(res, "user", "new-refresh");
@@ -134,14 +136,18 @@ it("still drops an admin session to user when the account is no longer an admin"
 });
 
 it("keeps an admin session an admin session", async () => {
+  // The session has to be one that proved the second factor: a password-only admin refresh is
+  // ended by this handler rather than carried forward, so this fixture is the ordinary admin
+  // session rather than the defective one (tests/unit/admin-mfa-claims.spec.ts holds the refusal).
   const res = await refreshWith(
-    { id: "user-3", role: "admin" },
+    { id: "user-3", role: "admin", amr: ["pwd", "totp"] },
     { id: "user-3", role: "admin", tokenVersion: 0, isBlocked: false, isDeleted: false },
   );
 
   // The other half of the rule, and the case that stops a future "fix" from
   // making effectiveRole always "user" and leaving the two cases above green.
-  expect(signAccessToken).toHaveBeenCalledWith("user-3", "admin", 0);
+  // The methods travel with it, unchanged: a refresh re-states the session, it does not extend it.
+  expect(signAccessToken).toHaveBeenCalledWith("user-3", "admin", 0, ["pwd", "totp"]);
   expect(setAccessCookie).toHaveBeenCalledWith(res, "admin", "access-for-admin");
   expect(setRefreshCookie).toHaveBeenCalledWith(res, "admin", "new-refresh");
   expect(setAccessCookie).not.toHaveBeenCalledWith(res, "user", expect.anything());

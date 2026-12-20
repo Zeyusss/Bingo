@@ -27,6 +27,8 @@ const normalizedRequest = (body = {}) => {
   const req: any = {
     role: "user", user: { id: "buyer", role: "user" },
     admin: { id, role: "admin" }, params: { userId: id }, body,
+    // The operator's session proved a code; isAdmin refuses one that has not.
+    authMethods: { [id]: ["pwd", "totp"] },
   };
   const next = jest.fn();
   isAdmin(req, response(), next);

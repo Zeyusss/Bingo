@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import AdminShell from "../shared/components/AdminShell";
 import { QueryProvider } from "../shared/components/providers/QueryProvider";
 import useAdmin, { isAdminAuthFailure } from "../../hooks/useAdmin";
+import { AdminStepUpProvider } from "../../utils/adminStepUp";
 
 const Layout = ({ children }: { children: React.ReactNode }) => {
   const { admin, isLoading, isError, error, refetch } = useAdmin();
@@ -67,7 +68,11 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
  
   return (
     <QueryProvider>
-      <AdminShell>{children}</AdminShell>
+      {/* The dialog a money action raises when the server asks for a code: one provider for
+          the whole dashboard, so every page asks the same way. */}
+      <AdminStepUpProvider>
+        <AdminShell>{children}</AdminShell>
+      </AdminStepUpProvider>
     </QueryProvider>
   );
 };

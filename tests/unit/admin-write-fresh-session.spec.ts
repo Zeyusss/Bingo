@@ -12,6 +12,12 @@ jest.mock("@packages/libs/redis", () => ({
     pttl: jest.fn().mockResolvedValue(60_000),
     decr: jest.fn().mockResolvedValue(0),
     del: jest.fn().mockResolvedValue(1),
+    // The money routes also ask for the step-up marker this session wrote when a code was
+    // entered; it is recent, so the freshness check is what these cases measure.
+    get: jest.fn(async (key: string) =>
+      String(key).startsWith("recent-admin-mfa:") ? new Date().toISOString() : null,
+    ),
+    set: jest.fn().mockResolvedValue("OK"),
   },
 }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
@@ -33,6 +39,10 @@ jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({
     if (req.headers["x-test-stale"]) {
       return res.status(401).json({ message: "Your password changed. Please sign in again.", code: "SESSION_STALE" });
     }
+    // The real guard loads the session's identity as well as checking freshness, and the money
+    // guard behind it reads that identity: without it a fresh request would be refused as
+    // tokenless and this case would pass for the wrong reason.
+    req.user = { id: "admin-1", role: "admin" };
     return next();
   },
 }));

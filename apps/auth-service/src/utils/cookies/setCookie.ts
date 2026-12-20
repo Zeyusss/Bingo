@@ -1,4 +1,5 @@
 import { Response } from "express";
+import { refreshTtlSeconds } from "@packages/libs/auth/session-ttl";
 import {
   ACCESS_COOKIE_BY_ROLE,
   CSRF_COOKIE_BY_ROLE,
@@ -10,7 +11,16 @@ import { csrfTokenForRefreshToken } from "@packages/libs/auth/csrf";
 
 type AuthRole = keyof typeof ACCESS_COOKIE_BY_ROLE;
 
-const DEFAULT_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
+// The cookie's life is the session's life (packages/libs/auth/session-ttl.ts): seven days
+// for a buyer or a seller, twelve hours for an admin. A cookie that outlives its key is a
+// dead credential the browser presents on every request until the next sign-in overwrites
+// it - the clients only redirect, they never clear it themselves.
+const maxAgeFor = (role: AuthRole) => refreshTtlSeconds(role) * 1000;
+
+// Kept for the one caller that is not a session: setCookie is used by nothing that
+// outlives a refresh session today, and a named constant is clearer than a bare number
+// if one ever does.
+const DEFAULT_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
 // Every auth cookie, derived from the two maps rather than written out again.
 // clearAuthCookies walks this list, so a name that is set but missing here is a
@@ -38,7 +48,10 @@ export const setAccessCookie = (res: Response, role: AuthRole, value: string) =>
 // mints a new session id, so the token the old session carried stops working
 // the moment this runs.
 export const setRefreshCookie = (res: Response, role: AuthRole, value: string) => {
-  setCookie(res, REFRESH_COOKIE_BY_ROLE[role], value);
+  res.cookie(REFRESH_COOKIE_BY_ROLE[role], value, {
+    ...getAuthCookieOptions(),
+    maxAge: maxAgeFor(role),
+  });
   setCsrfCookie(res, role, value);
 };
 
@@ -47,7 +60,7 @@ export const setCsrfCookie = (res: Response, role: AuthRole, refreshToken: strin
   if (!token) return;
   res.cookie(CSRF_COOKIE_BY_ROLE[role], token, {
     ...getCsrfCookieOptions(),
-    maxAge: DEFAULT_MAX_AGE,
+    maxAge: maxAgeFor(role),
   });
 };
 
@@ -79,3 +92,22 @@ export const clearAuthCookies = (res: Response) => {
 };
 
 export { getAuthCookieOptions };
+
+// The admin sign-in's half-way cookie (docs/security/admin-2fa.md): a challenge, not a
+// session. It is httpOnly and carries the same options as the auth cookies - the same
+// host, the same SameSite - because it is read by the same browser on the same site, and
+// a script that could read it could answer a challenge it never earned. Its own short
+// maxAge means a browser that walked away from the code screen does not keep presenting
+// a dead challenge.
+export const MFA_CHALLENGE_COOKIE = "admin_mfa_challenge";
+
+export const setMfaChallengeCookie = (res: Response, token: string, maxAgeMs: number) => {
+  res.cookie(MFA_CHALLENGE_COOKIE, token, {
+    ...getAuthCookieOptions(),
+    maxAge: maxAgeMs,
+  });
+};
+
+export const clearMfaChallengeCookie = (res: Response) => {
+  res.clearCookie(MFA_CHALLENGE_COOKIE, getAuthCookieOptions());
+};

@@ -11,6 +11,11 @@
 // an address that matches two rows is refused rather than resolved, a convergence write that
 // fails never fails a login, the one helper is what every identifier site calls, and the OTP
 // cooldown counts one address once however it is typed.
+// loginAdmin now ends the password step with a challenge instead of a session, and signing
+// that challenge needs the access secret. The case is about the address lookup, not about
+// what the sign-in leaves in the browser.
+process.env.ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET || "test-access-token-secret";
+
 const store = new Map<string, string>();
 const expiresAt = new Map<string, number>();
 
@@ -134,9 +139,14 @@ jest.mock("../../apps/auth-service/src/utils/refresh-tokens", () => ({
 }));
 jest.mock("../../apps/auth-service/src/utils/cookies/setCookie", () => ({
   __esModule: true,
+  MFA_CHALLENGE_COOKIE: "admin_mfa_challenge",
   clearAuthCookies: jest.fn(),
   setAccessCookie: jest.fn(),
   setRefreshCookie: jest.fn(),
+  // The password step ends with a challenge rather than a session now
+  // (docs/security/admin-2fa.md); this case is about the address lookup.
+  setMfaChallengeCookie: jest.fn(),
+  clearMfaChallengeCookie: jest.fn(),
 }));
 jest.mock("../../apps/auth-service/src/utils/dummy-password-hash", () => ({
   __esModule: true,

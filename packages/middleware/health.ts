@@ -31,7 +31,16 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
 export const mountHealthRoutes = (
   app: Target,
   service: string,
-  deps: { database?: DatabaseClient; redis?: RedisClient; details?: () => Record<string, unknown> },
+  deps: {
+    database?: DatabaseClient;
+    redis?: RedisClient;
+    details?: () => Record<string, unknown>;
+    // A condition only the process can answer, where "not ready" should fail the deploy's
+    // smoke test and roll it back rather than stop the process: returns a sentence when the
+    // deployment is misconfigured in a way that affects part of the product, or null. The
+    // sentence is logged, not returned - /ready is unauthenticated.
+    readiness?: () => string | null;
+  },
 ) => {
   app.get("/health", (_req, res) => {
     let details: Record<string, unknown> = {};
@@ -78,6 +87,19 @@ export const mountHealthRoutes = (
       probes.push(probe("redis", () => redis.ping()));
     }
     await Promise.all(probes);
+    // Read last, so it can only ever add a failing check: a function that throws is a
+    // refusal, not an exception, because a readiness probe that 500s tells a load balancer
+    // less than one that says which check is down.
+    if (deps.readiness) {
+      let reason: string | null = null;
+      try {
+        reason = deps.readiness();
+      } catch (error) {
+        reason = `readiness check threw: ${(error as Error)?.message ?? error}`;
+      }
+      checks.deployment = reason ? "down" : "ok";
+      if (reason) console.error(`[${service}] /ready: deployment check failed: ${reason}`);
+    }
     const ready = Object.values(checks).every((v) => v === "ok");
     res.status(ready ? 200 : 503).json({ status: ready ? "ready" : "not ready", service, checks });
   });

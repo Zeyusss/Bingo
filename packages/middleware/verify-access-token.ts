@@ -1,6 +1,7 @@
 import * as jwt from "jsonwebtoken";
 import prisma from "@packages/libs/prisma";
 import { ACCESS_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
+import { adminMfaSatisfied } from "@packages/libs/auth/admin-mfa";
 
 // The order the socket reads cookies in, and deliberately not the guards':
 // chat has no admin identity, so a browser carrying both an admin and a
@@ -19,6 +20,10 @@ const SOCKET_COOKIE_ORDER = [
 export interface DecodedAccessToken {
   id: string;
   role: "user" | "seller" | "admin";
+  // The methods the session proved, when it was minted with any (the admin second
+  // factor). Absent on every token issued before that existed, which the admin branch
+  // below reads as a password-only session.
+  amr?: string[];
   // Seconds since the epoch, straight from the token. A long-lived connection
   // (a chat socket) needs it to know when the token it opened with expired.
   exp?: number;
@@ -112,6 +117,13 @@ export async function verifyAccessTokenWithDb(
     });
     if (!user || user.isDeleted || user.isBlocked || user.role !== "admin") {
       throw new Error("Admin account is inactive or no longer an admin");
+    }
+    // The second factor, the same rule the HTTP guard applies: a socket opened with an
+    // admin token that never proved one is a socket carrying the log viewer's data for a
+    // password-only session. The DB read above already happens on this path, so this
+    // costs nothing extra.
+    if (!adminMfaSatisfied(decoded.amr)) {
+      throw new Error("Admin session has not proved a second factor");
     }
   } else if (decoded.role === "seller") {
     const seller = await prisma.sellers.findUnique({

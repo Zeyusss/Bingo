@@ -150,7 +150,15 @@ const audit = (sources: Source[]): Audit => {
   return { sites, unpaired };
 };
 
+// The admin second factor's three flows are here because they are real bump sites: enrolling a
+// factor, replacing it, and issuing new recovery codes each end every session of the account, and
+// the admin then gets a fresh session minted with the methods it just proved. They were added to
+// this census when the cut that introduced them broke its second case - the census found them,
+// which is the argument for keeping it rather than relaxing it.
 const EXPECTED = [
+  "apps/auth-service/src/controllers/auth/admin-mfa.ts:confirmAdminTotpEnrolment",
+  "apps/auth-service/src/controllers/auth/admin-mfa.ts:confirmAdminTotpReplacement",
+  "apps/auth-service/src/controllers/auth/admin-mfa.ts:regenerateAdminRecoveryCodes",
   "apps/auth-service/src/controllers/auth/password.ts:sellerResetPassword",
   "apps/auth-service/src/controllers/auth/password.ts:updateSellerPassword",
   "apps/auth-service/src/controllers/auth/password.ts:updateUserPassword",

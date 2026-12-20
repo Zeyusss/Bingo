@@ -19,6 +19,9 @@ import { logger } from "./shared";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
 import { clearRefreshCookie, clearRefreshCookieNamed } from "../../utils/cookies/setCookie";
+import { adminMfaSatisfied } from "@packages/libs/auth/admin-mfa";
+import { carryRecentAdminMfa } from "@packages/libs/auth/recent-reauth";
+import * as jwt from "jsonwebtoken";
 
 // Which role each refresh cookie belongs to. The scan holds a name and a payload
 // and has to know they agree; spelling the pairs out here from the same map the
@@ -650,15 +653,53 @@ export const refreshToken = async (
       );
     }
 
-    const newAccessToken = signAccessToken(decoded.id, effectiveRole, (account as any).tokenVersion);
+    // An admin session that never proved a second factor does not survive a refresh either.
+    // Enrolling one bumps the token version, which already ends these sessions; this is the
+    // belt to that braces, and it covers the account that has no factor yet as well - such a
+    // session can reach no admin route, so handing it a fresh token for another fifteen
+    // minutes is only a loop. It ends here, and the next sign-in is the enrolment screen.
+    if (effectiveRole === "admin" && !adminMfaSatisfied(decoded.amr)) {
+      if (matchedToken) await revokeRefreshToken(matchedToken);
+      clearRefreshCookie(res, "admin");
+      return next(
+        new AuthError("Your session has ended. Please sign in again.", "SESSION_STALE"),
+      );
+    }
+
+    // `amr` travels from the refresh token into both new tokens: a session proves the same
+    // methods it was minted with, and a refresh can never add one.
+    const newAccessToken = signAccessToken(
+      decoded.id,
+      effectiveRole,
+      (account as any).tokenVersion,
+      decoded.amr,
+    );
 
     // Rotate: a new token with a new id, the old one is retired.
     const newRefreshToken = await issueRefreshToken(
       decoded.id,
       effectiveRole,
       (account as any).tokenVersion,
+      decoded.amr,
     );
     await retireRefreshToken(decoded);
+
+    // The admin step-up marker is keyed on the session id, so the rotation that just
+    // replaced it would silently end a code entry made a moment ago. It moves with the
+    // session, keeping the time it was written and whatever life is left.
+    if (effectiveRole === "admin" && decoded.role === "admin") {
+      const nextJti = (jwt.decode(newRefreshToken) as { jti?: string } | null)?.jti;
+      if (nextJti) {
+        try {
+          await carryRecentAdminMfa(
+            { role: "admin", id: decoded.id, jti: decoded.jti },
+            { role: "admin", id: decoded.id, jti: nextJti },
+          );
+        } catch {
+          // A marker that could not be carried costs one code entry, not a session.
+        }
+      }
+    }
 
     // A refresh can move a session between roles: a demoted admin comes back as a
     // user, and the rotation writes the user cookies. The cookie the browser

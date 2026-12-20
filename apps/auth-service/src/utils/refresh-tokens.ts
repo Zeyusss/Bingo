@@ -3,10 +3,9 @@ import * as jwt from "jsonwebtoken";
 import redis from "@packages/libs/redis";
 import { markSessionsRevoked } from "@packages/libs/auth/session-revocation";
 import { REFRESH_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
+import { refreshTtlSeconds } from "@packages/libs/auth/session-ttl";
 
 export type AuthRole = "user" | "seller" | "admin";
-
-const REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 const keyFor = (role: string, id: string, jti: string) =>
   `refresh:${role}:${id}:${jti}`;
@@ -18,22 +17,30 @@ const keyFor = (role: string, id: string, jti: string) =>
 // between the revoke's scan and the write - hands out a session the change was
 // meant to end. Required, not optional: a sixth issue site that forgets it fails
 // tsc instead of quietly minting a token nothing can check.
+// The methods a session proved travel in the refresh token too, and the refresh handler
+// copies them into the token it mints. That is what stops a session upgrading itself: a
+// refresh cannot add a method the sign-in did not establish, so an admin session that
+// proved a password only stays password-only until it signs in again.
+//
+// The TTL is per role (packages/libs/auth/session-ttl.ts): seven days for a buyer or a
+// seller, twelve hours for an admin.
 export const issueRefreshToken = async (
   id: string,
   role: AuthRole,
   tokenVersion: number | null | undefined,
+  amr?: string[],
 ) => {
   const jti = crypto.randomUUID();
   const token = jwt.sign(
-    { id, role, jti, tv: Number(tokenVersion ?? 0) },
+    { id, role, jti, tv: Number(tokenVersion ?? 0), ...(amr && amr.length > 0 ? { amr } : {}) },
     process.env.REFRESH_TOKEN_SECRET as string,
-    { expiresIn: "7d" },
+    { expiresIn: refreshTtlSeconds(role) },
   );
-  await redis.set(keyFor(role, id, jti), "1", "EX", REFRESH_TTL_SECONDS);
+  await redis.set(keyFor(role, id, jti), "1", "EX", refreshTtlSeconds(role));
   return token;
 };
 
-type RefreshPayload = { id: string; role: AuthRole; jti: string; tv?: number };
+type RefreshPayload = { id: string; role: AuthRole; jti: string; tv?: number; amr?: string[] };
 
 // Returns the payload only if the signature is good and the id is still live.
 //

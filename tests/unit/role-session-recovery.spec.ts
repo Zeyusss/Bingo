@@ -64,8 +64,12 @@ process.env.REFRESH_TOKEN_SECRET = require('crypto').randomBytes(32).toString('h
 const start = new Date('2026-12-06T08:00:00Z').getTime();
 
 // An access token that is already past its expiry when it is signed.
+// An admin session carries the methods it proved (docs/security/admin-2fa.md); the guards
+// refuse an admin identity without a second factor, so a case about the admin overlap has to
+// sign the shape an admin session actually has.
+const methodsFor = (role: string) => (role === 'admin' ? ['pwd', 'totp'] : undefined);
 const expiredAccess = (id: string, role: string, secret?: string) =>
-  jwt.sign({ id, role, tv: 0 }, secret ?? (process.env.ACCESS_TOKEN_SECRET as string), { expiresIn: '-1s' });
+  jwt.sign({ id, role, tv: 0, ...(methodsFor(role) ? { amr: methodsFor(role) } : {}) }, secret ?? (process.env.ACCESS_TOKEN_SECRET as string), { expiresIn: '-1s' });
 
 // {"alg":"none"} with an empty signature, already expired: the shape a caller
 // sends when it hopes the verifier will not check a signature at all.
@@ -185,8 +189,8 @@ describe('a requested role whose session has expired', () => {
   });
 
   it('recovers the constructed admin and buyer overlap the same way', async () => {
-    jar.admin_access_token = signAccessToken(admin.id, 'admin', 0);
-    jar.admin_refresh_token = await issueRefreshToken(admin.id, 'admin', admin.tokenVersion);
+    jar.admin_access_token = signAccessToken(admin.id, 'admin', 0, ['pwd', 'totp']);
+    jar.admin_refresh_token = await issueRefreshToken(admin.id, 'admin', admin.tokenVersion, ['pwd', 'totp']);
     jest.setSystemTime(start + 10 * 60 * 1000);
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
     jar.refresh_token = await issueRefreshToken(buyer.id, 'user', buyer.tokenVersion);
@@ -435,8 +439,8 @@ describe('when the refresh itself is gone', () => {
 
   it('the admin client makes one attempt and logs out instead of looping', async () => {
     admin.tokenVersion = 1;
-    jar.admin_access_token = signAccessToken(admin.id, 'admin', 0);
-    jar.admin_refresh_token = await issueRefreshToken(admin.id, 'admin', admin.tokenVersion);
+    jar.admin_access_token = signAccessToken(admin.id, 'admin', 0, ['pwd', 'totp']);
+    jar.admin_refresh_token = await issueRefreshToken(admin.id, 'admin', admin.tokenVersion, ['pwd', 'totp']);
     jest.setSystemTime(start + 10 * 60 * 1000);
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
     jest.setSystemTime(start + 16 * 60 * 1000);

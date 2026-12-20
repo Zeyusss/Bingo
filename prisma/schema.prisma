@@ -70,11 +70,51 @@ model users {
   blogCommentReports BlogCommentReport[] @relation("BlogCommentReporter")
   reviewedBlogCommentReports BlogCommentReport[] @relation("BlogCommentReviewer")
 
+  // The admin second factor (docs/security/admin-2fa.md). The authenticator seed is sealed
+  // with AES-256-GCM before it is written (packages/libs/auth/secret-box.ts), so a dump of
+  // this collection is not a list of working codes. `totpEnrolledAt` is what makes a factor
+  // live: a sealed secret with no date is a write that did not finish, and it signs nobody in.
+  totpSecretSealed  String?
+  totpEnrolledAt    DateTime?
+  // An enrolment that has been shown to the operator and not yet confirmed. Only a code
+  // derived from this key turns it into the account's factor; until then it opens nothing.
+  totpPendingSealed String?
+  totpPendingAt     DateTime?
+
   // The ordinary login lookup is an equality on this field, so it is indexed - not unique, and
   // that is deliberate: a unique index over a populated collection would treat every row written
   // before the field as null and refuse to build. The unique index belongs in the cut after the
   // backfill has filled every row.
   @@index([emailNormalised])
+}
+
+// One row, written at the first enrolment: the fingerprint of the key the admin second
+// factor was sealed with (docs/security/admin-2fa.md). Compared at boot, so a rotated
+// ADMIN_TOTP_KEY - or a rotated ACCESS_TOKEN_SECRET with no explicit key - stops the service
+// with a sentence that names the cause, instead of booting clean and failing every admin at
+// sign-in. No row means no enrolment has happened yet, which is the state every new
+// deployment is in and is not a mismatch.
+model admin_mfa_key {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  // Unique so the collection cannot grow a second, contradicting row: the first insert wins
+  // and the second is refused by the index rather than by a check that could race it.
+  fingerprint String   @unique
+  createdAt   DateTime @default(now())
+}
+
+// The one-time codes an admin can use when the authenticator is lost
+// (docs/security/admin-2fa.md). Only the hash is stored, so the screen that shows them once
+// at enrolment is the only time they exist in the clear. `usedAt` is the whole of the
+// one-time rule: a code whose row carries a date is spent, and the row is kept rather than
+// deleted so "how many are left" is a count over one indexed read.
+model admin_recovery_codes {
+  id        String    @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String    @db.ObjectId
+  codeHash  String    @unique
+  createdAt DateTime  @default(now())
+  usedAt    DateTime?
+
+  @@index([userId])
 }
 
 model shopReviws {

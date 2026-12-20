@@ -76,3 +76,51 @@ export const recentAuthAt = async (session: SessionRef): Promise<Date | null> =>
   const at = new Date(value);
   return Number.isNaN(at.getTime()) ? null : at;
 };
+
+// The admin half of the same marker, for the money routes.
+//
+// A withdrawal decision, the record of a hand payout and a case decision are the admin
+// actions that move someone's money, so a session is not enough for them either: the
+// operator re-enters a code from the authenticator, and this records when, per session,
+// for fifteen minutes. The key is the same refresh-session id the seller marker uses, so
+// the marker belongs to one browser and a new session starts without one.
+//
+// The one difference from the seller marker, and it is deliberate: a refresh rotates the
+// session id, so the marker is carried to the new id with its remaining life
+// (carryRecentAdminMfa). Without that a refresh landing seconds after a code entry would
+// silently end the window, and the operator would be asked for a code twice in a minute.
+export const ADMIN_MFA_TTL_SECONDS = 15 * 60;
+
+const adminKeyFor = (session: SessionRef) =>
+  `recent-admin-mfa:${session.role}:${session.id}:${session.jti}`;
+
+/** Written only after a code actually verified. */
+export const recordRecentAdminMfa = async (
+  session: SessionRef,
+  at: Date = new Date(),
+): Promise<void> => {
+  await redis.set(adminKeyFor(session), at.toISOString(), "EX", ADMIN_MFA_TTL_SECONDS);
+};
+
+/** Throws on a Redis failure, like recentAuthAt: the caller refuses the action on an
+ * unknown answer rather than treating "could not check" as "not entered". */
+export const recentAdminMfaAt = async (session: SessionRef): Promise<Date | null> => {
+  const value = await redis.get(adminKeyFor(session));
+  if (!value) return null;
+  const at = new Date(value);
+  return Number.isNaN(at.getTime()) ? null : at;
+};
+
+/** Move the marker from the session a refresh is retiring to the one it just minted,
+ * keeping the time it was written and whatever life is left. Nothing is written when
+ * there is no marker: a refresh is not a re-authentication. */
+export const carryRecentAdminMfa = async (
+  from: SessionRef,
+  to: SessionRef,
+): Promise<void> => {
+  const ttl = await redis.ttl(adminKeyFor(from));
+  if (ttl <= 0) return;
+  const value = await redis.get(adminKeyFor(from));
+  if (!value) return;
+  await redis.set(adminKeyFor(to), value, "EX", ttl);
+};

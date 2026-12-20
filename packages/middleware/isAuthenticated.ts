@@ -6,7 +6,11 @@ import { closedAccountMayReadOrders } from "./closed-account-order-reads";
 
 type Role = "user" | "admin" | "seller";
 
-type TokenPayload = { id: string; role: Role; tv?: number };
+// `amr` is the authentication methods the session was minted with (admin second factor,
+// see packages/libs/auth/admin-mfa.ts). It is recorded per account beside the token
+// version so the role guard can refuse an admin session that proved a password only;
+// the guard never decides it, it only reads what the signed token says.
+type TokenPayload = { id: string; role: Role; tv?: number; amr?: string[] };
 
 // A signature-valid token and the version it was issued with.
 type Candidate = TokenPayload & { tv: number };
@@ -70,6 +74,10 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
     // tokens carry none, which counts as 0. Read here and by the freshness check
     // (isAuthenticatedFresh) on the sensitive routes.
     req.tokenVersions = {} as Record<string, number>;
+    // Which methods each accepted identity proved, by account id. Old tokens carry no
+    // `amr` at all, which counts as a password-only session - the admin guard is what
+    // turns that into a refusal.
+    req.authMethods = {} as Record<string, string[]>;
     const secret = process.env.ACCESS_TOKEN_SECRET as string;
     const bearerToken = req.headers.authorization?.split(" ")[1];
     // Row 299: `req.cookies` is undefined on a route that mounts this guard and
@@ -262,6 +270,7 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
     if (primaryPayload.role === "seller") req.seller = primaryAccount;
     else req.user = primaryAccount;
     req.tokenVersions[primaryPayload.id] = primaryPayload.tv;
+    req.authMethods[primaryPayload.id] = primaryPayload.amr ?? [];
 
     // A person can be logged in on several apps at once, and the apps share the
     // browser's cookies. The other roles' accounts load alongside so the role
@@ -282,6 +291,7 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
       else if (payload.role === "admin") req.admin = other;
       else req.user = req.user ?? other;
       req.tokenVersions[payload.id] = payload.tv;
+      req.authMethods[payload.id] = payload.amr ?? [];
     }
 
     req.role = primaryPayload.role;
