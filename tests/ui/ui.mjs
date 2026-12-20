@@ -3,6 +3,7 @@
 // the job when a page errors or reports an issue that is not known noise (see NOISE).
 import { createRequire } from "module";
 import fs from "fs";
+import { totp } from "../e2e/totp.mjs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 const { PrismaClient } = require("@prisma/client");
@@ -133,6 +134,60 @@ async function step(browser, name, opts, fn) {
   findings.push({ name, file, url: page.url(), error, issues: uniq });
   console.log(`${error ? "FAIL" : "ok  "} ${name}${uniq.length ? ` (${uniq.length} issues)` : ""}${error ? ": " + error : ""}`);
 }
+
+// ---------- admin sign-in, which is two steps ----------
+// The admin account has a second factor (#2262): the password leaves a challenge, and nothing is
+// signed in until a code is accepted. A fresh admin - which is what this script seeds - is shown
+// the enrolment screen instead, so the CI database always takes the enrolment path; the code path
+// is what a re-run against a database whose admin already enrolled meets, and both are handled
+// here the way the page does them. tests/ui/click-flows.mjs does the same, and that is where this
+// shape comes from; the other two harnesses that sign in as an admin were taught it in #2262 and
+// this one was missed.
+let adminSecret = null;
+
+/** What is on screen, for a failure sentence that names the page rather than only the step. */
+const screenNow = async (p) => {
+  const url = p.url();
+  const text = await p
+    .evaluate(() => (document.body?.innerText || "").trim())
+    .catch(() => "");
+  return `the page was at ${url} and showed "${String(text).replace(/\s+/g, " ").slice(0, 200)}"`;
+};
+
+/**
+ * Complete the factor after the password, or say what was on screen instead.
+ *
+ * `why` is the half of the sentence that says which wait expired. The point of it: the run that
+ * broke on 20 Dec printed "Process completed with exit code 1" and the cause had to be reasoned
+ * from the diff, because the 30s wait for /dashboard failed silently.
+ */
+const completeAdminFactor = async (p, why) => {
+  const enrol = p.getByText("Set up your authenticator", { exact: false });
+  const codeStep = p.getByText("One more step", { exact: false });
+  await Promise.race([
+    p.waitForURL((u) => /\/dashboard/.test(u.pathname), { timeout: 30000 }).catch(() => {}),
+    enrol.waitFor({ timeout: 30000 }).catch(() => {}),
+    codeStep.waitFor({ timeout: 30000 }).catch(() => {}),
+  ]);
+
+  if (await enrol.isVisible().catch(() => false)) {
+    const shown = await p.locator("code").first().innerText();
+    const secret = shown.replace(/[^A-Za-z2-7]/g, "").toUpperCase();
+    if (secret.length < 16) throw new Error(`admin login: ${why}; the enrolment screen showed no usable key: ${JSON.stringify(shown.slice(0, 40))}`);
+    adminSecret = secret;
+    await p.getByPlaceholder("123456").fill(totp(secret));
+    await p.getByRole("button", { name: /turn on the authenticator/i }).click();
+    // The ten recovery codes are shown once; the page moves on only after they are acknowledged.
+    await p.getByRole("button", { name: /i have saved them/i }).click({ timeout: 30000 });
+  } else if (await codeStep.isVisible().catch(() => false)) {
+    if (!adminSecret) throw new Error(`admin login: ${why}; the page asked for a code but this run never captured the admin's key, so it cannot compute one; ${await screenNow(p)}`);
+    await p.getByPlaceholder("123456").fill(totp(adminSecret));
+    await p.getByRole("button", { name: /^continue$/i }).click();
+  }
+
+  await p.waitForURL((u) => /\/dashboard/.test(u.pathname), { timeout: 30000 }).catch(() => {});
+  if (!/\/dashboard/.test(new URL(p.url()).pathname)) throw new Error(`admin login: ${why}; after the factor the page never reached /dashboard; ${await screenNow(p)}`);
+};
 
 const go = (url) => async (page) => { await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 }); await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {}); };
 const visitAll = async (browser, ctx, base, paths, label) => {
@@ -744,7 +799,10 @@ async function main() {
     await p.getByPlaceholder("Support@bingo.com").fill(adminEmail);
     await p.getByPlaceholder("***********").fill(PASSWORD);
     await p.locator('button[type="submit"]').first().click();
-    await p.waitForURL(/dashboard/, { timeout: 30000 });
+    // The password is the first of two steps. This used to wait for /dashboard straight after it,
+    // which cannot happen once the account has a factor: the page shows a code step, or the
+    // enrolment screen for the fresh admin this script seeds.
+    await completeAdminFactor(p, "after the password");
   });
   for (const path of [
     "/dashboard", "/dashboard/products", "/dashboard/orders", "/dashboard/users", "/dashboard/abandoned-carts",
