@@ -15,6 +15,13 @@
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
+    // The step-up marker this session wrote when a code was entered, and it is recent: the
+    // money route's guard passes here, so each case reaches the refusal it was written for
+    // rather than stopping at the second factor. The guard's own refusal is proven in
+    // admin-step-up-guard.spec.ts and on the real routes in admin-step-up-reconciliation.spec.ts.
+    get: jest.fn(async (key: string) =>
+      String(key).startsWith("recent-admin-mfa:") ? new Date().toISOString() : null,
+    ),
     incr: jest.fn().mockResolvedValue(1),
     pexpire: jest.fn().mockResolvedValue(1),
     pttl: jest.fn().mockResolvedValue(60_000),
@@ -36,7 +43,11 @@ const refuse = (req: any, res: any, next: any) => {
   // The account the limiter behind this guard will key on. Named per request so the
   // cash door's two registrations can be told apart in one file: the seller's bucket
   // and the admin's are separate keys, and one hardcoded id would hide that.
-  req.user = { id: String(req.headers["x-test-account"] ?? "admin-1") };
+  // The role travels with the account: the money guard on the admin door reads it, and the
+  // seller door's session is a seller's. One hardcoded role would make a seller look like an
+  // operator on a file whose subject is telling the two doors apart.
+  const account = String(req.headers["x-test-account"] ?? "admin-1");
+  req.user = { id: account, role: /^seller/.test(account) ? "seller" : "admin" };
   next();
 };
 

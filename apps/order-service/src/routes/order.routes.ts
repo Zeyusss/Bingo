@@ -739,6 +739,7 @@ router.post(
   isAuthenticatedFresh,
   isAdmin,
   adminCsrf,
+  requireRecentAdminMfa,
   adminVerifyWithdrawalDestination
 );
 // The seller's own way out of a request they no longer want. Only their own, only pending,
@@ -848,6 +849,7 @@ router.put(
   isAdmin,
   adminCsrf,
   adminOrderStatusRateLimiter,
+  requireRecentAdminMfa,
   updateDeliveryStatus
 );
 router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, userCsrf, couponRateLimiter, verifyCouponCode);
@@ -957,6 +959,7 @@ router.post(
   isAdmin,
   adminCsrf,
   resolveDisputeRateLimiter,
+  requireRecentAdminMfa,
   resolveDeliveryDispute
 );
 // The control the give-up notification tells an admin to use. It sends mail, so
@@ -1070,6 +1073,7 @@ router.post(
       retryAfter: 60,
     },
   }),
+  requireRecentAdminMfa,
   closeUncollectedCodOrder
 );
 router.post(
@@ -1088,7 +1092,7 @@ router.post(
       message: "Too many cancellation requests. Please wait a minute before trying again.",
       retryAfter: 60,
     },
-  }), adminCancelOrder
+  }), requireRecentAdminMfa, adminCancelOrder
 );
 // A closed buyer still reaches the orders they paid for, and only those: the
 // marker below is what lets a soft-deleted row be an identity, and it is mounted
@@ -1279,6 +1283,7 @@ router.post(
   isAdmin,
   adminCsrf,
   reconciliationWorkItemDecideRateLimiter,
+  requireRecentAdminMfa,
   decideReconciliationWorkItem
 );
 // A person paid the buyer; this records it so the row leaves the queue. The hand payout is
@@ -1316,7 +1321,7 @@ router.post(
   "/admin-clear-reconciliation/:orderId",
   isAuthenticatedFresh,
   isAdmin, adminCsrf,
-  reconciliationAdminRateLimiter, clearReconciliation
+  reconciliationAdminRateLimiter, requireRecentAdminMfa, clearReconciliation
 );
 // Cash that reached the platform for a cash on delivery order. The one money
 // movement a person records by hand, because the courier holds the buyer's cash in
@@ -1328,7 +1333,7 @@ router.post(
   "/admin-cash-remitted/:orderId",
   isAuthenticatedFresh,
   isAdmin, adminCsrf,
-  reconciliationAdminRateLimiter, recordCashRemittance
+  reconciliationAdminRateLimiter, requireRecentAdminMfa, recordCashRemittance
 );
 // The third outcome for a stamped order: the chargeback was lost, so the money is
 // the bank's and there is nothing to complete and nothing to refund. It records
@@ -1352,7 +1357,7 @@ router.post(
   "/admin-close-lost-chargeback/:orderId",
   isAuthenticatedFresh,
   isAdmin, adminCsrf,
-  lostChargebackAdminRateLimiter, closeLostChargeback
+  lostChargebackAdminRateLimiter, requireRecentAdminMfa, closeLostChargeback
 );
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);
 router.get("/analytics/admin-abandonment", isAuthenticated, isAdmin, getAdminAbandonmentAnalytics);

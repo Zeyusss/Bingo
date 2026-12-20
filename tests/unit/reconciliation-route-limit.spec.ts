@@ -7,6 +7,13 @@
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
+    // The step-up marker this session wrote when a code was entered, and it is recent: the
+    // money route's guard passes here, so each case reaches the refusal it was written for
+    // rather than stopping at the second factor. The guard's own refusal is proven in
+    // admin-step-up-guard.spec.ts and on the real routes in admin-step-up-reconciliation.spec.ts.
+    get: jest.fn(async (key: string) =>
+      String(key).startsWith("recent-admin-mfa:") ? new Date().toISOString() : null,
+    ),
     incr: jest.fn().mockResolvedValue(1),
     pexpire: jest.fn().mockResolvedValue(1),
     pttl: jest.fn().mockResolvedValue(60_000),
@@ -22,14 +29,16 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({
   __esModule: true,
   default: (req: any, _res: any, next: any) => {
-    req.user = { id: "admin-1" };
+    // The role the money guard reads to decide whether the second factor applies.
+    req.user = { id: "admin-1", role: "admin" };
     next();
   },
 }));
 jest.mock("@packages/middleware/isAuthenticated", () => ({
   __esModule: true,
   default: (req: any, _res: any, next: any) => {
-    req.user = { id: "admin-1" };
+    // The role the money guard reads to decide whether the second factor applies.
+    req.user = { id: "admin-1", role: "admin" };
     next();
   },
 }));
