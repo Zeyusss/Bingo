@@ -30,6 +30,12 @@ export interface DecodedAccessToken {
   // Seconds since the epoch the token was issued, to tell a login after a
   // revocation from a token the revocation was meant to kill.
   iat?: number;
+  // The account's session generation when the token was minted. Every HTTP request
+  // compares it with the row (packages/middleware/isAuthenticated.ts) and this read did
+  // not: a socket survived a change that ended every request, unless something had also
+  // written the Redis "sessions revoked" marker - and the admin second-factor change and
+  // the break-glass reset script write no marker (the script has no Redis).
+  tv?: number;
 }
 
 function parseCookies(cookieHeader: string): Record<string, string> {
@@ -102,6 +108,31 @@ export function verifyAccessToken(
   throw firstError instanceof Error ? firstError : new Error("No access token");
 }
 
+/**
+ * The token's session generation against the row's.
+ *
+ * This is the comparison every HTTP request makes in isAuthenticated, and it was missing
+ * here. A socket authenticated once and was then revalidated against the account's role,
+ * blocked and deleted flags plus the Redis "sessions revoked" marker. Logout and the
+ * password paths write that marker; an admin second-factor change and
+ * scripts/reset-admin-2fa.mjs do not, because the script has no Redis - so a socket open at
+ * the moment of a reset kept working until its access token expired. Reading the row's own
+ * version needs nothing to remember to write a marker, and a socket cannot drift from the
+ * requests beside it.
+ *
+ * The admin log stream already did this in its own revalidation
+ * (apps/logger-service/src/socket-revalidation.ts, once a minute); the chat socket, which
+ * also accepts an admin cookie as its fallback identity, did not.
+ */
+const assertSessionGeneration = (
+  decoded: { tv?: number },
+  tokenVersion: number | null | undefined,
+): void => {
+  if (Number(decoded.tv ?? 0) !== Number(tokenVersion ?? 0)) {
+    throw new Error("Session has ended");
+  }
+};
+
 export async function verifyAccessTokenWithDb(
   cookieHeader?: string,
   authHeader?: string
@@ -113,12 +144,17 @@ export async function verifyAccessTokenWithDb(
     // websocket path trusts this check, so confirm the role in the database.
     const user = await prisma.users.findUnique({
       where: { id: decoded.id },
-      select: { role: true, isDeleted: true, isBlocked: true },
+      select: { role: true, isDeleted: true, isBlocked: true, tokenVersion: true },
     });
     if (!user || user.isDeleted || user.isBlocked || user.role !== "admin") {
       throw new Error("Admin account is inactive or no longer an admin");
     }
-    // The second factor, the same rule the HTTP guard applies: a socket opened with an
+    // The session the row holds comes first: it answers "is this token still live at all", and
+    // a dead token's claims are irrelevant - asking whether it proved a factor does not arise
+    // until it is established as live. It is also the sentence the client needs first: told to
+    // fetch a code, they fetch one and only then learn the session ended.
+    assertSessionGeneration(decoded, user.tokenVersion);
+    // Then the second factor, the same rule the HTTP guard applies: a socket opened with an
     // admin token that never proved one is a socket carrying the log viewer's data for a
     // password-only session. The DB read above already happens on this path, so this
     // costs nothing extra.
@@ -128,19 +164,21 @@ export async function verifyAccessTokenWithDb(
   } else if (decoded.role === "seller") {
     const seller = await prisma.sellers.findUnique({
       where: { id: decoded.id },
-      select: { isDeleted: true, isBlocked: true },
+      select: { isDeleted: true, isBlocked: true, tokenVersion: true },
     });
     if (!seller || seller.isDeleted || seller.isBlocked) {
       throw new Error("Seller account is inactive or blocked");
     }
+    assertSessionGeneration(decoded, seller.tokenVersion);
   } else if (decoded.role === "user") {
     const user = await prisma.users.findUnique({
       where: { id: decoded.id },
-      select: { isDeleted: true, isBlocked: true },
+      select: { isDeleted: true, isBlocked: true, tokenVersion: true },
     });
     if (!user || user.isDeleted || user.isBlocked) {
       throw new Error("User account is inactive or blocked");
     }
+    assertSessionGeneration(decoded, user.tokenVersion);
   }
 
   return decoded;
