@@ -4,6 +4,8 @@ import { clampPage } from "@packages/utils/list-page";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { formatEgp } from "@/utils/format-currency";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { readStateOf, readStateHasAnswer } from "@packages/utils/query-read-state";
+
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
 
@@ -158,6 +160,10 @@ const ProductsPage = () => {
   const {
     data: productsData,
     isLoading,
+    isPending,
+    isError,
+    fetchStatus,
+    refetch,
   } = useQuery<ProductApiResponse>({
     queryKey: ["all-products", page, limit],
     queryFn: async () => {
@@ -330,7 +336,7 @@ const ProductsPage = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {readState === "reading" ? (
               <TableRow>
                 <TableCell colSpan={8} className="text-center py-8">
                   <div className="flex items-center justify-center space-x-2">
@@ -339,7 +345,23 @@ const ProductsPage = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : filteredProducts.length === 0 ? (
+            ) : readState === "paused" ? (
+              <TableRow>
+                <TableCell colSpan={8} className="text-center py-8 text-gray-500">
+                  This list has not been read yet. Nothing has gone wrong with it: the request is
+                  waiting for a connection, and the products will appear on their own when one returns.
+                </TableCell>
+              </TableRow>
+            ) : readState === "failed" ? (
+              <TableRow>
+                <TableCell colSpan={8} className="text-center py-8 text-red-600" role="alert">
+                  Could not load the products. This is not an empty list: the request did not answer.{" "}
+                  <button type="button" className="underline" onClick={() => void refetch()}>
+                    Try again
+                  </button>
+                </TableCell>
+              </TableRow>
+            ) : readStateHasAnswer(readState) && filteredProducts.length === 0 ? (
               <TableRow>
                 <TableCell
                   colSpan={8}

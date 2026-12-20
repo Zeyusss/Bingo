@@ -12,6 +12,8 @@ import { Button, Input, Modal, Table, TableBody, TableCell, TableHead, TableHead
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import { formatDay } from "@packages/utils/date";
+import { readStateOf, readStateHasAnswer } from "@packages/utils/query-read-state";
+
 
 interface Seller {
   id: string;
@@ -85,6 +87,10 @@ const SellersPage = () => {
   const {
     data,
     isLoading,
+    isPending,
+    isError,
+    fetchStatus,
+    refetch,
     error,
   } = useQuery<{ sellers: Seller[]; totalSellers: number | null }>({
     queryKey: ["sellers"],
@@ -104,6 +110,13 @@ const SellersPage = () => {
     staleTime: 5 * 60 * 1000,
   });
   const sellers = data?.sellers ?? [];
+  // What the read has answered, asked once. `isLoading` is `isPending && isFetching`, so a paused
+  // read is not loading and not errored: the empty arm below printed "No sellers found" about a
+  // list nobody had read, which an admin reads as a fact about the shop's sellers.
+  const readState = readStateOf(
+    { isPending, isLoading, isError, fetchStatus, data },
+    (payload: any) => !(payload?.sellers?.length),
+  );
   const totalSellers = data?.totalSellers ?? null;
   const blockSellerMutation = useMutation({
     mutationFn: async ({
@@ -258,7 +271,7 @@ const SellersPage = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {readState === "reading" ? (
               <TableRow>
                 <TableCell colSpan={4} className="text-center py-8">
                   <div className="flex items-center justify-center space-x-2">
@@ -267,7 +280,23 @@ const SellersPage = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : sellers.length === 0 ? (
+            ) : readState === "paused" ? (
+              <TableRow>
+                <TableCell colSpan={4} className="text-center py-8 text-gray-500">
+                  This list has not been read yet. Nothing has gone wrong with it: the request is
+                  waiting for a connection, and the sellers will appear on their own when one returns.
+                </TableCell>
+              </TableRow>
+            ) : readState === "failed" ? (
+              <TableRow>
+                <TableCell colSpan={4} className="text-center py-8 text-red-600" role="alert">
+                  Could not load the sellers. This is not an empty list: the request did not answer.{" "}
+                  <button type="button" className="underline" onClick={() => void refetch()}>
+                    Try again
+                  </button>
+                </TableCell>
+              </TableRow>
+            ) : readStateHasAnswer(readState) && sellers.length === 0 ? (
               <TableRow>
                 <TableCell
                   colSpan={4}
