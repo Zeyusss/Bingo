@@ -5,22 +5,25 @@
 // went out had their order moved Pending -> Paid after the window - money changing hands on
 // a confirmation nobody asked for (register row 669).
 //
-// The fix is not "require the reminder", because a reminder whose send fails for a reason
-// specific to its row would then strand that order forever: it never earns, so no wallet
-// credit and no release clock, and the only trace would be a log line repeating hourly. It
-// is "require an attempt, recorded" - one failed try is enough for the confirm to proceed,
-// and the reminder keeps being retried on its own stamp.
+// The fix is not "require an attempt, recorded", and that was the first version of it. An
+// attempt is written by a send that FAILED, so reading it as "we asked them" let one failed
+// send confirm an order nobody was told about - and it read the failure as the asking. The
+// gate is the sent stamp: only a reminder that reached the buyer confirms an order.
 //
-// What the confirm releases, and why an attempt is enough: a confirmed COD order is a Paid,
-// Delivered order, and that pair is what lets the seller ledger write the earning
-// (seller-ledger-write.ts:376-381) and start its release clock (seller-ledger.ts:178). So a
-// failed send still confirms, and the seller's money is released on a buyer nobody reached.
-// That is deliberate, and the buyer's position is what makes it acceptable: the
-// delivery-dispute route closes at confirmation (it requires status Pending), but the case
-// route does not read status at all (case-rules.ts:caseEligibility), so the buyer can still
-// open a case inside the return window and the refund machinery reverses the earning. The
-// alternative - hold the order until a person acts - is the stuck class this fix exists to
-// remove, one layer down.
+// What that costs, stated rather than hidden: an order whose send fails for a reason
+// specific to its row now waits instead of confirming. It earns nothing, so no wallet credit
+// and no release clock, and the seller's money is held until a person acts. That is the
+// direction to fail in - money waiting is recoverable, money moving on a claim nobody made
+// is not - and it is visible rather than silent: the run records Failed with the counts
+// (job-run-status.ts), and the admin's order page says in words that the buyer was not
+// reached. The reminder is retried on every run of the job, so a transient failure recovers
+// by itself within the hour.
+//
+// The buyer's case route is why the earlier version was argued to be acceptable, and it is
+// not enough on its own: caseEligibility does not read status, so a case is still open to a
+// buyer confirmed unasked - but the reminder that failed is the message that would have told
+// them the order was delivered and that they could answer. A remedy that depends on the
+// buyer knowing is not a remedy in the case where the telling is what broke.
 //
 // What the attempt gate still let through, and what this now refuses: an order that was
 // reminded or attempted but whose cash the courier never handed over was confirmed anyway, so
@@ -30,15 +33,18 @@
 // the repair pass (seller-ledger-repair.job.ts, the stranded-cash arm), because withholding
 // that nothing reports is how a hold turns into a hole.
 //
-// Both arms matter, and the second one is the common case:
-//   - attempt recorded, or sent stamp set. A row reminded before the attempt column existed
-//     plainly had an attempt, and saying so needs no backfill; a plain "attempt not null"
-//     gate would strand every order reminded before today.
-//   - neither, past the window: it falls through to the reminder branch and gets asked now,
-//     recording the attempt on either outcome, and confirms on the next hourly run of this job
-//     ('17 * * * *'), so the wait is under an hour rather than a day. In seller-facing terms a
-//     legacy order experiences one more reminder and an hour's delay, not a confirmation nobody
-//     asked for.
+// The attempt column stays, and it is a record rather than a gate: the job writes it when a
+// send fails, the admin's order page shows it, and nothing here reads it. That is what makes
+// "we tried and could not reach them" a fact a person can act on instead of a licence to
+// confirm.
+//
+//   - sent stamp set: confirm once the window has passed. This is every row reminded before
+//     the attempt column existed as well as every row reminded today, so no backfill is
+//     needed.
+//   - no sent stamp, past the reminder window: it is asked now, and confirms on the next
+//     hourly run of this job ('17 * * * *') once the send lands - so the wait is under an hour
+//     rather than a day.
+//   - no sent stamp and the send keeps failing: it waits, and that is the point.
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 
 export const RECEIPT_REMINDER_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
@@ -49,6 +55,10 @@ export type ReceiptConfirmStep = "confirm" | "remind" | "wait";
 export type ReceiptConfirmOrder = {
   deliveredAt: Date | string | null;
   deliveryConfirmReminderSentAt?: Date | string | null;
+  /**
+   * When a send was tried. Written by the job when the send FAILED, shown on the admin's order
+   * page, and deliberately not read here: an attempt is not an asking.
+   */
   deliveryConfirmReminderAttemptedAt?: Date | string | null;
   /**
    * When the courier's cash for this order reached the platform (orders.cashRemittedAt,
@@ -74,8 +84,10 @@ export const receiptConfirmStep = (order: ReceiptConfirmOrder, nowMs: number): R
   if (delivered === null) return "wait";
 
   const deliveredMs = nowMs - delivered;
+  // The sent stamp, and only the sent stamp. `deliveryConfirmReminderAttemptedAt` is written
+  // by a send that failed, so it says the opposite of "the buyer was asked" and must not
+  // license the confirm.
   const reminded = at(order.deliveryConfirmReminderSentAt) !== null;
-  const attempted = at(order.deliveryConfirmReminderAttemptedAt) !== null;
 
   // The confirm is gated on the cash having been recorded, not only on the age and the
   // attempt. A COD order whose cash was never recorded has no earning row, because the writer
@@ -86,7 +98,7 @@ export const receiptConfirmStep = (order: ReceiptConfirmOrder, nowMs: number): R
   const cashOrder = isCashOnDelivery(order.paymentMethod);
   if (
     deliveredMs >= RECEIPT_AUTO_CONFIRM_AFTER_MS &&
-    (attempted || reminded) &&
+    reminded &&
     (!cashOrder || at(order.cashRemittedAt) !== null)
   ) {
     return "confirm";
