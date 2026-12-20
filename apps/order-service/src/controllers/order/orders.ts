@@ -53,6 +53,7 @@ import {
   readHeadlineForOrder,
   storedHeadlineEvent,
 } from "../../utils/order-headline";
+import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order-support";
 import { handPayoutRecordedForCase } from "../../utils/case-hand-payout";
 import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
@@ -6201,10 +6202,71 @@ export const getRecentOrders = async (
       // bookkeeping and the payment intent id.
       select: {
         ...orderLineView("admin"),
+        // Headline inputs are select-only: the fold needs the projection and the version it was
+        // built at, and neither leaves the server.
+        stateProjection: true,
+        stateVersion: true,
+        // The refund facts the fold prices its word from, and the reason this widget's first cut
+        // was wrong without them: an order refunded by figure with no `refundStatus` - the
+        // case-refund shape the buyer page and the case panel both handle - folded to no label at
+        // all, so the chip printed `Unknown` on a refunded order. Measured: the same row with
+        // `refundSettledMinor` returns "Partially refunded". The seller's widget selects both,
+        // which is why its badge never had this hole.
+        //
+        // `refundProviderRefusedAt` adds no label on that shape and is here because it is the same
+        // class: it is one of the facts `readHeadlineForOrder` reads for the failure sentence, and a
+        // column the reader reads is selected by the read.
+        refundSettledMinor: true,
+        refundProviderRefusedAt: true,
         user: { select: orderBuyerSelect() },
         items: { take: 1, select: orderItemView("admin") },
       },
     });
+
+    // The badge in this widget prints the same status the admin's orders list prints, so it is
+    // read the same way: from the order's log, through the one reader both screens use. It printed
+    // `order.status` before, and on a row whose column was behind that badge read "Paid" on the
+    // dashboard while the list one click away read "Cancelled" about the same order.
+    //
+    // The column is not consulted here - not as a fallback and not as a tiebreak. Where the fold
+    // has no history to answer from, its own answer travels whole as `orderHeadline` and the chip
+    // gets the one-word form in `statusLabel`. A fallback would leave the defect standing in
+    // exactly the rows that are already broken.
+    const recentOrderIds = orders.map((order) => order.id);
+    const recentHistoryIds = orders
+      .filter((order) => {
+        const projection = (order as any).stateProjection;
+        return !projectionIsCurrent(projection, (order as any).stateVersion) || projection?.status === "Cancelled";
+      })
+      .map((order) => order.id);
+    const [recentEventRows, recentCaseRows, recentHandPaidRows] = await Promise.all([
+      recentHistoryIds.length ? readOrderLog(prisma, recentHistoryIds) : [],
+      recentOrderIds.length
+        ? prisma.order_cases.findMany({
+            where: { orderId: { in: recentOrderIds } },
+            orderBy: [{ openedAt: "desc" }, { id: "desc" }],
+            select: { orderId: true, ...HEADLINE_CASE_SELECT },
+          })
+        : [],
+      recentOrderIds.length
+        ? prisma.ledger_entries.findMany({
+            where: { orderId: { in: recentOrderIds }, entryType: HEADLINE_CASH_ENTRY },
+            select: { orderId: true },
+          })
+        : [],
+    ]);
+    const recentEventsByOrder = new Map<string, StoredOrderEvent[]>();
+    for (const row of recentEventRows) {
+      const event = storedHeadlineEvent(row);
+      const events = recentEventsByOrder.get(row.orderId);
+      if (events) events.push(event);
+      else recentEventsByOrder.set(row.orderId, [event]);
+    }
+    const recentCasesByOrder = new Map<string, (typeof recentCaseRows)[number]>();
+    for (const row of recentCaseRows) {
+      if (!recentCasesByOrder.has(row.orderId)) recentCasesByOrder.set(row.orderId, row);
+    }
+    const recentHandPaid = new Set(recentHandPaidRows.map((row) => row.orderId));
 
     const productIds = orders
       .filter((order) => order.items.length > 0)
@@ -6217,14 +6279,31 @@ export const getRecentOrders = async (
 
     const productMap = new Map(products.map((p) => [p.id, p]));
 
-    const ordersWithProducts = orders.map((order: any) => ({
-      ...orderResponse(order, orderLineView("admin")),
-      user: pickBuyer(order.user),
-      items: order.items.map((item: any, index: number) => {
-        const view = pickFields(item, orderItemView("admin"));
-        return index === 0 ? { ...view, product: productMap.get(item.productId) ?? null } : view;
-      }),
-    }));
+    const ordersWithProducts = orders.map((order: any) => {
+      const events = recentEventsByOrder.get(order.id) ?? [];
+      const orderHeadline = readHeadlineForOrder(
+        order,
+        orderStateForScreen(order.stateProjection, order.stateVersion, events),
+        recentCasesByOrder.get(order.id),
+        recentHandPaid.has(order.id),
+        cancellationForHeadline(events),
+      );
+      return {
+        ...orderResponse(order, orderLineView("admin")),
+        // The fold, whole, for the surfaces with room for its sentence.
+        orderHeadline,
+        // And the one word the chip prints. `Unknown` in exactly one case: the headline IS the
+        // unavailable pair, whose label is a sentence. Keyed on that pair and nothing else - not
+        // on `state` being null, which is also true of an ordinary row whose refund facts still
+        // produce a real headline.
+        statusLabel: orderHeadline.label === ORDER_HEADLINE_UNAVAILABLE.label ? "Unknown" : orderHeadline.label,
+        user: pickBuyer(order.user),
+        items: order.items.map((item: any, index: number) => {
+          const view = pickFields(item, orderItemView("admin"));
+          return index === 0 ? { ...view, product: productMap.get(item.productId) ?? null } : view;
+        }),
+      };
+    });
 
     res.json({ success: true, orders: ordersWithProducts });
   } catch (error) {

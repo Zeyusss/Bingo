@@ -1173,7 +1173,11 @@ describe("the admin's recent orders", () => {
   it("carries the admin line fields, the buyer and one line item", async () => {
     const orders = await runRecent();
 
-    expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, "items", "user"].sort());
+    // `orderHeadline` and `statusLabel` are the fold this widget now prints: the badge read
+    // `order.status` before, so one order could read "Paid" here and "Cancelled" on the orders
+    // list a click away (admin-dashboard-badge-reads-fold.spec.ts drives that). They are added
+    // beside the line fields, not inside them - the line projection is unchanged.
+    expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, "items", "user", "orderHeadline", "statusLabel"].sort());
     // The buyer is picked too: the only field on the row not narrowed was the
     // one attached to it, and widening that select would have reached every
     // seller's list with nothing to catch it.
