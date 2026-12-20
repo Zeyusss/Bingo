@@ -60,6 +60,8 @@ export function readHeadlineForOrder(
   refundCase: HeadlineCase | null | undefined,
   handPaid: boolean,
   cancellation?: ReturnType<typeof cancellationForHeadline>,
+  /** Who the payload is for. Defaults to staff, so no caller gets the buyer's copy by accident. */
+  audience: "buyer" | "staff" = "staff",
 ) {
   // These facts feed the existing refund reader. The raw case state, banking flags,
   // ledger refs and cached snapshot do not belong in the returned display view.
@@ -89,5 +91,5 @@ export function readHeadlineForOrder(
     // Two facts, two names - passing the ledger one here would leave this row reading the provider
     // sentence and would put the hand sentence on a cash order whose refund is with the provider.
     refundHandPaid: order.refundStatus === "manual_pending",
-  });
+  }, audience);
 }

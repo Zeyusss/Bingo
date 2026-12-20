@@ -347,6 +347,17 @@ export const REFUND_UNVERIFIED_SENTENCE =
  * CHARGEBACK_LOST_LINE, printed only where the loss itself is known.
  */
 export const REFUND_DISPUTED_SENTENCE =
+  "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.";
+
+/**
+ * The buyer's version of the same line, and the only difference is the claim.
+ *
+ * The staff sentence says the bank "is taking this payment back", which the token cannot support: it
+ * is written when a dispute opens and again when it is lost, so a row carrying it proves a dispute
+ * touched the payment and nothing more. The buyer is the audience that acts on it, so the buyer gets
+ * the sentence that claims only what is known. Staff screens keep their own wording.
+ */
+export const BUYER_DISPUTED_OPEN_SENTENCE =
   "There is no refund from us to wait for while a chargeback on this payment is still with your bank.";
 
 export const refundLineFor = (
