@@ -3735,12 +3735,23 @@ export const createOrder = async (
         if (closed.count === 1) closedIds.push(order.id);
       }
 
-      if (closedIds.length > 0) {
-        const items = pendingOrders
-          .filter((order) => closedIds.includes(order.id))
-          .flatMap((order) => order.items ?? []);
+      // The stock comes back for the session's dead orders, whether or not each one could be
+      // closed. The close is refused when the row carries a refund decision (`cancelSafetyArms`),
+      // and that refusal is about the status write - the hold is not the status's to keep. Tying the
+      // release to `closedIds` left a pending_payment row that carries a refundStatus open *and*
+      // holding its units: nothing else releases them, because the abandonment sweep only closes
+      // orders still waiting for payment and this handler was the one place the hold could come back
+      // from. A seller's units then disappear with nothing saying why (row 1461).
+      //
+      // Safe to do for every pending order here because the session is dead: the guard above has
+      // established that this intent is the one the session would charge, and a canceled intent is
+      // final. The release is session-scoped and idempotent (`releaseReservation`), so the sweep's
+      // later release of the same session finds nothing left to give back.
+      let releaseOutcome: { released: number; stuck: number } | null = null;
+      if (pendingOrders.length > 0) {
+        const items = pendingOrders.flatMap((order) => order.items ?? []);
         try {
-          await releaseReservation({
+          releaseOutcome = await releaseReservation({
             sessionId,
             items,
             reason: `payment intent canceled, session ${sessionId}`,
@@ -3753,7 +3764,10 @@ export const createOrder = async (
       }
 
       logger.warning(
-        `[stripe] payment_intent.canceled on payment ${intent.id} (${reason}); session ${sessionId ?? "none"}: closed ${closedIds.length} order(s) and released their stock.`
+        // What the release answered, not how many orders were asked about: `released` counts the rows
+        // whose hold came back and `stuck` the ones whose counter could not cover them, so a line
+        // reporting the order count would call a stuck release a success.
+        `[stripe] payment_intent.canceled on payment ${intent.id} (${reason}); session ${sessionId ?? "none"}: closed ${closedIds.length} of ${pendingOrders.length} order(s), the release answered ${releaseOutcome?.released ?? 0} released and ${releaseOutcome?.stuck ?? 0} stuck.`
       );
 
       await redis.set(`stripe-event:${event.id}`, "processed", "EX", 86400);
