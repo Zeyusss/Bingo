@@ -202,6 +202,12 @@ describe("the hand payout the panel must not offer", () => {
       refundSettledAt: true,
       // The panel closes a row it cannot price only when the order reads refunded.
       refundStatus: true,
+      // The cap a decision committed to, which the admin order page prints as the figure the
+      // decision named (`apps/admin-ui/src/app/order/[id]/page.tsx:87` and its comment at :114).
+      // The pin above is about fields that must not ride a seller-facing route - addresses and
+      // provider ids - and a refunded amount is neither: it is a money figure about the order this
+      // panel is about. Adding it is the panel reading it, not the route carrying it for later.
+      refundedMinor: true,
       // The figure the order records as still owed. The panel draws its clear control from
       // it, and the route that clears refuses a row recording none, so the control cannot be
       // offered without the number being read here. It is the only column this select gained

@@ -303,6 +303,7 @@ export default function CaseRefundPanel({
   orderTotalMinor,
   orderRefundedMinor,
   orderLines,
+  onOrderRefundFigures,
 }: {
   orderId: string;
   orderRef: string;
@@ -318,6 +319,14 @@ export default function CaseRefundPanel({
    * less what earlier decisions on this order already allocated, which lives in the stored
    * decisions the route reads, and the route states the cap in its own refusal.
    */
+  /**
+   * The order's two refund figures as this panel's own read holds them, reported up so the header
+   * above can print the same numbers this panel prints. The page-load read is correct at load and
+   * never refreshed, so without this the header kept "None recorded on the order" over a panel
+   * that had just recorded a refund - two halves of one screen arguing, on the surface where a
+   * person decides whether to pay.
+   */
+  onOrderRefundFigures?: (figures: { committedMinor: number; settledMinor: number }) => void;
   orderLines?: {
     id: string;
     productId?: string | null;
@@ -330,6 +339,22 @@ export default function CaseRefundPanel({
   const [events, setEvents] = useState<CaseEvent[]>([]);
   const [photos, setPhotos] = useState<{ url: string }[]>([]);
   const [settledMinor, setSettledMinor] = useState<number | null | undefined>(undefined);
+  // The order's committed refund figure from the same read as `settledMinor`. `undefined` until a
+  // read answers, null when the read answered without a figure.
+  const [committedMinor, setCommittedMinor] = useState<number | null | undefined>(undefined);
+
+  // One read feeds both halves of the screen. Every path that refreshes `settledMinor` refreshes
+  // `committedMinor` from the same payload, and this reports the pair up so the header above prints
+  // the figures this panel prints - rather than the page's read of the order at load, which no write
+  // refreshes and which therefore said "None recorded on the order" under a panel saying the money
+  // went back.
+  useEffect(() => {
+    if (committedMinor === undefined || settledMinor === undefined) return;
+    onOrderRefundFigures?.({
+      committedMinor: Math.max(0, Math.round(committedMinor ?? 0)),
+      settledMinor: Math.max(0, Math.round(settledMinor ?? 0)),
+    });
+  }, [committedMinor, settledMinor, onOrderRefundFigures]);
   const [baseMinor, setBaseMinor] = useState<number | null | undefined>(undefined);
   const [settledAt, setSettledAt] = useState<string | null | undefined>(undefined);
   const [orderRefundStatus, setOrderRefundStatus] = useState<string | null>(null);
@@ -463,6 +488,7 @@ export default function CaseRefundPanel({
           setBlocked(res?.data?.handPayoutBlocked ?? null);
           setReopen(res?.data?.reopen ?? null);
           setSettledMinor(readMinor(res?.data?.refundSettledMinor));
+          setCommittedMinor(readMinor(res?.data?.orderRefundedMinor));
           setBaseMinor(readMinor(res?.data?.refundSettledBaseMinor));
           setSettledAt(res?.data?.refundSettledAt ?? null);
           setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
@@ -524,9 +550,11 @@ export default function CaseRefundPanel({
       ? Math.round(orderTotalMinor)
       : null;
   const alreadyBackMinor =
-    typeof orderRefundedMinor === "number" && Number.isFinite(orderRefundedMinor)
-      ? Math.max(0, Math.round(orderRefundedMinor))
-      : 0;
+    typeof committedMinor === "number" && Number.isFinite(committedMinor)
+      ? Math.max(0, Math.round(committedMinor))
+      : typeof orderRefundedMinor === "number" && Number.isFinite(orderRefundedMinor)
+        ? Math.max(0, Math.round(orderRefundedMinor))
+        : 0;
   const refundableMinor = totalMinor === null ? null : Math.max(0, totalMinor - alreadyBackMinor);
   const refundable = refundableMinor === null ? null : formatEgp(refundableMinor / 100);
   const refundOffered = refundableCase && refundableMinor !== null && refundableMinor > 0;
@@ -790,6 +818,7 @@ export default function CaseRefundPanel({
         setBlocked(fresh?.data?.handPayoutBlocked ?? null);
         setReopen(fresh?.data?.reopen ?? null);
         setSettledMinor(readMinor(fresh?.data?.refundSettledMinor));
+        setCommittedMinor(readMinor(fresh?.data?.orderRefundedMinor));
         setBaseMinor(readMinor(fresh?.data?.refundSettledBaseMinor));
         setSettledAt(fresh?.data?.refundSettledAt ?? null);
         setOrderRefundStatus(fresh?.data?.orderRefundStatus ?? null);
@@ -962,6 +991,10 @@ export default function CaseRefundPanel({
         setOrderRefundStatus(data.orderRefundStatus ?? null);
         setHandPayoutRecorded(handPayoutAnswerIn(data));
         setSettledMinor(readMinor(data.refundSettledMinor));
+        // The committed figure rides every re-read, this one included: a decision writes it and
+        // this is the read the decision path waits on, so leaving it out here left the header
+        // reporting the settled half alone - "50.00 EGP (settled)" over a row that committed 50.00.
+        setCommittedMinor(readMinor(data.orderRefundedMinor));
         setBaseMinor(readMinor(data.refundSettledBaseMinor));
         setSettledAt(data.refundSettledAt ?? null);
         const reason = unprovableReasonOf(caseRow, data);

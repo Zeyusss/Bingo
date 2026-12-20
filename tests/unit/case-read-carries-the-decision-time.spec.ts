@@ -161,3 +161,67 @@ describe("the decision time on the case the panel reads", () => {
     expect(price).toEqual({ kind: "unprovable" });
   });
 });
+
+// The order's committed refund figure rides the same read, for the header above the panel.
+//
+// The admin order page printed its "Refunded:" row from the page's own read of the order, taken once
+// at load, and a case decision never refreshes that read: the panel re-reads this endpoint and the
+// header did not, so after a partial decision the header said "None recorded on the order" above a
+// panel saying the refund was issued. The header now prints the pair this read answers, so the
+// committed figure has to survive here - and the fake honours `select`, so this reds the day the
+// column is dropped from the projection rather than carried by luck.
+describe("the order's committed refund figure on the case the panel reads", () => {
+  const withOrder = (orderRow: Record<string, any>) =>
+    db.orders.findUnique.mockImplementation(async (args: any) => projected(orderRow, args?.select));
+
+  it("carries the figure the header prints, from the same read as the settled one", async () => {
+    withOrder({
+      status: "Paid",
+      refundStatus: null,
+      refundSettledMinor: 2000,
+      refundSettledBaseMinor: null,
+      refundSettledAt: null,
+      refundOwedMinor: 3000,
+      refundedMinor: 5000,
+    });
+
+    const body = await readAsAdmin();
+
+    // Both halves of the header's row, off one payload: the commitment and what actually moved.
+    expect(body.orderRefundedMinor).toBe(5000);
+    expect(body.refundSettledMinor).toBe(2000);
+  });
+
+  it("answers zero rather than absent when the order records no commitment", async () => {
+    withOrder({
+      status: "Paid",
+      refundStatus: null,
+      refundSettledMinor: 0,
+      refundSettledBaseMinor: null,
+      refundSettledAt: null,
+      refundOwedMinor: null,
+      refundedMinor: null,
+    });
+
+    const body = await readAsAdmin();
+
+    // A key that goes missing lets the screen print a stale prop; zero is the record's own answer.
+    expect(body.orderRefundedMinor).toBe(0);
+  });
+
+  it("keeps the figure off a copy that is not the admin's", async () => {
+    // The order read behind this figure runs only in the admin arm, so a buyer's copy has no figure
+    // to give. Answering 0 there would be a claim about an order the read never looked at - "nothing
+    // committed" on a row that committed 50.00 - which is why the key is absent rather than zero,
+    // the same rule `handPayoutRecorded` follows.
+    const res = makeRes();
+    const next = jest.fn();
+    await getCase(
+      { params: { orderId: ORDER_ID }, user: { id: "buyer-1", role: "user" } } as any,
+      res,
+      next,
+    );
+    expect(next).not.toHaveBeenCalled();
+    expect(res.body).not.toHaveProperty("orderRefundedMinor");
+  });
+});

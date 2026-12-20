@@ -1,5 +1,5 @@
 'use client'
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { orderTotalLabel } from "@packages/utils/order-total-label";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
@@ -128,11 +128,23 @@ const Toast = ({ message, type, onClose }: { message: string; type: 'success' | 
 // when nothing did. It says "nothing settled" rather than "0.00 settled", because a zero
 // reads as a payment that was attempted and returned nothing, and the truth is that no
 // payment was made.
-function refundedRowText(order: Order): string {
-  const committed =
-    typeof order.refundedMinor === "number" && order.refundedMinor > 0 ? order.refundedMinor : 0;
-  const settled =
-    typeof order.refundSettledMinor === "number" && order.refundSettledMinor > 0
+function refundedRowText(
+  order: Order,
+  // The pair the case panel's own read reports, when it has one. A decision writes the order's
+  // refund figures and the page's read of the order is taken once, at load: the panel re-reads and
+  // the header did not, so after a partial decision this row still said "None recorded on the
+  // order" above a panel saying the refund was issued. The figures come from one read now, the
+  // panel's, so the two halves of the screen cannot disagree.
+  fresh?: { committedMinor: number; settledMinor: number } | null,
+): string {
+  const committed = fresh
+    ? Math.max(0, Math.round(fresh.committedMinor))
+    : typeof order.refundedMinor === "number" && order.refundedMinor > 0
+      ? order.refundedMinor
+      : 0;
+  const settled = fresh
+    ? Math.max(0, Math.round(fresh.settledMinor))
+    : typeof order.refundSettledMinor === "number" && order.refundSettledMinor > 0
       ? order.refundSettledMinor
       : 0;
 
@@ -150,6 +162,15 @@ const Page = () => {
   const orderId = params.id as string;
 
   const [order, setOrder] = useState<Order | null>(null);
+  // The refund figures the case panel's own read reports, once it has read. The header prints these
+  // when they are here and the page-load read's columns when they are not: a decision writes the
+  // order's refund and refreshes only the panel, so a header fixed at load argued with the panel
+  // below it for as long as the operator stayed on the page.
+  const [panelFigures, setPanelFigures] = useState<{ committedMinor: number; settledMinor: number } | null>(null);
+  // Stable, because the panel reports from an effect keyed on it.
+  const onOrderRefundFigures = useCallback((figures: { committedMinor: number; settledMinor: number }) => {
+    setPanelFigures(figures);
+  }, []);
   // Whether this order's money has come back, from the order's own record rather than
   // from one column. It used to be `!refundStatus` alone, which put "Total Paid" over a
   // card that had just dropped its refund rows: an order refunded through a case carries
@@ -529,7 +550,7 @@ const Page = () => {
                 <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refunded:</span>
                   <span className='font-bold text-yellow-400'>
-                    {refundedRowText(order)}
+                    {refundedRowText(order, panelFigures)}
                   </span>
                 </div>
               )}
@@ -624,6 +645,7 @@ const Page = () => {
           // order, so the form needs no second request and no new field.
           orderTotalMinor={orderTotalMinorOf(order.total)}
           orderRefundedMinor={Number(order.refundedMinor ?? 0)}
+          onOrderRefundFigures={onOrderRefundFigures}
           // The lines a refund gives back. A decision names them by id, and the admin's
           // read carries each line's id for that reason alone; the row's own figures are
           // what the line is, how many, and what it cost - never what is left on it,
