@@ -18,6 +18,7 @@ import { orderHeadlineForScreen } from "../../packages/utils/order-headline";
 import { readHeadlineForOrder } from "../../packages/utils/order-headline-for-order";
 import {
   BUYER_CHARGEBACK_LOST_LABEL,
+  BUYER_DISPUTED_OPEN_SENTENCE,
   CHARGEBACK_LOST_LINE,
   REFUND_DISPUTED_SENTENCE,
   refundLabelFor,
@@ -47,8 +48,10 @@ const row = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const headline = (over: Record<string, unknown> = {}) =>
-  orderHeadlineForScreen(state() as never, row(over) as never, {}, {});
+// The buyer reading, which is what the buyer's list and page ask for, and the staff reading, which
+// is the default every other caller gets. Both are driven on the same row so the two cannot drift.
+const headline = (over: Record<string, unknown> = {}, audience: "buyer" | "staff" = "buyer") =>
+  orderHeadlineForScreen(state() as never, row(over) as never, {}, {}, audience);
 
 describe("the buyer's word for a chargeback", () => {
   it("says the payment was reversed once a loss is recorded", () => {
@@ -69,7 +72,7 @@ describe("the buyer's word for a chargeback", () => {
 
     expect(view.label).toBe("Payment disputed");
     expect(view.label).not.toBe(BUYER_CHARGEBACK_LOST_LABEL);
-    expect(view.refundDetail?.sentence).toBe(REFUND_DISPUTED_SENTENCE);
+    expect(view.refundDetail?.sentence).toBe(BUYER_DISPUTED_OPEN_SENTENCE);
     expect(view.refundDetail?.sentence).not.toContain("is taking this payment back");
   });
 
@@ -99,11 +102,29 @@ describe("the buyer's word for a chargeback", () => {
     // answers from the row and its log (`readHeadlineForOrder`). Driven through that path so the
     // case covers what the table actually renders rather than the function behind it only.
     const folded = state() as never;
-    const lost = readHeadlineForOrder(row({ chargebackLostAt: new Date("2026-12-05T10:00:00Z") }) as never, folded, null, false);
-    const open = readHeadlineForOrder(row() as never, folded, null, false);
+    const lost = readHeadlineForOrder(row({ chargebackLostAt: new Date("2026-12-05T10:00:00Z") }) as never, folded, null, false, undefined, "buyer");
+    const open = readHeadlineForOrder(row() as never, folded, null, false, undefined, "buyer");
 
     expect(lost.label).toBe("Payment reversed");
     expect(open.label).toBe("Payment disputed");
+  });
+
+  it("gives the seller the word it had, on the row the buyer's word would change", () => {
+    const staffLoss = headline({ refundSweepStopped: "chargebackLoss" }, "staff");
+    const staffOpen = headline({ refundSweepStopped: null }, "staff");
+    const sellerDashboard = readHeadlineForOrder(
+      row({ chargebackLostAt: new Date("2026-12-05T10:00:00Z") }) as never,
+      state() as never,
+      null,
+      false,
+    );
+
+    expect(staffLoss.label).toBe("Payment disputed");
+    expect(staffOpen.label).toBe("Payment disputed");
+    expect(staffOpen.refundDetail?.sentence).toBe(REFUND_DISPUTED_SENTENCE);
+    expect(staffOpen.refundDetail?.sentence).toContain("is taking this payment back");
+    expect(sellerDashboard.label).toBe("Payment disputed");
+    expect(sellerDashboard.label).not.toBe(BUYER_CHARGEBACK_LOST_LABEL);
   });
 
   it("does not move the seller's or the admin's word", () => {

@@ -5024,7 +5024,7 @@ export const getOrderDetails = async (
         // instead, so one order could read two ways two files apart. The admin page cannot derive
         // this word from `state`: the label carries the refund and delivery vocabulary, which the
         // raw fold status does not.
-        orderHeadline: readHeadlineForOrder(order, state, refundCase, Boolean(refundLedgerRow), { cancelledBy, cancelledRefunded, cancelledCause }),
+        orderHeadline: readHeadlineForOrder(order, state, refundCase, Boolean(refundLedgerRow), { cancelledBy, cancelledRefunded, cancelledCause }, audience === "buyer" ? "buyer" : "staff"),
         ...(audience === "buyer" ? { orderSupport } : {}),
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field
@@ -6439,6 +6439,7 @@ export const getUserOrders = async (
           casesByOrder.get(order.id),
           handPaidOrders.has(order.id),
           cancellationForHeadline(eventsByOrder.get(order.id) ?? []),
+          "buyer",
         ),
         // Which of the strip's three buckets this order belongs to, from the same fold the
         // headline reads. The strip counted the row's deliveryStatus column, so a delivered

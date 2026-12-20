@@ -3,7 +3,7 @@ import { moneyOutcomeOf } from "./money-outcome";
 import { orderStatusView, STATE_MAY_BE_BEHIND_LINE, type DerivedOrderState, type OrderStatusContext } from "./order-state";
 import { deliveryLabelOf, isDeliveryStatus } from "./delivery-status";
 import { isCashOnDelivery } from "./payment-method";
-import { BUYER_CHARGEBACK_LOST_LABEL, CHARGEBACK_LOST_LINE, partialRefundSentence, refundLabelFor, refundLineFor, settledReachesTotal } from "./refund-copy";
+import { BUYER_CHARGEBACK_LOST_LABEL, BUYER_DISPUTED_OPEN_SENTENCE, CHARGEBACK_LOST_LINE, partialRefundSentence, refundLabelFor, refundLineFor, settledReachesTotal } from "./refund-copy";
 import { partialRefundLabel, refundLabel, refundViewOf } from "./refund-status";
 
 /** Public display copy only. Never a transition, eligibility decision or money input. */
@@ -98,6 +98,13 @@ export function orderHeadlineForScreen(
    * payout differently.
    */
   record: { deliveryStatus?: string | null; refundHandPaid?: boolean } = {},
+  /**
+   * Who is reading. `buyer` opts into the two buyer-only sentences in the disputed arm; everything
+   * else - the seller's list, the seller's dashboard badge, the admin's list - keeps the vocabulary
+   * it had. The default is the staff reading on purpose: a caller that has not said who it is must
+   * not silently receive the buyer's copy.
+   */
+  audience: "buyer" | "staff" = "staff",
 ): OrderHeadlineView {
   const cashOnDelivery = isCashOnDelivery(facts.paymentMethod);
   const moneyOutcome = moneyOutcomeOf({
@@ -171,6 +178,16 @@ export function orderHeadlineForScreen(
     const moneySpeaks = refund.kind === "status" || refund.kind === "settled" || refund.kind === "partial";
     const moneySentence = (moneySpeaks ? refund.line : null) ??
       (moneyOutcome.kind === "taken_back_by_bank" ? CHARGEBACK_LOST_LINE : refundLineFor("disputed"));
+    // The buyer's copy of the open-dispute line. The reader's own sentence reaches this arm through
+    // `refund.line` as well, so the substitution is made on the sentence rather than on which source
+    // filled it: for the buyer, the disputed line is the one that may not claim the bank is already
+    // taking the money back, and every other line passes through untouched.
+    const sentenceForReader =
+      audience === "buyer" &&
+      moneyOutcome.kind !== "taken_back_by_bank" &&
+      moneySentence === refundLineFor("disputed")
+        ? BUYER_DISPUTED_OPEN_SENTENCE
+        : moneySentence;
     // Three sources can fill the sentence slot on this arm, and the field that names the record
     // step has to follow whichever one did. Chained as `??` it served the record sentence with no
     // field whenever a disputed row had no log, which is a card that prints nothing (row 2873),
@@ -183,7 +200,7 @@ export function orderHeadlineForScreen(
       // "chargebackLoss" exactly when a loss was recorded - and this label used to ignore it while
       // the sentence beside it read it, so a buyer whose bank had ruled was still told "Payment
       // disputed". Seller and admin vocabulary is untouched.
-      label: moneyOutcome.kind === "taken_back_by_bank"
+      label: moneyOutcome.kind === "taken_back_by_bank" && audience === "buyer"
         ? BUYER_CHARGEBACK_LOST_LABEL
         : moneySpeaks ? refund.label : refundLabelFor("disputed"),
       // Only the step's own sentence survives in the slot, and a row with no log keeps the
@@ -198,7 +215,7 @@ export function orderHeadlineForScreen(
       // block can be compared against.
       ...(sentenceSource === "state" ? { key: ordinary!.key } : {}),
       ...(sentenceSource === "record" ? { recordStep: true as const } : {}),
-      refundDetail: { sentence: moneySentence, buyerUpdate: true },
+      refundDetail: { sentence: sentenceForReader, buyerUpdate: true },
     };
   }
   if (!cashOnDelivery) {
