@@ -355,6 +355,25 @@ describe("charge.refunded", () => {
     expect(notices).not.toContain("Refund recorded");
   });
 
+  it("still records the settled refund on a row the case does not own", async () => {
+    // The harness this cut adds: the `charge.refunded` door driven as a process, with the fresh
+    // read inside its transaction answering a row that no case owns. It is the control for the
+    // case that follows in the next commit - the door's behaviour on an ordinary row must not
+    // change when it learns to leave a case's money alone.
+    db.orders.findUnique.mockResolvedValue({ refundStatus: "pending", refundedMinor: 0 });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    const statusWrite = writes.find((w: any) => w.data?.refundStatus === "refunded");
+    expect(statusWrite).toBeTruthy();
+    expect(statusWrite.data.refundOwedMinor).toBeNull();
+  });
+
   it("sends a paid order to the refund queue, because the sweep only watches cancelled ones", async () => {
     // The reconciliation job's own query is status "Cancelled" with refundStatus
     // "pending": a paid order parked on "pending" would sit where nothing looks at
