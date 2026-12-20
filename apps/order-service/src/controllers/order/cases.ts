@@ -15,7 +15,11 @@ import { caseUnreadableMessage } from "@packages/error-handler/unreadable-record
 import { conversionFieldOf, conversionValueOf } from "../../utils/conversion-failure";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../utils/case-refusal-messages";
-import { handPayoutRecordedForCase, handPayoutRecordedForOrder } from "../../utils/case-hand-payout";
+import {
+  handPayoutRecordedForCase,
+  handPayoutRecordedForOrder,
+  handPayoutReferenceForCase,
+} from "../../utils/case-hand-payout";
 import {
   CASE_TYPES,
   adminRequestDueAt,
@@ -1594,6 +1598,8 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // admin's card prints a word for that answer, and the buyer's sentences refuse the payer claim
     // on it rather than guessing one.
     let handPayoutRecorded: boolean | undefined;
+    // The transfer reference the payout was recorded under, or null when the row carries none.
+    let handPayoutReference: string | null = null;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
@@ -1645,6 +1651,9 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         reconciliationReason: order?.reconciliationReason ?? null,
       };
       handPayoutRecorded = await handPayoutRecordedForCase(orderCase.id);
+      // The reference the person typed when they recorded the payout, beside the fact that they did.
+      // Written since the route started requiring one and read by nothing until now.
+      handPayoutReference = await handPayoutReferenceForCase(orderCase.id).catch(() => null);
       refundSettledMinor = order?.refundSettledMinor ?? null;
       orderRefundedMinor = order?.refundedMinor ?? null;
       refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
@@ -1739,6 +1748,11 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       // Off the payload entirely for the seller and for a lookup that did not answer: an absent key is
       // the honest shape for both, and a `false` in its place is a claim about who paid.
       ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }),
+      // Beside the fact that a person paid it: the transfer reference they recorded, so a screen
+      // can show it after a reload rather than only in the session that typed it. Null is an
+      // answer - a row written before the reference was required has none - and the panel says so
+      // in words instead of printing nothing.
+      handPayoutReference,
       orderStamp,
       reopen,
       role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",

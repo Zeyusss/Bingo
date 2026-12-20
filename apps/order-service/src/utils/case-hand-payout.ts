@@ -46,3 +46,26 @@ export const handPayoutRecordedForOrder = async (
   });
   return row !== null;
 };
+
+
+/**
+ * The transfer reference the person recorded with a hand payout, or null.
+ *
+ * The admin dialog tells the person the reference is "recorded with the payout", and the route
+ * refuses a payout without one - but until now nothing read it back: it is written to
+ * `ledger_entries.reference` and no screen selected that column, so the one string that proves the
+ * money left the platform was unreachable an hour after it was typed.
+ *
+ * Read off the same row `handPayoutRecordedForCase` counts, so a screen cannot say "paid by hand"
+ * from one fact and print a reference from another. Null is a real answer and the caller says so in
+ * words: a row written before the reference was required has none, and an absent reference on a cash
+ * refund is itself worth seeing.
+ */
+export const handPayoutReferenceForCase = async (caseId: string): Promise<string | null> => {
+  const row = await prisma.ledger_entries.findFirst({
+    where: { caseId, entryType: HEADLINE_CASH_ENTRY, direction: LEDGER_DIRECTION.debit },
+    select: { reference: true },
+  });
+  const reference = (row as { reference?: string | null } | null)?.reference;
+  return reference ? String(reference) : null;
+};

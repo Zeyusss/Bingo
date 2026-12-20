@@ -221,3 +221,4 @@ it("does not pre-announce the refusal in the paragraph above it", () => {
   );
   expect(source).not.toContain("The case cannot be reopened either");
 });
+

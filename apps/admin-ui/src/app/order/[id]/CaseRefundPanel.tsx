@@ -493,6 +493,15 @@ export default function CaseRefundPanel({
           setSettledAt(res?.data?.refundSettledAt ?? null);
           setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
           setHandPayoutRecorded(handPayoutAnswerIn(res?.data));
+          // The reference the payout was recorded under, read from the row rather than kept in this
+          // session's state: it was set only after a successful settle, so a reload lost the one
+          // string that proves the transfer left the platform. A null answer is left as null and the
+          // settled arm says "no reference recorded" - an absent reference on a cash refund is a
+          // fact worth seeing, not a gap to hide.
+          const recordedOnTheRow = res?.data?.handPayoutReference;
+          if (typeof recordedOnTheRow === "string" || recordedOnTheRow === null) {
+            setRecordedReference((current) => current ?? recordedOnTheRow);
+          }
           setOrderRefundOwedMinor(readMinor(res?.data?.orderRefundOwedMinor));
         }
       } catch (err: any) {
@@ -1998,7 +2007,14 @@ export default function CaseRefundPanel({
               <p className="mt-1 ml-6 text-gray-300">
                 Reference: <span className="font-semibold text-gray-100">{recordedReference}</span>
               </p>
-            ) : null}
+            ) : (
+              // An absent reference is a fact, not a gap: a row written before the route required
+              // one carries none, and a person reconciling a cash refund needs to see that rather
+              // than a blank space they will read as "not loaded yet".
+              <p data-testid="no-recorded-reference" className="mt-1 ml-6 text-amber-300">
+                No transfer reference was recorded with this payout.
+              </p>
+            )}
           </div>
         )}
         {taken && (
