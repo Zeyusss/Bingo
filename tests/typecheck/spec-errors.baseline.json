@@ -487,13 +487,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/refund-obligation-two-cases.spec.ts",
-      "line": 90,
-      "code": "TS2353",
-      "message": "Object literal may only specify known properties, and 'outcome' does not exist in type '{ orderId: string; caseId: string; now?: Date | undefined; }'.",
-      "count": 2
-    },
-    {
       "file": "tests/unit/refund-queue-limiter.spec.ts",
       "line": 81,
       "code": "TS2345",
