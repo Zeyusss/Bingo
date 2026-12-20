@@ -493,7 +493,9 @@ const completeStampedOrder = async (
       {
         status: "Paid",
         ...(order.paymentIntentId ? { paymentIntentId: order.paymentIntentId } : {}),
-        paymentMethod: order.paymentMethod ?? "Credit Card",
+        // Only what the order recorded: an unrecorded rail stays unrecorded rather than
+        // being stamped as a card on the admin's own action.
+        ...(order.paymentMethod ? { paymentMethod: order.paymentMethod } : {}),
         // Cleared in the same update that claims the order, exactly as the clear does it.
         needsReconciliationAt: null,
         reconciliationClearedAt: context.now,

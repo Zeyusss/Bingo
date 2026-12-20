@@ -1810,7 +1810,9 @@ export const completeTheOrderTheCaseKept = async (input: {
       {
         status: "Paid",
         ...(fresh.paymentIntentId ? { paymentIntentId: fresh.paymentIntentId } : {}),
-        paymentMethod: fresh.paymentMethod ?? "Credit Card",
+        // Only what the order recorded. A default here would write "card" onto a row whose
+        // rail nobody knows, which is the answer this path is least entitled to guess.
+        ...(fresh.paymentMethod ? { paymentMethod: fresh.paymentMethod } : {}),
       },
       fresh.paymentMethod ?? "Credit Card",
     );

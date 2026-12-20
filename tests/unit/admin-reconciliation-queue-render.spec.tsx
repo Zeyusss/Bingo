@@ -157,6 +157,17 @@ describe("the reconciliation queue screen", () => {
     expect(screen.getAllByText("Cash on delivery")[0].className).toContain("whitespace-nowrap");
   });
 
+  it("says an unrecorded rail is not recorded, rather than showing a dash or a card", async () => {
+    // The row where an admin decides what money moved. A dash reads as "no method"; the defect
+    // this pins is the other answer, a fallback that called every unrecorded rail a card.
+    respondWith([row({ id: "ord_01HZX9NORAILL", paymentMethod: null })]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Not recorded")).toBeTruthy());
+    expect(screen.queryByText("Card")).toBeNull();
+    expect(screen.queryByText("-")).toBeNull();
+  });
+
   it("does not wrap the action label, and keeps the waiting column in one convention", async () => {
     const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
     respondWith([

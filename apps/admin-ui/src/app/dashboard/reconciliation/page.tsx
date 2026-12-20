@@ -142,7 +142,11 @@ const unpriceableTotalSentence =
 // is what checkout writes, "cash" is the id the cart panel offers, and a hand edit
 // can say COD; all three are the same method.
 const methodLabel = (method?: string | null) => {
-  if (!method) return "-";
+  // "Not recorded", not a dash and never a guess: an unrecorded rail is a fact this column
+  // has to say out loud, because the row it sits on is where someone decides what money
+  // moved. A dash reads as "no method", and a default of "Card" would read as a card payment
+  // nobody recorded.
+  if (!method) return "Not recorded";
   const lower = method.toLowerCase();
   if (lower === "cash" || isCashOnDelivery(method)) return "Cash on delivery";
   if (lower === "card" || lower === "stripe" || lower === "credit card") return "Card";

@@ -585,10 +585,10 @@ const flagPaidOrdersWithoutStock = async (details: {
         needsReconciliationAt: stampedAt,
         reconciliationReason: reason,
         reconciliationKind: kind,
-        // Without this a stranded card order shows a blank method, and whoever
-        // refunds it by hand has to open the payment intent to find out how it
-        // was paid.
-        paymentMethod: order.paymentMethod ?? "Credit Card",
+        // Only what the order recorded. A rail nobody wrote is left unwritten: a default
+        // here turns "we do not know" into "card" on the row an admin reads to decide what
+        // money moved, and the row would then disagree with the order it was copied from.
+        ...(order.paymentMethod ? { paymentMethod: order.paymentMethod } : {}),
       },
     });
     if (stamped.count > 0) {
