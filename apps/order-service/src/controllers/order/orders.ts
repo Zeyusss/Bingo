@@ -7471,7 +7471,7 @@ export const declareHandPayoutUnrecorded = async (
   }
 };
 
-
+/**
  * A whole number of minor units from a body field, or null.
  *
  * The chargeback-loss confirmation is a figure the person has to name, so it is parsed rather than
