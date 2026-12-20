@@ -267,7 +267,11 @@ const RefundsNeedingAttentionPage = () => {
           {!providerOnly && !closesAsChargebackLoss && (<>
           <label htmlFor="settle-reference" className="block font-medium mb-1">
             Transfer or receipt reference
-            {pendingSettle.settleKind === "pay_by_hand" ? " (required)" : ""}
+            {/* Row 1519: the same predicate the button below is disabled by, not the row's kind.
+                A confirm-first row that still owes a figure needs the reference in fact - the
+                button refuses to press without one - and the label used to key on the kind, so
+                the field was required and unmarked. One condition, asked once. */}
+            {pendingSettle.needsReference ? " (required)" : ""}
           </label>
           <input
             id="settle-reference"
@@ -285,9 +289,12 @@ const RefundsNeedingAttentionPage = () => {
                 with no reference and the person reading this has usually already sent
                 the money: the sentence has to send them to the transfer they made, not
                 back to the buyer. */}
-            The reference the transfer carries. A hand payout is recorded with it, and the route refuses
-            to record one without it. If you have already sent the money, use that transfer&apos;s
-            reference rather than sending it again.
+            {pendingSettle.needsReference
+              ? // Said before the click, and only where it is true: this row cannot be recorded
+                // without it. The sentence used to be unconditional, so a row that owed nothing
+                // still told the person the route would refuse.
+                "The reference the transfer carries. This row is recorded with it, and it cannot be recorded without one. If you have already sent the money, use that transfer's reference rather than sending it again."
+              : "The reference the transfer carries, if you have one. Nothing is owed on this row, so it can be recorded without it."}
           </p>
           </>)}
           <div className="flex flex-wrap gap-3">
