@@ -242,8 +242,22 @@ const recordedMinorFrom = (value: unknown): number | null => {
  * partial refund the two are different numbers.
  */
 export const settleNoticeText = (
-  answer?: { providerRefund?: boolean | null; amountMinor?: number | string | null } | null,
+  answer?: {
+    providerRefund?: boolean | null;
+    amountMinor?: number | string | null;
+    closedAsChargebackLoss?: boolean | null;
+  } | null,
 ): string => {
+  // Row 1298's arm. The route closes a row whose loss covers the refund without sending anything,
+  // and answers `closedAsChargebackLoss` with the figure the bank took - but this notice read only
+  // `amountMinor`, which is zero on that arm, so it printed "Marked refunded, with no payout
+  // recorded ... The order has left the queue." Both halves were false: the order is deliberately
+  // not marked refunded (a refunded row is priced at the whole order by netRevenueOf, and the
+  // chargeback debit already carries the loss), and the queue's own selection is what decides
+  // whether the row leaves. The sentence names the loss and claims nothing about either.
+  if (answer?.closedAsChargebackLoss) {
+    return "Closed on the chargeback loss: the buyer's bank already returned the money, so nothing was sent from here and no refund is owed on this row. The loss is recorded on the order.";
+  }
   const recordedMinor = recordedMinorFrom(answer?.amountMinor);
   if (answer?.providerRefund) {
     // This arm answers with the order's total and with nothing about what the provider

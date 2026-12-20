@@ -248,6 +248,35 @@ describe("getRefundsNeedingAttention", () => {
     expect(row.chargebackLossMinor).toBe(30000);
   });
 
+  it("offers no close on a lost chargeback that records no figure, because the route refuses it", async () => {
+    // Row 1298, the other half. A lost chargeback with no figure on the order was listed with the
+    // close control and `chargebackLossMinor: 0`, so the button posted a zero the route answers with
+    // a 409 ("there is nothing to confirm and nothing to close here") - a control whose only outcome
+    // is a refusal. The row still belongs on the queue: the bank has taken the money back and the
+    // row says so. It just has nothing to press until the figure is recorded.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-2",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        total: 300,
+        refundStatus: "pending",
+        refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+        refundOwedMinor: 30000,
+        refundSettledMinor: 0,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 0,
+      },
+    ]);
+
+    const res = await call();
+
+    const row = body(res).orders[0];
+    expect(row.settleKind).toBeNull();
+    expect(row.canSettle).toBe(false);
+    expect(row.handPayoutBlockedLost).toBe(true);
+  });
+
   // The row cannot know whether its order has a history, so the queue tells it - and the answer has
   // three values, because a read that can return nothing has to say which nothing it returned.
   //
