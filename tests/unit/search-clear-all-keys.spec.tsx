@@ -14,13 +14,15 @@
 // expects is the same defect one level up, and would have passed over the `brand` gap by simply not
 // naming `brand`. The expected side is the object the sheet opens with, read from the module; the
 // actual side is whatever the clear hands back.
-import React from "react";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 
-const get = jest.fn(async () => ({ data: { filters: {} } }));
+const get = jest.fn(async (..._args: any[]) => ({ data: { filters: {} } }));
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
-  default: { get: (...args: any[]) => get(...args), post: jest.fn() },
+  // The args are forwarded as a tuple rather than spread from `any[]`: `get(...args)` with a plain
+  // array is TS2556 under the specs config, and this file is checked by the compiler as well as run
+  // by jest.
+  default: { get: (...args: [any]) => get(...args), post: jest.fn() },
 }));
 
 import SearchFiltersModal from "../../apps/user-ui/src/shared/components/search/SearchFiltersModal";
