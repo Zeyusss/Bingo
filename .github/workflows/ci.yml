@@ -188,7 +188,7 @@ jobs:
       # not record; exit 2 means the check could not run, which fails the step too -
       # a green step has to mean the compiler ran and the comparison happened.
       - name: The specs a PR changes type-check
-        run: node --max-old-space-size=2048 scripts/typecheck-changed-specs.js --base "$(git merge-base origin/master HEAD)"
+        run: node --max-old-space-size=2048 scripts/typecheck-changed-specs.js --base "$(git merge-base origin/master HEAD)" --evidence-out "$RUNNER_TEMP/specs-compiled.json"
 
       # The apps and packages a pull request changes, each from its own project. The
       # spec gate above compiles spec files, and jest strips types, so neither can see
@@ -200,8 +200,40 @@ jobs:
       # compared by file: one in a file the diff touched fails the step, one elsewhere
       # in the same project is counted and printed. Exit 2 is a check that could not run
       # - git failed, a changed path under apps/ or packages/ maps to no project, or the
-      # compiler did not finish - and it fails the step too.
+      # compiler did not finish - and it fails the step too. Exit 3 is a diff that changed a
+      # spec and compiled nothing from it: no project owns the files that spec imports. It
+      # fails the step too, on purpose - a spec-only pull request chose no project before
+      # this, and the step read green for exactly that shape while compiling nothing, which
+      # is how a spec reading a key the type had erased reached a review. An empty diff stays
+      # 0 (on a push there is no pull request here to check), and so does a diff with no spec
+      # in it - docs, a workflow, a script - because this step never had a claim over those.
+      #
+      # Exit 3 means "nothing here to type-check": the specs changed, the changed-specs step
+      # compiled them, and no project owns anything they import. That is a skip, not a pass, which
+      # is why this is two steps - the first runs the selection without the compiler, prints the
+      # reason as a notice, and sets the output the second step is gated on. The skip shows in the
+      # run and in the checks list; a green did not, and a green is what let a spec reading a type
+      # the source had erased reach a review. Everything else non-zero fails here: 1 a finding,
+      # 2 a check that could not run - including a changed test file that the changed-specs step
+      # did not compile, and any run where its evidence is missing or left over from another diff.
+      # The evidence is the file list that step wrote after its compiler finished, for this base:
+      # the skip is only allowed when the spec in question is in it.
+      - name: The apps a PR changes type-check - is there anything to check
+        id: apps-scope
+        run: |
+          set +e
+          node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --scope-only --specs-evidence "$RUNNER_TEMP/specs-compiled.json"
+          code=$?
+          set -e
+          if [ "$code" -eq 3 ]; then
+            echo "applicable=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=The apps a PR changes type-check::Nothing here to type-check - the changed specs were compiled by the step above, and none of their imports belongs to a project."
+            exit 0
+          fi
+          exit "$code"
+
       - name: The apps a PR changes type-check
+        if: steps.apps-scope.outputs.applicable != 'false'
         run: node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)"
 
       # Every backend service is type-checked here from its own tsconfig.app.json.

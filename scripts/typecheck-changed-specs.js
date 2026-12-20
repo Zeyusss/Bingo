@@ -148,7 +148,11 @@ const compile = () => {
   // The heap flag is passed down from this process, so the flag on the command line
   // is the flag the compiler gets rather than a note beside it.
   const heap = process.execArgv.filter((arg) => arg.startsWith("--max-old-space-size"));
-  const result = spawnSync(process.execPath, [...heap, tsc, "-p", TEMP_CONFIG, "--noEmit"], {
+  // --listFiles is what makes the evidence a fact about the run: the files this program actually
+  // included, rather than the list this script asked for. A spec in the temp config that the
+  // program excluded - by an `exclude` in the config, by a `.d.ts` suffix, by anything - does not
+  // appear in the listing and so cannot be reported as compiled.
+  const result = spawnSync(process.execPath, [...heap, tsc, "-p", TEMP_CONFIG, "--noEmit", "--listFiles"], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -229,15 +233,54 @@ const argument = (name, fallback) => {
   return at >= 0 && process.argv[at + 1] ? process.argv[at + 1] : fallback;
 };
 
+/**
+ * What this run compiled, written where the apps step can read it.
+ *
+ * The apps step may call a changed spec "not applicable" only if the spec type-check actually ran
+ * over it, so the fact has to travel: this file is that fact, and it is written after the compiler
+ * finished rather than from the input list, because the input list is a claim about what was
+ * intended and this is a claim about what happened. `base` travels with it so a file left over from
+ * an earlier diff is refused rather than believed.
+ */
+const writeEvidence = (file, { base, head, files, ran }) => {
+  if (!file) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ base, head, ran, files }, null, 2)}\n`);
+};
+
+/**
+ * The files the compiler actually included, as repo-relative paths.
+ *
+ * `--listFiles` prints one absolute path per line ahead of the diagnostics; anything with an
+ * extension is a file, so a diagnostic line (`path(line,col): error TSxxxx`) is excluded by the
+ * shape it starts with rather than by guessing at the listing.
+ */
+const listedFiles = (output) =>
+  output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(ROOT))
+    .map((line) => path.relative(ROOT, line).split(path.sep).join("/"));
+
 const main = () => {
   const base = argument("base", "origin/master");
   const files = argument("files", null);
+  const evidenceOut = argument("evidence-out", null);
+  const head = (() => {
+    try {
+      return git(["rev-parse", "HEAD"])[0] ?? null;
+    } catch {
+      return null;
+    }
+  })();
   if (files !== null && files.trim() === "") throw new CannotRun("--files was given with no paths");
   const changed = changedSpecs({ base, files: files ? files.split(",").map((file) => file.trim()).filter(Boolean) : null });
 
   if (changed.length === 0) {
     // Green, and loud about why: a non-spec branch has nothing here to check, and a
-    // gate that reds on it is a gate people turn off.
+    // gate that reds on it is a gate people turn off. The evidence says so - an empty list
+    // that a later step can tell apart from no list at all.
+    writeEvidence(evidenceOut, { base, head, files: [], ran: false });
     console.log(`NOTHING TO CHECK: no spec files changed against ${base}, so nothing was type-checked.`);
     return 0;
   }
@@ -248,6 +291,14 @@ const main = () => {
   generate();
   writeTempConfig(changed);
   const run = compile();
+  // Written only when the compiler finished: a run that aborted proves nothing about these files,
+  // and evidence from it would let the apps step report a skip over a spec nobody compiled.
+  // Evidence is the intersection of what was asked for and what the program included, so a spec
+  // the compiler skipped is not reported as compiled.
+  const included = new Set(listedFiles(run.output));
+  if (!compilerDidNotFinish(run.status)) {
+    writeEvidence(evidenceOut, { base, head, files: changed.filter((file) => included.has(file)), ran: true });
+  }
   const errors = parseErrors(run.output).map((error) => ({ ...error, message: normalise(error.message, ROOT) }));
 
   if (compilerDidNotFinish(run.status)) {

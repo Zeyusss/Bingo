@@ -20,6 +20,9 @@ const {
   clientPrecondition,
 } = require("../../scripts/typecheck-lib.js");
 const { readFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const { mkdtempSync, writeFileSync, unlinkSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
 const root = join(__dirname, "../..");
@@ -280,5 +283,105 @@ describe("the client precondition", () => {
     expect(ask).toBeGreaterThan(-1);
     expect(firstCompile).toBeGreaterThan(-1);
     expect(ask).toBeLessThan(firstCompile);
+  });
+});
+
+describe("a check that did not happen", () => {
+  // The script's header promises "never 0 for a check that did not happen", and the one line
+  // that decides what to do when no project was chosen returned 0. Two spec-only pull requests
+  // went through tonight with this step green and nothing compiled - the same shape as every
+  // other row this week, an instrument reporting a pass it did not earn. The two zero cases are
+  // different facts: an empty diff is a push, where there is no pull request to check, and a
+  // diff with files in it that map to no project is a pull request this step did not check.
+  const runGate = (files: string, ...extra: string[]) =>
+    spawnSync(process.execPath, [join(root, "scripts/typecheck-changed-apps.js"), "--files", files, ...extra], {
+      encoding: "utf8",
+    });
+
+  // The evidence the changed-specs step writes: the files it compiled, and the base it compiled
+  // them for. Written to a fresh directory per case so a stale file cannot answer for a new one.
+  const evidenceFor = (files: string[], base = "origin/master") => {
+    const dir = mkdtempSync(join(tmpdir(), "specs-evidence-"));
+    const file = join(dir, "specs-compiled.json");
+    writeFileSync(file, JSON.stringify({ base, ran: files.length > 0, files }));
+    return file;
+  };
+
+  it("reports a spec the other check compiled as not applicable, not as a pass", () => {
+    // This spec imports scripts/typecheck-lib.js and nothing under apps/ or packages/, so no
+    // project owns it. The changed-specs step compiled it - the evidence says so - and this one has
+    // nothing to add, so the workflow turns exit 3 into a skipped step rather than a green.
+    const evidence = evidenceFor(["tests/unit/typecheck-gate.spec.ts"]);
+    const result = runGate("tests/unit/typecheck-gate.spec.ts", "--specs-evidence", evidence);
+
+    expect(result.status).toBe(3);
+    expect(result.stdout).toContain("NOT APPLICABLE");
+    expect(result.stdout).toContain("nothing here to type-check");
+  });
+
+  it("accounts for no spec when the evidence is missing", () => {
+    // A changed spec and no evidence is a check that could not run, not a diff with nothing to
+    // check: the pattern would have said "in scope" and the pattern is not a fact about the run.
+    const withoutFlag = runGate("tests/unit/typecheck-gate.spec.ts");
+    expect(withoutFlag.status).toBe(2);
+    expect(withoutFlag.stderr).toContain("no --specs-evidence was given");
+
+    const missing = runGate("tests/unit/typecheck-gate.spec.ts", "--specs-evidence", join(tmpdir(), "not-written.json"));
+    expect(missing.status).toBe(2);
+    expect(missing.stderr).toContain("no evidence at");
+  });
+
+  it("refuses evidence left over from another diff", () => {
+    const stale = evidenceFor(["tests/unit/typecheck-gate.spec.ts"], "some-other-base");
+    const result = runGate("tests/unit/typecheck-gate.spec.ts", "--specs-evidence", stale);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("left over from another diff");
+  });
+
+  it("does not account for a declaration file the other check excludes", () => {
+    // The control that broke the pattern version: tests/unit/x.d.ts matches the path shape, and
+    // typecheck-changed-specs.js excludes declaration files from its own selection, so nothing
+    // compiled it. Verified-empty evidence must not turn that into a skip.
+    //
+    // The file is written for this case and removed again: a declaration file committed to the
+    // tree would be a changed file in the very pull request that adds it, which this step would
+    // then have to fail on - the control has to be a throwaway, not source.
+    const control = join(root, "tests/unit/fixtures/typecheck-gate-control.d.ts");
+    writeFileSync(control, "declare const typecheckGateControl: number;\n");
+    try {
+      const evidence = evidenceFor([]);
+      const result = runGate("tests/unit/fixtures/typecheck-gate-control.d.ts", "--specs-evidence", evidence);
+
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("are not in the evidence");
+    } finally {
+      unlinkSync(control);
+    }
+  });
+
+  it("fails a test file neither instrument compiles", () => {
+    const evidence = evidenceFor([]);
+    const result = runGate("tests/helpers/env.ts", "--specs-evidence", evidence);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("are not in the evidence");
+  });
+
+  it("passes an empty diff, which is a push and not a pull request", () => {
+    const result = runGate("");
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+  });
+
+  it("passes a diff this step never had a claim over", () => {
+    // Docs, a workflow, a script: nothing here is compiled by this step, and failing on it would
+    // put a red on every documentation pull request. The claim is over specs and the projects
+    // they import, which is what the case above asserts the other way round.
+    const result = runGate("README.md");
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("has no claim over them");
   });
 });

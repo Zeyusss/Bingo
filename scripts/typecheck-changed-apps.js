@@ -31,10 +31,21 @@
 // no project is refused rather than skipped: an unmapped path is a gap in this script,
 // not a clean project, and the one thing it must not do is report a green for it.
 //
-// Exit codes: 0 nothing to check, or every error is in a file the branch did not touch;
-// 1 an error in a file the branch touched, named with file and code; 2 the check could
-// not run - git failed, a changed path under apps/ or packages/ maps to no project, or
-// the compiler did not finish. Never 0 for a check that did not happen.
+// Exit codes: 0 an empty diff - a push, where there is no pull request to check - or every
+// error is in a file the branch did not touch; 1 an error in a file the branch touched, named
+// with file and code; 2 the check could not run - git failed, a changed path under apps/ or
+// packages/ maps to no project, or the compiler did not finish; 3 the diff has files and none
+// of them belongs to a project here, so nothing was compiled. Never 0 for a check that did
+// not happen - and 3 is the shape that used to be 0: a spec-only pull request chose no
+// project, compiled nothing, and the step read green, which is how a spec reading a key the
+// type had erased reached a review. 3 is not a failure and not a pass: the specs changed, the
+// changed-specs step compiled them, and no project owns anything they import. The workflow turns
+// it into a skipped step, which shows in the run and in the checks list. An empty diff stays 0,
+// and so does a diff with no spec and nothing under apps/ or packages/ - docs, a workflow, a
+// script. A test file the changed-specs step did not compile is 2: nothing looked at it, and
+// saying so is the point. Which files it compiled is read from the evidence that step writes
+// (--specs-evidence), never inferred from a path pattern - a pattern cannot know that the other
+// check excludes declaration files, and it does.
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -171,9 +182,132 @@ const consumersOf = (owner, projects, { module } = {}) => {
  *     of them compile against, so it is the one path outside apps/ and packages/ that
  *     can break all of them at once.
  *
- * A path outside all three is not a gap: docs, scripts and tests belong to no project,
- * and the spec gate covers the spec tree.
+ * A path outside all three is not a gap on its own: docs and scripts belong to no project,
+ * and the spec gate compiles the spec tree. But a spec is not nothing - it imports the code it
+ * exercises, and that code is a project. So a changed spec also chooses the projects it
+ * imports, and only those: a spec's import graph is a handful of files, not the whole app, so
+ * this is the one scan in this file that is cheap by construction. Without it a spec-only pull
+ * request chose no project at all, and the step that exists to catch a spec reading a type the
+ * source had erased reported a pass without compiling anything.
  */
+/** A module specifier in a spec: an import, a require, a dynamic import, a jest.mock. */
+const MODULE_SPECIFIER = /(?:from\s+|require\(\s*|import\(\s*|jest\.mock\(\s*)["']([^"']+)["']/g;
+
+/** The repo-relative file a specifier names, when it names one that exists. */
+const resolveSpecifier = (fromFile, specifier) => {
+  const aliased =
+    specifier.startsWith("@apps/") || specifier.startsWith("@packages/") ? specifier.slice(1) : null;
+  if (!aliased && !specifier.startsWith(".")) return null;
+  const base = aliased ?? path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}/index.ts`, `${base}/index.tsx`];
+  return candidates.find((candidate) => fs.existsSync(path.join(ROOT, candidate))) ?? null;
+};
+
+/**
+ * The app and package files the changed specs import.
+ *
+ * A spec that exercises a service is a change to what that service promises, and the project
+ * that compiles it is the one that can disagree. This reads the spec's own imports rather than
+ * guessing from its path: the file name says nothing about which app it drives, and a list kept
+ * beside the specs would go stale on the first new one. Imports that name no file - a node
+ * builtin, a package under node_modules - resolve to null and are skipped.
+ */
+const specImportPaths = (changed, { read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8") } = {}) => {
+  const found = new Set();
+  for (const file of changed) {
+    if (!/^tests\/(unit|integration)\/.*\.(ts|tsx)$/.test(file)) continue;
+    let text;
+    try {
+      text = read(file);
+    } catch {
+      continue;
+    }
+    for (const match of text.matchAll(MODULE_SPECIFIER)) {
+      const resolved = resolveSpecifier(file, match[1]);
+      if (resolved && COVERED_DIRS.some((dir) => resolved.startsWith(dir))) found.add(resolved);
+    }
+  }
+  return [...found].sort();
+};
+
+/**
+ * The chosen set plus the projects the changed specs import.
+ *
+ * Owner only, no consumer scan: a spec imports one module of a shared package, and running the
+ * downstream scan for that would choose every service that names the package - fifteen projects
+ * and a minute of compiling for one test file. The spec's own project is the one whose types it
+ * is written against, which is the disagreement worth catching.
+ */
+const addSpecProjects = (chosen, imported, projects) => {
+  const merged = new Map(chosen.map((project) => [project.config, project]));
+  for (const file of imported) {
+    const owner = file.split("/").slice(0, 2).join("/");
+    const own = projects.find((candidate) => ownerOf(candidate.config) === owner) ?? fallbackProject(owner, projects);
+    if (own && !merged.has(own.config)) merged.set(own.config, own);
+  }
+  const ordered = projects.filter((project) => merged.has(project.config));
+  const rest = [...merged.values()]
+    .filter((project) => !projects.includes(project))
+    .sort((left, right) => left.config.localeCompare(right.config));
+  const result = [...ordered, ...rest];
+  Object.defineProperty(result, "consumerScan", { value: chosen.consumerScan, enumerable: false });
+  Object.defineProperty(result, "specImports", { value: imported.length, enumerable: false });
+  return result;
+};
+
+/**
+ * The specs the changed-specs step actually compiled, read from the file it wrote.
+ *
+ * Not inferred from a path pattern: that was tried and it was wrong. scripts/typecheck-changed-specs.js
+ * excludes declaration files from its own selection (`IS_SPEC` ends with `.d.ts`), so a changed
+ * `tests/unit/x.d.ts` matched the pattern, was never compiled by anything, and this step called it
+ * accounted for and showed a skip over it. A pattern describes what a file looks like; the evidence
+ * describes what ran.
+ *
+ * Everything here fails closed. No flag, no file, a file that is not this evidence, or evidence for
+ * a different base is not an empty answer - it is the absence of one, and the caller reports a
+ * changed spec it cannot account for rather than skipping it.
+ */
+const readSpecsEvidence = (file, base) => {
+  if (!file) {
+    throw new CannotRun(
+      "no --specs-evidence was given, so nothing is known about which specs the changed-specs step compiled; a changed spec is not accounted for without it",
+    );
+  }
+  if (!fs.existsSync(file)) {
+    throw new CannotRun(
+      `no evidence at ${file}: the changed-specs step did not report what it compiled, so no changed spec is accounted for`,
+    );
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    throw new CannotRun(`${file} is not the evidence the changed-specs step writes, so nothing is accounted for`);
+  }
+  if (!parsed || !Array.isArray(parsed.files)) {
+    throw new CannotRun(`${file} carries no file list, so nothing is accounted for`);
+  }
+  if (parsed.base && base && parsed.base !== base) {
+    throw new CannotRun(
+      `the evidence at ${file} is for ${parsed.base}, not ${base} - it is left over from another diff and nothing is accounted for by it`,
+    );
+  }
+  const head = (() => {
+    try {
+      return git(["rev-parse", "HEAD"])[0] ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  if (parsed.head && head && parsed.head !== head) {
+    throw new CannotRun(
+      `the evidence at ${file} was written at ${parsed.head}, not ${head} - it describes another head, and nothing is accounted for by it`,
+    );
+  }
+  return new Set(parsed.files);
+};
+
 const projectsFor = (changed, projects, { consumers = consumersOf } = {}) => {
   const chosen = new Map();
   const extra = [];
@@ -228,9 +362,12 @@ const projectsFor = (changed, projects, { consumers = consumersOf } = {}) => {
 
 /** The line that names what was measured. Printed even when the answer is "nothing". */
 const describeSet = (chosen) => {
-  if (chosen.length === 0) return "nothing to check: no changed path under apps/ or packages/";
+  if (chosen.length === 0) {
+    return "nothing to check: no changed path under apps/ or packages/, and no changed spec imports one";
+  }
   const how = chosen.consumerScan ? " (consumers by import scan)" : "";
-  return `chosen ${chosen.length} project(s)${how}: ${chosen.map((project) => project.config).join(", ")}`;
+  const specs = chosen.specImports ? ` (${chosen.specImports} file(s) a changed spec imports)` : "";
+  return `chosen ${chosen.length} project(s)${how}${specs}: ${chosen.map((project) => project.config).join(", ")}`;
 };
 
 /**
@@ -373,22 +510,72 @@ const coverageProblem = (project, listed) => {
 };
 
 const parseArgs = (argv) => {
-  const options = { base: "origin/master", files: null };
+  const options = { base: "origin/master", files: null, scopeOnly: false, specsEvidence: null };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     if (flag === "--base") options.base = argv[(index += 1)];
+    else if (flag === "--scope-only") options.scopeOnly = true;
+    else if (flag === "--specs-evidence") options.specsEvidence = argv[(index += 1)];
     else if (flag === "--files") options.files = argv[(index += 1)].split(",").map((file) => file.trim()).filter(Boolean);
     else throw new CannotRun(`unknown argument ${flag}; see the header for the two it takes`);
   }
   return options;
 };
 
+/**
+ * What to do when no project was chosen. The two zero cases are different facts and only one of
+ * them is a pass: an empty diff is a push to master, where the step has no pull request to check,
+ * and a diff with files in it that map to no project is a pull request this step did not check.
+ * Returning 0 for the second was the header's own prohibition broken in the same file that wrote
+ * it, and three spec-only pull requests went through tonight on that green.
+ */
+const nothingToCheck = (changed, compiled) => {
+  if (changed.length === 0) return 0;
+  const specs = changed.filter((file) => compiled.has(file));
+  const otherTests = changed.filter((file) => file.startsWith("tests/") && !compiled.has(file));
+  // A test file neither instrument compiles is the one shape that must fail here. This step cannot
+  // compile it - no project owns it - and the changed-specs check does not read it either, so a
+  // neutral would describe it as accounted for when nothing looked at it at all.
+  if (otherTests.length > 0) {
+    throw new CannotRun(
+      `${otherTests.length} changed file(s) under tests/ are not in the evidence the changed-specs step wrote (${otherTests.join(", ")}). Neither this step nor that one type-checks them, so nothing was measured.`,
+    );
+  }
+  // A diff with no spec in it and nothing under apps/ or packages/ is a diff this step never had a
+  // claim over: docs, a workflow, a script. Failing on it would put a red on every documentation
+  // pull request, and a red nobody can clear is how the one that matters gets read as noise.
+  if (specs.length === 0) {
+    console.log(
+      `nothing to check: ${changed.length} changed file(s), none under apps/ or packages/ and no spec - this step has no claim over them`,
+    );
+    return 0;
+  }
+  // Not applicable, and the caller reports it as a skip rather than a pass: the specs changed, the
+  // changed-specs step compiled them, and no project owns anything they import. Exit 3 is the one
+  // code the workflow turns into a visible neutral; a pass here would be the green this change
+  // exists to remove.
+  console.log(
+    `NOT APPLICABLE: ${changed.length} changed file(s) including ${specs.length} spec(s) the changed-specs check compiles, and none of their imports belongs to a project - nothing here to type-check`,
+  );
+  return 3;
+};
+
 const main = () => {
-  const { base, files } = parseArgs(process.argv.slice(2));
+  const { base, files, scopeOnly, specsEvidence } = parseArgs(process.argv.slice(2));
   const changed = changedPaths({ base, files });
-  const chosen = projectsFor(changed, plan());
+  // Read before anything is decided: a diff that touches tests/ and cannot say what the other
+  // check compiled is a check that could not run, not a diff with nothing to check.
+  const compiled = changed.some((file) => file.startsWith("tests/"))
+    ? readSpecsEvidence(specsEvidence, base)
+    : new Set();
+  const projects = plan();
+  const imported = specImportPaths(changed);
+  const chosen = addSpecProjects(projectsFor(changed, projects), imported, projects);
   console.log(describeSet(chosen));
-  if (chosen.length === 0) return 0;
+  if (chosen.length === 0) return nothingToCheck(changed, compiled);
+  // The workflow runs this once to decide whether the compiling step has anything to do: same
+  // selection, no compiler. The step that follows then either runs or shows as skipped.
+  if (scopeOnly) return 0;
 
   generate();
   const findings = [];
@@ -422,6 +609,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  nothingToCheck,
+  specImportPaths,
+  addSpecProjects,
   changedPaths,
   projectsFor,
   describeSet,
