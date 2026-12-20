@@ -20,6 +20,43 @@ import { Button } from "./ui/Button";
 import { formatEgp } from "@packages/utils/currency";
 import { formatDay } from "@packages/utils/date";
 
+const getStatusVariant = (status: string) => {
+  switch (status.toLowerCase()) {
+    case "paid":
+    case "completed":
+      return "success";
+    case "pending":
+      return "warning";
+    case "cancelled":
+    case "failed":
+      return "error";
+    default:
+      return "default";
+  }
+};
+
+/** What the chip says when the fold had no state to read. */
+const UNKNOWN_STATUS = "Unknown";
+
+/**
+ * The badge prints the order's status as the fold decided it, which is the same reading the rest
+ * of the seller's screens take.
+ *
+ * It printed `order.status` before, and the two disagreed on the same order: this widget said
+ * "Paid" for a row whose log ends `cancelled:admin`, while the orders list one click away said
+ * "Cancelled". So the column is not read here at all, not even as a fallback.
+ *
+ * `statusLabel` is the service's one-word form of that reading, because a chip is one word wide.
+ * It is `Unknown` where the fold had no state to read - deliberately not
+ * ORDER_HEADLINE_UNAVAILABLE's label, which is half of a pair whose sentence names a cause (an
+ * order placed before we kept its history) that is not this one. The orders list and the order
+ * page print the full sentence for that cause, one click away.
+ */
+const OrderStatusBadge: React.FC<{ order: any }> = ({ order }) => {
+  const label: string = order?.statusLabel ?? UNKNOWN_STATUS;
+  return <Badge variant={getStatusVariant(label)}>{label}</Badge>;
+};
+
 const RecentOrdersTable: React.FC = () => {
   const { data, isLoading, error, refetch } = useRecentOrders();
 
@@ -81,21 +118,6 @@ const RecentOrdersTable: React.FC = () => {
   }
 
   const orders = data || [];
-
-  const getStatusVariant = (status: string) => {
-    switch (status.toLowerCase()) {
-      case "paid":
-      case "completed":
-        return "success";
-      case "pending":
-        return "warning";
-      case "cancelled":
-      case "failed":
-        return "error";
-      default:
-        return "default";
-    }
-  };
 
   return (
     <Card className="h-full hover:shadow-lg transition-shadow duration-200">
@@ -170,11 +192,7 @@ const RecentOrdersTable: React.FC = () => {
                       </span>
                     </td>
                     <td className="py-3 px-4">
-                      <Badge
-                        variant={getStatusVariant(order.status || "pending")}
-                      >
-                        {order.status || "Pending"}
-                      </Badge>
+                      <OrderStatusBadge order={order} />
                     </td>
                     <td className="py-3 px-4">
                       <span className="text-sm text-gray-600">
@@ -206,11 +224,7 @@ const RecentOrdersTable: React.FC = () => {
                     <span className="font-mono text-sm text-gray-900">
                       #{order.id || `ORD-${index + 1}`}
                     </span>
-                    <Badge
-                      variant={getStatusVariant(order.status || "pending")}
-                    >
-                      {order.status || "Pending"}
-                    </Badge>
+                    <OrderStatusBadge order={order} />
                   </div>
                   <div className="space-y-1">
                     <div className="font-medium text-gray-900">

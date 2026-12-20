@@ -14,6 +14,19 @@ import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-dri
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { splitPercentages } from "@packages/utils/percent-split";
+// The order's status is decided in one place and this widget reads it there: the same reader the
+// seller's orders list and the buyer's order page fold through. Both halves live in the package so
+// that the seller service can reach them without a second implementation.
+import {
+  cancellationForHeadline,
+  HEADLINE_CASE_SELECT,
+  HEADLINE_CASH_ENTRY,
+  readHeadlineForOrder,
+  storedHeadlineEvent,
+} from "@packages/utils/order-headline-for-order";
+import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
+import { readOrderLog } from "@packages/utils/order-log-rows";
+import { orderStateForScreen, projectionIsCurrent, type StoredOrderEvent } from "@packages/utils/order-state";
 import { isConversionFailure } from "@packages/utils/conversion-failure";
 import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
 
@@ -588,18 +601,90 @@ export async function fetchShopRecentOrders(sellerId: string, limit = 5) {
     },
   });
 
-  return orders.map((order) => ({
-    id: order.id,
-    customerName: order.user?.name || "Anonymous",
-    total: order.total || 0,
-    status: order.status,
-    createdAt: order.createdAt.toISOString(),
-    items: order.items.map((item: any) => ({
-      name: `Product ${item.productId}`,
-      quantity: item.quantity,
-      price: item.price,
-    })),
-  }));
+  // The badge in this widget shows the same status the seller's orders list shows, so it is read
+  // the same way: from the order's log, through the one reader both screens use. It printed
+  // `order.status` before, and on a row whose column was behind that badge read "Paid" on the
+  // dashboard while the list one click away read "Cancelled" about the same order.
+  //
+  // The column is not consulted here at all - not as a fallback and not as a tiebreak. Where the
+  // fold has no history to answer from, its own answer travels whole as `orderHeadline` and the
+  // chip gets the one-word form of it in `statusLabel`. Falling back to the column there would
+  // leave the defect standing in exactly the rows that are already broken, and would render a
+  // guess in the same shape as a read row.
+  const orderIds = orders.map((order) => order.id);
+  // The same question the seller's list asks before it reads a log: a current projection already
+  // answers, except that it does not carry the cancellation actor or cause.
+  const historyIds = orders
+    .filter((order) => {
+      const projection = order.stateProjection;
+      return !projectionIsCurrent(projection, order.stateVersion) || projection.status === "Cancelled";
+    })
+    .map((order) => order.id);
+  const [eventRows, caseRows, handPaidRows] = await Promise.all([
+    historyIds.length ? readOrderLog(prisma, historyIds) : [],
+    orderIds.length
+      ? prisma.order_cases.findMany({
+          where: { orderId: { in: orderIds } },
+          orderBy: [{ openedAt: "desc" }, { id: "desc" }],
+          select: { orderId: true, ...HEADLINE_CASE_SELECT },
+        })
+      : [],
+    orderIds.length
+      ? prisma.ledger_entries.findMany({
+          where: { orderId: { in: orderIds }, entryType: HEADLINE_CASH_ENTRY },
+          select: { orderId: true },
+        })
+      : [],
+  ]);
+  const eventsByOrder = new Map<string, StoredOrderEvent[]>();
+  for (const row of eventRows) {
+    const event = storedHeadlineEvent(row);
+    const events = eventsByOrder.get(row.orderId);
+    if (events) events.push(event);
+    else eventsByOrder.set(row.orderId, [event]);
+  }
+  const casesByOrder = new Map<string, (typeof caseRows)[number]>();
+  for (const row of caseRows) {
+    if (!casesByOrder.has(row.orderId)) casesByOrder.set(row.orderId, row);
+  }
+  const handPaidOrders = new Set(handPaidRows.map((row) => row.orderId));
+
+  return orders.map((order) => {
+    const events = eventsByOrder.get(order.id) ?? [];
+    const state = orderStateForScreen(order.stateProjection, order.stateVersion, events);
+    const orderHeadline = readHeadlineForOrder(
+      order,
+      state,
+      casesByOrder.get(order.id),
+      handPaidOrders.has(order.id),
+      cancellationForHeadline(events),
+    );
+    return {
+      id: order.id,
+      customerName: order.user?.name || "Anonymous",
+      total: order.total || 0,
+      // Still in the response for the clients that read this shape, and because the column stays
+      // the sort key and the filter vocabulary. Nothing on this widget prints it.
+      status: order.status,
+      orderHeadline,
+      // The badge is one word wide, so the service says the word. It is `Unknown` in exactly one
+      // case: the headline the fold produced IS the unavailable pair, whose label is a sentence
+      // and whose sentence names a cause (an order placed before we kept its history) that a chip
+      // has neither the room nor the standing to print. Keyed on that pair and nothing else - NOT
+      // on `state` being null, which is also true of an ordinary row with no readable projection
+      // whose refund facts still produce a real headline ("Refund by hand"), and NOT on
+      // `recordStep`, which is falsy on those same rows. Gating on `state` put `Unknown` on every
+      // row of the live dashboard. `orderHeadline` still travels whole for the surfaces that have
+      // room for the sentence.
+      statusLabel: orderHeadline.label === ORDER_HEADLINE_UNAVAILABLE.label ? "Unknown" : orderHeadline.label,
+      createdAt: order.createdAt.toISOString(),
+      items: order.items.map((item: any) => ({
+        name: `Product ${item.productId}`,
+        quantity: item.quantity,
+        price: item.price,
+      })),
+    };
+  });
 }
 
 export async function fetchShopWorldActivity(sellerId: string) {
