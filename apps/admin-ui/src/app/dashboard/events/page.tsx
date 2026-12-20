@@ -8,6 +8,8 @@ import {
   flexRender,
 } from '@tanstack/react-table';
 import { useQuery } from '@tanstack/react-query';
+import { readStateOf, readStateHasAnswer } from "@packages/utils/query-read-state";
+
 import axiosInstance from '../../../utils/axiosInstance';
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatDay, formatTime } from "@packages/utils/date";
@@ -45,7 +47,7 @@ const EventsPage = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize] = useState(20);
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, isPending, isError, fetchStatus, refetch, error } = useQuery({
     queryKey: ['admin-events', currentPage, pageSize],
     queryFn: () => fetchAllEvents(currentPage, pageSize),
     staleTime: 1000 * 60 * 5,
@@ -58,6 +60,14 @@ const EventsPage = () => {
   useEffect(() => {
     clampPage(currentPage, data?.meta?.totalPages, setCurrentPage);
   }, [currentPage, data?.meta?.totalPages]);
+
+  // What the read has answered, asked once. `isLoading` is `isPending && isFetching`, so a paused
+  // read is neither loading nor errored: the empty arm below printed "No events found" about a list
+  // nobody had read, which reads as a fact about the events rather than about the request.
+  const readState = readStateOf(
+    { isPending, isLoading, isError, fetchStatus, data },
+    (payload: any) => !(payload?.data?.length),
+  );
 
   // Calculate event status and summary
   const eventSummary = useMemo(() => {
@@ -317,7 +327,7 @@ const EventsPage = () => {
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
-              {isLoading ? (
+              {readState === "reading" ? (
                 <tr>
                   <td colSpan={9} className="text-center py-8">
                     <div className="flex items-center justify-center space-x-2">
@@ -326,7 +336,21 @@ const EventsPage = () => {
                     </div>
                   </td>
                 </tr>
-              ) : table.getRowModel().rows.length === 0 ? (
+              ) : readState === "paused" ? (
+                <tr>
+                  <td colSpan={9} className="text-center py-8 text-gray-500">
+                    This list has not been read yet. Nothing has gone wrong with it: the request is
+                    waiting for a connection, and the events will appear on their own when one returns.
+                  </td>
+                </tr>
+              ) : readState === "failed" ? (
+                <tr>
+                  <td colSpan={9} className="text-center py-8 text-red-600" role="alert">
+                    Could not load the events. This is not an empty list: the request did not answer.{" "}
+                    <button type="button" className="underline" onClick={() => void refetch()}>Try again</button>
+                  </td>
+                </tr>
+              ) : readStateHasAnswer(readState) && table.getRowModel().rows.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="text-center py-8 text-gray-500">
                     No events found

@@ -5,6 +5,8 @@ import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import { formatMoment } from "@packages/utils/date";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { readStateOf, readStateHasAnswer } from "@packages/utils/query-read-state";
+
 import { clampPage } from "@packages/utils/list-page";
 import enhancedAxiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import {
@@ -47,7 +49,7 @@ const NotificationsPage = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const queryClient = useQueryClient();
 
-  const { data: notificationData, isLoading, error } = useQuery<NotificationResponse>({
+  const { data: notificationData, isLoading, isPending, isError, fetchStatus, error } = useQuery<NotificationResponse>({
     queryKey: ["notifications", currentPage],
     queryFn: async () => {
       const params = new URLSearchParams({
@@ -109,6 +111,14 @@ const NotificationsPage = () => {
       toast.error(error?.response?.data?.message || "Could not update the notification");
     },
   });
+
+  // What the read has answered, asked once. `isLoading` is `isPending && isFetching`, so a paused
+  // read is neither loading nor errored: the empty arm below printed the "nothing here" sentence
+  // about a list nobody had read.
+  const readState = readStateOf(
+    { isPending, isLoading, isError, fetchStatus, data: notificationData },
+    (payload: any) => !(payload?.data?.length),
+  );
 
   const notifications = notificationData?.data || [];
   const meta = notificationData?.meta || { totalNotifications: 0, currentPage: 1, totalPages: 0, unreadCount: 0, readCount: 0 };
@@ -382,16 +392,23 @@ const NotificationsPage = () => {
 
       {/* Notifications List */}
       <div className="bg-white rounded-lg border border-gray-200">
-        {isLoading ? (
+        {readState === "reading" ? (
           <div className="p-8 text-center">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto"></div>
             <p className="text-gray-600 mt-2">Loading notifications...</p>
+          </div>
+        ) : readState === "paused" ? (
+          <div className="p-8 text-center">
+            <p className="text-gray-500">
+              This list has not been read yet. Nothing has gone wrong with it: the request is waiting
+              for a connection, and the notifications will appear on their own when one returns.
+            </p>
           </div>
         ) : error ? (
           <div className="p-8 text-center">
             <p className="text-red-600">Error loading notifications. Please try again.</p>
           </div>
-        ) : filteredNotifications.length === 0 ? (
+        ) : readStateHasAnswer(readState) && filteredNotifications.length === 0 ? (
           <div className="p-8 text-center">
             <Bell className="h-12 w-12 text-gray-400 mx-auto mb-4" />
             <p className="text-gray-600 text-lg font-medium">{emptyState.heading}</p>

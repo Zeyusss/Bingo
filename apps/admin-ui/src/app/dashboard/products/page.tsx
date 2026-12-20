@@ -177,6 +177,13 @@ const ProductsPage = () => {
   // The fallback is for rendering only. The clamp reads productsData, because
   // during a page change there is no data yet and the fallback says totalPages 1.
   const products = productsData ?? { data: [], currentPage: 1, totalPages: 1 };
+  // What the read has answered, asked once. `isLoading` is `isPending && isFetching`, so a paused
+  // read is neither loading nor errored: the empty arm below printed "No products found" about a
+  // list nobody had read, which reads as a fact about the catalogue rather than about the request.
+  const readState = readStateOf(
+    { isPending, isLoading, isError, fetchStatus, data: productsData },
+    (payload: any) => !(payload?.data?.length),
+  );
   useEffect(() => {
     clampPage(page, productsData?.totalPages, setPage);
   }, [page, productsData?.totalPages]);

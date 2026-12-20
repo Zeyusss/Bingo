@@ -1,6 +1,8 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { readStateOf, readStateHasAnswer } from "@packages/utils/query-read-state";
+
 import { clampPage } from "@packages/utils/list-page";
 import { messageBody, UNSHOWABLE } from "@packages/utils/message-content";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
@@ -47,6 +49,14 @@ const ChatsPage = () => {
     },
     staleTime: 1000 * 30,
   });
+
+  // What the read has answered, asked once. `list.isLoading` is `isPending && isFetching`, so a
+  // paused read is neither loading nor errored: the empty arm below printed "No chats found" about
+  // a list nobody had read, which reads as a fact about the shop's conversations.
+  const readState = readStateOf(
+    { isPending: list.isPending, isLoading: list.isLoading, isError: list.isError, fetchStatus: list.fetchStatus, data: list.data },
+    (payload: any) => !(payload?.chats?.length),
+  );
 
   const thread = useQuery<{ messages: Message[] }>({
     queryKey: ["admin-chat-messages", open?.conversationId],
@@ -99,16 +109,23 @@ const ChatsPage = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {list.isLoading ? (
+            {readState === "reading" ? (
               <TableRow><TableCell colSpan={6} className="text-center py-8">Loading chats...</TableCell></TableRow>
-            ) : list.isError ? (
+            ) : readState === "paused" ? (
+              <TableRow>
+                <TableCell colSpan={6} className="text-center py-8 text-gray-500">
+                  This list has not been read yet. Nothing has gone wrong with it: the request is
+                  waiting for a connection, and the chats will appear on their own when one returns.
+                </TableCell>
+              </TableRow>
+            ) : readState === "failed" ? (
               <TableRow>
                 <TableCell colSpan={6} className="text-center py-8 text-red-600" role="alert">
                   Could not load chats.{" "}
                   <button type="button" className="underline" onClick={() => list.refetch()}>Try again</button>
                 </TableCell>
               </TableRow>
-            ) : chats.length === 0 ? (
+            ) : readStateHasAnswer(readState) && chats.length === 0 ? (
               <TableRow><TableCell colSpan={6} className="text-center py-8 text-gray-500">No chats found</TableCell></TableRow>
             ) : (
               chats.map((chat) => (

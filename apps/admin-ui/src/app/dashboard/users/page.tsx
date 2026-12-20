@@ -19,6 +19,8 @@ import HelpButton from "../../shared/components/HelpButton";
 
 import { toast } from "react-hot-toast";
 import { useQuery as useReactQuery } from "@tanstack/react-query";
+import { readStateOf, readStateHasAnswer } from "@packages/utils/query-read-state";
+
 import { formatDay, formatMoment } from "@packages/utils/date";
 
 // A row from get-all-sellers carries no `role` field, so "no role" is how a
@@ -238,7 +240,7 @@ const UsersPage = () => {
     enabled: !!viewEntityType && !!viewEntityId,
   });
 
-  const { data, isLoading, error } = useQuery<{
+  const { data, isLoading, isPending, isError, fetchStatus, refetch, error } = useQuery<{
     users: any[];
     sellers: any[];
     meta: any;
@@ -299,6 +301,14 @@ const UsersPage = () => {
   useEffect(() => {
     clampPage(page, data?.meta?.totalPages, setPage);
   }, [page, data?.meta?.totalPages]);
+
+  // What the read has answered, asked once. `isLoading` is `isPending && isFetching`, so a paused
+  // read is neither loading nor errored: the empty arm below printed "No users found" about a list
+  // nobody had read, which reads as a fact about the accounts rather than about the request.
+  const readState = readStateOf(
+    { isPending, isLoading, isError, fetchStatus, data },
+    (payload: any) => !((payload?.users?.length ?? 0) + (payload?.sellers?.length ?? 0)),
+  );
 
   const filteredEntities = useMemo(() => {
     return entities.filter((entity: any) => {
@@ -738,7 +748,7 @@ const UsersPage = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {readState === "reading" ? (
               <TableRow>
                 <TableCell colSpan={5} className="text-center py-8">
                   <div className="flex items-center justify-center space-x-2">
@@ -747,7 +757,23 @@ const UsersPage = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : filteredEntities.length === 0 ? (
+            ) : readState === "paused" ? (
+              <TableRow>
+                <TableCell colSpan={5} className="text-center py-8 text-gray-500">
+                  This list has not been read yet. Nothing has gone wrong with it: the request is
+                  waiting for a connection, and the users will appear on their own when one returns.
+                </TableCell>
+              </TableRow>
+            ) : readState === "failed" ? (
+              <TableRow>
+                <TableCell colSpan={5} className="text-center py-8 text-red-600" role="alert">
+                  Could not load the users. This is not an empty list: the request did not answer.{" "}
+                  <button type="button" className="underline" onClick={() => void refetch()}>
+                    Try again
+                  </button>
+                </TableCell>
+              </TableRow>
+            ) : readStateHasAnswer(readState) && filteredEntities.length === 0 ? (
               <TableRow>
                 <TableCell
                   colSpan={5}
