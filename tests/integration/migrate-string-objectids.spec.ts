@@ -308,9 +308,33 @@ describe("the migration's own bookkeeping", () => {
     const run = runMigration();
     expect(run.stdout).toContain(UNHEXED_CASE_ID);
     expect(run.stdout).toContain("cannot be addressed");
+    // A row under an entry that carries no owner must be reported, not crash: `ownerExists` builds
+    // its skip sentence with `owner.slice(0, -1)`, so a null reaching it is a TypeError and the
+    // run dies before printing anything. Asserting the sentence alone would pass on a run that
+    // listed the row and then threw on the next one.
+    expect(run.stderr).not.toContain("TypeError");
+    expect(run.status).not.toBe(1);
     const after: any = await raw({ find: "order_cases", filter: { _id: UNHEXED_CASE_ID }, limit: 1 });
     const row = after?.cursor?.firstBatch?.[0];
     expect(typeof row.orderId).toBe("string");
+  });
+
+  it("reports a string orders._id the same way, under the other owner-less entry", async () => {
+    // Both `_id` entries carry no owner, so both have to survive the same path. Only one of them
+    // is seeded by the cases above, and the pair is what a tenth owner-less entry would look like.
+    const unhexedOrderId = "not-an-objectid-order";
+    await raw({
+      insert: "orders",
+      documents: [{ _id: unhexedOrderId, orderNumber: "ORD-UNHEXED", isDeleted: false }],
+    });
+    const run = runMigration();
+    expect(run.stdout).toContain(unhexedOrderId);
+    expect(run.stdout).toContain("cannot be addressed");
+    expect(run.stderr).not.toContain("TypeError");
+    expect(run.status).not.toBe(1);
+    const after: any = await raw({ find: "orders", filter: { _id: unhexedOrderId }, limit: 1 });
+    const row = after?.cursor?.firstBatch?.[0];
+    expect(row.orderNumber).toBe("ORD-UNHEXED");
   });
 
   it("writes a row that belongs to this describe's database only", async () => {
