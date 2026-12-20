@@ -156,6 +156,39 @@ describe("updateDeliveryStatus", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
+  it("refuses a row whose columns are active when the log's head says Cancelled", async () => {
+    // The cancellation the gate must not miss is the one the log recorded and the column did not
+    // catch up to: the row still reads Paid/Out for Delivery, and a seller who shipped it would be
+    // sending goods against an order the log says was cancelled. Drive: drop either log condition
+    // from the gate and this case is the only one that reds - the column-only case above stays green.
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card" });
+    db.order_events.findMany.mockResolvedValue([
+      { orderId: oid, seq: 1, kind: "placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: null },
+      { orderId: oid, seq: 2, kind: "cancelled", actorType: "seller", at: new Date("2026-12-01T11:00:00Z"), data: null },
+    ]);
+
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(String(next.mock.calls[0][0]?.message)).toBe("This order was cancelled.");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("lets the step through when the log's head is active, so the refusal above is the log speaking", async () => {
+    // The control for the case above: same row, same columns, a log that never cancelled. Without
+    // it the refusal could be coming from something else in the fixture and still pass.
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card" });
+    db.order_events.findMany.mockResolvedValue([
+      { orderId: oid, seq: 1, kind: "placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: null },
+    ]);
+
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+
+    expect(db.orders.updateMany).toHaveBeenCalled();
+  });
+
   it("says which step it could not tell, rather than naming the fields it wanted", async () => {
     // The update arrived without the step. The seller picked it from a control on the order,
     // so the sentence sends them back there; "Missing order ID or delivery status." named the
