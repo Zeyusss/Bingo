@@ -13,7 +13,9 @@ import { refundedSettledSentence } from "../../packages/utils/refund-copy";
 import {
   ARRIVED_BEFORE_ORDER_ENDED_LINE,
   DELIVERY_STEP_SENTENCE,
+  MONEY_FACT_STATE_LIST,
   REFUNDED_BEFORE_DELIVERY_LINE,
+  REFUND_STATE_SENTENCE,
   STATE_MAY_BE_BEHIND_LINE,
   deriveOrderState,
   orderStatusView,
@@ -198,6 +200,40 @@ describe("the sentence under the status line", () => {
     expect(view.label).toBe("Order placed");
     expect(view.sentence).toContain("not back yet");
     expect(view.sentence).not.toContain("paid to you");
+  });
+
+  it("V3h every money fact state has a sentence except the one that is answered earlier", () => {
+    // Row 3375. The map is an `Omit` of `disputed`, so a state added to `MONEY_FACT_STATE_LIST`
+    // is a compile error here rather than a state that quietly takes the paid sentence - which is
+    // what the `Partial` this replaces promised and did not give. This case is the runtime half:
+    // it fails if the type is widened back, and it names the omission so the next state added has
+    // to decide rather than inherit.
+    const missing = MONEY_FACT_STATE_LIST.filter(
+      (state) => state !== "disputed" && typeof REFUND_STATE_SENTENCE[state as never] !== "string",
+    );
+    expect(missing).toEqual([]);
+    expect(Object.keys(REFUND_STATE_SENTENCE).sort()).toEqual(
+      MONEY_FACT_STATE_LIST.filter((state) => state !== "disputed").sort(),
+    );
+  });
+
+  it("V3i a refund nobody could read does not say one was sent", () => {
+    // Row 3377. `refund_unverified` means the provider could not be read, not that a refund failed
+    // and not that one was sent; "was sent" was an outcome claim about money nobody had checked.
+    const view = orderStatusView(
+      fold([
+        ev(1, "order_placed"),
+        ev(2, "payment_settled"),
+        ev(3, "refund_committed"),
+        ev(4, "refund_unverified"),
+      ])
+    );
+    // Whole string, per this file's rule: a fragment assertion goes green on a version that says
+    // the same thing wrongly, and a negative one goes green on silence. The sentence must claim no
+    // outcome - not that a refund failed, and not that one was sent.
+    expect(view.sentence).toBe(
+      "We could not confirm whether this order's refund went back, so the shop is not getting it ready.",
+    );
   });
 
   it("V4 placed after a problem was closed without cancelling says so", () => {
