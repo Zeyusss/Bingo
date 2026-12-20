@@ -45,7 +45,7 @@ Here are a couple of things to keep in mind:
 </p>
             <ul className="list-disc list-inside text-gray-500 space-y-1 ml-4">
       <li>
-   	A buyer must have a Bingo account to open a case. If a buyer purchases an item using guest checkout, they'll have to register for an account on Bingo before opening a case. 
+   	A buyer needs a Bingo account to buy and to open a case. 
       </li>
       <li>
       	A buyer can only use one method of dispute resolution against sellers on Bingo. If a buyer has filed a chargeback with their credit card company, they cannot also open a case. If a buyer files a chargeback after opening a case on Bingo, that Bingo case will be closed.
