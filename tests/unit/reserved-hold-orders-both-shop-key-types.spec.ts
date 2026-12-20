@@ -14,7 +14,10 @@
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 
 import { orderIdEitherType } from "@packages/utils/order-case-rows";
-import { reservedRefundHoldMinorForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
+import {
+  orderLedgerProjection,
+  reservedRefundHoldMinorForShop,
+} from "../../apps/order-service/src/utils/seller-ledger-write";
 
 const SHOP = "64b7f0f0f0f0f0f0f0f0f0f0";
 
@@ -41,7 +44,8 @@ it("asks for the shop's orders in both key forms, through the shared helper", as
   // The reservation states still narrow the read, so this is the hold's population and not the shop.
   expect(Array.isArray(pipeline[0].$match.refundStatus.$in)).toBe(true);
   expect(pipeline[0].$match.refundStatus.$in.length).toBeGreaterThan(0);
-  // The ids only: the orders themselves come back through the typed select, so there is one
-  // projection list in this function rather than a raw second copy of it.
-  expect(pipeline[1]).toEqual({ $project: { _id: 1 } });
+  // The columns the hold reads, not the ids: they come back on this reply, projected from the same
+  // select the typed read used, so there is one projection list in this function rather than a raw
+  // second copy of it.
+  expect(pipeline[1]).toEqual({ $project: orderLedgerProjection() });
 });
