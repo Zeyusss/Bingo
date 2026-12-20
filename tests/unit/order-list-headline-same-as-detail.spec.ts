@@ -43,7 +43,7 @@ import prisma from "@packages/libs/prisma";
 import { getUserOrders, getOrderDetails } from "../../apps/order-service/src/controllers/order";
 import { LEGACY_RECORD_SENTENCE, ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 import { orderStatusLabel } from "@packages/utils/order-status";
-import { CHARGEBACK_LOST_LINE, refundLineFor } from "@packages/utils/refund-copy";
+import { BUYER_CHARGEBACK_LOST_LABEL, BUYER_DISPUTED_OPEN_SENTENCE, CHARGEBACK_LOST_LINE, refundLineFor } from "@packages/utils/refund-copy";
 
 // The hand words, as the copy module writes them.
 const HAND_OWED =
@@ -107,14 +107,29 @@ const listOnce = async (row: any, events: any[] = [placedEvent]) => {
   return res.json.mock.calls[0][0].orders[0];
 };
 
-const detailOnce = async (row: any, events: any[] = [placedEvent]) => {
+// The role decides which reading the page is served: `getOrderDetails` derives the audience
+// from the authenticated role (`req.role === "seller" ? "seller" : ... : "buyer"`), so the same
+// row can be read as the buyer and as staff here without a second fixture.
+const detailOnce = async (row: any, events: any[] = [placedEvent], role = "user") => {
   db.orders.findUnique.mockResolvedValue(row);
   db.order_events.findMany.mockResolvedValue(events);
   db.order_cases.findFirst.mockResolvedValue(null);
   db.ledger_entries.findFirst.mockResolvedValue(null);
   const res = makeRes();
   const next = jest.fn();
-  await getOrderDetails(req({ id: OID }), res, next);
+  // The seller reading also has to own the shop the row belongs to, or the page refuses before
+  // it ever builds a headline - the mocked shop's seller is `seller-1`.
+  await getOrderDetails(
+    {
+      ...req({ id: OID }),
+      role,
+      user: { id: role === "seller" ? "seller-1" : "buyer-1" },
+      // The seller's page reads its shop from `req.seller`, so the seller reading needs one.
+      ...(role === "seller" ? { seller: { id: "seller-1" } } : {}),
+    },
+    res,
+    next,
+  );
   if (next.mock.calls.length) throw next.mock.calls[0][0];
   if (!res.json.mock.calls.length) throw new Error(`detail did not answer; status calls: ${JSON.stringify(res.status.mock.calls)}`);
   const payload = res.json.mock.calls[0][0];
@@ -214,6 +229,13 @@ it("answers an order whose kinds this build cannot read from the same reader", a
 
 // The two shapes the live pass found. Both printed "Payment disputed" before this cut - the
 // word the list derived from the money fact - and the headline gave them something worse.
+//
+// Both shapes now read differently for the buyer than for staff, and the difference is the
+// point: the buyer is the audience that acts on the word, so the buyer gets the word the row's
+// own token supports - "Payment reversed" only where a loss is recorded, and the open-dispute
+// sentence that claims the dispute is with the bank rather than that the bank is taking the
+// money back. Staff keep the vocabulary they had, because the staff sentence names the
+// mechanism they act on. Each case below therefore states both readings on the same row.
 const shippedThen = (over: Record<string, any>) => ({
   orderId: OID,
   seq: 0,
@@ -244,13 +266,20 @@ it("does not let a shipment stand in for a payment the bank took back", async ()
 
   const listed = await listOnce(lost(), events);
   const page = await detailOnce(lost(), events);
+  const staffPage = await detailOnce(lost(), events, "seller");
 
   expect(listed.orderHeadline).toEqual(page.orderHeadline);
-  expect(listed.orderHeadline.label).toBe("Payment disputed");
+  // The buyer's word, on a row the bank has ruled on: "reversed" is the claim the recorded loss
+  // supports, and it is the buyer who needs it - the money is not coming back.
+  expect(listed.orderHeadline.label).toBe(BUYER_CHARGEBACK_LOST_LABEL);
+  // The staff reading of the same row keeps the word staff have always had: their screens are
+  // not where the buyer is told what happened to their money.
+  expect(staffPage.orderHeadline.label).toBe("Payment disputed");
   // The row is shipped and that is not what the list says: the step may not speak for the money.
   expect(listed.orderHeadline.label).not.toBe("Shipped");
   // And the fact itself travels with the label, for the second line the list prints under it.
   expect(listed.orderHeadline.refundDetail?.sentence).toBe(CHARGEBACK_LOST_LINE);
+  expect(staffPage.orderHeadline.refundDetail?.sentence).toBe(CHARGEBACK_LOST_LINE);
 });
 
 it("keeps the open-dispute tense on a shipped row the bank has not decided", async () => {
@@ -261,9 +290,17 @@ it("keeps the open-dispute tense on a shipped row the bank has not decided", asy
   const events = [...paidAndShipped, shippedThen({ seq: 4, kind: "chargeback_opened" })];
 
   const listed = await listOnce(open(), events);
+  const page = await detailOnce(open(), events);
+  const staffPage = await detailOnce(open(), events, "seller");
 
+  expect(listed.orderHeadline).toEqual(page.orderHeadline);
   expect(listed.orderHeadline.label).toBe("Payment disputed");
-  expect(listed.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
+  // The buyer's sentence says only what the row knows - a dispute is with the bank - while the
+  // staff sentence keeps naming the mechanism, because staff act on it.
+  expect(listed.orderHeadline.refundDetail?.sentence).toBe(BUYER_DISPUTED_OPEN_SENTENCE);
+  expect(listed.orderHeadline.refundDetail?.sentence).not.toContain("is taking this payment back");
+  expect(staffPage.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
+  expect(staffPage.orderHeadline.refundDetail?.sentence).toContain("is taking this payment back");
 });
 
 it("takes a dispute from the order's own column when there is no log to fold", async () => {
@@ -279,11 +316,13 @@ it("takes a dispute from the order's own column when there is no log to fold", a
 
   const listed = await listOnce(noLog(), []);
   const page = await detailOnce(noLog(), []);
+  const staffPage = await detailOnce(noLog(), [], "seller");
 
   expect(listed.orderHeadline).toEqual(page.orderHeadline);
   expect(listed.orderHeadline.label).toBe("Payment disputed");
   expect(listed.orderHeadline.label).not.toBe(ORDER_HEADLINE_UNAVAILABLE.label);
-  expect(listed.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
+  expect(listed.orderHeadline.refundDetail?.sentence).toBe(BUYER_DISPUTED_OPEN_SENTENCE);
+  expect(staffPage.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
 });
 
 // The strip's buckets take the log wherever the log speaks about delivery.
