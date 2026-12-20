@@ -104,3 +104,32 @@ describe("the script as an operator runs it", () => {
     expect(result.stderr).toContain("Could not replay the order logs:");
   }, 150_000);
 });
+
+it("names the window when the exclusion was counted over the page rather than the table", async () => {
+  // The sentence an operator reads. A bounded run that could not count over the table says so in the
+  // same line: "3 of the first 500 read", not "3", which would read as a fact about the set.
+  const { out } = await run(["--limit", "500"], {
+    orders: 497,
+    compared: 497,
+    findings: [],
+    heals: 0,
+    excludedFixtures: 3,
+    excludedOver: "page",
+  });
+
+  expect(out).toContain("3 of the first 500 read order(s) not compared");
+});
+
+it("says nothing about a window when the count is the table's", async () => {
+  const { out } = await run([], {
+    orders: 497,
+    compared: 497,
+    findings: [],
+    heals: 0,
+    excludedFixtures: 3,
+    excludedOver: "table",
+  });
+
+  expect(out).toContain("3 order(s) not compared");
+  expect(out).not.toContain("of the first");
+});
