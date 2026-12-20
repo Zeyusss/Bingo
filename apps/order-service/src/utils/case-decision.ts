@@ -61,7 +61,7 @@ import {
 } from "./case-order-filters";
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "./seller-ledger-write";
 import { notifyBuyerHandPayoutRecorded } from "./refund-notifications";
-import { orderRef } from "./help-request-answer";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { sellerClosedWithoutRefundMessage } from "./seller-chargeback-close-notice";
 import {
   isDuplicateKey,
@@ -218,7 +218,7 @@ const tellSellerAboutTheDecision = async (
   orderNumber?: string | null,
 ) => {
   if (!orderCase.shopId) return;
-  const ref = orderRef(orderCase.orderId, orderNumber);
+  const ref = orderReferenceOf({ id: orderCase.orderId, orderNumber });
   const amount = (amountMinor / 100).toFixed(2);
   let title: string;
   let message: string;

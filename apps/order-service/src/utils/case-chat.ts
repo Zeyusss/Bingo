@@ -24,7 +24,8 @@ import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/mes
 import { publishChatLive } from "@packages/libs/redis/chat-live-bus";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { HELP_TYPE_LABELS } from "./help-request-notify";
-import { orderRef, SYSTEM_SENDER_ID, SYSTEM_SENDER_TYPE } from "./help-request-answer";
+import { SYSTEM_SENDER_ID, SYSTEM_SENDER_TYPE } from "./help-request-answer";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
 /** The problem in the words the rest of the service uses for it, as a label and not a sentence. */
 const problemOf = (type: string): string => HELP_TYPE_LABELS[type] ?? "a problem was reported";
@@ -81,7 +82,7 @@ export const helpRequestLabel = (input: {
   /** The order's short number, when the caller has the row. */
   orderNumber?: string | null;
 }): string =>
-  `A help request was made on order ${orderRef(input.orderId, input.orderNumber)} (${problemOf(input.type)}).`;
+  `A help request was made on order ${orderReferenceOf({ id: input.orderId, orderNumber: input.orderNumber })} (${problemOf(input.type)}).`;
 
 /**
  * The buyer's own words, as their own row: their sender, their message, nothing added.

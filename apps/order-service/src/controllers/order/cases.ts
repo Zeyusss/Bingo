@@ -59,13 +59,13 @@ import {
 } from "../../utils/case-chat";
 import {
   isHelpAnswer,
-  orderRef,
   readAnswerState,
   recordHelpAnswer,
   announceHelpAnswer,
   helpAnswerLine,
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
@@ -428,7 +428,7 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
           orderId: row.orderId,
           // The number the order page shows, so a support agent reading this queue and a
           // buyer reading their order are naming one order with one word.
-          orderRef: orderRef(row.orderId, order?.orderNumber),
+          orderRef: orderReferenceOf({ id: row.orderId, orderNumber: order?.orderNumber }),
           orderStatus: order?.status ?? null,
           type: row.type,
           message: row.message,

@@ -31,7 +31,7 @@
 // write a ledger row.
 import prisma from "@packages/libs/prisma";
 import { SELLER_ENTRY, SELLER_LEDGER_ACCOUNT } from "@packages/utils/seller-ledger";
-import { orderRef } from "./help-request-answer";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
 /** One order's chargeback money, as its own ledger rows say it stands. */
 export type ReinstatedWallet = "reversed" | "standing" | "no-debit";
@@ -146,7 +146,7 @@ export const chargebackReinstatedDetail = (input: {
     );
   }
   if (standing.length > 0) {
-    const named = standing.slice(0, 5).map((order) => orderRef(order.id));
+    const named = standing.slice(0, 5).map((order) => orderReferenceOf({ id: order.id }));
     const more = standing.length > named.length ? ` and ${standing.length - named.length} more` : "";
     clauses.push(
       input.audience === "admin"

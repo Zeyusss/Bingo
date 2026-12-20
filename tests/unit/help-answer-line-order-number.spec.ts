@@ -3,7 +3,8 @@
 // number arm cannot match and the hex arm refuses for anything that is not pure hex - so the
 // platform wrote an identifier that finds nothing. The order page was fixed; this is the call
 // site behind it.
-import { helpAnswerLine, orderRef } from "../../apps/order-service/src/utils/help-request-answer";
+import { helpAnswerLine } from "../../apps/order-service/src/utils/help-request-answer";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { orderNumberFromTerm } from "@packages/utils/order-number";
 
 const ORDER_ID = "66f1a2b3c4d5e6f708091234";
@@ -47,7 +48,7 @@ describe("the line that answers a help request", () => {
     // A row written before the column existed, or a fixture: the fallback is the old fragment
     // rather than a blank, and this is the shape that must not be chosen for a row that has a
     // number.
-    expect(orderRef(ORDER_ID)).toBe("#091234");
+    expect(orderReferenceOf({ id: ORDER_ID })).toBe("#091234");
     expect(helpAnswerLine({ orderId: ORDER_ID, type: "damaged", answer: "accept" })).toContain(
       "#091234",
     );
