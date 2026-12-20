@@ -1,3 +1,4 @@
+import type { PrismaClient } from "@prisma/client";
 import { formatDay } from "@packages/utils/date";
 import { scheduleJob } from '@packages/libs/lifecycle';
 import prisma from '@packages/libs/prisma';
@@ -53,7 +54,10 @@ type OrderRow = {
 };
 
 export type NotifyDeps = {
-  prisma: any;
+  // The five delegates the sweep reads, named rather than the whole client: a dep that took
+  // `PrismaClient` would refuse the tests' doubles, and one that took `any` proves nothing about
+  // which members this module is allowed to touch.
+  prisma: Pick<PrismaClient, "orders" | "notifications" | "products" | "shops" | "users">;
   sendEmail: typeof sendEmail;
   logger: Pick<ReturnType<typeof createLogger>, 'info' | 'warning' | 'error'>;
 };
