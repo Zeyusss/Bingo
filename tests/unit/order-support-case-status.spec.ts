@@ -42,9 +42,22 @@ const openedAt = new Date("2026-12-08T10:00:00Z");
 
 const read = () => readBuyerOrderSupport(order as any, delivered, 14, false);
 
+// The payload's report window is measured against the clock: `caseWindowClosesAt` ends it at the
+// end of its last day in Cairo, so this fixture - delivered 2026-12-06 with a fourteen-day window -
+// closed at 2026-12-20T22:00:00Z. The case passed at 21:53Z and failed at 22:04Z on that date, and
+// would fail forever after, because a fixed delivery date plus a window measured from `Date.now()`
+// is a case with an expiry date. The clock is pinned inside the window instead, so these cases test
+// the rule rather than the calendar.
+const NOW = new Date("2026-12-08T12:00:00Z");
+
 beforeEach(() => {
+  jest.spyOn(Date, "now").mockReturnValue(NOW.getTime());
   caseRow.current = null;
   helpRequest.current = null;
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 it("answers a case in a state the model does not name with the case, never with the report button", async () => {
