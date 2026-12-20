@@ -148,6 +148,11 @@ describe("the dispute stamp sweep against the provider stand-in", () => {
       await (prisma as any).orders.deleteMany({ where: { id: { in: fixtures } } });
     }
     stub?.kill();
+    // The pool this file opened does not outlive it. Jest resets the module registry between
+    // files, so every integration spec builds its own client; one that never disconnects leaves
+    // connections behind for the rest of the run, and the next file's first query is where that
+    // shows up - as a timeout in a file that did nothing wrong.
+    await prisma.$disconnect();
   });
 
   it("stamps a lost dispute, passes over a won one, and treats no dispute as an ask that found nothing", async () => {

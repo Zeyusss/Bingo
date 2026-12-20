@@ -98,6 +98,9 @@ describe("the amount the settle asks the provider to send", () => {
   afterAll(async () => {
     if (orderId) await (prisma as any).orders.deleteMany({ where: { id: orderId } });
     stub?.kill();
+    // Same reason as the sweep's provider stub: this file built a client of its own and the pool
+    // must not outlive it. See dispute-stamp-sweep-provider.spec.ts.
+    await prisma.$disconnect();
   });
 
   it("records the money it moved on a row whose commitment never settled", async () => {
