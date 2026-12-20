@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { Response, NextFunction } from "express";
 import { formatEgp } from "@packages/utils/currency";
 import { refundStillOwedMinor } from "@packages/utils/order-status";
@@ -280,7 +281,7 @@ export const clearReconciliation = async (
       // the commit rather than inside the transaction, because a warning written inside one can be
       // emitted for a write that then aborts.
       let closedQueueRow = true;
-      const closed = await prisma.$transaction(async (tx: any) => {
+      const closed = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const result = await recordOrderEvent(
           tx,
           {
@@ -988,7 +989,7 @@ export const closeLostChargeback = async (
     // the loss recorded and the refund still asking to be paid.
     const now = new Date();
     let reservationNotAttributable = false;
-    await prisma.$transaction(async (tx: any) => {
+    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       // The figure this branch assigns is one column for the whole order, and a case
       // decision writes its own reservation into that column before anything is paid. With a
       // second case still holding one, assigning from the marker takes that case's money with

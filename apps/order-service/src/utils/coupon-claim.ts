@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { canTransact } from "./wallet-lock";
 
@@ -635,7 +636,7 @@ const releaseExpiredClaims = async ({
   for (const claim of expired) {
     removed += inTransaction
       ? await releaseOneClaim({ prisma, claim })
-      : await prisma.$transaction((tx: any) => releaseOneClaim({ prisma: tx, claim }));
+      : await prisma.$transaction((tx: Prisma.TransactionClient) => releaseOneClaim({ prisma: tx, claim }));
   }
   return removed;
 };

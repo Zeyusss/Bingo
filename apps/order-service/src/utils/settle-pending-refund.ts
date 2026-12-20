@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // Settles one cancelled order whose refund is still "pending". Moved out of
 // order-lifecycle.job.ts unchanged, so it can be loaded without the cron, lock and
 // provider-client imports that module carries: the job re-exports it.
@@ -72,7 +73,7 @@ const recordSettledRefund = async (
 ): Promise<{ count: number }> => {
   let data = initialData;
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
-  return db.$transaction(async (tx: any) => {
+  return db.$transaction(async (tx: Prisma.TransactionClient) => {
     const writtenMarker = (data as any)?.refundSettledMinor;
     const movedMinor =
       typeof writtenMarker === 'number'

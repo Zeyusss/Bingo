@@ -2725,7 +2725,7 @@ export const createOrder = async (
           // its amount raised under it. A dispute in particular is settled by its
           // own events, and adding money to the record while it is open states
           // something about the outcome before it has one.
-          const result = await prisma.$transaction(async (tx: any) => {
+          const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const fresh = await tx.orders.findUnique({
               where: { id: order.id },
               select: { refundStatus: true },
@@ -3377,7 +3377,7 @@ export const createOrder = async (
           // previous event recorded with nothing.
           const movedRefundIdsForDrift =
             rawRefundsForPlan === null ? null : [...settledRefundIds];
-          await prisma.$transaction(async (tx: any) => {
+          await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
           await tx.payment_drifts.upsert({
             where: { paymentIntentId: intentId },
             create: {
@@ -3898,7 +3898,7 @@ export const createOrder = async (
         // Two attempts, and only for a lost claim: a conflict is another writer landing on the
         // same row at the same moment, and the second read sees what the winner committed.
         for (let attempt = 1; attempt <= 2; attempt += 1) {
-          outcome = await prisma.$transaction((tx: any) =>
+          outcome = await prisma.$transaction((tx: Prisma.TransactionClient) =>
             lowerSettledMarkerForFailedRefund({
               tx,
               orderId: refundOrderId,
@@ -7648,7 +7648,7 @@ export const settleManualOrderRefund = async (
     // transaction. The guard is a read outside; this is the same question asked
     // again on the row inside, where a conflicting write aborts the commit.
     let disputeInside: string | null = null;
-    const disputeAtCommit = async (tx: any): Promise<boolean> => {
+    const disputeAtCommit = async (tx: Prisma.TransactionClient): Promise<boolean> => {
       const fresh = await tx.orders.findUnique({
         where: { id: orderId },
         select: {
@@ -7738,7 +7738,7 @@ export const settleManualOrderRefund = async (
         // to report the order's total there, and the two are different figures on a
         // row whose record is ahead of the total - a case decision writes what the
         // provider actually paid, which can be more than the order was charged.
-        const settled = await prisma.$transaction(async (tx: any) => {
+        const settled = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
           if (await disputeAtCommit(tx)) return null;
           const raised = await raiseRefundedMinorToTotal({
             tx,
@@ -7915,7 +7915,7 @@ export const settleManualOrderRefund = async (
 
     let wrote = false;
     try {
-      await prisma.$transaction(async (tx: any) => {
+      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         if (await disputeAtCommit(tx)) return;
         // The figures read above are the guard: two admins clicking at once both see
         // "manual", and only the first write finds it still there.
@@ -9436,7 +9436,7 @@ export const cancelOrder = async (
     // this order has already counted is refused instead of added twice.
     if (refundStatus === "refunded" && refundRecorded) {
       try {
-        const raised = await prisma.$transaction(async (tx: any) =>
+        const raised = await prisma.$transaction(async (tx: Prisma.TransactionClient) =>
           raiseRefundedMinorToTotal({
             tx,
             orderId,

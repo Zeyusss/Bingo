@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // Telling a seller that a buyer asked for help, in one place.
 //
 // Two callers need it: the route that creates the request, and the sweep that
@@ -199,7 +200,7 @@ export async function notifySellerOfHelpRequest(
     return null;
   }
 
-  return client.$transaction(async (tx: any) => {
+  return client.$transaction(async (tx: Prisma.TransactionClient) => {
     await tx.notifications.create({
       data: {
         title: "A buyer needs help with an order",

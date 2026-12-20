@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // What a person's decision on an expiry row does to the order. Row 1139.
 //
 // Until this module existed the queue row was a record and nothing else: the decide route wrote
@@ -991,7 +992,7 @@ export const applyExpiryDecision = async (
   }
 
   if (input.decision === "still_unknown") {
-    return deps.prisma.$transaction((tx: any) => holdRow(tx, input));
+    return deps.prisma.$transaction((tx: Prisma.TransactionClient) => holdRow(tx, input));
   }
 
   const plan = planExpiryDecision(order, input.decision);
@@ -1049,7 +1050,7 @@ export const applyExpiryDecision = async (
               : ORDER_MOVED_SINCE_READ_SENTENCE(order);
       return refused(reason, sentence, input.decision, order);
     }
-    return deps.prisma.$transaction((tx: any) => recordCompletion(tx, input));
+    return deps.prisma.$transaction((tx: Prisma.TransactionClient) => recordCompletion(tx, input));
   }
 
   // A cancellation of an order that never completed returns its stock reservation, and it has to
@@ -1076,7 +1077,7 @@ export const applyExpiryDecision = async (
   }
 
   try {
-    return await deps.prisma.$transaction((tx: any) => decideInTransaction(tx, input));
+    return await deps.prisma.$transaction((tx: Prisma.TransactionClient) => decideInTransaction(tx, input));
   } catch (error) {
     // The order CAS missed after the row was written: the throw rolled the row back, so nothing is
     // recorded and the person is told the order moved rather than that their decision landed.

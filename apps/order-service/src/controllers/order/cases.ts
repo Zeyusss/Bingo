@@ -622,7 +622,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     let written: { conversationId: string; messageId: string } | null = null;
     let writeError: any = null;
     try {
-      written = await prisma.$transaction(async (tx: any) => {
+      written = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const claim = await tx.help_requests.updateMany({
           where: {
             id: helpRequest.id,
@@ -966,7 +966,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
 
     const now = new Date();
     const openOnce = () =>
-      prisma.$transaction(async (tx: any) => {
+      prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         // The flag is the claim on the request, and it is taken before anything
         // is created: the condition is the field it sets, so two opens cannot
         // both match it and the loser leaves no case row and no freeze behind.
@@ -1784,7 +1784,7 @@ export const requestSellerAnswer = async (req: Request, res: Response, next: Nex
     // nobody told. The case's own record keeps the earlier escalation as an event.
     const now = new Date();
     const dueAt = adminRequestDueAt(now);
-    await prisma.$transaction(async (tx: any) => {
+    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.order_cases.update({
         where: { id: orderCase.id },
         data: {
@@ -2776,7 +2776,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       // only a fast path: two concurrent clears both pass it, and without this the
       // second would add its amount and write its own event on a mark the first had
       // already cleared.
-      precondition: async (tx: any) => {
+      precondition: async (tx: Prisma.TransactionClient) => {
         const fresh = await tx.orders.findUnique({
           where: { id: order.id },
           // The settled ids ride this read because the marker counts money by identity: a payment
@@ -3414,7 +3414,7 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
     // the write, and the case is then handed to an admin who cannot sign in - a
     // silent version of "nobody owns it", which is the failure the filter exists
     // to prevent.
-    const outcome = await prisma.$transaction(async (tx: any) => {
+    const outcome = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const orderCase = await tx.order_cases.findUnique({
         where: { id: caseId },
         select: { id: true, ownerAdminId: true, status: true },

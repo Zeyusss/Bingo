@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // Deciding a case, in one place, because three callers reach it: the admin route,
 // the sweep that decides a silent seller, and an admin overriding a decided case.
 //
@@ -394,7 +395,7 @@ export const setFundsFrozen = async (input: {
   onlyWhileOpen?: boolean;
 }): Promise<boolean> => {
   const now = input.now ?? new Date();
-  const write = async (tx: any): Promise<boolean> => {
+  const write = async (tx: Prisma.TransactionClient): Promise<boolean> => {
     if (!input.frozen) {
       // A release is guarded on the case still being past its open life, and the
       // count is read. The sweep decides to release from a read taken earlier, and
@@ -475,7 +476,7 @@ export const setFundsFrozen = async (input: {
     return true;
   };
   if (input.tx) return write(input.tx);
-  return prisma.$transaction(async (tx: any) => write(tx));
+  return prisma.$transaction(async (tx: Prisma.TransactionClient) => write(tx));
 };
 
 /**
@@ -759,7 +760,7 @@ export const settleManualRefund = async (input: {
   };
   for (let attempt = 1; ; attempt++) {
   try {
-    await prisma.$transaction(async (tx: any) => {
+    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     const fresh = await tx.orders.findUnique({
       where: { id: orderCase.orderId },
       select: {
@@ -1241,7 +1242,12 @@ export const settleManualRefund = async (input: {
         // `|| null`, not the empty string: a row that pays nothing has no reference to
         // carry, and an empty string on a money row reads as a field somebody filled.
         reference: reference || null,
-        idempotencyKey: settleRowKey,
+        // Built here rather than read from `settleRowKey`, which is nullable because the probe
+        // above is also asked from the catch, where there may be no reference and so no row to
+        // find. At this insert the reference is proven: a payout with no usable one was refused at
+        // HAND_PAYOUT_REFERENCE_REQUIRED above it. Typing the key as the proof rather than casting
+        // it is the point - `settleRowKey as string` would be the `any` one level down.
+        idempotencyKey: `${key}-settled-${reference}`,
       },
     });
     // The money this payment moved, held out of the transaction so the buyer's notice below can
@@ -2316,7 +2322,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // records - are the order's state rather than a record of which attempt told anybody.
       let recordedOutcomeThisRun = false;
       try {
-        await prisma.$transaction(async (tx: any) => {
+        await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
           await tx.order_cases.update({
             where: { id: input.caseId },
             data: { refundStatus: recordedStatus, refundError: message, refundProvider: providerName },
@@ -2448,7 +2454,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     for (let attempt = 1; attempt <= 3; attempt++) {
       let outcome: any = null;
       try {
-        outcome = await prisma.$transaction(async (tx: any) => {
+        outcome = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
           if (lostChargeback) {
             // Nothing is refunded here, so nothing is recorded as refunded. What the
             // reservation an earlier decision on this case left on the order claims is
@@ -3097,7 +3103,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       let recordedElsewhere: "recorded" | "already_recorded" | "nothing_moved" = "nothing_moved";
       if (check.refunds && refundCommittedByStatus(refundStatus)) {
         try {
-          await prisma.$transaction(async (tx: any) => {
+          await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             await tx.ledger_entries.create({
               data: {
                 orderId: existing.orderId,

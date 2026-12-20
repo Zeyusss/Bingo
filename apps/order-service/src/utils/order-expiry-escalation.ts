@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // The work item an order gets when the abandonment sweep cannot settle it.
 //
 // Row 1193. Two branches of the sweep deliberately leave an order alone: the provider says
@@ -83,7 +84,7 @@ export const escalateUnsettledOrder = async (
 ): Promise<boolean> => {
   const now = input.now ?? new Date();
   try {
-    return await deps.prisma.$transaction(async (tx: any) => {
+    return await deps.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const existing = await tx.reconciliation_work_items.findUnique({
         where: { queue_subjectId: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId } },
         select: { id: true, decidedAt: true },
