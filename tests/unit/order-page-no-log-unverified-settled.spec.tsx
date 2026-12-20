@@ -11,7 +11,7 @@
 // The two controls are separate cases: an unverified row with no settled figure keeps its whole
 // remainder, and a readable status keeps its own shape. A fix for the first that moved either is
 // the same defect pointed the other way.
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup } from "@testing-library/react";
 
 const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
 jest.mock("next/navigation", () => ({ useParams: () => ({ orderId: mockOrderId }) }));
