@@ -17,7 +17,12 @@ import PaymentMethodsPanel from "../../apps/user-ui/src/shared/components/cart/P
 afterEach(cleanup);
 
 it("promises no refund window", () => {
-  render(<PaymentMethodsPanel />);
+  // The panel still takes `cashEnabled` as a prop and reads it directly - the hook refactor
+  // reached the footer and has not reached this panel, so wrapping it in the provider would
+  // change nothing it reads. Passed the way `cart-payment-methods.spec.tsx` passes it, and passed
+  // TRUE: the assertions here are negative, and the cash sentence only renders when the flag is
+  // on, so a false render would test a shorter screen than the one a cash buyer sees.
+  render(<PaymentMethodsPanel cashEnabled />);
   const text = document.body.textContent || "";
   expect(text).not.toMatch(/14\s*Days/i);
   expect(text).not.toMatch(/money back guarantee/i);
