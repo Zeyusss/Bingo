@@ -2052,7 +2052,7 @@ export default function CaseRefundPanel({
         )}
         {handPayoutMemo?.state === "read_failed" && (
           <p className="mt-1 text-sm text-amber-300" role="status">
-            The record of the provider read on this order could not be read.
+            What the provider said when this refund was paid by hand could not be read. Reload to try again.
           </p>
         )}
         {taken && (

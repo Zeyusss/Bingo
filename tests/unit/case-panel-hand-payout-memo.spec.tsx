@@ -79,7 +79,7 @@ describe("the order's hand-refund memo on the case panel", () => {
   it("says the record could not be read rather than printing the ordinary row over it", async () => {
     await open(body({ handPayoutMemo: { state: "read_failed" } }));
 
-    const line = await screen.findByText(/The record of the provider read on this order could not be read/);
+    const line = await screen.findByText(/What the provider said when this refund was paid by hand could not be read\. Reload to try again\./);
     expect(line).toBeTruthy();
     expect(screen.queryByText(/A hand refund was recorded on this order/)).toBeNull();
   });
