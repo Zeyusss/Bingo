@@ -178,6 +178,34 @@ type ReopenState = { available: boolean; refusal: { code: string; message: strin
 const handPayoutAnswerIn = (data: any): boolean | undefined =>
   typeof data?.handPayoutRecorded === "boolean" ? data.handPayoutRecorded : undefined;
 
+/**
+ * The memo a hand refund left on the ORDER, and the three states it can be in.
+ *
+ * Not the case's payout answer, and deliberately a separate value: the ledger row this comes from is
+ * keyed to the order with no case on it, so it cannot say whether this case's payer claim was paid -
+ * and a screen that printed it inside that sentence would attribute an order's hand refund to a case,
+ * which is the misattribution row 2617 exists for. The panel prints it as its own line.
+ *
+ * `read_failed` is kept apart from `none` on purpose: the ledger read threw, and rendering that as
+ * "no memo" would print a clean ordinary row over a question nobody answered.
+ */
+type HandPayoutMemoPayload =
+  | { state: "recorded"; memo: string }
+  | { state: "none" }
+  | { state: "read_failed" };
+
+const handPayoutMemoIn = (data: any): HandPayoutMemoPayload | null => {
+  const value = data?.handPayoutMemo;
+  if (!value || typeof value !== "object") return null;
+  if (value.state === "recorded" && typeof value.memo === "string" && value.memo.trim() !== "") {
+    return { state: "recorded", memo: value.memo };
+  }
+  if (value.state === "none" || value.state === "read_failed") return { state: value.state };
+  // A state this build does not know is not `none`: the panel says nothing rather than claiming the
+  // ordinary case, which is what an unrecognised answer would be turned into here.
+  return null;
+};
+
 
 // Row 1326. The states that name no figure each end with the same second fact: what the
 // close does when it is there, or what is missing when it is not. It used to end with
@@ -372,6 +400,7 @@ export default function CaseRefundPanel({
   // above this panel prints a third word for it, and two words for one payout on one screen is the
   // disagreement this panel exists to stop (row 2617).
   const [handPayoutRecorded, setHandPayoutRecorded] = useState<boolean | undefined>(undefined);
+  const [handPayoutMemo, setHandPayoutMemo] = useState<HandPayoutMemoPayload | null>(null);
   // The figure the order records as still owed. It comes from the case route rather than from
   // the row, because the row is the case and this figure lives on the order. The clear control
   // is drawn from it, and its own two states are kept apart from the payout's: a clear that
@@ -500,6 +529,7 @@ export default function CaseRefundPanel({
           setSettledAt(res?.data?.refundSettledAt ?? null);
           setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
           setHandPayoutRecorded(handPayoutAnswerIn(res?.data));
+          setHandPayoutMemo(handPayoutMemoIn(res?.data));
           setOrderRefundOwedMinor(readMinor(res?.data?.orderRefundOwedMinor));
         }
       } catch (err: any) {
@@ -833,6 +863,7 @@ export default function CaseRefundPanel({
         // read, so after this screen recorded a payout the cell still had the flag false and printed
         // the order's word rather than the ledger's on the very path that just wrote the row.
         setHandPayoutRecorded(handPayoutAnswerIn(fresh?.data));
+        setHandPayoutMemo(handPayoutMemoIn(fresh?.data));
         setOrderRefundOwedMinor(readMinor(fresh?.data?.orderRefundOwedMinor));
       } catch {
         // The payout is recorded either way; this only refreshes what the screen reads next.
@@ -997,6 +1028,7 @@ export default function CaseRefundPanel({
         setOrderStamp(data.orderStamp ?? null);
         setOrderRefundStatus(data.orderRefundStatus ?? null);
         setHandPayoutRecorded(handPayoutAnswerIn(data));
+        setHandPayoutMemo(handPayoutMemoIn(data));
         setSettledMinor(readMinor(data.refundSettledMinor));
         // The committed figure rides every re-read, this one included: a decision writes it and
         // this is the read the decision path waits on, so leaving it out here left the header
@@ -2007,6 +2039,21 @@ export default function CaseRefundPanel({
               </p>
             ) : null}
           </div>
+        )}
+        {/* The order's own hand-refund memo, beside the case's payout sentence and not inside it:
+            the row it comes from carries the order and no case, so it says what happened on this
+            order, never that this case's claim was paid. `none` prints nothing - an ordinary hand
+            settle writes no memo, and a screen that said so would turn the ordinary case into an
+            accusation. */}
+        {handPayoutMemo?.state === "recorded" && (
+          <p className="mt-1 text-sm text-gray-300">
+            A hand refund was recorded on this order: {handPayoutMemo.memo}
+          </p>
+        )}
+        {handPayoutMemo?.state === "read_failed" && (
+          <p className="mt-1 text-sm text-amber-300" role="status">
+            The record of the provider read on this order could not be read.
+          </p>
         )}
         {taken && (
           <p className="text-sm text-gray-300" role="status">
