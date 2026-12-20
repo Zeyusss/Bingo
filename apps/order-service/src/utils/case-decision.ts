@@ -1257,7 +1257,22 @@ export const settleManualRefund = async (input: {
         // A hand payout is not a close without one, so the reason is written null rather than
         // left to whatever the row carried: the seller's card reads this column alone, and a
         // stale close reason over a settled case would explain money that was paid by hand.
-        data: { refundStatus: "manual_settled", refundReference: reference || null, refundCloseReason: null },
+        //
+        // `handPayoutOverdueAt` goes with it. The sweep stamps that mark on a decided case whose
+        // payout nobody recorded, and the reopen guard refuses while it stands - so a person who
+        // does the first thing the refusal tells them (record the payout) has to leave the mark
+        // answered, or the next reopen meets the same sentence and the only exit left is to
+        // declare that no payout was recorded over money that was recorded. This write is the
+        // fact the mark was waiting for, so it clears it in the same transaction.
+        //
+        // A part payment below deliberately does not: the case stays `manual_pending` with money
+        // still owed, so the mark keeps asking until the decision is settled in full.
+        data: {
+          refundStatus: "manual_settled",
+          refundReference: reference || null,
+          refundCloseReason: null,
+          handPayoutOverdueAt: null,
+        },
       });
       // The order leaves the queue in the same transaction that records the
       // settlement: a row that cannot be cleared is a list nobody can finish.

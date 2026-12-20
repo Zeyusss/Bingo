@@ -1539,6 +1539,19 @@ model order_cases {
   // mark must never land on a status whose exit does not exist. If a writer of `closed` is
   // ever added, that writer answers this, not the sweep.
   handPayoutOverdueAt DateTime?
+  // A person looked at an overdue payout and said the money never went out.
+  //
+  // The mark above is the only thing that asks whether a decided payout was recorded, and
+  // before this field the only two answers were to settle (money out) or to reopen (decision
+  // gone). Neither says "we looked, and nothing was recorded": a case reopened for an
+  // unrelated reason and a case nobody had looked at were the same row. The declaration
+  // clears the mark, keeps the case decided and the reservation standing, and re-arms the
+  // clock, so the sweep stamps the row again a day later instead of leaving it with no clock.
+  handPayoutUnrecordedDeclaredAt DateTime?
+  handPayoutUnrecordedDeclaredBy String?
+  // The person's own words. An attestation with no sentence is a click, and the sentence is
+  // the only record of what was checked before a payout was declared not to have happened.
+  handPayoutUnrecordedNote String?
   // Set when the sweep asked for a full refund and the answer cannot change by
   // asking again (order_refund_blocked, nothing_left).
   //

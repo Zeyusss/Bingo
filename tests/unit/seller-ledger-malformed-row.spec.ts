@@ -292,7 +292,14 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     const update = jest.fn(async () => ({ count: 1 }));
     db.$transaction.mockImplementation(async (cb: any) =>
       cb(asTransactionHandle({
-        order_cases: { updateMany: update, findMany: jest.fn(async () => []) },
+        // The reopen guard asks this order's cases for one stamped with an unrecorded payout
+        // (row 2337); none is stamped here, so that arm answers nothing and the ledger arm is
+        // the one under test.
+        order_cases: {
+          updateMany: update,
+          findMany: jest.fn(async () => []),
+          findFirst: jest.fn(async () => null),
+        },
         case_events: { create: jest.fn() },
         orders: {
           findUnique: jest.fn(async () => ({
@@ -393,7 +400,14 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     const update = jest.fn(async () => ({ count: 1 }));
     db.$transaction.mockImplementation(async (cb: any) =>
       cb(asTransactionHandle({
-        order_cases: { updateMany: update, findMany: jest.fn(async () => []) },
+        // The reopen guard asks this order's cases for one stamped with an unrecorded payout
+        // (row 2337); none is stamped here, so that arm answers nothing and the ledger arm is
+        // the one under test.
+        order_cases: {
+          updateMany: update,
+          findMany: jest.fn(async () => []),
+          findFirst: jest.fn(async () => null),
+        },
         case_events: { create: jest.fn() },
         orders: {
           findUnique: jest.fn(async () => ({

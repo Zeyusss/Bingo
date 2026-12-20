@@ -141,6 +141,11 @@ export type CaseRow = {
   decisionAmountMinor?: number | null;
   refundOwedMinor?: number | null;
   status?: string | null;
+  // The case sweep's mark (case-sweep.job.ts, handPayoutOverdueWhere): a decision over a day
+  // old whose payout nobody recorded. The declaration control is drawn on this and not on
+  // "waiting", because a waiting row that is not stamped has nothing to declare - the route
+  // refuses it, and a button whose only outcome is a refusal is not a control.
+  handPayoutOverdueAt?: string | null;
 };
 
 /**
@@ -161,7 +166,7 @@ type CaseEvent = {
 
 /** Row 1302: what the server says about reopening this case, from the route's own rule. */
 /** The actions whose refusals this panel draws, each beside the button that raised it. */
-type FailureSource = "close" | "part" | "refund" | "settle" | "reopen";
+type FailureSource = "close" | "part" | "refund" | "settle" | "reopen" | "declare";
 
 type ReopenState = { available: boolean; refusal: { code: string; message: string } | null } | null;
 
@@ -415,6 +420,12 @@ export default function CaseRefundPanel({
   const [clearedOwedNote, setClearedOwedNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reference, setReference] = useState('');
+  // The other answer to the question the settle control asks. Its own note, its own failure
+  // and its own confirmation, so the two forms cannot clear each other's sentence and an
+  // admin cannot send one form's words with the other's click.
+  const [declaring, setDeclaring] = useState(false);
+  const [noPayoutNote, setNoPayoutNote] = useState("");
+  const [declaredNote, setDeclaredNote] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [posting, setPosting] = useState(false);
   const [recorded, setRecorded] = useState(false);
@@ -813,6 +824,32 @@ export default function CaseRefundPanel({
       setClearOwedFailure(
         err?.response?.data?.message ||
           "The amount was not cleared. Nothing was changed; reload and try again.",
+      );
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  // A decided payout nobody recorded. This is the answer a reopen waits on
+  // (reopenRefusalOf, CASE_PAYOUT_UNRECORDED), and it moves no money: the case stays
+  // decided, the reservation stays where the decision put it, and the sweep asks again in a
+  // day because the declaration is older than its clock.
+  const declareNoPayout = async () => {
+    setPosting(true);
+    clearFailure();
+    try {
+      await caseWrite(row, "payout-not-recorded", { note: noPayoutNote.trim() });
+      setDeclaring(false);
+      setDeclaredNote(
+        "Recorded: no payout was found for this decision. The case stays decided and nothing was paid or cancelled. If nothing is recorded within a day, the question comes back.",
+      );
+    } catch (err: any) {
+      // The route's own sentence is kept: it says whether the row moved underneath this
+      // screen or the note was too short, and those need different next steps.
+      raiseFailure(
+        "declare",
+        err?.response?.data?.message ||
+          "The declaration was not recorded. Nothing was changed; reload and try again.",
       );
     } finally {
       setPosting(false);
@@ -2026,6 +2063,74 @@ export default function CaseRefundPanel({
             )}
             {refusalIn("settle")}
           </>
+        )}
+
+        {/* A hand payout made outside this screen writes nothing at all - no ledger key, no
+            settled marker, no status - so a decided case can sit here with the money already
+            gone and every guard reading a clean order. The reopen guard refuses to let this
+            order move until somebody says which it was; this is that answer, and it is the
+            only one that neither pays the buyer again nor throws the decision away. */}
+        {waiting && row.handPayoutOverdueAt && (
+          <div className="mt-4">
+            {declaredNote ? (
+              <p className="text-sm text-green-400" role="status">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4" /> {declaredNote}
+                </span>
+              </p>
+            ) : declaring ? (
+              <div className="rounded-lg border border-gray-600 bg-gray-900/60 p-4">
+                <label htmlFor="no-payout-note" className="block text-sm font-semibold text-gray-300 mb-1">
+                  What you checked, and why no payout was recorded
+                </label>
+                <input
+                  id="no-payout-note"
+                  value={noPayoutNote}
+                  onChange={(e) => setNoPayoutNote(e.target.value)}
+                  // Measured, not guessed: the field is sm:w-96 (384px) less px-3 (24) and the 2px
+                  // border, 358px of usable width, and the first string here -
+                  // "Bank statement and the provider's refund list, both show nothing" - clipped at
+                  // "refund lis" in the rendered panel. This one is the same length class as the
+                  // settle reference's placeholder beside it, which measures 287.6px.
+                  placeholder="Bank statement and provider list"
+                  className="block w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-3"
+                />
+                <p className="text-xs text-gray-400 mb-3">
+                  This records that you looked and found no payout for this decision. It does not
+                  cancel the decision, close the case or move any money, and the question comes back
+                  in a day if nothing is recorded.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={declareNoPayout}
+                    disabled={posting || noPayoutNote.trim().length < 3}
+                    className="px-4 py-2 rounded-md border border-gray-500 text-gray-100 hover:bg-gray-700 disabled:opacity-60 flex items-center gap-2"
+                  >
+                    {posting && <Loader2 className="animate-spin w-4 h-4" />}
+                    Declare that no payout was recorded
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeclaring(false)}
+                    disabled={posting}
+                    className="px-4 py-2 rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDeclaring(true)}
+                className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700"
+              >
+                No payout was recorded
+              </button>
+            )}
+            {refusalIn("declare")}
+          </div>
         )}
 
         {recorded && (

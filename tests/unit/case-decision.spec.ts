@@ -4639,7 +4639,15 @@ describe("a hand payout that covers part of the decision", () => {
     ]);
     expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
       where: { id: "case-1" },
-      data: { refundStatus: "manual_settled", refundReference: "vodafone-1", refundCloseReason: null },
+      // `handPayoutOverdueAt: null` is part of this write: the settle is the answer the mark was
+      // waiting for, and a settle that left it would send the operator back to the same refusal
+      // on the next reopen (settle-clears-unrecorded-payout-mark.spec.ts).
+      data: {
+        refundStatus: "manual_settled",
+        refundReference: "vodafone-1",
+        refundCloseReason: null,
+        handPayoutOverdueAt: null,
+      },
     });
     // The close is the arm that clears the owed figure and its base, and the one that leaves the
     // order refunded.

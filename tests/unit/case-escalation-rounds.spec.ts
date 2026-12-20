@@ -319,6 +319,26 @@ it("reopens a case with the previous round's stamp and answer cleared", async ()
     }),
   ];
 
+  // Row 2337: while that stamp stands the reopen is refused, because a hand payout made off the
+  // screen writes nothing and the next decision would pay the buyer again. The queue's own
+  // answer to the stamp is the declaration, which clears it (declare-payout-not-recorded.spec.ts);
+  // once it is cleared the reopen runs and clears the rest of the round's stamps.
+  const refused = makeRes();
+  await reopenCase({ params: { id: CASE_A }, user: { id: "admin-1" }, body: { note: "new facts" } } as any, refused, next);
+  expect(refused.status).toHaveBeenCalledWith(409);
+  expect(next).not.toHaveBeenCalled();
+  // The sentence, not only the status: the refusal is thrown by the arm and has to be caught by
+  // `reopenCase`'s catch list. Without its code there the throw leaves through `next` as a 500 and
+  // this assertion is the only thing in the tree that notices - the union, the arm and the message
+  // all still exist, so every other reader of this refusal passes. Measured by replacing the code
+  // in that list with one nothing throws: this case fails here and nowhere else.
+  expect(refused.json).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: expect.stringContaining("its payout is not fully recorded"),
+    }),
+  );
+  store.cases[0].handPayoutOverdueAt = null;
+
   const res = makeRes();
   await reopenCase({ params: { id: CASE_A }, user: { id: "admin-1" }, body: { note: "new facts" } } as any, res, next);
 
