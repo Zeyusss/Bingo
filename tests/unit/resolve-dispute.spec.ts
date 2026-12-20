@@ -129,6 +129,29 @@ beforeEach(() => {
 });
 
 describe("resolveDeliveryDispute", () => {
+  it("prices a row stored as COD as a manual refund, not a provider one", async () => {
+    // Row 2561, the second half. The gate above now accepts a row spelled "COD", and this is the
+    // write that row reaches: the cash is with the seller, so the refund is sent by hand. Priced
+    // by string equality it fell to the provider arm instead - a refund the provider will never
+    // send, queued as if it were waiting on one.
+    await run("cancel-refund", { ...disputed, status: "Paid", total: 250, paymentMethod: "COD" });
+
+    // The claim's own write carries the price, the way the sibling case above reads it.
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data).toMatchObject({ status: "Cancelled", refundStatus: "manual" });
+    expect(String(data.refundNote)).toMatch(/cash on delivery/i);
+  });
+
+  it("prices a card row as a provider refund, with the note that says so", async () => {
+    // The other side of the same write, so the arm cannot pass by answering "manual" to
+    // everything: a card refund does go back through the provider.
+    await run("cancel-refund", { ...disputed, status: "Paid", total: 250, paymentMethod: "Credit Card" });
+
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data).toMatchObject({ status: "Cancelled", refundStatus: "pending" });
+    expect(String(data.refundNote)).toMatch(/payment provider/i);
+  });
+
   it("pays the seller when the admin rules the delivery stood", async () => {
     const { res } = await run("delivered");
 
