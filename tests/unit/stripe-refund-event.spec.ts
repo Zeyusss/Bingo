@@ -496,6 +496,43 @@ describe("charge.refunded", () => {
     expect(String(orderWrite.data.refundNote)).toMatch(/could not be read/i);
   });
 
+  it("does not price an amount owed from a refund list it could not read", async () => {
+    // The figure and the read it came from. A charge that says refunded in full with a list
+    // nobody could read leaves `refundedMinor` on the order as the only thing this handler
+    // knows about the money, and it is the figure the failed read would have corrected.
+    // Writing a cap from it hands a person a definite amount to send, derived from the answer
+    // that did not arrive. The row keeps its note and its status, and carries no figure.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Cancelled" }]);
+    charges.retrieve.mockRejectedValue(new Error("stripe is unreachable"));
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const orderWrite = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundStatus).toBe("pending");
+    expect("refundOwedMinor" in orderWrite.data).toBe(false);
+    expect("refundOwedSource" in orderWrite.data).toBe(false);
+    expect("refundSettledBaseMinor" in orderWrite.data).toBe(false);
+  });
+
+  it("still prices the whole order when the list was read and every refund on it failed", async () => {
+    // The control, and the reason the guard is "was the list read" rather than "did anything
+    // fail": a refund the provider answered and refused moved nothing, so the whole total is
+    // genuinely owed, and the row has to carry the figure a person sends.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Cancelled" }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "failed", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const orderWrite = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundOwedMinor).toBe(25000);
+    expect(orderWrite.data.refundOwedSource).toBe("cap");
+  });
+
   it("marks the orders refunded once every refund on the charge has succeeded", async () => {
     // The control: the gate must not hold back a refund the provider has paid out.
     charges.retrieve.mockResolvedValue({
