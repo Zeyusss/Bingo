@@ -57,9 +57,23 @@ export const claimableOrderWhere = (
  * through `unset`, and a wrong shape does not throw - it matches no rows and the feature silently
  * does nothing.
  */
-export const receiptConfirmClaimWhere = (orderId: string) => ({
+export const receiptConfirmClaimWhere = (
+  orderId: string,
+  /**
+   * What the gate actually read, when the caller has it.
+   *
+   * The step pin is the ordinary guard: the row must still say what the gate saw. It cannot be
+   * written as the constant `"Delivered"` any more, because the gate reads the log's head and a
+   * column that is behind the log would refuse the very row the gate just accepted (row: a card
+   * order whose status column is behind its log refuses every delivery step). So the caller passes
+   * the step when the column agrees with the head, and nothing when it does not - in that case the
+   * version pin below is what holds the row still, and the column is not the fact being confirmed.
+   */
+  opts: { deliveryStep?: string | null; stateVersion?: number | null } = {},
+) => ({
   id: orderId,
-  deliveryStatus: "Delivered",
+  ...(opts.deliveryStep ? { deliveryStatus: opts.deliveryStep } : {}),
+  ...(typeof opts.stateVersion === "number" ? { stateVersion: opts.stateVersion } : {}),
   status: { notIn: ["Cancelled", "Paid"] },
   // Both optional columns go through `unset`. A plain `deliveryConfirmedAt: null` does not match a
   // row that was never written with the field - and checkout never writes it - so the claim matched

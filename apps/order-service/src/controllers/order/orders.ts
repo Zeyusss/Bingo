@@ -5201,10 +5201,30 @@ export const updateDeliveryStatus = async (
       }
     }
 
-    // A cancelled order stays cancelled (it may already be refunded).
+    // The step and the payment this order is actually at, from its log's head rather than from the
+    // columns. The columns can be behind the log - that is what the heal in the writer exists for -
+    // and a gate that reads them refuses every delivery step on exactly the rows the heal was built
+    // for, while permitting an out-of-order append on a row the log has already moved past. The
+    // screen a person is looking at prints the fold, so the gate reads the same answer rather than a
+    // second one that can disagree with it. The heal stays in the writer: a permission check answers,
+    // it does not write.
+    const headEvents = (await readOrderLog(prisma, orderId)).map(storedHeadlineEvent);
+    const headState = orderStateForScreen(
+      (existingOrder as any).stateProjection,
+      (existingOrder as any).stateVersion,
+      headEvents,
+    );
+    const headStatus = headState?.status ?? existingOrder.status;
+    const headDeliveryStatus = headState?.deliveryStatus ?? existingOrder.deliveryStatus ?? "Ordered";
+
+    // A cancelled order stays cancelled (it may already be refunded). Asked of the log's head as
+    // well as the column: either one saying Cancelled is the answer, because a cancellation the log
+    // recorded is a fact whether or not the column caught up.
     if (
       existingOrder.status === "Cancelled" ||
-      existingOrder.deliveryStatus === "Cancelled"
+      existingOrder.deliveryStatus === "Cancelled" ||
+      headStatus === "Cancelled" ||
+      headDeliveryStatus === "Cancelled"
     ) {
       return next(new ValidationError("This order was cancelled."));
     }
@@ -5222,7 +5242,7 @@ export const updateDeliveryStatus = async (
     const refundHolds = existingOrder.refundStatus != null;
     if (
       deliveryStatus !== "Ordered" &&
-      (refundHolds || (!isCod && existingOrder.status !== "Paid"))
+      (refundHolds || (!isCod && headStatus !== "Paid"))
     ) {
       return next(
         new ValidationError(
@@ -5237,9 +5257,9 @@ export const updateDeliveryStatus = async (
     // backwards and never a repeat. Regressing Delivered to Ordered used to
     // re-open cancellation on goods already out the door.
     const statusOrder = DELIVERY_STEP_LADDER;
-    const currentIndex = statusOrder.indexOf(
-      existingOrder.deliveryStatus || "Ordered",
-    );
+    // The step the log's head names, not the column: on a row whose column is behind, the column
+    // would accept a step the log has already passed and refuse one that is next.
+    const currentIndex = statusOrder.indexOf(headDeliveryStatus);
     const nextIndex = statusOrder.indexOf(deliveryStatus);
     // deliveryStatus is a free string in the schema, so a legacy or hand-written
     // value indexes to -1. Such an order can still move to the first step - it is
@@ -5251,7 +5271,7 @@ export const updateDeliveryStatus = async (
     if (nextIndex <= currentIndex) {
       return next(
         new ValidationError(
-          `Cannot move an order from ${currentStep ?? existingOrder.deliveryStatus} back to ${deliveryStatus}.`,
+          `Cannot move an order from ${currentStep ?? headDeliveryStatus} back to ${deliveryStatus}.`,
         ),
       );
     }
@@ -5264,7 +5284,7 @@ export const updateDeliveryStatus = async (
       return next(
         new ValidationError(
           currentStep === null
-            ? `This order's delivery status (${existingOrder.deliveryStatus}) is not a step this control knows, so the only step it can take is ${statusOrder[0]}.`
+            ? `This order's delivery status (${headDeliveryStatus}) is not a step this control knows, so the only step it can take is ${statusOrder[0]}.`
             : `Delivery moves one step at a time: this order is ${currentStep}, so the next step is ${nextStep}, not ${deliveryStatus}.`,
         ),
       );
@@ -5553,7 +5573,12 @@ export const reverseDeliveryStep = async (
           // reversal of a step that already moved.
           discriminator: `from:${current}`,
           position: "rowVersion",
-          data: { from, to, reason },
+          // `deliveryStatus` is the field the fold reads for this event (order-state.ts, the
+          // `delivery_reverted` arm): `from`/`to` are the log's own words for the pair, and a fold
+          // that had to translate them would be a second vocabulary for one fact. Without it the
+          // revert decided nothing and the log's head stayed on the step it went back from, which
+          // is what a reader of the head - the delivery gate - then answered.
+          data: { from, to, reason, deliveryStatus: to },
         },
         {
           where: {
@@ -5652,7 +5677,16 @@ export const confirmDeliveryReceived = async (
     if (!order || order.userId !== req.user.id) {
       return next(new ValidationError("Order not found."));
     }
-    if (order.deliveryStatus !== "Delivered") {
+    // The log's head, for the same reason the seller's gate reads it: the screen prints the fold, so
+    // a buyer whose parcel the log says arrived must be able to confirm it even when the column is
+    // behind.
+    const receivedHead = orderStateForScreen(
+      (order as any).stateProjection,
+      (order as any).stateVersion,
+      (await readOrderLog(prisma, orderId)).map(storedHeadlineEvent),
+    );
+    const receivedDelivery = receivedHead?.deliveryStatus ?? order.deliveryStatus;
+    if (receivedDelivery !== "Delivered") {
       return next(new ValidationError("This order has not been delivered yet."));
     }
     if (order.deliveryDisputedAt) {
@@ -5700,7 +5734,13 @@ export const confirmDeliveryReceived = async (
         data: { by: "buyer" },
       },
       {
-        where: receiptConfirmClaimWhere(orderId),
+        where: receiptConfirmClaimWhere(orderId, {
+          // The column's step only when it is the step the gate read: on a row whose column is
+          // behind the log, pinning it would refuse the row the gate just accepted, so the version
+          // is what holds the row still there.
+          deliveryStep: order.deliveryStatus === receivedDelivery ? receivedDelivery : null,
+          stateVersion: typeof (order as any).stateVersion === "number" ? (order as any).stateVersion : null,
+        }),
         data: { status: "Paid", deliveryConfirmedAt: new Date(), updatedAt: new Date() },
       },
     );
@@ -6262,7 +6302,14 @@ export const disputeDelivery = async (
     if (!order || order.userId !== req.user.id) {
       return next(new ValidationError("Order not found."));
     }
-    if (order.deliveryStatus !== "Delivered") {
+    // The log's head, the same input the confirm route and the seller's gate read.
+    const disputeHead = orderStateForScreen(
+      (order as any).stateProjection,
+      (order as any).stateVersion,
+      (await readOrderLog(prisma, orderId)).map(storedHeadlineEvent),
+    );
+    const disputeDelivery = disputeHead?.deliveryStatus ?? order.deliveryStatus;
+    if (disputeDelivery !== "Delivered") {
       return next(new ValidationError("This order has not been delivered yet."));
     }
     // Row 2561: the predicate the package owns, not a string compare. The page offers cash

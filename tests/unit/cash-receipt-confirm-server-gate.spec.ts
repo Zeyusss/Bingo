@@ -163,10 +163,14 @@ describe("the claim's own shape", () => {
     // pins hardest is the dispute: `disputeDelivery` writes `deliveryDisputedAt` and moves neither
     // the status nor the stamp, so without it a dispute committed between the read and the claim
     // leaves the where matching and stamps a disputed row Paid.
-    const where: any = receiptConfirmClaimWhere(ORDER_ID);
+    const where: any = receiptConfirmClaimWhere(ORDER_ID, { deliveryStep: "Delivered", stateVersion: 0 });
 
     expect(where.id).toBe(ORDER_ID);
+    // The step is passed in now rather than baked in: the gate reads the log's head, and a column
+    // behind the log would refuse the row the gate accepted. The handler passes it when the column
+    // agrees with the head, and the version always.
     expect(where.deliveryStatus).toBe("Delivered");
+    expect(where.stateVersion).toBe(0);
     expect(where.status).toEqual({ notIn: ["Cancelled", "Paid"] });
     // Both optional columns, both in the absent-or-null form. This case used to assert
     // `where.deliveryConfirmedAt === null`, which is the broken shape: a plain null does not match a
@@ -183,7 +187,11 @@ describe("the claim's own shape", () => {
   it("is the where the handler actually sends", async () => {
     await confirm(order({ status: "Confirmed" }));
 
-    expect(double.lastCall("orders")?.args?.where).toEqual(receiptConfirmClaimWhere(ORDER_ID));
+    // The handler's own call, with the step it read and the version it read. Asserted against the
+    // function so the two cannot drift, and the arguments are the ones the handler holds.
+    expect(double.lastCall("orders")?.args?.where).toEqual(
+      receiptConfirmClaimWhere(ORDER_ID, { deliveryStep: "Delivered", stateVersion: 0 }),
+    );
   });
 });
 
@@ -241,7 +249,9 @@ describe("the two things the buyer can still meet at the claim", () => {
     // confirmation attempt on a row somebody else already owns. Asserted on the stub's own record,
     // because every call through this client is answered by the stub and never reaches the journal.
     expect(answered).toHaveLength(1);
-    expect(answered[0]?.where).toEqual(receiptConfirmClaimWhere(ORDER_ID));
+    expect(answered[0]?.where).toEqual(
+      receiptConfirmClaimWhere(ORDER_ID, { deliveryStep: "Delivered", stateVersion: 0 }),
+    );
     // And nothing was written outside that client: a second write through the root one would not be
     // answered by the stub, so it is the double's journal that has to say so.
     expect(double.journal.filter((entry) => entry === "orders.updateMany@root")).toEqual([]);
@@ -307,5 +317,38 @@ describe("the claim against a row the app actually writes", () => {
     expect(
       storeMatches({ AND: [{ OR: [{ deliveryConfirmedAt: null }, { deliveryConfirmedAt: { isSet: false } }] }] }, rowWithoutTheKeys),
     ).toBe(true);
+  });
+});
+
+// The gate reads the log's head, the same input the seller's delivery step reads (row: a card order
+// whose status column is behind its log refuses every delivery step, and the buyer's two routes read
+// the same stale column). The screen prints the fold, so the person whose parcel the log says arrived
+// must be able to confirm it even when the column has not caught up.
+describe("the receipt confirmation reads the log's head", () => {
+  it("confirms a row whose column says Shipped while its log says delivered", async () => {
+    double.setRows("order_events", [
+      { id: "e1", orderId: ORDER_ID, seq: 1, kind: "cod_placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: {} },
+      { id: "e2", orderId: ORDER_ID, seq: 2, kind: "delivered", actorType: "seller", at: new Date("2026-12-03T10:00:00Z"), data: {} },
+    ]);
+
+    const { res, next } = await confirm(order({ deliveryStatus: "Shipped", status: "Pending" }));
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(storedOrder().deliveryConfirmedAt).toBeInstanceOf(Date);
+  });
+
+  it("still refuses a row the log also says has not arrived", async () => {
+    // The control: the head is what is read, so a log that stops at shipped refuses exactly as the
+    // column did - the change is which input is trusted, not that the gate stopped asking.
+    double.setRows("order_events", [
+      { id: "e1", orderId: ORDER_ID, seq: 1, kind: "cod_placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: {} },
+      { id: "e2", orderId: ORDER_ID, seq: 2, kind: "shipped", actorType: "seller", at: new Date("2026-12-02T10:00:00Z"), data: {} },
+    ]);
+
+    const { res, next } = await confirm(order({ deliveryStatus: "Delivered", status: "Pending" }));
+
+    expect(res.status).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/has not been delivered/) }));
   });
 });

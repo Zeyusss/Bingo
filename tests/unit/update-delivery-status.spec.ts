@@ -482,3 +482,58 @@ describe("updateDeliveryStatus when an order ships", () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 });
+
+// The gate reads the log's head, not the columns (row: a card order whose status column is behind
+// its log refuses every delivery step, so the heal never runs for the rows it was built for).
+//
+// The screen a person is looking at prints the fold. A gate that reads the column answers a
+// different question from the screen, and when the two disagree the person is lied to and cannot
+// tell which is wrong. These two cases are the shapes the drive found: a card row whose column still
+// says pending_payment while its log says the payment settled, and the same row one step later.
+describe("the delivery gate reads the log's head", () => {
+  const settledLog = [
+    { seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: {} },
+    { seq: 2, kind: "payment_settled", actorType: "provider", at: new Date("2026-12-01T10:01:00Z"), data: {} },
+  ];
+
+  it("ships a card order whose column is behind its log", async () => {
+    db.orders.findFirst.mockResolvedValue({
+      ...codOrder,
+      status: "pending_payment",
+      paymentMethod: "Credit Card",
+      deliveryStatus: "Ordered",
+    });
+    db.order_events.findMany.mockResolvedValue(settledLog);
+
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+
+    // The log says the payment settled, so the gate must not answer the column's older word.
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany).toHaveBeenCalled();
+  });
+
+  it("takes the step the log's head names, not the column's", async () => {
+    // The other half of the same wrong input: the column is behind, so it would accept a step the
+    // log has already passed. The column says Ordered, which would take Packed; the head says
+    // Shipped, so Packed is backwards and the answer is a refusal.
+    db.orders.findFirst.mockResolvedValue({
+      ...codOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      deliveryStatus: "Ordered",
+    });
+    db.order_events.findMany.mockResolvedValue([
+      ...settledLog,
+      { seq: 3, kind: "packed", actorType: "seller", at: new Date("2026-12-01T11:00:00Z"), data: {} },
+      { seq: 4, kind: "shipped", actorType: "seller", at: new Date("2026-12-02T11:00:00Z"), data: {} },
+    ]);
+
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/back to Packed/) }));
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
