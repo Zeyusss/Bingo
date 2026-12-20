@@ -184,14 +184,31 @@ it("opens with no type chosen, and will not submit one the buyer did not pick", 
 });
 
 it("tells the buyer the seller was told, and when a case can open", async () => {
+  // The unlock has to be ahead of the clock, and the day it names has to be read from it: a
+  // literal date here is a timer that reds the whole unit suite the moment the clock passes it.
   serveHelp(helpPayload({ helpRequest: {
-    sellerNotifiedAt: "2026-12-01T10:00:05Z", caseUnlockedAt: "2026-12-20T10:00:00Z",
+    sellerNotifiedAt: "2026-12-01T10:00:05Z", caseUnlockedAt: straddlingUnlock,
   } }));
 
   render(<OrderPage />);
 
   await waitFor(() =>
-    expect(screen.getByText(/The seller has been told\. A case can open on 20 Dec 2026\./)).toBeTruthy()
+    expect(screen.getByText(new RegExp(`The seller has been told\\. A case can open on ${buyerDay(straddlingUnlock)}\\.`))).toBeTruthy()
+  );
+});
+
+it("names the same day when the unlock does not straddle midnight", async () => {
+  // The case above would still pass if the sentence only ever appeared for a straddling
+  // instant, so this one takes a plain hour in the buyer's own day.
+  const sameDayUnlock = new Date(Date.now() + 3 * DAY_MS).toISOString().replace(/T.*/, "T10:00:00.000Z");
+  serveHelp(helpPayload({ helpRequest: {
+    sellerNotifiedAt: "2026-12-01T10:00:05Z", caseUnlockedAt: sameDayUnlock,
+  } }));
+
+  render(<OrderPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(new RegExp(`The seller has been told\\. A case can open on ${buyerDay(sameDayUnlock)}\\.`))).toBeTruthy()
   );
 });
 
