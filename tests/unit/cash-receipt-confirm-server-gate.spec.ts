@@ -163,7 +163,7 @@ describe("the claim's own shape", () => {
     // pins hardest is the dispute: `disputeDelivery` writes `deliveryDisputedAt` and moves neither
     // the status nor the stamp, so without it a dispute committed between the read and the claim
     // leaves the where matching and stamps a disputed row Paid.
-    const where: any = receiptConfirmClaimWhere(ORDER_ID, { deliveryStep: "Delivered", stateVersion: 0 });
+    const where: any = receiptConfirmClaimWhere(ORDER_ID, { columnDeliveryStatus: "Delivered", stateVersion: 0 });
 
     expect(where.id).toBe(ORDER_ID);
     // The step is passed in now rather than baked in: the gate reads the log's head, and a column
@@ -190,7 +190,7 @@ describe("the claim's own shape", () => {
     // The handler's own call, with the step it read and the version it read. Asserted against the
     // function so the two cannot drift, and the arguments are the ones the handler holds.
     expect(double.lastCall("orders")?.args?.where).toEqual(
-      receiptConfirmClaimWhere(ORDER_ID, { deliveryStep: "Delivered", stateVersion: 0 }),
+      receiptConfirmClaimWhere(ORDER_ID, { columnDeliveryStatus: "Delivered", stateVersion: 0 }),
     );
   });
 });
@@ -250,7 +250,7 @@ describe("the two things the buyer can still meet at the claim", () => {
     // because every call through this client is answered by the stub and never reaches the journal.
     expect(answered).toHaveLength(1);
     expect(answered[0]?.where).toEqual(
-      receiptConfirmClaimWhere(ORDER_ID, { deliveryStep: "Delivered", stateVersion: 0 }),
+      receiptConfirmClaimWhere(ORDER_ID, { columnDeliveryStatus: "Delivered", stateVersion: 0 }),
     );
     // And nothing was written outside that client: a second write through the root one would not be
     // answered by the stub, so it is the double's journal that has to say so.

@@ -5735,10 +5735,11 @@ export const confirmDeliveryReceived = async (
       },
       {
         where: receiptConfirmClaimWhere(orderId, {
-          // The column's step only when it is the step the gate read: on a row whose column is
-          // behind the log, pinning it would refuse the row the gate just accepted, so the version
-          // is what holds the row still there.
-          deliveryStep: order.deliveryStatus === receivedDelivery ? receivedDelivery : null,
+          // What the column held, not the step the gate accepted: the gate may accept on the log's
+          // head while the column lags, and the column is the fact a reversal moves underneath this
+          // write. Pinning it cannot refuse a row the gate just accepted - it is the same column at
+          // the value it was read with - and it still holds on rows whose version is null.
+          columnDeliveryStatus: order.deliveryStatus ?? null,
           stateVersion: typeof (order as any).stateVersion === "number" ? (order as any).stateVersion : null,
         }),
         data: { status: "Paid", deliveryConfirmedAt: new Date(), updatedAt: new Date() },

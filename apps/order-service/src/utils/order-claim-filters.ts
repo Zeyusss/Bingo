@@ -69,10 +69,24 @@ export const receiptConfirmClaimWhere = (
    * the step when the column agrees with the head, and nothing when it does not - in that case the
    * version pin below is what holds the row still, and the column is not the fact being confirmed.
    */
-  opts: { deliveryStep?: string | null; stateVersion?: number | null } = {},
+  opts: {
+    /**
+     * What the column held when the gate read it. Required, because it is the fact this claim can
+     * lose: the reversal path guards and moves `deliveryStatus` (`orders.ts:5561`), so a row whose
+     * step moved between the read and the write must not take a confirmation. It is a different
+     * value from the step the gate accepted - the gate may accept on the log's head while the
+     * column lags - and neither is derivable from the other, so both are named.
+     */
+    columnDeliveryStatus: string | null;
+    /** The version the read saw, when the row has one. */
+    stateVersion?: number | null;
+  },
 ) => ({
   id: orderId,
-  ...(opts.deliveryStep ? { deliveryStatus: opts.deliveryStep } : {}),
+  // The column pinned to what it held. An absent or null column is pinned with `unset`, which is the
+  // two-arm match for "not written" and "written null" - a bare `null` here is the bug this file was
+  // written about, because it matches only the explicit null and no row checkout creates.
+  ...(opts.columnDeliveryStatus ? { deliveryStatus: opts.columnDeliveryStatus } : unset("deliveryStatus")),
   ...(typeof opts.stateVersion === "number" ? { stateVersion: opts.stateVersion } : {}),
   status: { notIn: ["Cancelled", "Paid"] },
   // Both optional columns go through `unset`. A plain `deliveryConfirmedAt: null` does not match a
