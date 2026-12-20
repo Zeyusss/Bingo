@@ -248,6 +248,33 @@ describe("getRefundsNeedingAttention", () => {
     expect(row.chargebackLossMinor).toBe(30000);
   });
 
+  it("does not list a row already closed on its loss", async () => {
+    // Row 1298's close leaves the status pending by design, so the only thing that says the row is
+    // done is the stamp the close writes. Without it the row came back to the queue with its
+    // button, immediately after the click that closed it.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-3",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        total: 300,
+        refundStatus: "pending",
+        refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+        refundOwedMinor: null,
+        refundSettledMinor: 0,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 30000,
+        chargebackLossClosedAt: new Date(),
+      },
+    ]);
+
+    const res = await call();
+
+    const row = body(res).orders[0];
+    expect(row.settleKind).toBeNull();
+    expect(row.canSettle).toBe(false);
+  });
+
   it("offers no close on a lost chargeback that records no figure, because the route refuses it", async () => {
     // Row 1298, the other half. A lost chargeback with no figure on the order was listed with the
     // close control and `chargebackLossMinor: 0`, so the button posted a zero the route answers with
@@ -371,6 +398,9 @@ describe("getRefundsNeedingAttention", () => {
     expect(where.OR).toContainEqual({
       refundStatus: "pending",
       refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
+      // Row 1298: a row a person closed on its recorded loss leaves this arm. The close keeps the
+      // status pending, so the stamp is the only thing on the row that says it is done.
+      chargebackLossClosedAt: null,
     });
     expect(REFUND_QUEUE_STATUSES).toEqual(["manual", "manual_pending"]);
     // Two lists, and the difference between them is one state whose meaning differs. The
@@ -411,6 +441,8 @@ describe("getRefundsNeedingAttention", () => {
     expect(where.OR[1]).toEqual({
       refundStatus: "pending",
       refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
+      // Row 1298's clause, on the arm it belongs to; the case exclusion is what this case is about.
+      chargebackLossClosedAt: null,
       id: { notIn: ["order-refused"] },
     });
     // The case-driven arm is untouched: a decision that grants a refund still lists.
@@ -451,6 +483,9 @@ describe("getRefundsNeedingAttention", () => {
     expect(where.OR[1]).toEqual({
       refundStatus: "pending",
       refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
+      // Row 1298's clause is not an exclusion the case list adds: it belongs to the arm itself,
+      // and it is here in the case that says "no exclusion" so the two cannot be confused.
+      chargebackLossClosedAt: null,
     });
   });
 
