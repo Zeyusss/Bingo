@@ -1104,7 +1104,7 @@ describe("the filter a drift reader puts on clearedAt", () => {
 // the example unset.ts documents, and the reason this file exists.
 describe("the claim the buyer's receipt confirmation makes", () => {
   it("asks for both optional columns in the absent-or-null form", () => {
-    const where: any = receiptConfirmClaimWhere("order-1");
+    const where: any = receiptConfirmClaimWhere("order-1", { columnDeliveryStatus: "Delivered", stateVersion: 7 });
 
     expect(where.AND).toEqual([unset("deliveryConfirmedAt"), unset("deliveryDisputedAt")]);
     // No bare null on an optional column anywhere in it: that is the shape that matched nothing.
@@ -1114,11 +1114,42 @@ describe("the claim the buyer's receipt confirmation makes", () => {
   });
 
   it("keeps the guards that are not about an optional column plain", () => {
-    const where: any = receiptConfirmClaimWhere("order-1");
+    // The step pin is the column at the value the read saw - plain equality, because the column is a
+    // required column and a row always has one. The version pin beside it is conditional: it is
+    // written only when the read had a number, so a row whose column is not a number is still pinned
+    // by the step rather than left unpinned.
+    const where: any = receiptConfirmClaimWhere("order-1", { columnDeliveryStatus: "Delivered", stateVersion: 7 });
 
     expect(where.id).toBe("order-1");
     expect(where.deliveryStatus).toBe("Delivered");
+    expect(where.stateVersion).toBe(7);
     expect(where.status).toEqual({ notIn: ["Cancelled", "Paid"] });
+  });
+
+  it("pins the column without a version when the read had no number", () => {
+    const where: any = receiptConfirmClaimWhere("order-1", { columnDeliveryStatus: "Shipped", stateVersion: null });
+
+    expect(where.deliveryStatus).toBe("Shipped");
+    expect(where.stateVersion).toBeUndefined();
+  });
+
+  it("pins the column the gate read, not the step it accepted, so the lagging row still heals", () => {
+    // #2400's whole point: the gate accepts on the log's head ("Delivered") while the column lags
+    // ("Shipped"). The claim pins the column at what it held, so the write lands on that row and the
+    // heal happens - and it still refuses a row whose step was reversed after the read, because the
+    // reversal moves the same column this clause pins.
+    const where: any = receiptConfirmClaimWhere("order-1", { columnDeliveryStatus: "Shipped", stateVersion: 12 });
+
+    expect(where.deliveryStatus).toBe("Shipped");
+    expect(where.deliveryStatus).not.toBe("Delivered");
+    expect(where.stateVersion).toBe(12);
+  });
+
+  it("matches an absent column through unset rather than a bare null", () => {
+    const where: any = receiptConfirmClaimWhere("order-1", { columnDeliveryStatus: null });
+
+    expect(where.deliveryStatus).toBeUndefined();
+    expect(bareNullArms(where)).toEqual([]);
   });
 });
 
