@@ -1,7 +1,7 @@
 // A coupon use held by a checkout in progress. The point of the claim is that
 // the per-user limit is checked against uses that are in flight, not only
 // against redemptions, which are written when the money arrives.
-import { asTransactionHandle, asPrismaClient } from "../helpers/interactive-transaction-fixture";
+import { asTransactionClient, asTransactionHandle, asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 jest.mock("@packages/libs/logs/structured-logger", () => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
@@ -617,7 +617,7 @@ describe("the buyer's allowance", () => {
         return claimCouponForCheckout({
           ...base,
           sessionId,
-          prisma: asPrismaClient(tx),
+          prisma: asTransactionClient(tx),
           perUserLimit: 2,
         });
       })();
