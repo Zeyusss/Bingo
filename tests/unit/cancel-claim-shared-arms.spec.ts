@@ -7,7 +7,7 @@ import { asTransactionHandle } from "../helpers/interactive-transaction-fixture"
 // same for all of them - the row has not moved to another delivery step, no refund
 // decision is recorded on it, and the chargeback-loss shape is the one the caller read -
 // and they used to be a fallback: the option was called `guard` and its value REPLACED
-// them. The expiry door passed one, so it cancelled with no `unset("refundStatus")` at
+// them. The expiry door passed one, so it cancelled with no `refundStateAllowsCancelWhere()` at
 // all, and a row carrying a refund decision went to Cancelled.
 //
 // These cases are on the helper rather than on a door, because the trap was the helper's
@@ -21,7 +21,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import { cancelOrderClaim, cancelSafetyArms } from "../../apps/order-service/src/utils/order-cancel";
-import { unset } from "../../packages/libs/mongo/unset";
+import { refundStateAllowsCancelWhere } from "../../packages/utils/cancel-refusal";
 
 const order = {
   id: "order-1",
@@ -64,7 +64,7 @@ describe("the cancellation claim's shared arms", () => {
     const { where } = await claimWith({});
 
     expect(where.AND).toEqual(sharedArms);
-    expect(where.AND).toContainEqual(unset("refundStatus"));
+    expect(where.AND).toContainEqual(refundStateAllowsCancelWhere());
   });
 
   it("adds a caller's own condition to the shared arms instead of swapping them out", async () => {
@@ -76,7 +76,7 @@ describe("the cancellation claim's shared arms", () => {
     // ...and so is every shared arm. A substitution leaves only the caller's, which is
     // exactly what the expiry door did to a row that carried a refund decision.
     for (const arm of sharedArms) expect(where.AND).toContainEqual(arm);
-    expect(where.AND).toContainEqual(unset("refundStatus"));
+    expect(where.AND).toContainEqual(refundStateAllowsCancelWhere());
     expect(where.AND).toHaveLength(sharedArms.length + extraGuard.length);
   });
 
@@ -84,8 +84,8 @@ describe("the cancellation claim's shared arms", () => {
     // The same function the payment_intent.canceled webhook calls, so the two doors
     // cannot drift into asking the question in different words.
     expect(cancelSafetyArms({ ...order, refundStatus: "pending" } as any)).toContainEqual(
-      unset("refundStatus"),
+      refundStateAllowsCancelWhere(),
     );
-    expect(sharedArms).toContainEqual(unset("refundStatus"));
+    expect(sharedArms).toContainEqual(refundStateAllowsCancelWhere());
   });
 });

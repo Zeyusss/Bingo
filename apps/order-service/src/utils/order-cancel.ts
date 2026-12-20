@@ -28,6 +28,7 @@ import {
   chargebackLossRecordedWhere,
 } from "@packages/utils/reconciliation-chargeback";
 import { noCaseHoldsTheMoney } from "./case-rules";
+import { refundStateAllowsCancelWhere } from "@packages/utils/cancel-refusal";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "./payment-method";
 import { orderTotalMinor, sameNumberAsRead } from "./order-refund-record";
 import { giveBackCouponUse } from "./coupon-claim";
@@ -49,8 +50,8 @@ export type CancelableOrder = {
   // compile time. Required makes that a type error instead.
   refundSettledMinor: number | null;
   paymentMethod?: string | null;
-  // Pinned by the claim's `unset("refundStatus")` arm, so a fixture may carry it and the
-  // object handed to this function has to be allowed to name it.
+  // Pinned by the claim's refund-state arm, so a fixture may carry it and the object
+  // handed to this function has to be allowed to name it.
   refundStatus?: string | null;
   // The loss the close records. Read by the claim because the shape it writes depends on it:
   // a lost payment owes nothing, so the claim must not queue a refund on it.
@@ -75,8 +76,9 @@ export type CancelableOrder = {
  * that closes a session whose payment intent was cancelled - must ask the same four
  * questions in the same words. A second copy of them is a second answer.
  *
- * The four: the row has not moved to another delivery step since it was read, no
- * refund decision is recorded on it, the chargeback-loss shape is the one the caller
+ * The four: the row has not moved to another delivery step since it was read, no refund that
+ * could still move money (or already did) is recorded on it, the chargeback-loss shape is the
+ * one the caller
  * read, and no case holds its money. The third matters because a loss landing between
  * the read and the write makes the row a different row, and the shape the write
  * produces was decided from the one that was read. The fourth matters for the same
@@ -96,7 +98,13 @@ export const cancelSafetyArms = (order: {
   chargebackLostMinor?: number | null;
 }): Record<string, any>[] => [
   order.deliveryStatus ? { deliveryStatus: order.deliveryStatus } : unset("deliveryStatus"),
-  unset("refundStatus"),
+  // No refund that could still move money, and none that already did. The arm used to be
+  // `unset("refundStatus")`, which matches null and absent only, so a row whose last attempt
+  // the provider refused (`failed`) was refused a cancellation for ever - and that state is the
+  // record of an attempt that produced no money (row 1462). `refundStateAllowsCancelWhere` is
+  // the same rule the route's read applies, so the door and the write cannot disagree about
+  // which states may be overwritten by the "pending" this claim writes.
+  refundStateAllowsCancelWhere(),
   chargebackLossRecorded(order) ? chargebackLossRecordedWhere() : chargebackLossAbsentWhere(),
   // A nested AND rather than the two clauses spread in: noCaseHoldsTheMoney is the one
   // definition of the question, and it is what every unattended close already carries.

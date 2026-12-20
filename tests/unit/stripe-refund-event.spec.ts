@@ -1605,8 +1605,14 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
     // status alone.
     expect(closeCall[0].where.id).toBe("o1");
     expect(closeCall[0].where.status).toBe("pending_payment");
+    // The arm is written out here rather than built from the helper, because an
+    // assertion that calls the code it checks cannot fail: it passes whatever the
+    // helper says, including a shape this door must not carry. The third arm is the
+    // cancel cut's own change - a Paid order whose last refund attempt wrote "failed"
+    // is cancellable again - and it is spelled as a literal for the same reason the
+    // other two are.
     expect(closeCall[0].where.AND).toContainEqual({
-      OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }],
+      OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }, { refundStatus: "failed" }],
     });
     expect(releaseReservation).toHaveBeenCalledWith({
       sessionId: "sess-1",

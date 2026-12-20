@@ -76,6 +76,7 @@ import {
   chargebackLossAbsentWhere,
   chargebackLossRecordedWhere,
 } from "@packages/utils/reconciliation-chargeback";
+import { refundStateAllowsCancelWhere } from "@packages/utils/cancel-refusal";
 
 const db = prisma as any;
 const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
@@ -315,7 +316,9 @@ describe("cancelOrder", () => {
     expect(where.AND).toEqual(
       expect.arrayContaining([
         { deliveryStatus: "Ordered" },
-        { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+        // The refund-state arm, which now also admits a `failed` attempt (row 1462) - a state
+        // that moved no money, so the cancellation may claim over it and queue the refund.
+        refundStateAllowsCancelWhere(),
         // The loss question is part of the claim too: a loss landing between the
         // read and the write makes this row a different row, and this write must
         // not queue a refund on it.
