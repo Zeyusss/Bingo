@@ -12,7 +12,6 @@ import {
   hasReleaseRefusal,
   isKnownReleaseRefusalReason,
   releaseRefusalCase,
-  releaseRefusalOrderLabel,
   releaseRefusalOrigin,
   releaseRefusalSentence,
   releaseRefusalWhen,
@@ -138,13 +137,3 @@ describe("the code, the case and the moment", () => {
   });
 });
 
-describe("the order the line belongs to", () => {
-  it("prints the id the queue's own column prints", () => {
-    expect(releaseRefusalOrderLabel("6512a1b2c3d4e5f607182901")).toBe("#182901");
-  });
-
-  it("prints nothing when the row has no id", () => {
-    expect(releaseRefusalOrderLabel(null)).toBe("");
-    expect(releaseRefusalOrderLabel("  ")).toBe("");
-  });
-});

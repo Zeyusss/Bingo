@@ -107,6 +107,26 @@ it("refuses a second case once the order's case has been decided", async () => {
   expect(body.unlockAt).toBeNull();
 });
 
+it("treats an order whose only case was closed as already decided", async () => {
+  // `closed` is the other state that ends a case, and it is the one a read keyed on `decided`
+  // alone misses: the buyer would be told no case exists and a second one would open over an
+  // order whose question was answered. Both handlers read the pair through one helper, so this
+  // case is what makes dropping `closed` from that list visible - the mock answers only when the
+  // where actually asks for it.
+  prisma.help_requests.findFirst.mockResolvedValue(helpRequest(at(0)));
+  prisma.order_cases.findFirst.mockImplementation(async ({ where }: any) => {
+    const statuses: string[] = where?.status?.in ?? [];
+    return statuses.includes("closed")
+      ? { id: "case-1", status: "closed", decidedAt: at(DAY) }
+      : null;
+  });
+
+  const body = await read();
+
+  expect(body.canOpenCase).toBe(false);
+  expect(body.reason).toBe("case_already_decided");
+});
+
 it("tells the buyer the case was decided on the request that opened it", async () => {
   // The path a buyer takes by opening the order page after a decision, with no fresh
   // message: the latest request is the one that opened the case, so it carries

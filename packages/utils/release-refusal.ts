@@ -104,12 +104,6 @@ export const releaseRefusalWhen = (at?: string | Date | null): string => {
   });
 };
 
-/** "#3F9A21": the order the line belongs to, in the tail the table prints. */
-export const releaseRefusalOrderLabel = (orderId?: string | null): string => {
-  const id = (orderId ?? "").trim();
-  return id ? `#${id.slice(-6).toUpperCase()}` : "";
-};
-
 /**
  * The code, the case and the moment, on one line:
  * "code: fee_marker_missing - case #3F9A21 - 8 Dec 2026, 21:12".

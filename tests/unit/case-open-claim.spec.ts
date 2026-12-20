@@ -152,6 +152,26 @@ beforeEach(() => {
   prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(tx)));
 });
 
+it("refuses a second case when the order's only case was closed", async () => {
+  // The other half of the pair both handlers read: a closed case ends the question as a decided
+  // one does, so the open route has to answer `case_already_decided` rather than opening a second
+  // case over it. The mock answers only when the where asks for `closed`, which is what makes the
+  // shared list's contents visible to this path as well as to the read path.
+  prisma.order_cases.findFirst.mockImplementation(async ({ where }: any) => {
+    const statuses: string[] = where?.status?.in ?? [];
+    return statuses.includes("closed")
+      ? { id: "case-1", status: "closed", decidedAt: new Date("2026-12-01T00:00:00Z") }
+      : null;
+  });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(JSON.stringify(res.json.mock.calls[0]?.[0] ?? {})).toContain("already has a case that was decided");
+  expect(tx.order_cases.create).not.toHaveBeenCalled();
+});
+
 it("opens the case and claims the request with it", async () => {
   const res = makeRes();
   await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);

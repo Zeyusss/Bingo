@@ -27,6 +27,7 @@ import {
   refundLimitAtForOrder,
   canTransition,
   buyerReasonSentence,
+  DECIDED_CASE_STATUSES,
 } from "../../utils/case-rules";
 import { findOrderCaseId, findOrderCasesWithStatus, helpRequestRefusal, orderReturnWindowDays } from "../../utils/order-support";
 import { countOrderCasesWhere, readWaitingCaseIds } from "../../utils/order-case-rows";
@@ -262,6 +263,43 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
   }
 };
 
+/**
+ * The open case and the decided case an order holds, read once for both handlers that ask.
+ *
+ * `getHelpRequest` and `openCase` carried these thirteen lines byte for byte, including the comment
+ * above them, so "already decided" was decided in two places: adding a status to one list and not
+ * the other would have one handler answer "already decided" while the other refused with
+ * `case_already_open`, on one order, with both comments still claiming to describe one rule.
+ *
+ * The list itself is not restated here: it is `DECIDED_CASE_STATUSES` in `case-rules.ts`, beside the
+ * rule that reads it, and both handlers now resolve through that name. Writing the pair out in this
+ * helper would have moved the drift one level down rather than removing it - a maintainer editing
+ * the constant would have left both routes on the old pair, and no case could see it.
+ *
+ * The typed read misses a row whose orderId is a plain string - six live rows hold one, and the
+ * partial unique index does not catch the second open either, because it treats a string key and an
+ * ObjectId key as different entries. So the miss is asked again in the database's own types. The
+ * common path on these routes is an order with NO case, which is also a miss: it pays two extra
+ * aggregates, one per gate, not four, because the findMany behind them is skipped when the id list
+ * comes back empty. Said plainly because the earlier version of this comment claimed the common
+ * path cost nothing, and it does not.
+ */
+const orderCaseReads = async (orderId: string, typedOpenCase: any) => {
+  const openCase =
+    typedOpenCase ??
+    ((await findOrderCasesWithStatus(orderId, ["open", "awaiting_seller"])).sort(byOpenedAtAsc)[0] ?? null);
+  // Row 1185: the order's decided case, so a second one cannot open over a question already
+  // answered. Read here rather than inside the rule, which is pure.
+  const typedDecidedCase = await prisma.order_cases.findFirst({
+    where: { orderId, status: { in: [...DECIDED_CASE_STATUSES] } },
+    orderBy: { decidedAt: "desc" },
+  });
+  const decidedCase =
+    typedDecidedCase ??
+    ((await findOrderCasesWithStatus(orderId, [...DECIDED_CASE_STATUSES])).sort(byDecidedAtDesc)[0] ?? null);
+  return { openCase, decidedCase };
+};
+
 export const getHelpRequest = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = (req as any).user?.id;
@@ -298,25 +336,7 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
     const typedOpenCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
-    // The typed read misses a row whose orderId is a plain string - six live rows hold one,
-    // and the partial unique index does not catch the second open either, because it treats a
-    // string key and an ObjectId key as different entries. So the miss is asked again in the
-    // database's own types. The common path on this route is an order with NO case, which is
-    // also a miss: it pays two extra aggregates, one per gate, not four, because the findMany
-    // behind them is skipped when the id list comes back empty. Said plainly because the
-    // earlier version of this comment claimed the common path cost nothing, and it does not.
-    const openCase =
-      typedOpenCase ??
-      ((await findOrderCasesWithStatus(order.id, ["open", "awaiting_seller"])).sort(byOpenedAtAsc)[0] ?? null);
-    // Row 1185: the order's decided case, so a second one cannot open over a question
-    // already answered. Read here rather than inside the rule, which is pure.
-    const typedDecidedCase = await prisma.order_cases.findFirst({
-      where: { orderId: order.id, status: { in: ["decided", "closed"] } },
-      orderBy: { decidedAt: "desc" },
-    });
-    const decidedCase =
-      typedDecidedCase ??
-      ((await findOrderCasesWithStatus(order.id, ["decided", "closed"])).sort(byDecidedAtDesc)[0] ?? null);
+    const { openCase, decidedCase } = await orderCaseReads(order.id, typedOpenCase);
     const eligibility = caseEligibility({
       order,
       helpRequest,
@@ -904,25 +924,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
     const typedOpenCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
-    // The typed read misses a row whose orderId is a plain string - six live rows hold one,
-    // and the partial unique index does not catch the second open either, because it treats a
-    // string key and an ObjectId key as different entries. So the miss is asked again in the
-    // database's own types. The common path on this route is an order with NO case, which is
-    // also a miss: it pays two extra aggregates, one per gate, not four, because the findMany
-    // behind them is skipped when the id list comes back empty. Said plainly because the
-    // earlier version of this comment claimed the common path cost nothing, and it does not.
-    const openCase =
-      typedOpenCase ??
-      ((await findOrderCasesWithStatus(order.id, ["open", "awaiting_seller"])).sort(byOpenedAtAsc)[0] ?? null);
-    // Row 1185: the order's decided case, so a second one cannot open over a question
-    // already answered. Read here rather than inside the rule, which is pure.
-    const typedDecidedCase = await prisma.order_cases.findFirst({
-      where: { orderId: order.id, status: { in: ["decided", "closed"] } },
-      orderBy: { decidedAt: "desc" },
-    });
-    const decidedCase =
-      typedDecidedCase ??
-      ((await findOrderCasesWithStatus(order.id, ["decided", "closed"])).sort(byDecidedAtDesc)[0] ?? null);
+    const { openCase, decidedCase } = await orderCaseReads(order.id, typedOpenCase);
     const returnWindowDays = await orderReturnWindowDays(order.id);
     const eligibility = caseEligibility({
       order,
