@@ -97,11 +97,12 @@ it("treats a real zero as an answer, and does not resurrect the old count afterw
   // The buyer read everything: zero is a fact about the inbox, not an absence of one.
   getMock.mockResolvedValueOnce({ data: { meta: { unreadCount: 0 }, data: [] } });
   await client.refetchQueries({ queryKey: ["unread-notifications"] });
-  await new Promise((r) => setTimeout(r, 50));
-  expect(badge()).toBeNull();
+  await waitFor(() => expect(badge()).toBeNull());
   expect(described()).toBeNull();
-  // And the clearing is a change, so it is spoken.
-  expect(announced()).toBe("No unread notifications");
+  // And the clearing is a change, so it is spoken. Waited for rather than slept on: this assertion
+  // used to follow a fixed 50 ms and read the live region synchronously, which passes on an idle
+  // runner and fails on a loaded one - measured at six concurrent runs of this file, four red.
+  await waitFor(() => expect(announced()).toBe("No unread notifications"));
 
   // And a read that answers nothing after that keeps the zero, not the three. This is the
   // half a truthiness check breaks: `if (count) remember(count)` skips the zero, and the old
@@ -132,15 +133,15 @@ it("does not announce the first count, and announces every change after it", asy
 
   getMock.mockResolvedValueOnce({ data: { meta: { unreadCount: 4 }, data: [] } });
   await client.refetchQueries({ queryKey: ["unread-notifications"] });
-  await new Promise((r) => setTimeout(r, 50));
-  expect(badgeText()).toBe("4");
-  expect(announced()).toBe("4 unread notifications");
+  await waitFor(() => expect(badgeText()).toBe("4"));
+  // Same wait as the zero case: the live region is written by an effect, so it lands a render
+  // after the badge does.
+  await waitFor(() => expect(announced()).toBe("4 unread notifications"));
 
   // And a change back down is a change: one is not silent because it is smaller.
   getMock.mockResolvedValueOnce({ data: { meta: { unreadCount: 1 }, data: [] } });
   await client.refetchQueries({ queryKey: ["unread-notifications"] });
-  await new Promise((r) => setTimeout(r, 50));
-  expect(announced()).toBe("1 unread notification");
+  await waitFor(() => expect(announced()).toBe("1 unread notification"));
 });
 
 it("describes the count on the bell itself, so it can be asked for rather than only heard", async () => {
