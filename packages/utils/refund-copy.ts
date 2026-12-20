@@ -870,6 +870,28 @@ export const PART_REFUND_HAND_STATE_SENTENCE = "Part of this order is paid back 
 export const partialRefundSentence = (settled: string, total: string): string =>
   `${settled} of ${total} has been refunded.`;
 
+/**
+ * The sentence for a settled part whose remainder nobody could read.
+ *
+ * The settled figure is true and stays in front of it. What the row cannot say is whether
+ * anything more came back, so it says that and only that: no active checking, no team taking
+ * over, no amount still owed and no date. Each of those would be a claim the row does not
+ * carry - the provider could not be read, which is a fact about the check rather than about
+ * the money.
+ */
+export const PARTIAL_REFUND_UNCONFIRMED_LINE =
+  "We haven't been able to confirm whether any more of this order has been refunded.";
+
+/**
+ * The waiting window, said about the money that has actually been refunded.
+ *
+ * The plain note has no subject: under a row whose remainder is unread, its "it" can only be
+ * the whole order, so the window reads as a promise about money nobody confirmed. Naming the
+ * amount keeps it about the refund that was issued.
+ */
+export const partialRefundIssuedNote = (settled: string): string =>
+  `The ${settled} that has been refunded can take ${REFUND_WAITING_TIME} to appear in your bank or wallet, depending on your provider.`;
+
 /** Confirmed amount without a comparison or a statement window. */
 export const refundedAmountSentence = (settled: string): string => `${settled} has been refunded.`;
 

@@ -735,6 +735,9 @@ const page = () => {
         // windows read `refund_pending`, and the sentences differ. `manual_pending` only - a `manual`
         // row may still have the provider in flight, and the log outranks the column there.
         refundHandPaid,
+        // The provider could not be read while the log still calls the refund partial. The fold has
+        // no arm for the pair, so the page passes the column and the state module stops at the part.
+        refundUnconfirmed: order.refundStatus === "unverified",
         refundAmountReplacesRefusal: replacesRefusal,
         // Which refund-sweep guard has stopped this row being asked again. The state cannot
         // carry it - the guards are columns the log never sees - so the sentence that says

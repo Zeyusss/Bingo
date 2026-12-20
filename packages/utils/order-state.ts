@@ -2,7 +2,9 @@ import {
   UNVERIFIED_CASE_HOLD,
   UNVERIFIED_DISPUTE_STAMP,
   handRefundOverPartialLine,
+  partialRefundIssuedNote,
   partialRefundNote,
+  PARTIAL_REFUND_UNCONFIRMED_LINE,
   partialRefundSentence,
   partialRefundWithoutAmount,
   refundLineFor, CHARGEBACK_LOST_LINE,
@@ -1355,6 +1357,18 @@ export type OrderStatusContext = {
    * order-page-cancelled-state.spec.tsx, and widening this to `manual` reverses it.
    */
   refundHandPaid?: boolean;
+  /**
+   * The row's own `refundStatus` says the provider could not be read, and the fold still calls the
+   * refund partial.
+   *
+   * The two facts are not in conflict: the log knows part of the money came back, and the column
+   * says nobody could ask the provider about the rest. The log has no arm for that pair - it folds
+   * to `partly_refunded` and prints the settled figure as the whole of what is known - so the
+   * column is passed in, the same way `refundHandPaid` is, and the arm below stops at the part.
+   * Without it the page shows a settled figure and a bank window under it with nothing saying the
+   * remainder was never confirmed, which reads as a refund on its way.
+   */
+  refundUnconfirmed?: boolean;
   /** The order page is printing the confirmed amount instead of its case refusal. */
   refundAmountReplacesRefusal?: boolean;
   /**
@@ -1503,6 +1517,19 @@ const moneyLineOf = (
         // whole-order sentence is the true one, and "500.00 EGP of 500.00 EGP has been
         // refunded" is arithmetic on a money line.
         return [refundLineFor("refunded", ctx.refundMethod ?? "card", { moneyBack: true })];
+      }
+      const settled = formatEgp(refundedMinor / 100);
+      // The window names the settled amount rather than "it", because the line above it in this
+      // state is about the part of the order that has not been confirmed: an unanchored window sat
+      // under the unconfirmed line and read as a promise about the rest. The words of the promise
+      // live once, in refund-copy, and a spec counts them across the tree - they are not spelled
+      // here.
+      if (ctx.refundUnconfirmed) {
+        return [
+          partialRefundSentence(settled, formatEgp(totalMinor / 100)),
+          PARTIAL_REFUND_UNCONFIRMED_LINE,
+          ...(ctx.refundMethod === "cash" || ctx.refundHandPaid ? [] : [partialRefundIssuedNote(settled)]),
+        ];
       }
       return [
         partialRefundSentence(formatEgp(refundedMinor / 100), formatEgp(totalMinor / 100)),
