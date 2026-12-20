@@ -2796,3 +2796,75 @@ describe("two decisions on one order", () => {
     expect(balance.refundReservedMinor).toBe(5000);
   }, 30000);
 });
+
+// The reserved-refund hold over both id forms a live database holds.
+//
+// `orders._id` is `@db.ObjectId` in the schema, and live rows carry the plain string too - a restore
+// or an old deploy leaves them. The hold finds its orders by a raw pipeline (because Prisma cannot
+// express `$in: [{ $oid }, string]` on an ObjectId field) and then reads those orders through the
+// typed select. Whether that second read finds the string-typed order is the question, and it cannot
+// be answered by a mock: the mock would be answering both pipelines, so the case would be about the
+// mock. One shop, one order of each form, both holding a refund - the hold must cover both.
+describe("the reserved-refund hold over both order id forms", () => {
+  it("holds the share of a string-typed order as well as an ObjectId-typed one", async () => {
+    const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
+    const fresh = await makeShop();
+    // The order the app writes: `_id` typed ObjectId, earning written by the writer itself.
+    const typedOrder = await makeOrder({ shopId: fresh.shopId });
+    await syncSellerLedgerForOrder(typedOrder);
+    // A settled portion as well as a reserved one, so the figure depends on more than one column: a
+    // projection that loses `refundSettledMinor` reads it as zero and the hold changes, which is what
+    // makes the pinned number below a check on the projection rather than on the fixture.
+    await setOrder(typedOrder, {
+      refundStatus: "manual_pending",
+      refundedMinor: 20000,
+      refundSettledMinor: 10000,
+    });
+    const oneOrder = await writer.reservedRefundHoldMinorForShop(fresh.shopId);
+    // The typed-only figure, pinned: it is what this shop held before the raw read replaced the typed
+    // one, measured on master at 18000 for these numbers. A read that loses a column does not throw -
+    // the planner answers undefined and the hold shrinks - so this is the case that catches a
+    // projection drifting from ORDER_LEDGER_SELECT, and the both-forms case below catches the
+    // population. Both, or neither is worth having.
+    expect(oneOrder).toBe(18000);
+
+    // The order a restore leaves: `_id` is the plain string, the shop the same ObjectId.
+    const stringOrder = hexId();
+    await insert("orders", {
+      _id: stringOrder,
+      shopId: { $oid: fresh.shopId },
+      userId: { $oid: hexId() },
+      products: [],
+      total: 500,
+      status: "Paid",
+      paymentMethod: "Card",
+      platformFeeMinor: 5000,
+      deliveryStatus: "Delivered",
+      deliveredAt: { $date: "2026-11-25T10:00:00Z" },
+      isDeleted: false,
+      refundStatus: "manual_pending",
+      refundedMinor: 20000,
+      refundSettledMinor: 10000,
+      createdAt: { $date: new Date().toISOString() },
+      updatedAt: { $date: new Date().toISOString() },
+    });
+    // Its earning, cloned from the typed order's own rows so the two orders differ in exactly one
+    // thing - the type of the id - and the hold is the only figure that can move.
+    const cloned = await prisma.$runCommandRaw({
+      find: "ledger_entries",
+      filter: { orderId: { $oid: typedOrder } },
+    });
+    const rows = (cloned as any).cursor.firstBatch as Array<Record<string, any>>;
+    expect(rows.length).toBeGreaterThan(0);
+    await prisma.$runCommandRaw({
+      insert: "ledger_entries",
+      documents: rows.map((row) => {
+        const { _id, ...rest } = row;
+        return { ...rest, _id: { $oid: hexId() }, orderId: stringOrder, idempotencyKey: `${stringOrder}:${rest.idempotencyKey}` };
+      }),
+    });
+
+    const both = await writer.reservedRefundHoldMinorForShop(fresh.shopId);
+    expect(both).toBe(oneOrder * 2);
+  }, 30000);
+});

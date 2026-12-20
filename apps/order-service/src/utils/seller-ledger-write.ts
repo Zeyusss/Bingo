@@ -91,6 +91,32 @@ export const ORDER_LEDGER_SELECT = {
   cashRemittedAt: true,
 } as const;
 
+/**
+ * The `$project` for `ORDER_LEDGER_SELECT`, derived from it rather than written out.
+ *
+ * The orders are read two ways in this file: typed through the select, and raw where Prisma cannot
+ * express the match (an `@db.ObjectId` column holding both an ObjectId and a plain string). The raw
+ * read needs a projection, and a hand-written one is a second copy that drifts - in the direction
+ * that must never happen, because a column missing from the projection is a column the planner reads
+ * as undefined. So it is computed from the select itself: a field added there cannot be missing here.
+ * `id` becomes `_id` because that is what the document calls it.
+ */
+export const orderLedgerProjection = (): Record<string, 1> => {
+  const projection: Record<string, 1> = { _id: 1 };
+  for (const key of Object.keys(ORDER_LEDGER_SELECT)) {
+    if (key === "id") continue;
+    projection[key] = 1;
+  }
+  return projection;
+};
+
+/** One order from the raw read, in the shape the typed select returns it. */
+const orderFromRawDocument = (document: Record<string, any>): OrderForLedger => {
+  const parsed = parseMongoValue(document) as Record<string, any>;
+  const { _id, ...rest } = parsed;
+  return { ...rest, id: String(_id ?? "") } as OrderForLedger;
+};
+
 const isDuplicateKey = (error: any): boolean =>
   error?.code === "P2002" ||
   // Prisma reports the Mongo connector's E11000 as a P2002, but a raw write or a
@@ -1268,10 +1294,14 @@ export const reservedRefundHoldMinorForShop = async (
   // builds, the idiom this service already uses on order_cases, order_events and the ledger
   // rows below.
   //
-  // The ids only. The orders themselves are then read through the typed select above, so this
-  // function keeps one projection list: a raw `$project` of ORDER_LEDGER_SELECT would be a
-  // second copy of it, and the comment on that list says why a column missing from it is the
-  // one direction that must never happen.
+  // The ids only here, and the orders themselves read raw through `orderLedgerProjection()`: the
+  // typed read that used to follow dropped every order whose `_id` is a plain string, because the
+  // client casts each id in `{ id: { in: [...] } }` to an ObjectId - so the pipeline found both forms
+  // and the read after it kept one. Measured: a shop holding one order of each form held 18000 of the
+  // 36000 it owes, and a seller could withdraw against money a refund had reserved.
+  //
+  // The projection is derived from ORDER_LEDGER_SELECT rather than written out, so the one list still
+  // names what is read and a column added to it cannot be missing from the read.
   const rawOrderIds = await client.orders.aggregateRaw({
     pipeline: [
       {
@@ -1290,10 +1320,18 @@ export const reservedRefundHoldMinorForShop = async (
     .map((row) => String((parseMongoValue(row) as Record<string, any>)?._id ?? ""))
     .filter(Boolean);
   if (orderIds.length === 0) return 0;
-  const orders = (await client.orders.findMany({
-    where: { id: { in: orderIds } },
-    select: ORDER_LEDGER_SELECT,
-  })) as OrderForLedger[];
+  // Both forms in the match, for the reason the id pipeline above uses `orderIdEitherType`: the
+  // document's `_id` is an ObjectId on rows the app wrote and a plain string on rows a restore left.
+  const rawOrders = await client.orders.aggregateRaw({
+    pipeline: [
+      { $match: { _id: { $in: orderIds.flatMap((id) => [{ $oid: id }, id]) } } },
+      { $project: orderLedgerProjection() },
+    ],
+  });
+  if (!Array.isArray(rawOrders)) {
+    throw new Error(`orders for shop ${shopId}: the second read was not a list of rows`);
+  }
+  const orders = (rawOrders as any[]).map((row) => orderFromRawDocument(row as Record<string, any>));
   if (orders.length === 0) return 0;
 
   // Both types, because `ledger_entries.shopId` is `@db.ObjectId` and live rows hold the plain

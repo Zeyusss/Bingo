@@ -14,7 +14,11 @@
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 
 import { orderIdEitherType } from "@packages/utils/order-case-rows";
-import { reservedRefundHoldMinorForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
+import {
+  ORDER_LEDGER_SELECT,
+  orderLedgerProjection,
+  reservedRefundHoldMinorForShop,
+} from "../../apps/order-service/src/utils/seller-ledger-write";
 
 const SHOP = "64b7f0f0f0f0f0f0f0f0f0f0";
 
@@ -41,7 +45,44 @@ it("asks for the shop's orders in both key forms, through the shared helper", as
   // The reservation states still narrow the read, so this is the hold's population and not the shop.
   expect(Array.isArray(pipeline[0].$match.refundStatus.$in)).toBe(true);
   expect(pipeline[0].$match.refundStatus.$in.length).toBeGreaterThan(0);
-  // The ids only: the orders themselves come back through the typed select, so there is one
-  // projection list in this function rather than a raw second copy of it.
+  // The ids only. The orders themselves are read raw through `orderLedgerProjection()`, which is
+  // computed from ORDER_LEDGER_SELECT rather than written out - the one projection list still names
+  // what is read, and a column added to it cannot be missing from the read. The typed read that used
+  // to follow this pipeline dropped every order whose `_id` is a plain string: the client casts each
+  // id in `{ id: { in: [...] } }` to an ObjectId, so the pipeline found both forms and the read after
+  // it kept one. That is the integration case in seller-wallet-ledger.spec.ts, over a real database.
   expect(pipeline[1]).toEqual({ $project: { _id: 1 } });
+});
+
+// The raw orders read needs a `$project` of its own, and a hand-written one is a second copy of
+// ORDER_LEDGER_SELECT that drifts in the direction that must never happen: the planner reads a
+// missing column as undefined and the hold shrinks, which is money a seller can withdraw against a
+// refund that has reserved it. These two pin the derivation rather than trusting the comment.
+it("projects every column the select names, and the document id under its own name", () => {
+  const projection = orderLedgerProjection();
+  const missing = Object.keys(ORDER_LEDGER_SELECT).filter((key) =>
+    key === "id" ? !("_id" in projection) : !(key in projection),
+  );
+  expect(missing).toEqual([]);
+  // And nothing invented: a projected column the select does not name is a second list growing back.
+  const extra = Object.keys(projection).filter(
+    (key) => key !== "_id" && !(key in ORDER_LEDGER_SELECT),
+  );
+  expect(extra).toEqual([]);
+});
+
+it("names the columns the hold is priced from, so a rename here is a red rather than a quieter hold", () => {
+  // Not every column, only the ones whose absence changes the figure. A rename in the select would
+  // otherwise keep both lists in step and still lose the arithmetic it was there for.
+  const projection = orderLedgerProjection();
+  for (const key of [
+    "refundedMinor",
+    "refundSettledMinor",
+    "platformFeeMinor",
+    "total",
+    "status",
+    "fundsHeldBy",
+  ]) {
+    expect(projection).toHaveProperty(key, 1);
+  }
 });
