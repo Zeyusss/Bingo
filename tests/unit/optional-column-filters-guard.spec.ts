@@ -85,3 +85,39 @@ describe("optional-column filter guard", () => {
     expect(stdout).toContain("dead allow-list entry");
   });
 });
+
+// The census: what the walk met, and what it could not follow. The skips are not findings - a
+// clause built another way is out of scope on purpose, and a guard that reds on a legitimate
+// builder is a guard that gets switched off - but they are printed with their file and line, so
+// the population is in the run's output instead of in nobody's notes.
+describe("the census the guard prints", () => {
+  it("counts what it read, and says so on one line", () => {
+    const { code, stdout } = run({ "apps/x/orders.ts": PAIRED });
+    expect(code).toBe(0);
+    expect(stdout).toMatch(/\d+ file\(s\) read/);
+    expect(stdout).toMatch(/\d+ where: site\(s\)/);
+    expect(stdout).toMatch(/\d+ not followed/);
+  });
+
+  it("names a site it cannot follow instead of passing over it, and does not fail on it", () => {
+    // A `where:` whose value is a call is the shape a new builder takes when it is not a literal in
+    // the file that calls it. Out of scope, counted, and named - which is the whole point: the run
+    // that reads it says so.
+    // A followed clause beside it, because a tree with nothing followed is the other refusal: this
+    // case is about the skip being named, not about measuring nothing.
+    const { code, stdout } = run({
+      "apps/x/orders.ts": `${PAIRED}\nexport const read = (db) => db.orders.findMany({ where: buildOrderWhere(1) });\n`,
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain("out of scope and not findings");
+    expect(stdout).toMatch(/unread: apps\/x\/orders\.ts:\d+ where: buildOrderWhere\(1\)/);
+  });
+
+  it("refuses a run that measured nothing, rather than reporting a clean tree", () => {
+    // Zero files read is what a moved root or a changed extension looks like from here, and zero
+    // findings from zero files is not a green run.
+    const { code, stdout } = run({});
+    expect(code).toBe(2);
+    expect(stdout).toContain("measured nothing");
+  });
+});
