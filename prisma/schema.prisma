@@ -2285,12 +2285,19 @@ model payment_drifts {
   // Replaced on every restatement, like the figures: this row is the payment's current state, not a
   // log, and a refund the provider no longer names is one this row must not go on naming.
   //
-  // No `@default([])`, on purpose. A default would make a row stamped before this column existed read
-  // back as an empty list, and an empty list here means "nothing was named when this row was written" -
-  // the provider named no refund, or its list could not be read. Those are not the same fact as "no
-  // refund moved", so the column must not manufacture one for rows nobody asked about. Absent reads as
-  // absent; a row created while the list could not be read carries an empty list and says nothing, and
-  // a row that already held ids is never emptied by an unreadable list - the update omits the field.
+  // An empty list means "nothing named here" and nothing finer than that. Measured on @prisma/client
+  // 6.13.0 against mongod 8.2.11 on a replica set, reading the raw documents back through
+  // `$runCommandRaw`: a document with no `refundIds` field at all reads through Prisma as `[]`, key
+  // present, and an update that omits the field leaves the document without it while the read still
+  // answers `[]`. So a reader cannot tell a row stamped before this column existed from one the
+  // provider answered about with no refunds, and no reader needs to - the clear treats both as "no id
+  // to record". An earlier version of this comment claimed the opposite and was wrong; it was
+  // corrected against the client, not reasoned about.
+  //
+  // The distinction that IS kept is on the write side, and it is the one that matters: an update that
+  // omits `refundIds` leaves a list a previous event recorded untouched, while `{ set: [...] }`
+  // replaces it. That is why the restatement omits the field when the refund list could not be read,
+  // rather than setting it to empty.
   refundIds       String[]
   stampedAt       DateTime @default(now())
   // Set by the admin clear. A cleared row is a person's answer, so it stops holding cases; the
