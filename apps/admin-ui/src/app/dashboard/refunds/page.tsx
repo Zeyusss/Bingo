@@ -133,10 +133,12 @@ const RefundsNeedingAttentionPage = () => {
     }
     setRecordingOwed(row.id);
     try {
-      await axiosInstance.post(
-        `/order/api/cases/${row.openCaseId}/clear-unattributed`,
-        { amountMinor: 0, refundOwedMinor: owedMinor },
-        { requestOptions: { quiet: true } },
+      await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(
+          `/order/api/cases/${row.openCaseId}/clear-unattributed`,
+          { amountMinor: 0, refundOwedMinor: owedMinor },
+          { requestOptions: { quiet: true } },
+        )
       );
       await load(page);
       setNotice("The amount this order still owes is recorded, and the unattributed mark is cleared.");

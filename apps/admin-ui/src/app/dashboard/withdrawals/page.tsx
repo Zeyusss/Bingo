@@ -366,8 +366,10 @@ const WithdrawalsQueuePage = () => {
   // refuses a decision on an unchecked account whatever this screen does.
   const check = useMutation({
     mutationFn: async (id: string) => {
-      const res = await axiosInstance.post(
-        `/order/api/admin/seller-withdrawals/${id}/verify-account`,
+      const res = await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(
+          `/order/api/admin/seller-withdrawals/${id}/verify-account`,
+        )
       );
       return res.data;
     },

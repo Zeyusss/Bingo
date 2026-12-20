@@ -4,7 +4,6 @@ import { useRouter } from "next/navigation";
 import AdminShell from "../shared/components/AdminShell";
 import { QueryProvider } from "../shared/components/providers/QueryProvider";
 import useAdmin, { isAdminAuthFailure } from "../../hooks/useAdmin";
-import { AdminStepUpProvider } from "../../utils/adminStepUp";
 
 const Layout = ({ children }: { children: React.ReactNode }) => {
   const { admin, isLoading, isError, error, refetch } = useAdmin();
@@ -68,11 +67,10 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
  
   return (
     <QueryProvider>
-      {/* The dialog a money action raises when the server asks for a code: one provider for
-          the whole dashboard, so every page asks the same way. */}
-      <AdminStepUpProvider>
-        <AdminShell>{children}</AdminShell>
-      </AdminStepUpProvider>
+      {/* The code dialog is mounted at the root layout, above this subtree: a provider here
+          would only cover /dashboard, and the order page beside it would ask for a code through a
+          context that answers "do not retry". */}
+      <AdminShell>{children}</AdminShell>
     </QueryProvider>
   );
 };

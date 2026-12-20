@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useMemo } from "react";
+import { useAdminStepUp, withStepUp } from "../../../utils/adminStepUp";
 import { clampPage } from "@packages/utils/list-page";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
@@ -60,6 +61,9 @@ const wrappableEmail = (email: string) => {
 };
 
 const UsersPage = () => {
+  // Promoting a seller to admin mints another account that can move money, so the server refuses
+  // it without a code entered in the last fifteen minutes. Same prompt as the money screens.
+  const stepUp = useAdminStepUp();
   const [showHelpModal, setShowHelpModal] = useState(false);
 
   const helpSections: HelpSection[] = [
@@ -472,10 +476,12 @@ const UsersPage = () => {
           );
           return response.data;
         } else if (data.role === "admin" && prevRole !== "admin") {
-          const response = await axiosInstance.post(
-            `/admin/api/sellers/${id}/promote-to-admin`,
-            {},
-            { withCredentials: true }
+          const response = await withStepUp(stepUp.ensure, () =>
+            axiosInstance.post(
+              `/admin/api/sellers/${id}/promote-to-admin`,
+              {},
+              { withCredentials: true }
+            )
           );
           return response.data;
         } else {

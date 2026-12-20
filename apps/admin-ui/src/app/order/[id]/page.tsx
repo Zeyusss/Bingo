@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { orderTotalLabel } from "@packages/utils/order-total-label";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
+import { useAdminStepUp, withStepUp } from '../../../utils/adminStepUp';
 import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
 import { ledgerNamesAPayer } from "@packages/utils/refund-copy";
@@ -158,6 +159,9 @@ function refundedRowText(
 }
 
 const Page = () => {
+  // A delivery step starts a seller's money on its way into the wallet, so the server refuses it
+  // without a code entered in the last fifteen minutes. Same prompt as the money screens.
+  const stepUp = useAdminStepUp();
   const params = useParams();
   const orderId = params.id as string;
 
@@ -309,7 +313,9 @@ const Page = () => {
     const newStatus = e.target.value;
     setUpdating(true);
     try {
-      await axiosInstance.put(`/order/api/admin-update-status/${order?.id}`, { deliveryStatus: newStatus });
+      await withStepUp(stepUp.ensure, () =>
+        axiosInstance.put(`/order/api/admin-update-status/${order?.id}`, { deliveryStatus: newStatus })
+      );
       await fetchOrder();
       setToast({ message: 'Status updated successfully!', type: 'success' });
     } catch (err: any) {
