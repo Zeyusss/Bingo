@@ -15,6 +15,11 @@
 // the query already has, and their shape is asserted in
 // tests/unit/optional-column-filters.spec.ts.
 import { unset } from "@packages/libs/mongo/unset";
+// The day on the operator's line is the marketplace's day, not the UTC one: this file printed
+// `toISOString().slice(0, 10)`, which is the previous day for anything created after local
+// midnight in Cairo (00:30 on the 10th is 22:30 on the 9th in UTC). The line is read by someone
+// deciding who to ask about money, so the day it names is the day they will look for.
+import { formatDay } from "@packages/utils/date";
 // The one test for "is this cash on delivery", shared with the paths that decide whether money
 // moved, so the report below and the repair's own candidates cannot disagree about a rail.
 import { isCashOnDelivery } from "@packages/utils/payment-method";
@@ -247,7 +252,7 @@ export const UNPRICED_NAMED_LIMIT = 20;
  */
 export const unpricedRowLabel = (row: UnpricedRow): string =>
   `${row.id} (shop ${row.shopId ?? "unknown"}, ${row.total ?? "no total"} on ${
-    row.createdAt ? row.createdAt.toISOString().slice(0, 10) : "no date"
+    row.createdAt ? formatDay(row.createdAt) : "no date"
   })`;
 
 /**

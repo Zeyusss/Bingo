@@ -35,6 +35,11 @@ export { orderReturnWindowDays } from "../../utils/order-support";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
+// The day the buyer is told their case was opened is the marketplace's day, not the UTC one: the
+// sentence printed `toISOString().slice(0, 10)`, which names the previous day for a case opened
+// after local midnight in Cairo (00:30 on the 10th is 22:30 on the 9th in UTC), and the buyer reads
+// that day back to whoever answers the case.
+import { formatDay } from "@packages/utils/date";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT, CASE_NOTE_TOO_SHORT_TO_OPEN, PAYOUT_NOTE_TOO_SHORT, payoutNoteIsASentence } from "@packages/utils/case-note";
 import {
   CASE_NOTE_ACCEPTING_STATUSES,
@@ -1081,7 +1086,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         await discardUploadedPhotos();
         const openedAt = openOnOrder.openedAt ? new Date(openOnOrder.openedAt) : null;
         const openedOn =
-          openedAt && !Number.isNaN(openedAt.getTime()) ? openedAt.toISOString().slice(0, 10) : "";
+          openedAt && !Number.isNaN(openedAt.getTime()) ? formatDay(openedAt) : "";
         sendApiError(
           res,
           409,
