@@ -2755,6 +2755,11 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     // payment row's own `stampedAt` answers the same question. Two drift events inside one millisecond
     // would collide, which is the resolution the event writer's `lastEventAt` pin already lives with.
     let driftIdentity: string | null = null;
+    // The provider's own name for the refund this clear attributes, when the drift row names exactly
+    // one the order does not already account for. Set in the transaction's precondition, beside the
+    // episode key - beside it and not in it, because the key identifies the money and this identifies
+    // the refund: putting the id in the key would make a restated drift look like a new episode.
+    let attributedRefundId: string | null = null;
 
     // The drift row as the transaction read it, so the audit line can name the payment and the two
     // figures the webhook stamped rather than describing them.
@@ -2784,6 +2789,12 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             // key rode the settled ids list, so an order attributed before the deploy holds its
             // episode in this field and in nothing else.
             refundSettledIds: true,
+            // The provider ids this order already accounts for, so the refund this clear records is one
+            // the order does not already name. Both lists and the movements: a movement carries the id
+            // it was counted under, the settled list is the ids a raise recorded, and the failed list
+            // names the refunds the provider killed - money that never moved is not money to attribute.
+            refundSettledMovements: true,
+            refundFailedIds: true,
           },
         });
         // Read inside the transaction for the same reason the order is: two concurrent clears both
@@ -2792,11 +2803,43 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         const freshDrift = order.paymentIntentId
           ? await tx.payment_drifts.findUnique({
               where: { paymentIntentId: order.paymentIntentId },
-              // `providerMinor` is the cumulative the identity is keyed on.
-              select: { clearedAt: true, providerMinor: true, recordedMinor: true },
+              // `providerMinor` is the cumulative the identity is keyed on, and `refundIds` is the
+              // provider's own name for the refunds that cumulative is the sum of.
+              select: { clearedAt: true, providerMinor: true, recordedMinor: true, refundIds: true },
             })
           : null;
         driftFigures = freshDrift ?? null;
+        // The refund this clear is attributing, when the payment row names exactly one this order does
+        // not already account for.
+        //
+        // This is the identity the movement below was missing. The drift row used to carry the payment
+        // and the two figures and no name for the money, so the movement recorded here had a null
+        // refund id - and an amount cannot be matched by a failure of the wrong refund, nor told apart
+        // from a second refund of the same figure. Now the row names the refunds and the movement
+        // carries the one that is left.
+        //
+        // One, not "the best looking one": two refunds of the same amount on one payment are ordinary,
+        // and a clear that picked between them would name a refund nobody chose. Zero or several leaves
+        // the movement id-less, exactly as it was before this cut - the release then falls back to the
+        // payment and the amount, and refuses when that is ambiguous. The ids already on this order are
+        // excluded so a second clear for the same payment names the second refund rather than the one
+        // the first clear already took.
+        {
+          const driftRefundIds: string[] = Array.isArray((freshDrift as any)?.refundIds)
+            ? (freshDrift as any).refundIds
+            : [];
+          const alreadyNamed = new Set<string>([
+            ...(Array.isArray((fresh as any)?.refundSettledIds) ? (fresh as any).refundSettledIds : []),
+            ...(Array.isArray((fresh as any)?.refundFailedIds) ? (fresh as any).refundFailedIds : []),
+            ...(Array.isArray((fresh as any)?.refundSettledMovements)
+              ? ((fresh as any).refundSettledMovements as any[])
+                  .map((entry) => (typeof entry?.refundId === "string" ? entry.refundId : null))
+                  .filter((id): id is string => Boolean(id))
+              : []),
+          ]);
+          const unattributed = driftRefundIds.filter((id) => !alreadyNamed.has(id));
+          attributedRefundId = unattributed.length === 1 ? unattributed[0] : null;
+        }
         // The identity is the money: the payment and the cumulative provider figure the drift row
         // carries. A retry of the same event restates the same cumulative, so the key matches and the
         // retry is refused; a second, different refund moves the cumulative, so the key differs and
@@ -2989,11 +3032,10 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             amountMovedMinor: amountMinor,
             committedTotalAfterMinor: refundedTotal,
             now,
-            // No refund id, because this path has none: the drift row carries the payment and the
-            // two figures, not the refund that moved the money. The money is recorded as a movement
-            // with a null id instead - the shape the failure arm releases from by the amount the
-            // failure itself carries - and the drift key goes to its own list, where it is the
-            // refusal of a second attribution rather than a name for money.
+            // No refund id here: this marker write is about the figure. The money's own name rides
+            // the movement pushed below, off the drift row's `refundIds` - the payment row now carries
+            // the provider's refunds the drift is the sum of, so a clear can record which one it
+            // attributed instead of recording an amount and nothing else.
           });
           const marked = await tx.orders.updateMany({
             where: { id: order.id, refundedMinor: refundedTotal },
@@ -3004,12 +3046,16 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
                     refundSettledMovements: {
                       push: [
                         settledRefundMovement({
-                          refundId: null,
+                          // The provider's name for this money, when the payment row names exactly one
+                          // refund this order does not already account for. A failure of that refund
+                          // then releases this entry by its own id, rather than by an amount two
+                          // refunds can share; when the row cannot say which, the entry stays id-less
+                          // and the release falls back to the payment and the amount.
+                          refundId: attributedRefundId,
                           amountMinor,
                           landedMinor: settledMarkerWrite.settledMinor,
-                          // The payment, so a failure can be checked against it: this path holds
-                          // no refund id, and the amount alone cannot separate two refunds of one
-                          // figure.
+                          // The payment, so a failure can be checked against it either way: with no id
+                          // the amount alone cannot separate two refunds of one figure.
                           paymentIntentId: order.paymentIntentId ?? null,
                         }),
                       ],

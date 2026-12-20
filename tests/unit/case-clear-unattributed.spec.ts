@@ -579,8 +579,10 @@ describe("clearing an unattributed refund", () => {
     const markerWrite = tx.orders.updateMany.mock.calls
       .map((c: any[]) => c[0])
       .find((args: any) => args?.data?.refundSettledMinor);
-    // The money is recorded as a movement with no provider id - this path has none - so the failure
-    // arm can release it by the amount the failure itself carries.
+    // The money is recorded as a movement with no provider id, because this drift row names no
+    // refunds - the shape every row stamped before the column existed has. The failure arm then
+    // releases it by the amount the failure itself carries, which is the fallback the cases below
+    // narrow: a row that names one refund gives the movement that name instead.
     expect(markerWrite.data.refundSettledMovements).toEqual({
       push: [{ refundId: null, amountMinor: 100_00, landedMinor: 100_00, paymentIntentId: "pi_1" }],
     });
@@ -588,6 +590,113 @@ describe("clearing an unattributed refund", () => {
     // the failure arm cannot match and a reader would take for a refund this marker counted.
     expect(markerWrite.data.refundSettledIds).toBeUndefined();
     expect(markerWrite.data.refundAttributedDriftKeys).toEqual({ push: ["drift:pi_1:20000"] });
+  });
+
+  it("records the provider's own name for the refund it attributes", async () => {
+    // The identity this route could not record before the drift row carried it. The movement used to
+    // be an amount and nothing else, and an amount is what a failure of the wrong refund takes off and
+    // what a second refund of the same figure cannot be told apart from. The payment row names one
+    // refund, so the clear records that one.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 0,
+      refundSettledIds: [],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+    tx.payment_drifts.findUnique.mockResolvedValue({
+      clearedAt: null,
+      providerMinor: 20000,
+      recordedMinor: 0,
+      refundIds: ["re_1"],
+    });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const markerWrite = tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((args: any) => args?.data?.refundSettledMinor);
+    expect(markerWrite.data.refundSettledMovements.push[0].refundId).toBe("re_1");
+    // The drift key still goes to its own list, and the provider id is still not in the settled ids:
+    // this route counts an episode, and the id rides the movement that names the money.
+    expect(markerWrite.data.refundSettledIds).toBeUndefined();
+  });
+
+  it("leaves the movement id-less when the payment row names two refunds it cannot tell apart", async () => {
+    // Two refunds of the same amount on one payment are ordinary, and the drift row names both. A clear
+    // that picked one would name a refund nobody chose, so it records an amount as it always did and
+    // the failure arm falls back to the payment and the amount - refusing when that is ambiguous rather
+    // than taking the best-looking entry.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 0,
+      refundSettledIds: [],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+    tx.payment_drifts.findUnique.mockResolvedValue({
+      clearedAt: null,
+      providerMinor: 20000,
+      recordedMinor: 0,
+      refundIds: ["re_1", "re_2"],
+    });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const markerWrite = tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((args: any) => args?.data?.refundSettledMinor);
+    expect(markerWrite.data.refundSettledMovements.push[0].refundId).toBeNull();
+  });
+
+  it("names the second refund on a payment whose first one this order already counts", async () => {
+    // The second clear on one payment. The row names both refunds and this order already counts the
+    // first, so the one left is the refund this clear is answering - recording it again would give two
+    // movements one name, and a failure of that refund would release the wrong one.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 200_00,
+      refundSettledMinor: 100_00,
+      refundSettledIds: ["re_1"],
+      refundSettledMovements: [
+        { refundId: "re_1", amountMinor: 100_00, landedMinor: 100_00, paymentIntentId: "pi_1" },
+      ],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+    tx.payment_drifts.findUnique.mockResolvedValue({
+      clearedAt: null,
+      providerMinor: 20000,
+      recordedMinor: 0,
+      refundIds: ["re_1", "re_2"],
+    });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const markerWrite = tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((args: any) => args?.data?.refundSettledMovements);
+    expect(markerWrite.data.refundSettledMovements.push[0].refundId).toBe("re_2");
   });
 
   it("refuses a retry when the episode was attributed before this column existed", async () => {
