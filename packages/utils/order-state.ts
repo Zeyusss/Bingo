@@ -319,17 +319,28 @@ export type MoneyFactState = (typeof MONEY_FACT_STATE_LIST)[number];
 /**
  * What the stage line says on a placed order whose money is not the shop's any more.
  *
- * One entry per money fact state, keyed on the same tuple the union is built from, so a
- * state added there is a missing entry here rather than a state that quietly takes the paid
- * sentence (row 2266). `disputed` has no entry because the moneyOutcome arms answer it
- * before this map is read; it is listed as absent on purpose rather than given a sentence
- * this arm would never reach.
+ * One entry per money fact state, keyed on the same tuple the union is built from (row 2266),
+ * and the type says so: an `Omit` of the one member that is deliberately absent, not a
+ * `Partial`. A `Partial` promised the comment's guarantee and did not give it - adding a state
+ * to `MONEY_FACT_STATE_LIST` compiled, the lookup returned undefined, and the arm below handed
+ * the new state the paid sentence, which is the defect 2266 exists to remove (row 3375).
+ *
+ * `disputed` is the omitted member because the moneyOutcome arms answer it before this map is
+ * read; it is absent on purpose rather than given a sentence this arm would never reach. A
+ * second state added to the list is a missing property here and a compile error, which is the
+ * mechanism this map was always described as having.
  */
-export const REFUND_STATE_SENTENCE: Partial<Record<MoneyFactState, string>> = {
+export const REFUND_STATE_SENTENCE: Omit<Record<MoneyFactState, string>, "disputed"> = {
   refund_pending:
     "Your refund is being arranged, so the shop is not getting this order ready.",
   refund_unverified:
-    "A refund for this order was sent and we could not confirm it, so the shop is not getting it ready.",
+    // Row 3377. This state means the provider could not be read, not that a refund failed or
+    // that one was sent - the event kind's own doc says it is not the same fact as a failed
+    // refund, and the arm that sets it says a buyer must not be told an outcome nobody checked.
+    // "Was sent" was that outcome claim. The house says the same fact as "Checking your refund"
+    // and "Nobody has been able to read this refund at the payment provider"; this says it in
+    // the stage line's own voice and claims nothing about the money having moved.
+    "We could not confirm whether this order's refund went back, so the shop is not getting it ready.",
   refund_manual:
     "Your refund is not back yet, and our team has it. The shop is not getting this order ready.",
   refunded: "This order's payment has been refunded, so the shop is not getting it ready.",
@@ -343,6 +354,16 @@ export const REFUND_STATE_SENTENCE: Partial<Record<MoneyFactState, string>> = {
  * yet, and requiring the figure would silence the sentence for exactly the buyers it is for.
  */
 const REFUND_SENTENCE_NEEDS_MONEY = new Set<MoneyFactState>(["partly_refunded", "refunded"]);
+
+/**
+ * The stage sentence for a refund state, or undefined for the one state the map deliberately omits.
+ *
+ * The narrowing lives here rather than in a cast at each read site: `disputed` is not a key of the
+ * map, and an index with `as MoneyFactState` would type-check the omission away at exactly the two
+ * places the type is meant to protect.
+ */
+const refundStateSentenceOf = (state: MoneyFactState): string | undefined =>
+  state === "disputed" ? undefined : REFUND_STATE_SENTENCE[state];
 
 /**
  * The money states whose own sentence IS the failure sentence, `refundLineFor("failed")`.
@@ -1577,7 +1598,7 @@ export const orderStatusView = (
         // true of a row whose refund has not landed yet.
         (REFUND_SENTENCE_NEEDS_MONEY.has(state.moneyState as MoneyFactState)
           ? Math.max(0, Math.round(Number(state.refundedMinor || 0))) > 0
-          : true) && REFUND_STATE_SENTENCE[state.moneyState as MoneyFactState]
+          : true) && refundStateSentenceOf(state.moneyState as MoneyFactState)
       ) {
         buyerUpdate = true;
         // A refund state is not "the shop has your payment and is getting the order ready":
@@ -1590,7 +1611,7 @@ export const orderStatusView = (
         // The sentence each state gets says only what the state says, and the code is its own
         // so the payment block's line is not suppressed by a stage line about a different fact.
         key = "refund_in_progress";
-        sentence = REFUND_STATE_SENTENCE[state.moneyState as MoneyFactState] as string;
+        sentence = refundStateSentenceOf(state.moneyState as MoneyFactState) as string;
       } else if (state.moneyState !== "unpaid") {
         buyerUpdate = true;
         // The states left are `paid` and the no-fact case: the shop does hold this payment
