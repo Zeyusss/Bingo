@@ -463,6 +463,20 @@ export const recordOrderEvent = async (
 ): Promise<RecordOrderEventResult> => {
   const at = event.at ?? new Date();
 
+  // The transaction is asserted HERE, at the call site and before the row is read - not only inside
+  // `advanceVersion`, which runs after the claim. On a client that is not a transaction the claim
+  // commits on its own: the columns, the projection and `lastEventAt` move, and then the version
+  // write refuses and the event row is never appended. That leaves the row ahead of its log, which is
+  // the state the heal exists to repair and the one a person reads as an order that moved with no
+  // record of why. Refusing first means a mis-wired caller writes nothing at all.
+  if (!isInteractiveTransactionClient(db)) {
+    throw new Error(
+      `order ${event.orderId}: recordOrderEvent was called with a client that is not an interactive ` +
+        `transaction, so the claim and the version move would commit separately from the event row. ` +
+        `Called from ${callerFrame()}`,
+    );
+  }
+
   // The row first, because the key may need its position: an event that asks to be positioned is
   // keyed at the version the row holds inside this transaction, which is the version the fact is
   // recorded from. Reading the row before the courtesy read is what lets the key name that number
@@ -613,6 +627,20 @@ export const recordOrderEventOnly = async (
   event: OrderEventInput,
 ): Promise<RecordOrderEventResult> => {
   const at = event.at ?? new Date();
+
+  // The transaction is asserted HERE, at the call site and before the row is read - not only inside
+  // `advanceVersion`, which runs after the claim. On a client that is not a transaction the claim
+  // commits on its own: the columns, the projection and `lastEventAt` move, and then the version
+  // write refuses and the event row is never appended. That leaves the row ahead of its log, which is
+  // the state the heal exists to repair and the one a person reads as an order that moved with no
+  // record of why. Refusing first means a mis-wired caller writes nothing at all.
+  if (!isInteractiveTransactionClient(db)) {
+    throw new Error(
+      `order ${event.orderId}: recordOrderEventOnly was called with a client that is not an interactive ` +
+        `transaction, so the claim and the version move would commit separately from the event row. ` +
+        `Called from ${callerFrame()}`,
+    );
+  }
   // The row first, for the same reason as `recordOrderEvent`: an event that asks to be positioned
   // is keyed at the row's version, and that number is only known after the read.
   const before = await modelOf(db, "orders").findUnique({
