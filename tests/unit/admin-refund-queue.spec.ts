@@ -381,9 +381,14 @@ describe("getRefundsNeedingAttention", () => {
     // `chargebackLossClosedAt` joins them for the same reason and in the same spelling: `unset()`
     // asks the absence side, so a closed row leaves this arm. The rule above is untouched - it is
     // `isSet: true` that lies, and `isSet: false` is the honest half of the same pair.
+    // Five entries, not three: the fifth arm (a person-priced figure with no status) carries the
+    // same loss clause, so its two fields are asked a second time. The rule above is what matters
+    // and it is unchanged - `isSet: true` with no `not: null` beside it appears nowhere.
     expect(isSetFieldsIn(where).sort()).toEqual([
       "chargebackLossClosedAt",
       "chargebackLostAt",
+      "chargebackLostAt",
+      "chargebackLostMinor",
       "chargebackLostMinor",
     ]);
     // The owed-refund statuses, minus the orders the bank already took the money
@@ -463,6 +468,19 @@ describe("getRefundsNeedingAttention", () => {
       AND: [{ OR: [{ chargebackLossClosedAt: null }, { chargebackLossClosedAt: { isSet: false } }] }],
       id: { notIn: ["order-refused"] },
     });
+    // The person-priced arm carries that exclusion as a spread object, not as an array element.
+    // Spreading `[{...}]` into an object literal adds the key "0", and Prisma refuses the whole
+    // filter with "Unknown argument `0`" - a 500 for every admin on every call, the moment one case
+    // has refused a refund. This is asserted as a shape because a double accepts the stray key
+    // silently: the mock sees the where, only the adapter rejects it.
+    const personPriced = where.OR.find((arm: any) => arm.refundOwedSource === "person");
+    expect(personPriced).toBeDefined();
+    expect(Object.keys(personPriced).filter((k) => /^\d+$/.test(k))).toEqual([]);
+    expect(personPriced.id).toEqual({ notIn: ["order-refused"] });
+    // And no other arm carries a stray index key either.
+    for (const arm of where.OR) {
+      expect(Object.keys(arm).filter((k) => /^\d+$/.test(k))).toEqual([]);
+    }
     // The case-driven arm is untouched: a decision that grants a refund still lists.
     expect(where.OR.some((arm: any) => arm.id?.in !== undefined)).toBe(false);
   });
@@ -673,6 +691,7 @@ describe("getRefundsNeedingAttention", () => {
 import {
   refundOutstanding,
   refundReason,
+  settleActionLabel,
   waitedFor,
 } from "../../apps/admin-ui/src/utils/refund-queue";
 
@@ -3296,5 +3315,129 @@ describe("the row the queue hands the screen", () => {
     const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [listed] }));
     expect(html).toContain("ORD-1044");
     expect(html).not.toContain("#091234");
+  });
+});
+
+// A person's own priced figure on a row with no status: the shape `clearUnattributedRefund` writes
+// (`cases.ts:2963` - the figure, the source and the cleared drift mark in one update, and no status
+// at all). It matched none of the queue's four arms, and `refundOwedSource` had no reader anywhere,
+// so the figure was visible to every reader that computes money and to no screen a person works
+// from. Option 1: one arm on the source, and the route's gate widened to the same narrow shape.
+describe("a person-priced owed figure with no status", () => {
+  const queueRow = (over: any) => ({
+    id: "o1",
+    status: "Cancelled",
+    total: 400,
+    refundedMinor: 40000,
+    refundOwedMinor: 40000,
+    refundOwedSource: "person",
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_person",
+    refundStatus: null,
+    ...over,
+  });
+  const settle = async (orderId = "o1", requestBody: any = { reference: "vodafone-1" }) => {
+    const req: any = { params: { orderId }, user: { id: "admin-1" }, body: requestBody };
+    const res = makeRes();
+    await settleManualOrderRefund(req, res, jest.fn());
+    return { res };
+  };
+
+  it("lists the row, and the arm's where is the narrow shape and nothing wider", async () => {
+    db.orders.findMany.mockResolvedValue([queueRow({})]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    const arm = (where.OR as Record<string, any>[]).find((clause) => "refundOwedSource" in clause);
+    expect(arm).toBeDefined();
+    expect(arm).toMatchObject({
+      refundStatus: null,
+      refundOwedSource: "person",
+      refundOwedMinor: { gt: 0 },
+    });
+    expect(JSON.stringify(arm)).not.toContain("manual_pending");
+    expect(JSON.stringify(arm)).toContain("chargebackLost");
+
+    const row = body(res).orders[0];
+    expect(row.refundOwedSource).toBe("person");
+    expect(row.canSettle).toBe(true);
+    expect(row.settleKind).toBe("settle_person_priced");
+    expect(refundReason(row)).toContain("a figure someone entered");
+    expect(refundReason(row)).toContain("Pay it by hand");
+    expect(settleActionLabel(row.settleKind)).toBe("Record the hand payout");
+    // The provider question stays available beside the payout: a row a person priced can still be
+    // one where the provider already sent something, and asking is the safe move before sending.
+    expect(row.canConfirmProvider).toBe(true);
+  });
+
+  it("leaves a case-owned hand refund in the lane it already had", async () => {
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "manual_pending", refundOwedSource: "person" }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+
+    const arm = (db.orders.findMany.mock.calls[0][0].where.OR as Record<string, any>[]).find(
+      (clause) => "refundOwedSource" in clause,
+    );
+    expect(arm).toMatchObject({ refundStatus: null });
+    expect(body(res).orders[0].settleKind).not.toBe("settle_person_priced");
+  });
+
+  it("records the payout on that row, and the write still pins the status it read", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: null,
+      refundOwedSource: "person",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_person",
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const write = db.orders.updateMany.mock.calls.find((c: any[]) =>
+      c[0]?.data && "refundOwedMinor" in c[0].data,
+    );
+    expect(write).toBeDefined();
+    expect(write![0].where).toMatchObject({ id: "o1", refundStatus: null });
+    expect(write![0].data.refundStatus).toBe("refunded");
+  });
+
+  it("refuses a status-less row that no person priced", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: null,
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toContain("no refund waiting for a person");
+  });
+
+  it("refuses a person-priced row whose figure is not positive", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: null,
+      refundOwedSource: "person",
+      refundOwedMinor: 0,
+      total: 400,
+      refundedMinor: 40000,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
   });
 });

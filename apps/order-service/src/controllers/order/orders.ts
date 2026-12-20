@@ -7098,6 +7098,33 @@ export const getRefundsNeedingAttention = async (
           // payout here either.
           ...(refusedOrderIds.length ? { id: { notIn: refusedOrderIds } } : {}),
         },
+        // The fifth meaning: a person typed what this order still owes. `clearUnattributedRefund`
+        // (`cases.ts:2963`) writes the figure, the source and the cleared drift mark in one update
+        // and writes no status at all, so the row matches none of the four arms above - and
+        // `refundOwedSource` has never had a reader anywhere in the tree. This is its first.
+        //
+        // The shape is deliberately narrow: no status, a person's source, and a positive figure.
+        // Every other row that carries a person's figure carries a status with it - a case's hand
+        // refund writes `manual_pending` on the order (`case-decision.ts:2792`), a settled payout
+        // writes `refunded` - so the status clause is what keeps this arm off a case-owned row and
+        // off a row another arm already lists. Without it this would be a second selector for a
+        // population that already has one.
+        //
+        // The exclusions are arm 1's, because this is a payout arm and not a display one: a case
+        // that refused the refund leaves nothing owed, and a loss the bank already took back is
+        // not owed either.
+        {
+          refundStatus: null,
+          refundOwedSource: "person",
+          refundOwedMinor: { gt: 0 },
+          ...(refusedOrderIds.length ? { id: { notIn: refusedOrderIds } } : {}),
+          // Spread, not an array element: this arm is one object, and the clause is the same one
+          // arm 1 ANDs as its own element. The exclusion above is spread the same way for the same
+          // reason: spreading an array into an object adds the key "0", and Prisma refuses the whole
+          // filter with "Unknown argument `0`" - a 500 for every admin on every call, the moment one
+          // case has refused a refund.
+          ...chargebackLossAbsentWhere(),
+        },
       ],
     };
 
@@ -7143,6 +7170,10 @@ export const getRefundsNeedingAttention = async (
           // The figure it stood at when this row's cap was written, so a reader can tell
           // money that settled since the cap from money that settled before it (row 1300).
           refundSettledBaseMinor: true,
+          // Where the figure above came from. The fifth arm selects on it and the screen has to say
+          // so: a figure a person typed and a figure the code computed are the same number in the
+          // column, and the person about to send the money is entitled to know which one they have.
+          refundOwedSource: true,
           // The drift stamp: money moved that this order cannot account for, so the row is here to
           // be checked at the provider rather than paid from here.
           refundUnattributedAt: true,
@@ -7254,14 +7285,24 @@ export const getRefundsNeedingAttention = async (
         // new column.
         const providerUnread = String(order.refundStatus ?? "") === "unverified";
         const needsProviderCheck = driftUnattributed || providerRefused || providerUnread;
+        // A person's own priced figure on a row with no status: the shape `clearUnattributedRefund`
+        // writes. Admitted here so the row the fifth arm lists offers a control the route will
+        // take - the same predicate the settle route gates on, spelled once on each side because
+        // the queue cannot import from the route's handler.
+        const personPriced =
+          String(order.refundStatus ?? "") === "" &&
+          (order as { refundOwedSource?: string | null }).refundOwedSource === "person" &&
+          Math.round(Number(order.refundOwedMinor ?? 0)) > 0;
         // The gate is the drift mark alone, on purpose. `canAct` decides whether a button appears,
         // and the only control that resolves a refused row is the settle one - so gating it here
         // would take the button away and leave the row with nothing to press, because the
         // confirm-provider control is gated on `canAct` too. The warning goes on the row; taking
         // the action away needs a route that reads the provider before it pays, and
-        // `settleManualOrderRefund` does that read for "unverified" rows only.
+        // `settleManualOrderRefund` does that read for "unverified" rows only. A person-priced row
+        // carries no drift mark (the writer clears it), so it passes this gate on its own merits.
         const canAct = !disputeBlock.blocked && !driftUnattributed &&
-          (order.refundStatus === "manual" ||
+          (personPriced ||
+            order.refundStatus === "manual" ||
             (order.refundStatus === "pending" &&
               Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS) ||
             // An unverified refund is settleable from here, and only with a provider to read:
@@ -7297,7 +7338,9 @@ export const getRefundsNeedingAttention = async (
         settleKind: listedAfterLoss
           ? "close_chargeback_loss"
           : canSettle
-          ? order.refundStatus === "unverified"
+          ? personPriced
+            ? "settle_person_priced"
+            : order.refundStatus === "unverified"
             ? "confirm_provider_first"
             : order.refundStatus === "manual"
             ? isCashOnDeliveryOrder(order.paymentMethod)
@@ -7627,6 +7670,9 @@ export const settleManualOrderRefund = async (
         // prices a payout on a row the queue refuses to offer a button for, and the comment above
         // canSettle would be a promise the route does not keep.
         refundUnattributedAt: true,
+        // Where the figure above came from: the gate below admits a person-priced row with no
+        // status, and this is half of what that shape is.
+        refundOwedSource: true,
       },
     });
     if (!order) return sendApiError(res, 404, "That order does not exist.");
@@ -7675,11 +7721,23 @@ export const settleManualOrderRefund = async (
     const providerOnlyRead = providerOnly && order.refundStatus === "unverified";
     const unverifiedAcknowledged =
       order.refundStatus === "unverified" && req.body?.acknowledgeUnverified === true;
+    // A person's own priced figure on a row with no status, which is what `clearUnattributedRefund`
+    // writes: the figure, the source and the cleared drift mark, and no status at all. Narrow on
+    // purpose - the same three conditions the queue's fifth arm selects on - because every other
+    // row carrying a person's figure carries a status with it, and those rows are settled by the
+    // arms that already exist (a case's hand refund through the case route, a settled row by the
+    // status it reads). Nothing else about this route changes: the dispute guard, the price, the
+    // provider read and the reference all still apply below.
+    const personPriced =
+      String(order.refundStatus ?? "") === "" &&
+      (order as { refundOwedSource?: string | null }).refundOwedSource === "person" &&
+      Math.round(Number(order.refundOwedMinor ?? 0)) > 0;
     if (
       order.refundStatus !== "manual" &&
       !stuckPending &&
       !unverifiedAcknowledged &&
-      !providerOnlyRead
+      !providerOnlyRead &&
+      !personPriced
     ) {
       return sendApiError(
         res,
