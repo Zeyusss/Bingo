@@ -652,6 +652,12 @@ export const settleManualRefund = async (input: {
   // "the provider holds a refund" would hide it. And an order that already reads `refunded` was
   // closed by the provider: that arm below closes the case as `provider_refund`, so reading the
   // provider first would refuse the very close it exists to perform.
+  // The third arm this answers before is the payment-level drift guard, which is read inside the
+  // transaction below and so cannot be hoisted above this call: that read has to be the one the
+  // commit sees, or a drift landing mid-decision is paid over. A row that is both stamped and
+  // unreadable therefore meets this sentence first and the drift sentence after the provider
+  // answers, which is pinned in payment-drift-holds-case.spec.ts so the order is a decision rather
+  // than an accident of where the two reads live.
   const providerPaidThisRefund = String(order.refundStatus ?? "").trim() === "refunded";
   if (order.paymentIntentId && !providerPaidThisRefund) {
     let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";

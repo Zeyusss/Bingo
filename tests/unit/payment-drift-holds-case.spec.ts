@@ -12,6 +12,9 @@
 // reads the payment row rather than a copy of the fact stamped onto each order.
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
+// The provider module is required for real below, and it builds its Stripe client at import time.
+process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "sk_test_placeholder";
+
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("@packages/libs/prisma", () => {
@@ -164,9 +167,14 @@ const settlementDebits = () =>
 // a card order, so the read runs; the provider is not what this file is about, so it answers "no
 // refund" unless a case says otherwise.
 const mockRefundAtProvider = jest.fn();
-jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
-  refundAtProvider: (...args: any[]) => mockRefundAtProvider(...args),
-}));
+jest.mock("../../apps/order-service/src/utils/processRefund", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/processRefund");
+  // Only the provider read is faked; every other member is the shipped one, for the reason the
+  // payment-provider mock above gives. A factory listing one member is a hole that opens the day
+  // production imports another from this module - and this one already imports `refundAtProvider`
+  // on a code path this file drives.
+  return { ...actual, refundAtProvider: (...args: any[]) => mockRefundAtProvider(...args) };
+});
 
 beforeEach(() => {
   mockRefundAtProvider.mockResolvedValue({ state: "none", refundIds: [] });
@@ -190,6 +198,15 @@ beforeEach(() => {
 });
 
 describe("a payment whose refund could not be attributed", () => {
+  it("fakes one member of the provider module and keeps the rest, so a new import cannot land on a hole", async () => {
+    // The double above replaced the whole module with one member until this case. That is the hole
+    // the payment-provider double in this file already fell into once, when production imported a
+    // member the hand-written factory did not have: the test passed against a module that could not
+    // exist. Spreading is the fix; this is the pin, because a spread can be undone quietly.
+    const mocked = require("../../apps/order-service/src/utils/processRefund");
+    const real = jest.requireActual("../../apps/order-service/src/utils/processRefund");
+    expect(Object.keys(mocked).sort()).toEqual(Object.keys(real).sort());
+  });
   it("holds the case decision on the payment's own row, with no mark on any order", async () => {
     // The whole point: the fact lives on the payment, and no order has to be stamped for the hold
     // to work. An order-level guard reads null here and pays.
@@ -233,18 +250,56 @@ describe("a payment whose refund could not be attributed", () => {
     expect(settlementDebits()[0].amountMinor).toBe(200_00);
   });
 
-  it("refuses a hand payout when the provider cannot be read, and writes nothing", async () => {
-    // The ruled arm: an unread provider refuses. A payout here could pay a buyer the provider has
-    // already refunded, and the admin waiting is cheaper than a buyer paid twice. Without this case
-    // the next person sees the refusal and arranges the provider away instead of reading it.
+  it("refuses a hand payout when the provider reads back unreadable, and writes nothing", async () => {
+    // The shape production actually takes: `refundAtProvider` maps every answer that is not
+    // succeeded, inflight or none to `{ state: "unknown" }` itself, so this refusal is reached with
+    // a resolved value rather than a throw. This case arranged a rejection only, which exercised the
+    // route's own catch and left the common shape - the one a person meets - unproven.
+    mockRefundAtProvider.mockResolvedValue({ state: "unknown", refundIds: [] });
+
+    const result = await settle();
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "provider_refund_unsettled" });
+    // The whole sentence: the instruction is the part a person acts on, and it is what stops the
+    // refusal reading as a dead end. A fragment let a rewrite drop it without a red.
+    expect(String((result as any).message)).toBe(
+      "The payment provider could not be read, so nothing was written: a hand payout here could pay a buyer the provider has already refunded. Check the provider, then try again."
+    );
+    expect(settlementDebits()).toHaveLength(0);
+    expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses the same way when the read throws, because a throw is not a 'no refund'", async () => {
+    // The other way to arrive at unreadable: the call itself throws. The route catches it and
+    // refuses rather than letting the throw become a payout - and it must land on the same sentence,
+    // because to a person waiting the two are one fact.
     mockRefundAtProvider.mockRejectedValue(new Error("provider unreachable"));
 
     const result = await settle();
 
     expect(result).toMatchObject({ ok: false, code: 409, reason: "provider_refund_unsettled" });
-    expect(String((result as any).message)).toMatch(/could not be read/);
+    expect(String((result as any).message)).toContain("Check the provider, then try again");
     expect(settlementDebits()).toHaveLength(0);
     expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
+  });
+
+  it("answers with the provider sentence when a drift and an unreadable provider meet, and never reads the drift", async () => {
+    // Two arms could hold this row: the payment-level drift and the provider read. The provider read
+    // runs first and refuses, so the drift read inside the transaction is never taken. That order is
+    // a decision - the provider answer is read-only, cheap, and the one that can close the row - and
+    // it is pinned here so a later reorder has to say so. Every row that gets past the provider read
+    // still meets the drift guard.
+    db.__tx.payment_drifts.findUnique.mockResolvedValue({ ...driftOnThePayment });
+    db.payment_drifts.findUnique.mockResolvedValue({ ...driftOnThePayment });
+    mockRefundAtProvider.mockResolvedValue({ state: "unknown", refundIds: [] });
+
+    const result = await settle();
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "provider_refund_unsettled" });
+    // Neither client is asked: the refusal returns before the transaction opens, and a read hoisted
+    // above it on either handle would red here rather than quietly change which sentence wins.
+    expect(db.__tx.payment_drifts.findUnique).not.toHaveBeenCalled();
+    expect(db.payment_drifts.findUnique).not.toHaveBeenCalled();
   });
 
   it("pays once the drift has been cleared, because a cleared drift is a person's answer", async () => {
