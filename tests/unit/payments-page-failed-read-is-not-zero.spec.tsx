@@ -66,7 +66,11 @@ const badgeText = () => document.body.textContent || "";
 
 // The wallet pill has its own spec and its own rule; these cases are about the page's own figures,
 // so it is served a plain zero and kept out of the assertions.
-const serve = (payments: any, wallet: any = { data: { wallet: { availableMinor: 0 } } }) => {
+// `heldMinor: 0` is part of the fixture because the wallet route sends it: a shop with nothing
+// held is a real zero on that badge too, and the case below is about real zeros printing as zeros
+// rather than as the state of a read. Leaving it out made the held badge say "could not be read"
+// on a payload that had simply never carried the field - a fact about the fixture, not the page.
+const serve = (payments: any, wallet: any = { data: { wallet: { availableMinor: 0, heldMinor: 0 } } }) => {
   http.get.mockImplementation((url: string) =>
     String(url).includes("/seller/wallet") ? Promise.resolve(wallet) : Promise.resolve(payments),
   );
