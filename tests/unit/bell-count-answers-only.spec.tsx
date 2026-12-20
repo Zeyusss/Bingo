@@ -160,8 +160,11 @@ it("describes the count on the bell itself, so it can be asked for rather than o
   // With nothing unread there is no description to point at, and the control is still named.
   getMock.mockResolvedValueOnce({ data: { meta: { unreadCount: 0 }, data: [] } });
   await client.refetchQueries({ queryKey: ["unread-notifications"] });
-  await new Promise((r) => setTimeout(r, 50));
-  expect(badgeText()).toBeNull();
+  // The fourth of four, and the one that would red first if this file ever does: the three
+  // announcement waits guard assertions that a value is *unchanged*, where a stale read still
+  // passes, and this one guards an assertion that a value *changed* from "3" to nothing, where a
+  // stale read fails. Waited for rather than slept on, for the same reason as those three.
+  await waitFor(() => expect(badgeText()).toBeNull());
   expect(screen.getByRole("button", { name: "Notifications" }).getAttribute("aria-describedby")).toBeNull();
 });
 
