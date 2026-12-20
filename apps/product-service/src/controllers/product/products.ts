@@ -114,6 +114,10 @@ export const createProduct = async (
     try {
       newProduct = await prisma.products.create({
       data: {
+        // Named rather than left to `@default(false)`: the column is an optional Boolean, so a
+        // row created without it is invisible to every `{ isDeleted: false }` filter, and the
+        // client refuses a create that omits it (packages/libs/prisma/is-deleted-writer-guard.ts).
+        isDeleted: false,
         title,
         short_description,
         detailed_description: sanitizeRichHtml(detailed_description),
