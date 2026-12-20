@@ -12,6 +12,8 @@
 // with a sentence that says the ledger could not be read in full.
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
+const { orderCasesAggregateDouble } = require("../helpers/order-cases-double");
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -299,6 +301,10 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
           updateMany: update,
           findMany: jest.fn(async () => []),
           findFirst: jest.fn(async () => null),
+          // The reopen guard reads this order's cases through `readOrderCases`, which asks the
+          // aggregation for both id types (row 2458). The shared double answers it with no rows,
+          // which is what this case means: nothing is stamped, so the ledger arm is under test.
+          aggregateRaw: orderCasesAggregateDouble([]),
         },
         case_events: { create: jest.fn() },
         orders: {

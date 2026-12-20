@@ -8,6 +8,8 @@
 // 80.00 so the next decision could pay again over the 30.00 that had moved.
 //
 // One case per shape below. Each is discriminated by a mutation in the commit body.
+const { orderCasesAggregateDouble } = require("../helpers/order-cases-double");
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
@@ -131,7 +133,12 @@ const refusalFor = async (
     },
     // The keyed-case read: the double answers from `keyedCaseIds` rather than a constant, so
     // a refusal that asks about the wrong cases is handed nothing.
-    order_cases: { findFirst: jest.fn(async () => null),
+    // `aggregateRaw` is the read `readOrderCases` makes for this order's cases (row 2458: the
+    // column can hold a plain string, so the pipeline asks for both types). It comes from the
+    // shared double - a hand-built member missing the method throws from the read instead of
+    // answering it, which is a crash, not an assertion diff.
+    order_cases: { aggregateRaw: orderCasesAggregateDouble([orderCase]),
+      findFirst: jest.fn(async () => null),
       findMany: jest.fn(async (args: any) => {
         const wanted: string[] = (args?.where?.id?.in ?? []).map(String);
         return wanted.filter((id) => keyedCaseIds.has(id)).map((id) => ({ id }));
