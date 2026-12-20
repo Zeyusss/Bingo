@@ -1,5 +1,5 @@
 {
-  "$comment": "The six `prisma: any` sites this census does not type, each a field on an injected deps object. Typing them means the narrowest structural type per module - a Pick<PrismaClient, ...> over the delegates the module actually uses - which is a design decision per module and is filed as its own row. A file listed here must carry exactly `count` sites: one more is a new site and reds, one fewer means the deferral is stale and reds. Keyed by file rather than line because a line drifts and the field is `prisma` in all six.",
+  "$comment": "The five `prisma: any` sites this census does not type, each a field on an injected deps object. Typing them means the narrowest structural type per module - a Pick<PrismaClient, ...> over the delegates the module actually uses - which is a design decision per module and is filed as its own row. A file listed here must carry exactly `count` sites: one more is a new site and reds, one fewer means the deferral is stale and reds. Keyed by file rather than line because a line drifts and the field is `prisma` in all five.",
   "deferred": [
     {
       "file": "apps/order-service/src/utils/order-expiry-escalation.ts",

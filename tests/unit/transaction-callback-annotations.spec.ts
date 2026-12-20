@@ -138,7 +138,7 @@ ${CALL(": Prisma.TransactionClient")}`);
   });
 });
 
-describe("the prisma arm, and the six deferrals", () => {
+describe("the prisma arm, and the five deferrals", () => {
   const FIELD_PRISMA = `const take = async (prisma: any, shopId: string) => {
   await prisma.shop_locks.updateMany({ where: { shopId }, data: { bumped: true } });
 };
@@ -177,10 +177,32 @@ describe("the prisma arm, and the six deferrals", () => {
     expect(out).toContain("stale");
   });
 
-  it("reads the six deferrals in the tree and finds nothing else", () => {
+  it("reads the five deferrals in the tree and finds nothing else", () => {
+    // The count is deliberately literal. The census already reads the deferral file, so an
+    // assertion derived from that file would only prove the census agrees with itself; a literal
+    // forces the next person who retires a deferral to open this case and acknowledge that the
+    // count moved, which is the review this case exists to force.
     const run = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", cwd: ROOT });
     expect(run.status).toBe(0);
-    expect(run.stdout).toContain("6 `prisma: any` sites deferred");
+    expect(run.stdout).toContain("5 `prisma: any` sites deferred");
+  });
+
+  it("watches the expiry applier for its own annotation, not by the deferral that used to excuse it", () => {
+    // The deferral entry that excused this file is gone, so nothing else would notice the field
+    // going back to `any`: the census would report one more deferred site and still pass. So the
+    // annotation is asserted on the file itself, and the deferral list is asserted not to name it.
+    const source = fs.readFileSync(
+      path.join(ROOT, "apps", "order-service", "src", "utils", "order-expiry-decision.ts"),
+      "utf8",
+    );
+    expect(source).toContain("(tx: Prisma.TransactionClient)");
+    expect(source).not.toContain("(tx: any)");
+    const list = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "scripts", "transaction-callback-deferrals.json"), "utf8"),
+    ) as { deferred: Array<{ file: string }> };
+    expect(list.deferred.map((entry) => entry.file)).not.toContain(
+      "apps/order-service/src/utils/order-expiry-decision.ts",
+    );
   });
 });
 
