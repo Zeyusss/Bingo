@@ -244,6 +244,74 @@ describe("a double that reads its argument", () => {
     expect((await db.client.orders.findMany({ where: { refundNote: { equals: null } } }))[0].id).toBe("o2");
   });
 
+  it("reads isSet from the row's keys, so an explicit null is set and a missing key is not", async () => {
+    // `{ isSet: true }` and `{ isSet: true, not: null }` are different filters on Mongo, and the
+    // repo's own clauses depend on the difference: seller-ledger-repair-filters.ts and
+    // case-sweep.job.ts both write both halves, and say a sweep reading `isSet` alone would treat a
+    // stored null as a date. Reading the value instead of the row made those the same filter here,
+    // so no case could pin it. Absence is a fact about the row, so it is read with `in`.
+    const db = prismaDouble(SCHEMA, {
+      orders: [
+        { id: "absent", total: 100, shopId: "s1" },
+        { ...seed().orders[0], id: "null", refundNote: null },
+        { ...seed().orders[0], id: "set", refundNote: "restocked" },
+      ],
+      order_events: [],
+    });
+    const ids = async (where: any) =>
+      (await db.client.orders.findMany({ where })).map((row: any) => row.id).sort();
+
+    expect(await ids({ refundNote: { isSet: true } })).toEqual(["null", "set"]);
+    expect(await ids({ refundNote: { isSet: false } })).toEqual(["absent"]);
+    expect(await ids({ refundNote: { isSet: true, not: null } })).toEqual(["set"]);
+  });
+
+  it("treats a key holding undefined as present, which is a state the database cannot store", async () => {
+    // Prisma refuses to write undefined, so this is the one question whose answer belongs to the
+    // helper rather than to the client. It is pinned so a fixture author can read which way it
+    // went: a case that means "the column was never written" omits the key, and a fixture that
+    // writes undefined is asserting this double.
+    const db = prismaDouble(SCHEMA, {
+      orders: [
+        { id: "absent", total: 100, shopId: "s1" },
+        { id: "undefined", total: 100, shopId: "s1", refundNote: undefined },
+      ],
+      order_events: [],
+    });
+    const ids = async (where: any) =>
+      (await db.client.orders.findMany({ where })).map((row: any) => row.id).sort();
+
+    expect(await ids({ refundNote: { isSet: false } })).toEqual(["absent"]);
+    expect(await ids({ refundNote: { isSet: true } })).toEqual(["undefined"]);
+  });
+
+  it("does not match a comparison operator against a field the row never carried", async () => {
+    // The same rule, one operator further. Measured on a fresh order carrying no refundStatus,
+    // `{ refundStatus: { notIn: [...] } }` and `{ refundStatus: { not: "pending" } }` both matched 0
+    // rows - seller-ledger-repair-filters.ts records that run, and packages/libs/mongo/unset.ts the
+    // rule. A double that let either match would make `...unset("refundStatus").OR` redundant in
+    // every case that asserts a clause built with it: the case would stay green with the arm
+    // deleted, which is exactly the regression the arm exists to catch.
+    const db = prismaDouble(SCHEMA, {
+      orders: [
+        { id: "absent", total: 100, shopId: "s1" },
+        { ...seed().orders[0], id: "pending", refundStatus: "pending" },
+      ],
+      order_events: [],
+    });
+    const ids = async (where: any) =>
+      (await db.client.orders.findMany({ where })).map((row: any) => row.id).sort();
+
+    expect(await ids({ refundStatus: { notIn: ["pending"] } })).toEqual([]);
+    expect(await ids({ refundStatus: { not: "pending" } })).toEqual([]);
+    // The row that carries the column is still selected by both, so neither assertion above can
+    // pass by the double matching nothing at all.
+    expect(await ids({ refundStatus: { notIn: ["refunded"] } })).toEqual(["pending"]);
+    expect(await ids({ refundStatus: { not: "refunded" } })).toEqual(["pending"]);
+    // Absence is still reachable, through the one operator that asks about it.
+    expect(await ids({ refundStatus: { isSet: false } })).toEqual(["absent"]);
+  });
+
   it("counts a write whose where is a list of clauses", async () => {
     // A guarded write puts its conditions in an AND list. The list is clauses, not
     // fields: reading its index as a field name refuses every such write, which is
