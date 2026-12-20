@@ -23,6 +23,7 @@ import {
   recordCashRemittance,
   getOrderDetails,
   updateDeliveryStatus,
+  reverseDeliveryStep,
   confirmDeliveryReceived,
   disputeDelivery,
   verifyCouponCode,
@@ -857,6 +858,20 @@ router.put(
   adminOrderStatusRateLimiter,
   requireRecentAdminMfa,
   updateDeliveryStatus
+);
+// Undoing one delivery step. A separate route rather than a flag on the one above: the forward
+// route refuses to go backwards on purpose, and a correction is its own fact with its own
+// rules - a reason is required, one step at a time, and it refuses when money is attached to
+// the delivery. Same guards as the forward admin route, because a reversal resets the seller's
+// release clock.
+router.post(
+  "/admin-reverse-status/:orderId",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminOrderStatusRateLimiter,
+  requireRecentAdminMfa,
+  reverseDeliveryStep
 );
 router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, userCsrf, couponRateLimiter, verifyCouponCode);
 // A buyer cancelling an order they own. A person has a handful in flight, and a

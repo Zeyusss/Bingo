@@ -52,6 +52,8 @@ const SITES: { site: string; sentence: string }[] = [
   { site: "orders.ts - a buyer reached the uncollected-COD close, which is the shop's step", sentence: "This step belongs to the shop, so nothing was changed. If something is wrong with the delivery, open a case from your order." },
   { site: "orders.ts and reconciliation.ts - an operator-only action reached without an operator account", sentence: "Only an operator account can do this, so nothing was changed. Sign in with one." },
   { site: "withdrawals.ts - the cancel route arrived without a request to cancel", sentence: "We could not tell which request this was, so nothing was changed. Open the request from the list and try again." },
+  { site: "orders.ts - the earning a delivery reversal removes changed under it", sentence: "Something else changed the seller's money for this delivery while the step was being undone, so the step was left as it was and nothing was changed. Open the order again and check the delivery step." },
+  { site: "orders.ts - a delivery reversal on an order that names no shop", sentence: "We could not find the shop this order belongs to, so the delivery step was left as it was and nothing was changed. This is ours to repair, and the step can be undone once the order names its shop." },
 ];
 
 /**
@@ -129,8 +131,8 @@ describe("the refusals a money screen sends", () => {
     expect(SITES.map((entry) => entry.sentence)).toEqual(MONEY_REFUSAL_SENTENCES);
     // Twenty-six sentences for forty-four call sites: the shared ones are shared because the
     // condition is the same, and a copy that drifted apart would be two answers to one question.
-    expect(MONEY_REFUSAL_SENTENCES).toHaveLength(26);
-    expect(new Set(MONEY_REFUSAL_SENTENCES).size).toBe(26);
+    expect(MONEY_REFUSAL_SENTENCES).toHaveLength(28);
+    expect(new Set(MONEY_REFUSAL_SENTENCES).size).toBe(28);
   });
 
   it("names none of our objects", () => {

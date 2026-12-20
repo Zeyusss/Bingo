@@ -58,6 +58,12 @@ export const ORDER_EVENT_KINDS = [
   "out_for_delivery",
   "delivered",
   "receipt_confirmed",
+  // The delivery step moved back one place because the earlier step was wrong - a
+  // mis-click, or goods that went back to the shop. It is its own kind rather than a
+  // second "packed": the log has to say that a step was undone and not that the parcel
+  // was packed twice, and the release clock reads the difference (a reversal clears the
+  // delivery date, a forward step sets one).
+  "delivery_reverted",
   // A problem, and what came of it
   "problem_reported",
   "dispute_resolved",
@@ -508,6 +514,7 @@ export const KNOWN_ORDER_EVENT_KINDS = [
   "out_for_delivery",
   "delivered",
   "receipt_confirmed",
+  "delivery_reverted",
   "problem_reported",
   "dispute_resolved",
   "case_opened",
@@ -640,6 +647,22 @@ export const applyOrderEvent = (
       }
       if (data.deliveryStatus != null) restored.deliveryStatus = data.deliveryStatus;
       return next(restored);
+    }
+    case "delivery_reverted": {
+      // The step it went back to, named in the payload: the reversal's own fact is the pair,
+      // and a fold that had to guess the previous step would disagree with the row the write
+      // landed on. No status is decided here - undoing a delivery says nothing about whether
+      // the order is paid.
+      //
+      // `wasDelivered` is decided with it, and only in the direction the step actually went:
+      // an order whose delivery was undone is not a delivered order, and the labels that read
+      // this flag would otherwise keep saying it arrived. A reversal that names Delivered
+      // leaves the flag alone rather than setting it - the forward `delivered` arm is what
+      // makes an order delivered, and a revert is not that fact.
+      if (data.deliveryStatus == null) return next({});
+      const reverted: Partial<OrderStateFields> = { deliveryStatus: data.deliveryStatus };
+      if (data.deliveryStatus !== "Delivered") reverted.wasDelivered = false;
+      return next(reverted);
     }
     case "ordered":
       return next({ deliveryStatus: "Ordered" });

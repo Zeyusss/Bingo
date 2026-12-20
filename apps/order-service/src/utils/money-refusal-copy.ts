@@ -214,6 +214,20 @@ export const MONEY_REFUSALS = {
    */
   withdrawalRequestNotNamed:
     "We could not tell which request this was, so nothing was changed. Open the request from the list and try again.",
+  /**
+   * The earning the reversal removes changed under it: the row it read was gone or replaced by
+   * the time it deleted, so the step was left where it was. Zero is a different case and the
+   * code tells them apart - this is the one where the reader saw a row and could not remove it.
+   */
+  deliveryEarningChanged:
+    "Something else changed the seller's money for this delivery while the step was being undone, so the step was left as it was and nothing was changed. Open the order again and check the delivery step.",
+  /**
+   * The order names no shop, so the correction has no wallet to hold the lock it takes. Refused
+   * rather than run without one: a money movement that silently skips its lock is worse than one
+   * that fails, and an order with no shop is a data defect a person has to fix.
+   */
+  orderNamesNoShop:
+    "We could not find the shop this order belongs to, so the delivery step was left as it was and nothing was changed. This is ours to repair, and the step can be undone once the order names its shop.",
 } as const;
 
 /**

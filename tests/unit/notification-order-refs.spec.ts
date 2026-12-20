@@ -384,8 +384,13 @@ describe("the register in the tree", () => {
     // 21 with the buyer's reinstated-refund notice (#1664): it names the order in its redirect link
     // and its sentence names the amount, so it is one more body and one more register entry rather
     // than a fixed one - the restore's read of the order does not select its number.
-    expect(bodies.length).toBe(21);
-    expect(bodies.filter((body: any) => body.resolved).length).toBe(14);
+    //
+    // 22 with the delivery-reversal notice (#2324): it is a new body, and it is resolved rather
+    // than registered - the handler reads the whole order row, so its sentence prints the number
+    // the buyer's own pages print instead of the hex id. A body that has the row in scope does not
+    // belong in the register, which is what the register's own third case says.
+    expect(bodies.length).toBe(22);
+    expect(bodies.filter((body: any) => body.resolved).length).toBe(15);
   });
 
   it("is exactly the list of open bodies, with no stale entries", () => {
