@@ -31,7 +31,7 @@ const apply = process.argv.includes("--apply");
 const prisma = new PrismaClient();
 
 // shopReviws is the real (misspelled) collection name.
-const targets = [
+export const targets = [
   { collection: "productReviews", field: "hidden", value: false },
   { collection: "shopReviws", field: "hidden", value: false },
   { collection: "discount_codes", field: "usedCount", value: 0 },
@@ -55,6 +55,17 @@ const targets = [
   // shop-visibility.ts for that reason alone. No deletedAt guard here: setting
   // isBlocked false on a soft-deleted seller changes nothing a read can see.
   { collection: "sellers", field: "isBlocked", value: false },
+  // refund_obligations.reopenedByDisputeIds is `String[] @default([])`, and a row written before
+  // the field existed matches NEITHER arm of the claim that re-opens an obligation on a
+  // reinstatement (apps/order-service/src/utils/refund-obligation-reopen.ts): `isEmpty` needs the
+  // list present, and the negation carries a presence guard that excludes an absent field. The
+  // consequence is the one this feature was opened for - a reinstatement on a legacy obligation
+  // quietly does nothing - and no where can fix it, because a required scalar list has no filter
+  // that matches an absent field on this client (`isSet` is refused on an array, and `null` is
+  // refused on a required field). Setting the default on those rows is the repair; the claim then
+  // reaches them through `isEmpty`. tests/unit/refund-obligation-reopen.spec.ts fails if this
+  // entry is removed.
+  { collection: "refund_obligations", field: "reopenedByDisputeIds", value: [] },
 ];
 
 if (apply) console.log("--apply: writing. Make sure the database is backed up.");
