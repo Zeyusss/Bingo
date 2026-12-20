@@ -32,8 +32,19 @@
 // call site has none; a call site that has one passes it, so its own writes and the
 // event commit together.
 
-import { applyOrderEvent, EMPTY_ORDER_STATE, projectOrderState, readOrderStateProjection } from "@packages/utils/order-state";
-import type { OrderEventActor, OrderEventKind, OrderStateFields } from "@packages/utils/order-state";
+import {
+  applyOrderEvent,
+  EMPTY_ORDER_STATE,
+  foldLogState,
+  logSilentFields,
+  readOrderStateProjection,
+} from "@packages/utils/order-state";
+import type {
+  DeterminedOrderStateFields,
+  OrderEventActor,
+  OrderEventKind,
+  OrderStateFields,
+} from "@packages/utils/order-state";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { unset } from "@packages/libs/mongo/unset";
 import { readOrderLog } from "./order-log-rows";
@@ -189,24 +200,61 @@ const modelOf = (db: any, name: "orders" | "order_events"): any => {
 };
 
 /**
- * The fields an order's own log folds to, or null when the order has no events.
+ * The fields an order's own log folds to, with the record of which fields the log named, or null
+ * when the order has no events.
  *
- * Read only when the row's snapshot is a shape this build cannot read: a snapshot that
- * gained a field, or lost one, is not evidence about the order, and folding from the
- * identity instead would stamp a one-event state at the row's own version - which every
- * reader would then accept, showing a page the creation event instead of the history.
+ * Read in two cases. The first is a snapshot this build cannot read: a snapshot that gained a
+ * field, or lost one, is not evidence about the order, and folding from the identity instead would
+ * stamp a one-event state at the row's own version - which every reader would then accept, showing
+ * a page the creation event instead of the history. The second is a heal, where the snapshot is by
+ * definition behind the log: see `foldBase`.
+ *
  * A row with no events has no history to lose, so the identity is the whole log there.
  */
-const foldLogFields = async (db: any, orderId: string): Promise<OrderStateFields | null> => {
+const foldLogFields = async (
+  db: any,
+  orderId: string,
+): Promise<{ fields: OrderStateFields; determined: DeterminedOrderStateFields } | null> => {
   const events = await readOrderLog(db, orderId);
-  if (events.length === 0) return null;
-  // The lambda's parameters are annotated because `db` is `any`, so `events` is too: without
-  // the annotations the reducer's arguments are implicitly `any` and the typecheck refuses it.
-  return events.reduce(
-    (state: OrderStateFields, event: Parameters<typeof applyOrderEvent>[1]) =>
-      applyOrderEvent(state, event),
-    EMPTY_ORDER_STATE,
-  );
+  return foldLogState(events as Parameters<typeof foldLogState>[0]);
+};
+
+/**
+ * The state a write folds from.
+ *
+ * Three answers, and the middle one is the defect this exists to close:
+ *
+ * - A heal folds the LOG, because a heal is the one write whose row is behind its log by
+ *   definition - the log runs past the version, which is why the heal exists at all. Folding the
+ *   row's own snapshot there folds the stale state forward and stamps it at the log's head, and
+ *   the stamp is then the row's version: every reader accepts it, and a page shows Pending and
+ *   unpaid for an order whose log says it was paid and delivered. The replay's `projection-stale`
+ *   arm cannot fire on that row any more either, because the stamp no longer disagrees.
+ * - A heal also CARRIES the fields the log never named from the snapshot, which is the other way
+ *   to be wrong: an old log does not know about a problem, a case or a refund a later column
+ *   recorded, and dropping them would make the row stop saying something true. `logSilentFields`
+ *   is the distinction, and it is the same one the replay draws between `log-silent` and
+ *   `projection-disagrees`.
+ * - Otherwise the snapshot stands when it is readable, and the log is folded when it is not -
+ *   which is what this writer did before, unchanged.
+ */
+const foldBase = async (
+  db: any,
+  orderId: string,
+  readable: OrderStateFields | null,
+  heals: boolean,
+  hasHistory: boolean,
+): Promise<OrderStateFields> => {
+  if (heals) {
+    const folded = await foldLogFields(db, orderId);
+    if (!folded) return readable ?? EMPTY_ORDER_STATE;
+    if (!readable) return folded.fields;
+    return { ...folded.fields, ...logSilentFields(readable, folded.determined) };
+  }
+  if (readable) return readable;
+  if (!hasHistory) return EMPTY_ORDER_STATE;
+  const folded = await foldLogFields(db, orderId);
+  return folded ? folded.fields : EMPTY_ORDER_STATE;
 };
 
 const alreadyRecorded = async (db: any, key: string) => {
@@ -442,8 +490,6 @@ export const recordOrderEvent = async (
   // is nothing to read. Anything past 0 has a history, and a snapshot this build cannot
   // read must not stand in for it.
   const hasHistory = Number(before?.stateVersion ?? 0) > 0;
-  const previous =
-    readable ?? (hasHistory ? await foldLogFields(db, event.orderId) : null) ?? EMPTY_ORDER_STATE;
   // The stamp is the version this write will land on. If a second writer commits between
   // this read and this write, the row ends one version past the stamp and a reader refuses
   // the snapshot - it is never printed as if it had folded the log it sits on.
@@ -474,6 +520,9 @@ export const recordOrderEvent = async (
   const landed = versionAsRead === null ? 1 : Number(versionAsRead) + 1;
   const logHighest = await highestSeqInLog(db, event.orderId);
   const heals = logHighest + 1 > landed;
+  // The base this event folds onto. Read here rather than above because the answer depends on
+  // whether this write is a heal, and a heal folds the log (see `foldBase`).
+  const previous = await foldBase(db, event.orderId, readable, heals, hasHistory);
   // The heal records its own row first, so the log stays continuous: the marker takes the
   // log's next number and this event takes the one after it.
   const seq = heals ? logHighest + 2 : landed;
@@ -603,7 +652,13 @@ export const recordOrderEventOnly = async (
   const logHighest = await highestSeqInLog(db, event.orderId);
   const heals = logHighest + 1 > landed;
   const seq = heals ? logHighest + 2 : landed;
-  const stateProjection = projectOrderState(before?.stateProjection ?? null, event, seq);
+  // The same base as `recordOrderEvent`, and for the same reason: a heal folds the log rather
+  // than the snapshot that is behind it. This writer's own rows are born with their first state,
+  // so the heal is the only case here where the snapshot is not the identity - which is exactly
+  // the case a fix in the other writer would have missed.
+  const readable = readOrderStateProjection(before?.stateProjection ?? null);
+  const previous = await foldBase(db, event.orderId, readable, heals, Number(versionAsRead ?? 0) > 0);
+  const stateProjection = { ...applyOrderEvent(previous, event), version: seq };
 
   const moved = await modelOf(db, "orders").updateMany({
     // The same pin as `recordOrderEvent`, for the same reason.

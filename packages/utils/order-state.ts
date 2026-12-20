@@ -860,6 +860,71 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
 };
 
 /**
+ * Every field a snapshot carries, in one list.
+ *
+ * Written out rather than derived from the type, because this list is what a merge walks: a field
+ * added to `OrderStateFields` and forgotten here would be silently dropped from every heal that
+ * carries the log-silent fields forward, and nothing would red.
+ */
+export const ORDER_STATE_FIELD_KEYS: readonly (keyof OrderStateFields)[] = [
+  "status",
+  "deliveryStatus",
+  "moneyState",
+  "paymentTerms",
+  "refundedMinor",
+  "problemOpen",
+  "problemResolved",
+  "caseOpen",
+  "wasDelivered",
+  "wasCancelled",
+  "unknownKinds",
+];
+
+/**
+ * The fields a stored snapshot holds that the log itself never named.
+ *
+ * A snapshot can carry facts an order's log never spoke about - a problem reported before this
+ * module wrote events, a refund recorded on a column, a case opened through a route that appended
+ * nothing. Folding such a log and using the result as the whole state blanks those fields, which is
+ * the same kind of wrong as keeping the stale ones: the row would stop saying something true.
+ *
+ * So a writer that folds the log on a heal takes the fold's own answers for every field the log
+ * decided, and the snapshot's answer for the rest. `determined` is the fold's record of which
+ * fields its arms actually set (see `applyOrderEvent`), so this is a reading of the log rather than
+ * a guess about it.
+ */
+export const logSilentFields = (
+  snapshot: OrderStateFields,
+  determined: DeterminedOrderStateFields,
+): Partial<OrderStateFields> => {
+  const out: Partial<OrderStateFields> = {};
+  for (const key of ORDER_STATE_FIELD_KEYS) {
+    if (determined[key]) continue;
+    (out as Record<string, unknown>)[key] = snapshot[key];
+  }
+  return out;
+};
+
+/**
+ * A whole log folded to the fields it names, with the record of which fields those are.
+ *
+ * `null` for an empty log, because "no log" and "a log that says nothing" are different facts: the
+ * identity is what a caller starts from when it has decided it is looking at a log, and a caller
+ * that has not should be told there is nothing there.
+ */
+export const foldLogState = (
+  events: FoldableOrderEvent[],
+): { fields: OrderStateFields; determined: DeterminedOrderStateFields } | null => {
+  if (events.length === 0) return null;
+  const determined: DeterminedOrderStateFields = {};
+  const fields = events.reduce(
+    (state: OrderStateFields, event: FoldableOrderEvent) => applyOrderEvent(state, event, determined),
+    EMPTY_ORDER_STATE,
+  );
+  return { fields, determined };
+};
+
+/**
  * Fold one event into a stored snapshot, stamped with the version the write will land on.
  *
  * A snapshot this build cannot read is not a reason to refuse the event: the fold starts
