@@ -126,6 +126,30 @@ const WRITE_CALLEES = new Set([
 
 const WRITE_KEYS = new Set(["data", "create", "update", "u", "$set", "$inc", "updates", "$unset"]);
 
+// The patch builders this census cannot walk, and the count it expects to find.
+//
+// A patch object built in one function and spread into a `data` object puts the column on a row
+// without the statement saying so, and this walk reads statements. The header says that is out of
+// scope; the run used to print "27 of 27 allow-listed, 0 unlisted" and say nothing about it, which
+// is a clean count over a population it did not examine - the defect this file exists to find,
+// committed by the file itself. #2272's first draft was exactly that shape.
+//
+// The fix is the number, not a resolver. The names below are the builders in this tree that set
+// `refundStatus` somewhere other than the write; every spread of one into a `data` object that does
+// not also name the column is counted and printed, and a strict run fails when the count moves off
+// the number recorded here, so a cut that adds one has to be read rather than absorbed.
+const SPREAD_PATCH_BUILDERS = new Set([
+  "refundRecord",
+  "settledRefundRecord",
+  "refundStatusPromotion",
+  "providerRefundWrite",
+]);
+
+// Five on the day this was written: orders.ts:1415, :1468, :1612 and shared.ts:510 spread
+// settledRefundRecord/refundRecord through withOrderEvent's write spec, and order-refund-record.ts:350
+// spreads refundRecord inside recordRefundObligation. A sixth is a site to read, not a number to bump.
+const SPREAD_PATCHES_UNRESOLVED = 5;
+
 const OPERATORS = /^(decrement|increment|set|multiply|divide|push)$/;
 
 const ALLOW = [
@@ -760,7 +784,41 @@ function scanFile(file, text, options = {}) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const findings = [];
   const ignored = [];
+  const spreads = [];
+  // A `data` object carrying a patch-builder spread and not naming the column: the statement says
+  // nothing about `refundStatus` and this walk cannot see inside the builder, so it is counted and
+  // printed rather than resolved. Deliberately not scoped to a recognised write call: four of the
+  // five sites reach the collection through `withOrderEvent(prisma, event, writeSpec)`, a callee
+  // this census does not know, so a scoped count would have found none of them.
+  const noteSpread = (prop) => {
+    if (!WRITE_KEYS.has(propKey(prop))) return;
+    const value = unwrap(prop.initializer);
+    if (!value || !ts.isObjectLiteralExpression(value)) return;
+    if (value.properties.some((inner) => ts.isPropertyAssignment(inner) && propKey(inner) === FIELD)) return;
+    // The builder, wherever the spread puts it: a call, a name bound to one, or either arm of a
+    // conditional - `...(refunded ? settledRefundRecord(...) : refundRecord(...))` is how three read.
+    const builderOf = (expression) => {
+      const node = unwrap(expression);
+      if (!node) return null;
+      if (ts.isCallExpression(node)) return calleeName(node);
+      if (ts.isIdentifier(node)) return constInitialisedByCall(source, node.text);
+      if (ts.isConditionalExpression(node)) return builderOf(node.whenTrue) ?? builderOf(node.whenFalse);
+      return null;
+    };
+    for (const inner of value.properties) {
+      if (!ts.isSpreadAssignment(inner)) continue;
+      const builder = builderOf(inner.expression);
+      if (!builder || !SPREAD_PATCH_BUILDERS.has(builder)) continue;
+      spreads.push({
+        file,
+        fn: enclosingFnName(prop),
+        line: source.getLineAndCharacterOfPosition(inner.getStart()).line + 1,
+        builder,
+      });
+    }
+  };
   const visit = (node) => {
+    if (ts.isPropertyAssignment(node)) noteSpread(node);
     if (ts.isPropertyAssignment(node) && propKey(node) === FIELD) {
       const value = node.initializer;
       const isSelect = value && value.kind === ts.SyntaxKind.TrueKeyword;
@@ -802,7 +860,7 @@ function scanFile(file, text, options = {}) {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { findings, ignored };
+  return { findings, ignored, spreads };
 }
 
 // ---------------------------------------------------------------------------
@@ -817,12 +875,14 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW } = {}) {
   }
   const findings = [];
   const ignored = [];
+  const spreads = [];
   for (const file of files.sort()) {
     const text = fs.readFileSync(file, "utf8");
     if (!text.includes(FIELD)) continue;
     const scanned = scanFile(path.relative(rootDir, file), text, { resolveImport: importResolver(file, text) });
     for (const finding of scanned.findings) findings.push(finding);
     for (const shape of scanned.ignored) ignored.push(shape);
+    for (const spread of scanned.spreads ?? []) spreads.push(spread);
   }
 
   const problems = [];
@@ -850,7 +910,10 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW } = {}) {
       );
     }
   }
-  return { findings, allow, problems, ignored };
+  // Whether this walk covered the tree itself or a fixture of it. The spread count is a statement
+  // about the real tree - the number recorded beside SPREAD_PATCH_BUILDERS names its sites - so a
+  // scan of a fixture reports its own count without being held to that baseline.
+  return { findings, allow, problems, ignored, spreads, realTree: rootDir === "." };
 }
 
 // Resolve an imported binding to the file that declares it, one hop, by the specifier the
@@ -928,8 +991,9 @@ function scanForbiddenWord({ rootDir = ".", roots = DEFAULT_ROOTS } = {}) {
 function report(result, { strict = false, json = false } = {}) {
   const unlisted = result.findings.filter((finding) => !finding.allow);
   const listed = result.findings.filter((finding) => finding.allow);
+  const spreads = result.spreads ?? [];
   if (json) {
-    console.log(JSON.stringify({ found: result.findings.length, allowListed: listed.length, unlisted: unlisted.length, ignored: result.ignored ?? [], problems: result.problems, findings: result.findings }, null, 2));
+    console.log(JSON.stringify({ found: result.findings.length, allowListed: listed.length, unlisted: unlisted.length, ignored: result.ignored ?? [], spreads, spreadBaseline: SPREAD_PATCHES_UNRESOLVED, problems: result.problems, findings: result.findings }, null, 2));
   } else {
     for (const finding of result.findings) {
       const where = `${finding.file}:${finding.line} in ${finding.fn} (${finding.how})`;
@@ -952,9 +1016,36 @@ function report(result, { strict = false, json = false } = {}) {
         `not writes (out of scope by the rule): ${result.ignored.length} returned view, query or result`
       );
     }
+    // The scope, printed on every run. The line above is a count over the statements this walk
+    // read; it says nothing about the ones it could not, and a clean number over an unwalked
+    // population is the defect this file exists to find. So the unwalked population is a number
+    // here too, and the strict run fails when it moves.
+    console.log(
+      `scope: ${result.findings.length} statement(s) walked, ${spreads.length} spread patch(es) unresolved` +
+        (spreads.length
+          ? ` - a data object carrying a patch-builder spread, which this census does not walk inside`
+          : "")
+    );
+    for (const spread of spreads) {
+      console.log(`  unwalked  ${spread.file}:${spread.line} in ${spread.fn} (...${spread.builder}(...))`);
+    }
   }
   if (result.problems.length) return 1;
   if (strict && unlisted.length) return 1;
+  // A spread that arrived or went away is a change to what this census can see, and the number it
+  // printed a moment ago is the only thing that would have said so. Read the site, then move the
+  // recorded count - the same hand-off the allow-list entries ask for.
+  // Only a scan can answer this: a caller that hands in its own result object has no spread count,
+  // and reading that absence as "zero unwalked spreads" would fail every such caller for a fact it
+  // never measured. The scan always sets it, including when it is empty.
+  if (strict && result.realTree === true && spreads.length !== SPREAD_PATCHES_UNRESOLVED) {
+    console.log(
+      `  PROBLEM  ${spreads.length} spread patch(es) unresolved against ${SPREAD_PATCHES_UNRESOLVED} recorded. ` +
+        `Read the site(s) above and update SPREAD_PATCHES_UNRESOLVED: a spread this census cannot walk is a ` +
+        `write of orders.refundStatus it did not check, and the count is the only place that is said.`
+    );
+    return 1;
+  }
   return 0;
 }
 
