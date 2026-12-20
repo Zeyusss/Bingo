@@ -12,6 +12,7 @@ const {
 } = require("../../scripts/check-node-version.js");
 const { refuseIfUnsupported } = require("../../scripts/jest-node-floor.js");
 const fs = require("fs");
+const { execFileSync } = require("child_process");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "../..");
@@ -99,12 +100,44 @@ describe("the jest hook that enforces it", () => {
     expect(hook).not.toMatch(/\d+\.\d+/);
   });
 
+  it("refuses a run of the project that carries its own jest config", () => {
+    // apps/auth-service is the one project with its own config and its own transform, so the
+    // check above never reaches a spec written there. The refusal is proved rather than read:
+    // a child process fakes the runtime, loads that config, and must die with the floor's own
+    // sentence before anything is collected.
+    const config = path.join(ROOT, "apps/auth-service/jest.config.cts");
+    const faked = [
+      'Object.defineProperty(process.versions, "node", { value: "22.24.0", configurable: true });',
+      `require(${JSON.stringify(config)});`,
+    ].join("\n");
+
+    // The override is cleared for the child: it is the one thing that tells the guard to stand
+    // aside, and a run that sets it is deliberately not being refused.
+    const env = { ...process.env };
+    delete env.ALLOW_UNSUPPORTED_NODE;
+    let stderr = "";
+    try {
+      execFileSync(process.execPath, ["-e", faked], { encoding: "utf8", stdio: "pipe", env, cwd: ROOT });
+    } catch (error: any) {
+      stderr = String(error?.stderr ?? "");
+    }
+    expect(stderr).toContain("targets Node 24");
+    expect(stderr).toContain("you are running Node 22.24.0");
+
+    // And it is the floor's own sentence, not a copy of it: the config names the script and
+    // carries no version literal of its own.
+    const source = fs.readFileSync(config, "utf8");
+    expect(source).toMatch(/require\(['"]\.\.\/\.\.\/scripts\/jest-node-floor['"]\)/);
+    expect(source).toContain("refuseIfUnsupported()");
+    expect(source).not.toMatch(/24\.9|major:\s*\d/);
+  });
+
   it("is wired into the transform every spec passes through", () => {
     // The check lives in scripts/jest-syntactic-transform.js, the one place a spec reaches
     // in both the unit and the integration suite. A transform that stopped calling it would
-    // run specs on any Node again, and nothing else in the tree would notice. The nx
-    // per-app path (apps/auth-service, @swc/jest) is not covered - it has no specs today,
-    // and that gap is a queue row rather than a silent assumption.
+    // run specs on any Node again, and nothing else in the tree would notice. The nx per-app
+    // path is covered separately below: apps/auth-service carries its own config and its own
+    // @swc/jest transform, so neither of these two files is on its way to a spec.
     const transform = fs.readFileSync(path.join(ROOT, "scripts/jest-syntactic-transform.js"), "utf8");
     const unit = require("../../jest.unit.config.js");
     const integration = require("../../jest.integration.config.js");
