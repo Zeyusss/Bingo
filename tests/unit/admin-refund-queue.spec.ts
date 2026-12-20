@@ -3379,6 +3379,10 @@ describe("a person-priced owed figure with no status", () => {
     // safeguard is the same either way: record only a payout already made by hand.
     expect(refundReason(row)).toContain('Use "Check provider refund" first');
     expect(refundReason(row)).toContain("record here only a payout you have already made by hand");
+    // It asks; it does not send. The route closes the row on one provider answer, so "writes
+    // nothing" would be false there and this sentence does not say it.
+    expect(refundReason(row)).toContain("sends no money from here");
+    expect(refundReason(row)).not.toContain("writes nothing");
     expect(refundReason(row)).not.toContain("Pay it by hand");
     expect(refundReason(row)).not.toContain("no provider refund to check");
     expect(settleActionLabel(row.settleKind)).toBe("Record the hand payout");
@@ -3400,7 +3404,9 @@ describe("a person-priced owed figure with no status", () => {
 
     expect(row.canConfirmProvider).toBe(false);
     expect(row.settleKind).toBe("settle_person_priced");
-    expect(refundReason(row)).toContain("There is no provider refund to check on this row");
+    expect(refundReason(row)).toContain("No provider check is available on this row");
+    // No claim about what the provider has or has not sent: the row cannot support one.
+    expect(refundReason(row)).not.toContain("no provider refund to check");
     expect(refundReason(row)).not.toContain('Use "Check provider refund"');
     // The safeguard does not vary with the control.
     expect(refundReason(row)).toContain("Record it only if you have already paid the buyer by hand");

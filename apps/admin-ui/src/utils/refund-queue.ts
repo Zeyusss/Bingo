@@ -405,11 +405,17 @@ export function refundReason(order: RefundQueueRow): string {
     // it, and promising it on a row that does not, are both false - so the sentence follows the
     // row. What does not vary is the safeguard: record only a payout already made by hand, because
     // the transfer is the person's and nothing here sends one.
+    //
+    // Neither sentence claims an outcome at the provider, and neither promises a check the row
+    // cannot support: the button arm says only that the check sends no money from here (the route
+    // asks a question; on one answer it closes the row on the provider's own refund), and the
+    // no-button arm says only that no check is available - not that nothing is owed or that the
+    // provider has nothing to send.
     const figure =
       "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports.";
     return order.canConfirmProvider
-      ? `${figure} Use "Check provider refund" first: it asks the provider and writes nothing. Then record here only a payout you have already made by hand.`
-      : `${figure} There is no provider refund to check on this row, so the settle route asks the provider itself before it saves anything and refuses if a refund is already on its way. Record it only if you have already paid the buyer by hand.`;
+      ? `${figure} Use "Check provider refund" first: it asks the provider and sends no money from here. Then record here only a payout you have already made by hand.`
+      : `${figure} No provider check is available on this row. Record it only if you have already paid the buyer by hand.`;
   }
   if (order.settleKind === "confirm_provider_first") {
     // Two writers park a row here and neither knows what the provider did: a refund
