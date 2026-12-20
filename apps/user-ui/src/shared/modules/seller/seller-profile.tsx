@@ -2,6 +2,7 @@
 import { shops as PrismaShop } from "@prisma/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera } from "lucide-react";
+import StarPicker from "apps/user-ui/src/shared/components/rating/StarPicker";
 
 type ShopData = Omit<PrismaShop, "avatar"> & {
   avatar?: string | { url: string } | null;
@@ -489,19 +490,7 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
                     <div className="space-y-4">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium">Rating:</span>
-                        {Array.from({ length: 5 }).map((_, i) => (
-                          <button
-                            key={i}
-                            onClick={() => setReviewRating(i + 1)}
-                            className="focus:outline-none"
-                          >
-                            <Star
-                              size={20}
-                              fill={i < reviewRating ? "#fbbf24" : "#e5e7eb"}
-                              className="text-yellow-400 hover:scale-110 transition"
-                            />
-                          </button>
-                        ))}
+                        <StarPicker value={reviewRating} onChange={setReviewRating} />
                       </div>
                       <textarea
                         value={reviewText}
