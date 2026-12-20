@@ -66,6 +66,10 @@ export interface TopSellingResult {
   // always sends both, so they are required rather than optional.
   refundsTotal: number;
   grossRevenue: number;
+  // Row 1366: the decided chargeback losses, which used to sit inside `refundsTotal`. Required
+  // like the two above - the server sends it - and named beside the refunds rather than folded
+  // back into them, because the bank took that money and the seller never refunded it.
+  lossesTotal: number;
   // Row 827: true when an order behind the refunds figure carries a refund the
   // platform never attributed to an order, so the card says so instead of
   // presenting the figure as if it covered every refund.
@@ -101,6 +105,9 @@ export interface ShopStatsData {
   // the shop took. Absent from an older server, which is why the card treats a
   // missing value as "no refunds to name" rather than as zero refunds.
   refundsTotal?: number;
+  // The decided chargeback losses, apart from the refunds above (row 1366). Absent from an
+  // older server, so a missing value reads as "no losses to name" rather than as zero.
+  lossesTotal?: number;
   // The money in open chargebacks on this shop's orders. Reported beside the
   // revenue, never subtracted from it (row 840). Absent from an older server, so
   // the card treats a missing value as "nothing at risk to name".
