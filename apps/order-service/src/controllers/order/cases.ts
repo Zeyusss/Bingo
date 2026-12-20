@@ -1850,7 +1850,12 @@ export const decide = async (req: Request, res: Response, next: NextFunction) =>
 // out of it would be a reversal path, which does not exist. tests/unit/reopen-refusal-settled-figure.spec.ts
 // pins the shape (shapes 7 and 7b) so it stays a decision and does not drift into a bug report.
 export type ReopenRefusal = {
-  code: "CASE_MONEY_OUT" | "CASE_EARNING_UNKNOWN" | "CASE_SELLER_DEBT" | "CASE_CHARGEBACK_LOST";
+  code:
+    | "CASE_MONEY_OUT"
+    | "CASE_EARNING_UNKNOWN"
+    | "CASE_SELLER_DEBT"
+    | "CASE_CHARGEBACK_LOST"
+    | "CASE_PAYOUT_UNRECORDED";
   detail: string;
   availableMinor?: number;
   takeBackMinor?: number;
@@ -1963,6 +1968,40 @@ export const reopenRefusalOf = async (
   const refundedStatus = String(order?.refundStatus ?? "").trim() === "refunded";
   if (refundedStatus) {
     return { detail: `order ${orderCase.orderId} is marked refunded and records no settled amount, so the refund cannot be priced`, code: "CASE_MONEY_OUT" };
+  }
+  // A decision on this order that nobody has answered: a case decided over a day ago whose
+  // payout was never recorded, stamped by the case sweep (case-sweep.job.ts,
+  // handPayoutOverdueWhere) and shown on the admin's own refund-queue row.
+  //
+  // This is the one arm that refuses on a question rather than on a fact, and it is here
+  // because the fact cannot exist. A hand payout made off the screen writes nothing at all -
+  // no ledger key, no settled marker, no status - so every arm above reads a clean order and
+  // lets the reopen through, and the next decision pays the buyer again over money that has
+  // already gone out. The mark is what a person's decision leaves behind when the money has
+  // not been accounted for, so a reopen on this order waits until a person says which it was.
+  //
+  // Both exits sit on the row the queue already shows, and both clear the mark: record the
+  // payout (the settle control) or declare that none was recorded
+  // (POST /cases/:id/payout-not-recorded). The second keeps the case decided and the
+  // reservation standing and re-arms the clock, so reopening stays the admin's decision
+  // rather than something this guard forces.
+  //
+  // The false refusal this accepts, stated rather than discovered later: a reopen that has
+  // nothing to do with the stuck case is refused until the stuck case is answered. That is
+  // the same conservative direction the legacy arms above already take, and it is bounded
+  // because both exits are on the row the admin is already looking at.
+  const unrecordedPayout = await client.order_cases.findFirst({
+    where: {
+      orderId: orderCase.orderId,
+      handPayoutOverdueAt: { isSet: true, not: null },
+    },
+    select: { id: true },
+  });
+  if (unrecordedPayout) {
+    return {
+      detail: `case ${unrecordedPayout.id} on order ${orderCase.orderId} was decided over a day ago and no payout has been recorded, so this reopen waits for that decision to be settled or declared unpaid`,
+      code: "CASE_PAYOUT_UNRECORDED",
+    };
   }
   // A case the bank closed, reopened into a record of nothing.
   //
@@ -2103,6 +2142,9 @@ export const reopenRefusalMessage = (refusal: ReopenRefusal): string => {
   }
   if (refusal.code === "CASE_CHARGEBACK_LOST") {
     return "This case closed because the bank returned the buyer's payment through a chargeback, and nothing was paid by hand. Reopening it would erase that record and leave the case showing no refund at all. Nothing on this order can be paid out while the loss stands, so it stays closed.";
+  }
+  if (refusal.code === "CASE_PAYOUT_UNRECORDED") {
+    return "A decision on this order was made over a day ago and no payout has been recorded for it. A hand payout made outside this screen leaves no record anywhere, so the money may already have gone out and reopening would pay the buyer a second time. Open that case and either record the payout or declare that none was recorded, and then reopen this one.";
   }
   if (refusal.code === "CASE_EARNING_UNKNOWN") {
     return "The seller's earning for this order could not be found, so there is no way to tell what re-holding it would take back. The case was not reopened and nothing was changed.";
@@ -2352,7 +2394,12 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     if (
       error?.code === "CASE_MONEY_OUT" ||
       error?.code === "CASE_EARNING_UNKNOWN" ||
-      error?.code === "CASE_SELLER_DEBT"
+      error?.code === "CASE_SELLER_DEBT" ||
+      // Row 2337. The arm that refuses a reopen over a decided payout nobody recorded throws
+      // like the others, so it needs to be in this list: without it the refusal left through
+      // `next` as a 500 and the admin read a server error instead of the sentence naming the
+      // two exits.
+      error?.code === "CASE_PAYOUT_UNRECORDED"
     ) {
       return sendApiError(res, 409, reopenRefusalMessage(error as ReopenRefusal));
     }
@@ -2504,6 +2551,69 @@ export const settleRefund = async (req: Request, res: Response) => {
     // code excerpt, so the detail goes to the log and the admin gets a sentence.
     console.error("settle refund failed", error);
     return sendApiError(res, 500, "The settlement could not be recorded. Nothing more was written; reload and try again.");
+  }
+};
+
+/**
+ * A person looked at a decided payout and says the money never went out.
+ *
+ * The case sweep marks a decided case whose hand payout nobody has recorded a day after the
+ * decision (`handPayoutOverdueAt`), and the admin's refund queue shows the mark with both
+ * exits named. Settling is one exit and reopening is the other, and neither says the thing
+ * that has to be said on a row where a person paid cash and never clicked: that nothing was
+ * recorded. Without this route the only way to clear the mark was to reopen the case, which
+ * throws away the decision, or to settle it, which claims money went out.
+ *
+ * What it writes is the answer and nothing about the money: the case stays `decided`, the
+ * reservation stays where the decision put it, and no order column moves. The clock is
+ * re-armed rather than stopped - the sweep's own where-clause counts a declaration older
+ * than a day - so a row nobody actually pays is asked about again instead of going quiet.
+ *
+ * The note is required. A declaration with no sentence is a click, and the sentence is the
+ * only record of what a person checked before a payout was declared not to have happened.
+ */
+export const declarePayoutNotRecorded = async (req: Request, res: Response) => {
+  try {
+    const adminId = String((req as any).user?.id);
+    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
+    if (note.length < 3) {
+      return sendApiError(
+        res,
+        400,
+        "Say in a sentence why no payout was recorded, so the next person can see what was checked. Nothing was declared.",
+      );
+    }
+    const orderCase = await prisma.order_cases.findUnique({ where: { id: String(req.params.id) } });
+    if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
+    const now = new Date();
+    // The claim is the mark itself: a case that was settled, reopened or already declared
+    // between the admin's read and this write matches nothing, and the admin is told to
+    // reload rather than being shown a success for a row somebody else has since answered.
+    const written = await prisma.order_cases.updateMany({
+      where: {
+        id: orderCase.id,
+        status: "decided",
+        refundStatus: "manual_pending",
+        handPayoutOverdueAt: { isSet: true, not: null },
+      },
+      data: {
+        handPayoutOverdueAt: null,
+        handPayoutUnrecordedDeclaredAt: now,
+        handPayoutUnrecordedDeclaredBy: adminId,
+        handPayoutUnrecordedNote: note,
+      },
+    });
+    if (written?.count !== 1) {
+      return sendApiError(
+        res,
+        409,
+        "This case is not waiting on an unrecorded payout any more: it was settled, reopened or already declared. Reload the row before doing anything else.",
+      );
+    }
+    return res.status(200).json({ declared: true, declaredAt: now.toISOString() });
+  } catch (error: any) {
+    console.error("declare payout not recorded failed", error);
+    return sendApiError(res, 500, "The declaration could not be recorded. Nothing more was written; reload and try again.");
   }
 };
 

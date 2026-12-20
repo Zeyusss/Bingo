@@ -85,6 +85,13 @@ beforeEach(() => {
     refundSettledMinor: 0,
     photos: null,
   });
+  // The reopen guard asks this same collection for a case stamped with an unrecorded payout
+  // (row 2337). These cases are about the wallet arm, so that question answers none and every
+  // other read keeps the row above.
+  const caseReadImpl = db.order_cases.findFirst.getMockImplementation();
+  db.order_cases.findFirst.mockImplementation(async (args: any) =>
+    args?.where?.handPayoutOverdueAt ? null : caseReadImpl?.(args),
+  );
   db.orders.findUnique.mockResolvedValue({ id: ORDER_ID, shopId: "shop-1", userId: "buyer-1", status: "Paid" });
   db.case_events.findMany.mockResolvedValue([]);
   db.withdrawal_requests.findMany.mockResolvedValue([]);

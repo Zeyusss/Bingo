@@ -9,14 +9,14 @@
 // false refusal a "was there a payout" test would have produced.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
   };
   const prisma: any = {
-    order_cases: { findUnique: jest.fn() },
+    order_cases: { findFirst: jest.fn(async () => null), findUnique: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;

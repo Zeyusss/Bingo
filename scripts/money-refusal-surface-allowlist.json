@@ -4,6 +4,10 @@
       "count": 1,
       "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
     },
+    "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx::declareNoPayout::phrase": {
+      "count": 1,
+      "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
+    },
     "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx::clearRecordedOwed::phrase": {
       "count": 1,
       "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"

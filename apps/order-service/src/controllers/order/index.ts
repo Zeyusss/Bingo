@@ -50,6 +50,7 @@ export {
   reopenCase,
   reassignCase,
   settleRefund,
+  declarePayoutNotRecorded,
   clearUnattributedRefund,
   clearRefundOwed,
 } from "./cases";

@@ -294,7 +294,10 @@ export function refundReason(order: RefundQueueRow): string {
   // go: the settle control is on this row, and if the reservation is gone the case has to
   // be reopened first.
   if (order.handPayoutOverdueAt) {
-    return "This case was decided over a day ago and no payout has been recorded. Open the case to record it, or reopen it if the money cannot be settled there.";
+    // Both exits named, and the reopen named as blocked rather than open: a reopen on this
+    // order refuses until somebody answers this (reopenRefusalOf, CASE_PAYOUT_UNRECORDED), so a
+    // sentence that offered it as the way out would send an admin into a refusal.
+    return "This case was decided over a day ago and no payout has been recorded. Open the case to record the payout, or to declare that none was recorded. A reopen waits on that answer, because a payout made by hand leaves no record here.";
   }
   if (order.refundPriceMissing) {
     return order.canConfirmProvider

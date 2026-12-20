@@ -8,7 +8,7 @@
 import { refundReason } from "../../apps/admin-ui/src/utils/refund-queue";
 
 const OVERDUE =
-  "This case was decided over a day ago and no payout has been recorded. Open the case to record it, or reopen it if the money cannot be settled there.";
+  "This case was decided over a day ago and no payout has been recorded. Open the case to record the payout, or to declare that none was recorded. A reopen waits on that answer, because a payout made by hand leaves no record here.";
 
 const base = {
   id: "66f1a2b3c4d5e6f708091234",

@@ -183,6 +183,16 @@ export const handPayoutOverdueWhere = (now: Date) => ({
   decisionAmountMinor: { gt: 0 },
   decidedAt: { lte: new Date(now.getTime() - HAND_PAYOUT_OVERDUE_AFTER_MS) },
   AND: [unset("handPayoutOverdueAt")],
+  // A declaration answers the mark for one round and starts the next. The case is still
+  // decided with no payout recorded, so leaving it unmarked for ever would give the row no
+  // clock at all - which is the state this mark exists to end - and a person who declared
+  // "nothing was recorded" once would never be asked again. A day after the declaration it
+  // is stamped again, and the queue says so a second time.
+  OR: [
+    { handPayoutUnrecordedDeclaredAt: null },
+    { handPayoutUnrecordedDeclaredAt: { isSet: false } },
+    { handPayoutUnrecordedDeclaredAt: { lte: new Date(now.getTime() - HAND_PAYOUT_OVERDUE_AFTER_MS) } },
+  ],
 });
 
 /**
@@ -198,11 +208,19 @@ export const handPayoutOverdueClaimWhere = (orderCase: {
   status?: string | null;
   refundStatus?: string | null;
   decidedAt?: any;
+  handPayoutUnrecordedDeclaredAt?: any;
 }) => ({
   id: orderCase.id,
   ...(orderCase.status ? { status: orderCase.status } : {}),
   ...(orderCase.refundStatus ? { refundStatus: orderCase.refundStatus } : {}),
   ...(orderCase.decidedAt ? { decidedAt: orderCase.decidedAt } : {}),
+  // A declaration between the page read and this write answers the round the row was read
+  // in, so the stamp would land on a clock somebody has already answered. Pinned only when
+  // the row carried one: a `null` pin matches nothing on Mongo for a column never written,
+  // which is every row this stamps for the first time.
+  ...(orderCase.handPayoutUnrecordedDeclaredAt
+    ? { handPayoutUnrecordedDeclaredAt: orderCase.handPayoutUnrecordedDeclaredAt }
+    : {}),
   AND: [unset("handPayoutOverdueAt")],
 });
 

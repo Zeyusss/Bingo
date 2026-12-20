@@ -18,7 +18,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-gap", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     // The seller-side guard reads the ledger and the shop's payouts; nothing
@@ -27,7 +27,7 @@ jest.mock("@packages/libs/prisma", () => {
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   };
   const prisma: any = {
-    order_cases: { findUnique: jest.fn(), update: jest.fn() },
+    order_cases: { findFirst: jest.fn(async () => null), findUnique: jest.fn(), update: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };
   prisma.__tx = tx;

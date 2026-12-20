@@ -12,7 +12,7 @@
 // refundReference's prose, which is a sentence somebody may reword.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(async () => null), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
@@ -99,6 +99,9 @@ const earning = {
 const refusalForMissingOrder = async (orderCase: Record<string, any>) => {
   ledgerWrite.readShopLedger.mockResolvedValue([earning]);
   const client: any = {
+    // The reopen guard asks this order's cases for a case stamped with an unrecorded payout
+    // (row 2337). No case is stamped here: this file is about the bank-close arm.
+    order_cases: { findFirst: jest.fn(async () => null) },
     orders: { findUnique: jest.fn(async () => null) },
     withdrawal_requests: { findMany: jest.fn(async () => []) },
     ledger_entries: {
@@ -112,6 +115,8 @@ const refusalForMissingOrder = async (orderCase: Record<string, any>) => {
 const refusalFor = async (order: Record<string, any>, orderCase: Record<string, any>) => {
   ledgerWrite.readShopLedger.mockResolvedValue([earning]);
   const client: any = {
+    // The same read as below, on the arm where the order row exists.
+    order_cases: { findFirst: jest.fn(async () => null) },
     orders: { findUnique: jest.fn(async () => ({ ...order })) },
     withdrawal_requests: { findMany: jest.fn(async () => []) },
     // The per-case money arm (#1338) asks two questions of the order's ledger: whether this

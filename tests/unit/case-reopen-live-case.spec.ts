@@ -34,7 +34,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 jest.mock("@packages/libs/prisma", () => {
   const g: any = global;
   const build = (state: () => Store) => ({
-    order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []),
+    order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []),
       update: jest.fn(async ({ data }: any) => Object.assign(state().case, data)),
       updateMany: jest.fn(async ({ where, data }: any) => {
         if (state().case.id !== where.id || state().case.status !== where.status) return { count: 0 };
@@ -56,7 +56,7 @@ jest.mock("@packages/libs/prisma", () => {
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   });
   const prisma: any = {
-    order_cases: { findUnique: jest.fn(async () => ({ ...g.__store.case })) },
+    order_cases: { findFirst: jest.fn(async () => null), findUnique: jest.fn(async () => ({ ...g.__store.case })) },
     $transaction: jest.fn(async (fn: any) => {
       const staged = { case: { ...g.__store.case }, order: { ...g.__store.order } };
       const out = await fn(build(() => staged));

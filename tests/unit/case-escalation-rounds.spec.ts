@@ -319,6 +319,16 @@ it("reopens a case with the previous round's stamp and answer cleared", async ()
     }),
   ];
 
+  // Row 2337: while that stamp stands the reopen is refused, because a hand payout made off the
+  // screen writes nothing and the next decision would pay the buyer again. The queue's own
+  // answer to the stamp is the declaration, which clears it (declare-payout-not-recorded.spec.ts);
+  // once it is cleared the reopen runs and clears the rest of the round's stamps.
+  const refused = makeRes();
+  await reopenCase({ params: { id: CASE_A }, user: { id: "admin-1" }, body: { note: "new facts" } } as any, refused, next);
+  expect(refused.status).toHaveBeenCalledWith(409);
+  expect(next).not.toHaveBeenCalled();
+  store.cases[0].handPayoutOverdueAt = null;
+
   const res = makeRes();
   await reopenCase({ params: { id: CASE_A }, user: { id: "admin-1" }, body: { note: "new facts" } } as any, res, next);
 
