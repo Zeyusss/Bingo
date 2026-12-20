@@ -8,9 +8,11 @@
 //
 // The arm itself is covered in `reopen-refusal-chargeback-lost.spec.ts`; this file is the route
 // answering with it.
+const { orderCasesAggregateDouble } = require("../helpers/order-cases-double");
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { findFirst: jest.fn(async () => null), updateMany: jest.fn(async () => ({ count: 1 })), findMany: jest.fn(async () => []) },
+    order_cases: { aggregateRaw: orderCasesAggregateDouble([]), findFirst: jest.fn(async () => null), updateMany: jest.fn(async () => ({ count: 1 })), findMany: jest.fn(async () => []) },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn(async () => []) },

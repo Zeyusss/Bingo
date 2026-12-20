@@ -10,6 +10,8 @@
 // The refusal answers on the shape the close produces - a case settled with nothing
 // settled on the order, on an order that records a lost chargeback - and not on the
 // refundReference's prose, which is a sentence somebody may reword.
+const { orderCasesAggregateDouble } = require("../helpers/order-cases-double");
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { findFirst: jest.fn(async () => null), update: jest.fn(), updateMany: jest.fn() },
@@ -101,7 +103,7 @@ const refusalForMissingOrder = async (orderCase: Record<string, any>) => {
   const client: any = {
     // The reopen guard asks this order's cases for a case stamped with an unrecorded payout
     // (row 2337). No case is stamped here: this file is about the bank-close arm.
-    order_cases: { findFirst: jest.fn(async () => null) },
+    order_cases: { aggregateRaw: orderCasesAggregateDouble([]), findFirst: jest.fn(async () => null) },
     orders: { findUnique: jest.fn(async () => null) },
     withdrawal_requests: { findMany: jest.fn(async () => []) },
     ledger_entries: {
@@ -116,7 +118,7 @@ const refusalFor = async (order: Record<string, any>, orderCase: Record<string, 
   ledgerWrite.readShopLedger.mockResolvedValue([earning]);
   const client: any = {
     // The same read as below, on the arm where the order row exists.
-    order_cases: { findFirst: jest.fn(async () => null) },
+    order_cases: { aggregateRaw: orderCasesAggregateDouble([]), findFirst: jest.fn(async () => null) },
     orders: { findUnique: jest.fn(async () => ({ ...order })) },
     withdrawal_requests: { findMany: jest.fn(async () => []) },
     // The per-case money arm (#1338) asks two questions of the order's ledger: whether this
