@@ -11,6 +11,7 @@ import { motion } from "framer-motion";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/Card";
 import { Skeleton } from "./ui/Skeleton";
 import { useTopSellingProducts } from "../../../hooks/useDashboardData";
+import { readStateOf } from "@packages/utils/query-read-state";
 import { Button } from "./ui/Button";
 import { formatEgp } from "@packages/utils/currency";
 
@@ -59,9 +60,22 @@ interface TopProduct {
 }
 
 export default function TopSellingProducts() {
-  const { data, isLoading, error, refetch } = useTopSellingProducts();
+  const query = useTopSellingProducts();
+  const { data, error, refetch } = query;
+  // What this read has actually answered, asked rather than inferred from `isLoading`.
+  // `!isLoading` is true for a paused read, so the card below used to fall through to
+  // `data?.items ?? []` and `totalRevenue ?? 0` and draw an empty chart with "0.00 EGP"
+  // revenue for a request that never answered - the same shape the withdrawals queue and
+  // the payments page were fixed for, one card further down the dashboard.
+  const readState = readStateOf({
+    isPending: query.isPending,
+    isLoading: query.isLoading,
+    isError: query.isError,
+    fetchStatus: query.fetchStatus,
+    data: query.data,
+  });
 
-  if (isLoading) {
+  if (readState === "reading") {
     return (
       <Card className="h-full">
         <CardHeader>
@@ -94,7 +108,50 @@ export default function TopSellingProducts() {
     );
   }
 
-  if (error) {
+  if (readState === "paused") {
+    // Not an error: the request is waiting for a connection. Said as its own state, because
+    // the two facts a seller would otherwise read off this card - "you sold nothing" and
+    // "your revenue is zero" - are statements about their shop that this read cannot make.
+    return (
+      <Card className="h-full">
+        <CardHeader>
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-gray-700">
+                <Package className="h-5 w-5" />
+                Top Selling Products
+              </CardTitle>
+            </div>
+            <Button
+              onClick={() => refetch()}
+              variant="outline"
+              size="sm"
+              className="flex items-center gap-2"
+            >
+              <RefreshCw className="h-4 w-4" />
+              Retry
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-center justify-center h-32">
+            <div className="text-center">
+              <AlertCircle className="h-12 w-12 text-gray-300 mx-auto mb-3" />
+              <p className="text-gray-500 mb-2">
+                This card has not been read yet
+              </p>
+              <p className="text-sm text-gray-400">
+                Nothing has gone wrong with your shop: the request is waiting for a connection,
+                and the figures will appear on their own when one returns.
+              </p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (readState === "failed") {
     return (
       <Card className="h-full">
         <CardHeader>
