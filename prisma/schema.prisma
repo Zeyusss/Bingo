@@ -2285,19 +2285,21 @@ model payment_drifts {
   // Replaced on every restatement, like the figures: this row is the payment's current state, not a
   // log, and a refund the provider no longer names is one this row must not go on naming.
   //
-  // An empty list means "nothing named here" and nothing finer than that. Measured on @prisma/client
-  // 6.13.0 against mongod 8.2.11 on a replica set, reading the raw documents back through
-  // `$runCommandRaw`: a document with no `refundIds` field at all reads through Prisma as `[]`, key
-  // present, and an update that omits the field leaves the document without it while the read still
-  // answers `[]`. So a reader cannot tell a row stamped before this column existed from one the
-  // provider answered about with no refunds, and no reader needs to - the clear treats both as "no id
-  // to record". An earlier version of this comment claimed the opposite and was wrong; it was
-  // corrected against the client, not reasoned about.
+  // No `@default([])`, so nothing is written for rows nobody asked about: a row stamped
+  // before this column existed keeps no `refundIds` field at all, and an update that omits
+  // the field leaves that state alone. The client reads a missing field as an empty list
+  // either way, so the distinction lives on the document and not at the read - no reader may
+  // test for absent to tell "stamped before the column existed" from "the provider named
+  // none". A row created while the list could not be read carries an empty list and says
+  // nothing; a row that already held ids is never emptied by an unreadable list, because the
+  // update omits the field.
   //
-  // The distinction that IS kept is on the write side, and it is the one that matters: an update that
-  // omits `refundIds` leaves a list a previous event recorded untouched, while `{ set: [...] }`
-  // replaces it. That is why the restatement omits the field when the refund list could not be read,
-  // rather than setting it to empty.
+  // Measured on @prisma/client 6.13.0 against mongod 8.2.11 on a replica set, with the raw
+  // documents read back through `$runCommandRaw`. An earlier version of this note claimed the
+  // opposite - that absent reads as absent, and that the default was what preserved the
+  // distinction - and both halves were wrong against the client. A Prisma default applies at
+  // create, so it would write nothing to an existing document either, which is why re-adding it
+  // is not a fix.
   refundIds       String[]
   stampedAt       DateTime @default(now())
   // Set by the admin clear. A cleared row is a person's answer, so it stops holding cases; the
