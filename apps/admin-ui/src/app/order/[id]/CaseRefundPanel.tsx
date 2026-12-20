@@ -201,9 +201,13 @@ const handPayoutMemoIn = (data: any): HandPayoutMemoPayload | null => {
     return { state: "recorded", memo: value.memo };
   }
   if (value.state === "none" || value.state === "read_failed") return { state: value.state };
-  // A state this build does not know is not `none`: the panel says nothing rather than claiming the
-  // ordinary case, which is what an unrecognised answer would be turned into here.
-  return null;
+  // A state this build does not know is `read_failed`, not silence. Silence is the right answer to a
+  // server that does not send the field at all (the branch above), but an answer this build cannot
+  // read is a read that failed to reach us - and the state's whole property is that every branch
+  // prints less than or equal to the truth, which only holds if an unknown state prints something.
+  // Left as silence, the property would depend on the union being closed by convention with nothing
+  // enforcing it, and a future server state meaning "the read failed" would render as nothing.
+  return { state: "read_failed" };
 };
 
 
