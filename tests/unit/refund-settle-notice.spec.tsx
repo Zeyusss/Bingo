@@ -143,17 +143,30 @@ describe("what the refunds queue says after a settle", () => {
     // `closedAsChargebackLoss` with the figure the bank took, and sends no money. It also leaves
     // the order's own status alone on purpose, so a notice reading "Marked refunded ... The order
     // has left the queue" was wrong on both halves at once.
+    // The screen prints the route's own sentence, read off the answer, rather than composing a
+    // second copy of the same fact. The marker is the assertion: if this file ever restates the
+    // route's wording, this case goes red instead of drifting quietly.
     const notice = await settleAndReadNotice({
       settled: true,
       amountMinor: 0,
       closedAsChargebackLoss: true,
       chargebackLossMinor: 20000,
+      message: "THE ROUTE'S OWN SENTENCE",
     });
-    expect(notice).toBe(
-      "Closed on the chargeback loss: the buyer's bank already returned the money, so nothing was sent from here and no refund is owed on this row. The loss is recorded on the order.",
-    );
+    expect(notice).toBe("THE ROUTE'S OWN SENTENCE");
     expect(notice).not.toContain("Marked refunded");
     expect(notice).not.toContain("left the queue");
+  });
+
+  it("still says the row closed when the answer carries the flag without a sentence", async () => {
+    const notice = await settleAndReadNotice({
+      settled: true,
+      amountMinor: 0,
+      closedAsChargebackLoss: true,
+    });
+    expect(notice).toBe(
+      "Closed on the chargeback loss: nothing was sent from here and no refund is owed on this row.",
+    );
   });
 
   it("carries no figure on the provider arm when the total is larger than what went back", async () => {

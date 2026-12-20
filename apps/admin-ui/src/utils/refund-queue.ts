@@ -246,6 +246,8 @@ export const settleNoticeText = (
     providerRefund?: boolean | null;
     amountMinor?: number | string | null;
     closedAsChargebackLoss?: boolean | null;
+    /** The route's own sentence for the close arm, which this notice prints rather than composing one. */
+    message?: string | null;
   } | null,
 ): string => {
   // Row 1298's arm. The route closes a row whose loss covers the refund without sending anything,
@@ -256,7 +258,16 @@ export const settleNoticeText = (
   // chargeback debit already carries the loss), and the queue's own selection is what decides
   // whether the row leaves. The sentence names the loss and claims nothing about either.
   if (answer?.closedAsChargebackLoss) {
-    return "Closed on the chargeback loss: the buyer's bank already returned the money, so nothing was sent from here and no refund is owed on this row. The loss is recorded on the order.";
+    // The route already answers this arm with its own sentence (`chargebackLossClosedNote`, sent as
+    // `message` beside the flag). Printing that instead of composing a second one keeps the fact in
+    // the one module that owns it, so the screen cannot drift from the record it reports. The
+    // fallback is for an answer that carries the flag and no sentence, which no route does today;
+    // it says less rather than inventing a figure.
+    const said =
+      typeof (answer as { message?: unknown }).message === "string"
+        ? String((answer as { message?: unknown }).message).trim()
+        : "";
+    return said || "Closed on the chargeback loss: nothing was sent from here and no refund is owed on this row.";
   }
   const recordedMinor = recordedMinorFrom(answer?.amountMinor);
   if (answer?.providerRefund) {
