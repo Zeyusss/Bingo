@@ -99,6 +99,19 @@ import {
 } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
 import { refundStateAllowsCancelWhere } from "@packages/utils/cancel-refusal";
 import { buildSellerPaymentsWhere } from "../../apps/order-service/src/controllers/order/seller-payments";
+import { ratingsWhere } from "../../apps/order-service/src/utils/ratings-window";
+import { buyableProductWhere } from "@packages/libs/mongo/buyable-product";
+import {
+  claimableHelpRequestWhere,
+  unnotifiedHelpRequestWhere,
+  HELP_NOTIFY_RETRY_AFTER_MS,
+  HELP_NOTIFY_WINDOW_MS,
+} from "../../apps/order-service/src/utils/help-request-notify";
+import { businessDayWhere } from "@packages/utils/day-window";
+import { publicSellerClause, topShopWhere } from "../../apps/product-service/src/utils/shop-visibility-filters";
+import { shopsToProcessWhere, verifiedSellerWhere } from "../../apps/seller-service/src/utils/shop-filters";
+import { countOrderCasesWhere, orderIdEitherType } from "@packages/utils/order-case-rows";
+import { liveVerifiedSellerIs, notDeletedRequired } from "@packages/libs/mongo/unset";
 import { unfinishedWithdrawalsWhere } from "@packages/utils/seller-payout-destinations";
 import { LEDGER_DIRECTION, RESERVATION_REFUND_STATES, SELLER_ENTRY } from "@packages/utils/seller-ledger";
 import fs from "node:fs";
@@ -1607,5 +1620,166 @@ describe("the seller payments selection, on the rows it turns on", () => {
     expect("error" in unknown && unknown.error).toContain("Unknown deliveryStatus");
     expect(buildSellerPaymentsWhere({ dateFrom: "not-a-date" }, "s1")).toEqual({ error: "Invalid dateFrom value" });
     expect(buildSellerPaymentsWhere({ dateTo: "not-a-date" }, "s1")).toEqual({ error: "Invalid dateTo value" });
+  });
+});
+
+const PRODUCT_FIELDS = modelFields("products");
+const HELP_REQUEST_FIELDS = modelFields("help_requests");
+
+// Four more selections: the ratings window, the buyable-product gate, the two help-request sweeps,
+// and the business-day range a day's figures are counted over. Same shape as the rest of this file -
+// rows, not clause shapes - because each of these decides which records a screen or a sweep acts on.
+describe("the ratings, product and help-request selections, on the rows they turn on", () => {
+  const NOW = new Date("2026-12-20T12:00:00Z");
+  const DAYS = 24 * 60 * 60 * 1000;
+
+  it("rates an order that was not paid, refunded, or disputed since the window opened", async () => {
+    const since = new Date(NOW.getTime() - 7 * DAYS);
+    const recent = new Date(NOW.getTime() - 1 * DAYS);
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        { id: "unpaid", status: "Pending", updatedAt: recent },
+        { id: "refunded", status: "Paid", refundStatus: "refunded", updatedAt: recent },
+        { id: "disputed", status: "Paid", deliveryDisputedAt: recent, updatedAt: recent },
+        { id: "clean", status: "Paid", updatedAt: recent },
+        // The window is the sweep's: a row that has not moved since it opened is not this run's.
+        { id: "stale", status: "Pending", updatedAt: new Date(NOW.getTime() - 30 * DAYS) },
+      ],
+    });
+
+    // `deliveryDisputedAt` is asked as a not-null rather than an unset: absent means never
+    // disputed, which is a standing order rather than a lost one.
+    expect(await idsWhere(db, ratingsWhere(since))).toEqual(["disputed", "refunded", "unpaid"]);
+  });
+
+  it("offers a product that is active, in stock and not deleted", async () => {
+    const db = prismaDouble({ products: PRODUCT_FIELDS }, {
+      products: [
+        { id: "buyable", status: "Active", stock: 3, isDeleted: false },
+        { id: "out-of-stock", status: "Active", stock: 0, isDeleted: false },
+        { id: "draft", status: "Draft", stock: 3, isDeleted: false },
+        { id: "deleted", status: "Active", stock: 3, isDeleted: true },
+      ],
+    });
+
+    // A built clause rather than a function: the module exports the where itself.
+    expect(await idsFrom(db, "products", buyableProductWhere)).toEqual(["buyable"]);
+  });
+
+  it("reaches a help request nobody was told about, and not one already answered", async () => {
+    const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60 * 1000);
+    const db = prismaDouble({ help_requests: HELP_REQUEST_FIELDS }, {
+      help_requests: [
+        { id: "failed-send", createdAt: at(30) },
+        { id: "just-created", createdAt: at(1) },
+        { id: "told", createdAt: at(30), sellerNotifiedAt: at(20) },
+        { id: "abandoned", createdAt: at(30), sellerNotifyAbandonedAt: at(20) },
+        { id: "case-open", createdAt: at(30), caseOpenedAt: at(20) },
+        { id: "past-the-window", createdAt: new Date(NOW.getTime() - HELP_NOTIFY_WINDOW_MS - DAYS) },
+      ],
+    });
+
+    expect(await idsFrom(db, "help_requests", unnotifiedHelpRequestWhere(NOW))).toEqual(["failed-send"]);
+  });
+
+  it("claims a request only while its lease is free, and takes the same window as the read", async () => {
+    const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60 * 1000);
+    const db = prismaDouble({ help_requests: HELP_REQUEST_FIELDS }, {
+      help_requests: [
+        { id: "r1", createdAt: at(30) },
+        { id: "r1-leased", createdAt: at(30), sellerNotifyLeaseUntil: new Date(NOW.getTime() + 60 * 1000) },
+        { id: "r1-lease-expired", createdAt: at(30), sellerNotifyLeaseUntil: at(1) },
+        { id: "r1-told", createdAt: at(30), sellerNotifiedAt: at(20) },
+      ],
+    });
+
+    // The lease is the claim's own condition: a live one belongs to another sweep, an expired one is
+    // a sweep that died, and the two must answer differently or the seller is told twice.
+    expect(await idsFrom(db, "help_requests", claimableHelpRequestWhere("r1", NOW))).toEqual(["r1"]);
+    expect(await idsFrom(db, "help_requests", claimableHelpRequestWhere("r1-leased", NOW))).toEqual([]);
+    expect(await idsFrom(db, "help_requests", claimableHelpRequestWhere("r1-lease-expired", NOW))).toEqual([
+      "r1-lease-expired",
+    ]);
+    expect(await idsFrom(db, "help_requests", claimableHelpRequestWhere("r1-told", NOW))).toEqual([]);
+    // The retry floor is the read's: a request whose first attempt may still be running is not a
+    // failed one.
+    expect(await idsFrom(db, "help_requests", claimableHelpRequestWhere("r1", new Date(NOW.getTime() + HELP_NOTIFY_RETRY_AFTER_MS + 60 * 1000)))).toEqual(["r1"]);
+  });
+
+  it("counts a business day as a closed range, not as a moment", () => {
+    const range = businessDayWhere(NOW);
+
+    // Both ends are present and the end is after the start: a figure counted over `{ gte }` alone
+    // runs into the next day, and one counted over a single timestamp counts nothing.
+    expect(range.gte).toBeInstanceOf(Date);
+    expect(range.lte).toBeInstanceOf(Date);
+    expect(range.lte.getTime()).toBeGreaterThan(range.gte.getTime());
+    expect(range.gte.getTime()).toBeLessThanOrEqual(NOW.getTime());
+    expect(range.lte.getTime()).toBeGreaterThanOrEqual(NOW.getTime());
+  });
+});
+
+// Four selections that the row-level instrument cannot answer, each pinned the only way left and
+// each saying so. A `toEqual` on a where reads exactly like coverage, so every case below states
+// what it proves and what it does not in the same words the commit body uses.
+describe("the relation and count selections, pinned as clauses", () => {
+  const NOW = new Date("2026-12-20T12:00:00Z");
+
+  it("scopes the top-seller strip to these shops, live and public - as a clause", () => {
+    // A clause assertion, and it is the only shape available: the where filters through the
+    // `sellers` relation and the Prisma double refuses a relation filter rather than answering it,
+    // so a row-level case here would assert the double. This proves the where's shape at this
+    // commit - the ids, the not-deleted clause, the public-seller clause, and nothing else. It
+    // does not prove the relation filter is valid against a real client, nor that it selects the
+    // shops it means to.
+    const where = topShopWhere(["s1", "s2"]);
+
+    expect(where.id).toEqual({ in: ["s1", "s2"] });
+    expect(where.AND).toHaveLength(2);
+    expect(where.AND[0]).toEqual(notDeletedOptional);
+    expect(where.AND[1]).toEqual(publicSellerClause());
+  });
+
+  it("asks for a shop whose seller is verified and live - as a clause", () => {
+    // Same limit: one relation filter, pinned by shape. It proves the clause is the seller
+    // condition and that no second condition has been added beside it; it does not prove the
+    // condition is valid or that it selects what it means to.
+    const where = verifiedSellerWhere();
+
+    expect(Object.keys(where)).toEqual(["sellers"]);
+    expect(where.sellers).toEqual({ is: { ...liveVerifiedSellerIs } });
+  });
+
+  it("selects a shop past its deletion date whose seller is not already deleted - as a clause", () => {
+    // Same limit again. The `sellers` arm is the one that matters: `notDeletedRequired` is the
+    // required-column form, and a rewrite to `{ isDeleted: false }` would stop matching a seller
+    // row written before the column existed - which is a shape this pins and a population it does
+    // not.
+    const where = shopsToProcessWhere(NOW);
+
+    expect(where.deletedAt).toEqual({ not: null, lte: NOW });
+    expect(where.sellers).toEqual(notDeletedRequired);
+  });
+
+  it("counts the cases a predicate accepts, out of the rows the client returns", async () => {
+    // Not a clause: it takes a client and a predicate and counts. The fake client is the
+    // instrument - it answers the pipeline the read asks for, so this proves the count comes from
+    // the rows the client returned and that the predicate is what decides which of them count. It
+    // does not prove anything about what the real collection returns.
+    const aggregateRaw = jest.fn(async () => [
+      { _id: { $oid: "c1" }, status: "open" },
+      { _id: { $oid: "c2" }, status: "decided" },
+      { _id: { $oid: "c3" }, status: "open" },
+    ]);
+    const client = { order_cases: { aggregateRaw } };
+
+    expect(await countOrderCasesWhere(client as any, "o1", (row) => row.status === "open")).toBe(2);
+    // The read is the shared one, both id forms and newest first, so the count cannot come from a
+    // different match than every other reader of these rows.
+    expect(aggregateRaw).toHaveBeenCalledWith({
+      pipeline: [{ $match: { orderId: orderIdEitherType("o1") } }, { $sort: { _id: -1 } }],
+    });
+    // And the predicate is doing the work: the same rows with a predicate nothing accepts is zero.
+    expect(await countOrderCasesWhere(client as any, "o1", () => false)).toBe(0);
   });
 });
