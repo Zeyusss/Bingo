@@ -7,6 +7,16 @@
 // and which of reverse_transfer / refund_application_fee it sends for the kind
 // of intent it is refunding - and what the service does with the answer. It does
 // not prove Stripe accepts any of it, and no real provider is called.
+//
+// One rule for anything stored on a resource here, learned by breaking it: a field
+// the read computes must not be stored, and a field the read treats as an input may
+// be. A stored amount_refunded wins over the figure GET /v1/charges/<id> derives from
+// the refunds, so a charge created with 0 in it served "nothing refunded" however
+// many refunds landed on it. A stored refunded did nothing at all - it is assigned
+// after the seeded object, so the computed value always won - which is worse than
+// useless, because it made a diff that set one derived figure look like it set two
+// and read as harmless defaults. Storing neither is what keeps the two fields'
+// treatment identical and the next reader from making the same call.
 import http from "http";
 
 const json = (res, status, body) => {
@@ -44,6 +54,7 @@ export const startStripeStub = async (port = 12111) => {
   let refundSeq = 0;
   let intentSeq = 0;
   let disputeSeq = 0;
+  let chargeSeq = 0;
 
   const intentFor = (id) =>
     intents.get(id) ?? { id, object: "payment_intent", status: "succeeded", transfer_data: null, application_fee_amount: null };
@@ -150,6 +161,74 @@ export const startStripeStub = async (port = 12111) => {
         };
         intents.set(id, intent);
         return json(res, 200, intent);
+      }
+
+      // A payment that succeeded leaves a charge behind, and the money paths read it:
+      // the webhook expands its refunds, the admin clear reads the amount the provider
+      // actually took, and a refund names the charge it reverses. Without a route that
+      // creates one, an intent created over HTTP could only ever sit at
+      // requires_payment_method with amount_received 0 and no latest_charge, so every
+      // money cut whose surface depends on the provider answering was provable only as
+      // a gate. That is the gap this closes.
+      //
+      // The shape is the provider's and the rules are the provider's: a charge belongs
+      // to one intent, it is for that intent's amount, and a successful charge moves the
+      // intent to succeeded with that amount received and itself as latest_charge. A
+      // charge that does not fit its intent is refused rather than served, because a
+      // charge the provider could not have produced is worse for a check than none: it
+      // would let a handler read a money state the product can never be in.
+      if (req.method === "POST" && url.pathname === "/v1/charges") {
+        const intentId = params.payment_intent ?? null;
+        if (!intentId || !intents.has(intentId)) {
+          call.failed = true;
+          return json(res, 400, {
+            error: {
+              type: "invalid_request_error",
+              code: "resource_missing",
+              message: `stripe stub: no payment intent ${intentId}`,
+            },
+          });
+        }
+        const intent = intents.get(intentId);
+        const amount = Number(params.amount ?? intent.amount ?? 0);
+        if (Number(intent.amount ?? 0) > 0 && amount !== Number(intent.amount)) {
+          call.failed = true;
+          return json(res, 400, {
+            error: {
+              type: "invalid_request_error",
+              code: "amount_mismatch",
+              message: `stripe stub: a charge on ${intentId} is for its own amount ${intent.amount}`,
+            },
+          });
+        }
+        const id = `ch_stub_${++chargeSeq}`;
+        // No amount_refunded and no refunded here on purpose, and the two are stored or not
+        // stored together because they are the same kind of field: both are computed by
+        // GET /v1/charges/:id from the refunds the charge holds. amount_refunded is the one
+        // that actually won - the read takes a stored figure when there is one - so a charge
+        // created with 0 in it served "nothing refunded" however many refunds landed on it.
+        // A stored refunded was inert, because that assignment comes after the seeded object
+        // and the computed value always wins; it was noise that made the diff look like it set
+        // both figures. Leaving both out keeps their treatment identical.
+        const charge = {
+          id,
+          object: "charge",
+          status: "succeeded",
+          paid: true,
+          amount,
+          currency: intent.currency ?? "egp",
+          payment_intent: intentId,
+          created: Math.floor(Date.now() / 1000),
+        };
+        charges.set(id, charge);
+        intents.set(intentId, {
+          ...intent,
+          status: "succeeded",
+          amount_received: amount,
+          latest_charge: id,
+        });
+        call.chargeId = id;
+        return json(res, 200, charge);
       }
 
       const intentMatch = /^\/v1\/payment_intents\/([^/]+)$/.exec(url.pathname);
@@ -359,6 +438,33 @@ export const startStripeStub = async (port = 12111) => {
      */
     setCharge: (id, shape = {}) => {
       charges.set(id, { id, ...shape });
+      // A charge seeded in process is on an intent the same way a created one is: the
+      // intent names it, so a check that seeds a charge and a handler that reads the
+      // intent see one payment rather than two half-payments. Only when the caller says
+      // which intent it belongs to - a seeded charge with no intent is the webhook's own
+      // shape and keeps its old behaviour.
+      const intentId = shape.payment_intent;
+      if (intentId && intents.has(intentId)) {
+        const intent = intents.get(intentId);
+        // A paid charge means the intent it was paid on succeeded: serving
+        // amount_received above zero on an intent still waiting for a payment method is
+        // a shape the provider cannot produce, and a handler that reads both would be
+        // reading a payment the product can never be in. A cancelled intent keeps its
+        // status, because a charge that lands on one is a refund, not a success.
+        //
+        // amount_received moves only with the money. A charge seeded as failed names its
+        // intent and is that intent's latest charge - the provider does record the last
+        // attempt - but nothing was received, so the figure stays where it was. Setting
+        // it here regardless would let a failure path read a payment that never arrived,
+        // which is the one thing a payment stub must never do.
+        const paid = shape.status === "succeeded" || shape.paid === true;
+        intents.set(intentId, {
+          ...intent,
+          ...(paid && intent.status !== "canceled" ? { status: "succeeded" } : {}),
+          latest_charge: id,
+          ...(paid ? { amount_received: Number(shape.amount ?? intent.amount ?? 0) } : {}),
+        });
+      }
     },
     /** Never answer the next N requests to this route, the way a stalled provider does. */
     hangNext: (path, n = 1, method = "POST") => {
