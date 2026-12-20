@@ -4,6 +4,10 @@
       "count": 1,
       "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"
     },
+    "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx::declareNoPayout::phrase": {
+      "count": 1,
+      "reason": "admin console: this is the sentence printed after a declaration lands - \"Recorded: no payout was found for this decision. The case stays decided and nothing was paid or cancelled. If nothing is recorded within a day, the question comes back.\" - and its reader is the operator on the case they just answered, so it may name what was and was not written"
+    },
     "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx::clearRecordedOwed::phrase": {
       "count": 1,
       "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"

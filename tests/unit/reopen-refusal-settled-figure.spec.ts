@@ -10,7 +10,7 @@
 // One case per shape below. Each is discriminated by a mutation in the commit body.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { aggregateRaw: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
@@ -131,7 +131,7 @@ const refusalFor = async (
     },
     // The keyed-case read: the double answers from `keyedCaseIds` rather than a constant, so
     // a refusal that asks about the wrong cases is handed nothing.
-    order_cases: {
+    order_cases: { findFirst: jest.fn(async () => null),
       findMany: jest.fn(async (args: any) => {
         const wanted: string[] = (args?.where?.id?.in ?? []).map(String);
         return wanted.filter((id) => keyedCaseIds.has(id)).map((id) => ({ id }));

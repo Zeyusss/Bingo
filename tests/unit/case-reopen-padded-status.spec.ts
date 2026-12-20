@@ -45,7 +45,7 @@ function matches(row: any, where: any): boolean {
 
 jest.mock("@packages/libs/prisma", () => {
   const build = (state: () => any) => ({
-    order_cases: { aggregateRaw: jest.fn(async () => []),
+    order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []),
       findMany: jest.fn(async () => []),
       update: jest.fn(async ({ data }: any) => Object.assign(state().case, data)),
       updateMany: jest.fn(async ({ where, data }: any) => {
@@ -71,7 +71,7 @@ jest.mock("@packages/libs/prisma", () => {
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   });
   const prisma: any = {
-    order_cases: {
+    order_cases: { findFirst: jest.fn(async () => null),
       findUnique: jest.fn(async (args: any) => {
         const row = (global as any).__committed.case;
         const select = args?.select;

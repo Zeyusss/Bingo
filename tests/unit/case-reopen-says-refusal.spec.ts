@@ -9,7 +9,7 @@ const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
@@ -60,8 +60,19 @@ const baseOrder = { id: ORDER_ID, shopId: "shop-1", status: "paid", refundedMino
 const earning = { orderId: ORDER_ID, entryType: "sale_earning", direction: "credit", amountMinor: 90_00, availableAt: new Date(Date.now() - 9 * DAY) };
 const withdrawal = { orderId: null, entryType: "withdrawal_paid", direction: "debit", amountMinor: 90_00, availableAt: null };
 
+/**
+ * The case read and the reopen guard both ask `order_cases.findFirst`, and one blunt mock
+ * cannot answer both: the guard asks for a case on this order stamped with an unrecorded
+ * payout (row 2337), the read asks by order id. These cases are about the other arms, so the
+ * guard's question answers "none" and the read keeps the row it was given.
+ */
+const caseReadReturns = (row: any) =>
+  prisma.order_cases.findFirst.mockImplementation(async (args: any) =>
+    args?.where?.handPayoutOverdueAt ? null : row,
+  );
+
 const arrange = (order: any, ledger: any[]) => {
-  prisma.order_cases.findFirst.mockResolvedValue({ ...decidedCase });
+  caseReadReturns({ ...decidedCase });
   prisma.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
   prisma.case_events.findMany.mockResolvedValue([]);
   prisma.orders.findUnique.mockResolvedValue({ ...order });
@@ -110,7 +121,7 @@ describe("the admin's case read says what a reopen would be refused for", () => 
   it("says nothing about reopening to the buyer, and to nobody on an open case", async () => {
     arrange(baseOrder, [earning]);
     expect((await read({ id: "buyer-1", role: "user" })).reopen).toBeNull();
-    prisma.order_cases.findFirst.mockResolvedValue({ ...decidedCase, status: "open", decidedAt: null });
+    caseReadReturns({ ...decidedCase, status: "open", decidedAt: null });
     expect((await read({ id: "admin-1", role: "admin" })).reopen).toBeNull();
   });
 });
@@ -127,7 +138,7 @@ describe("the reopen answer on a case the hand-refund panel cannot price", () =>
   };
   const arrangePending = (order: any, ledger: any[]) => {
     arrange(order, ledger);
-    prisma.order_cases.findFirst.mockResolvedValue({ ...pending });
+    caseReadReturns({ ...pending });
     prisma.order_cases.findUnique.mockResolvedValue({ ...pending });
   };
   const heldOrder = {

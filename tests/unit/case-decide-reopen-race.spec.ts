@@ -51,7 +51,7 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 693: the decision counts the order's holding cases before it releases.
     // Zero here, and an order this double returns without a fee, leaves the release
     // refused as an unknown earning, writing nothing.
-    order_cases: { aggregateRaw: jest.fn(async () => []),
+    order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []),
       update: jest.fn(),
       updateMany: jest.fn(),
       findMany: jest.fn(async () => []),
@@ -62,7 +62,7 @@ jest.mock("@packages/libs/prisma", () => {
     // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
     // the member is a TypeError rather than a silent empty answer.
     payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
-    order_cases: {
+    order_cases: { findFirst: jest.fn(async () => null),
       findUnique: jest.fn(),
       findMany: jest.fn(async () => [{ id: "case-1" }]),
       // The decision cap reads every case on the order through the both-types reader, so the
