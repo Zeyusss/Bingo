@@ -160,7 +160,16 @@ const settlementDebits = () =>
     .map(([args]: any[]) => args?.data)
     .filter((data: any) => data && data.entryType === "cod_settlement");
 
+// The settle route reads the provider before it records a hand payout. The order in these cases is
+// a card order, so the read runs; the provider is not what this file is about, so it answers "no
+// refund" unless a case says otherwise.
+const mockRefundAtProvider = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  refundAtProvider: (...args: any[]) => mockRefundAtProvider(...args),
+}));
+
 beforeEach(() => {
+  mockRefundAtProvider.mockResolvedValue({ state: "none", refundIds: [] });
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
   resetRawCommandDoubles();
@@ -222,6 +231,20 @@ describe("a payment whose refund could not be attributed", () => {
     expect(result).toEqual({ ok: true });
     expect(settlementDebits()).toHaveLength(1);
     expect(settlementDebits()[0].amountMinor).toBe(200_00);
+  });
+
+  it("refuses a hand payout when the provider cannot be read, and writes nothing", async () => {
+    // The ruled arm: an unread provider refuses. A payout here could pay a buyer the provider has
+    // already refunded, and the admin waiting is cheaper than a buyer paid twice. Without this case
+    // the next person sees the refusal and arranges the provider away instead of reading it.
+    mockRefundAtProvider.mockRejectedValue(new Error("provider unreachable"));
+
+    const result = await settle();
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "provider_refund_unsettled" });
+    expect(String((result as any).message)).toMatch(/could not be read/);
+    expect(settlementDebits()).toHaveLength(0);
+    expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
   });
 
   it("pays once the drift has been cleared, because a cleared drift is a person's answer", async () => {
