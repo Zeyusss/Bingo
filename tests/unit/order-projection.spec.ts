@@ -402,6 +402,14 @@ beforeEach(() => {
   ]);
 });
 
+// Row 1442's admin-only columns, spelled here rather than read from the view they come
+// from: a spec that imports the list it checks cannot catch a field leaving or joining it.
+const ADMIN_HAND_PAYOUT_KEYS = [
+  "handPayoutUnrecordedDeclaredAt",
+  "handPayoutUnrecordedDeclaredBy",
+  "handPayoutUnrecordedNote",
+] as const;
+
 describe("the order a buyer gets", () => {
   it("is exactly the fields the buyer's page renders", async () => {
     const order = await runDetail("user");
@@ -839,8 +847,13 @@ describe("the order an admin gets", () => {
     // `orderHeadline` is the fifth field the admin detail carries for itself now: the page prints
     // its label for the status line, because the stored column it used to print disagreed with the
     // admin dashboard and the orders list about the same order.
+    // Row 1442's three, written out rather than imported from the view: the admin page's
+    // declare control renders its disabled state and its "already declared" label from
+    // `handPayoutUnrecordedDeclaredAt`, and the operator's record of who declared and what
+    // they said are the other two. They are the admin detail's own - the buyer's page says
+    // what happened to their money, and the seller's is not told a payout was made by hand.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
@@ -1094,7 +1107,7 @@ describe("the projection itself", () => {
     // The admin's own fields, taken out of the comparison rather than added to the seller's
     // shape: the shop's name, and the receipt-reminder pair the admin's page renders and the
     // seller's does not. Both are the admin's by audience, not by accident.
-    const adminOnly = new Set(["shop", ...ADMIN_RECEIPT_KEYS]);
+    const adminOnly = new Set(["shop", ...ADMIN_RECEIPT_KEYS, ...ADMIN_HAND_PAYOUT_KEYS]);
     const adminWithoutShop = Object.keys(admin).filter((key) => !adminOnly.has(key));
     expect(Object.keys(admin)).toContain("shop");
     for (const key of ADMIN_RECEIPT_KEYS) expect(Object.keys(admin)).toContain(key);

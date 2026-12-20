@@ -31,6 +31,7 @@ import {
   getAdminOrders,
   getRefundsNeedingAttention,
   getReconciliationQueue,
+  declareHandPayoutUnrecorded,
   settleManualOrderRefund,
   getSellerAbandonmentAnalytics,
   getAdminAbandonmentAnalytics,
@@ -1300,6 +1301,15 @@ router.post(
   isAuthenticatedFresh,
   isAdmin, adminCsrf,
   refundQueueAdminRateLimiter, requireRecentAdminMfa, settleManualOrderRefund
+);
+// A person saying a cancelled order's refund left by hand and was never recorded here
+// (row 1442). Same guard as the settle beside it: it is an assertion that money moved,
+// and it is the only writer of the declaration the refund sweep reads to stay away.
+router.post(
+  "/admin-declare-hand-payout/:orderId",
+  isAuthenticatedFresh,
+  isAdmin, adminCsrf,
+  refundQueueAdminRateLimiter, requireRecentAdminMfa, declareHandPayoutUnrecorded
 );
 // The one action that clears a reconciliation stamp (row 206/215). It re-checks
 // the units at the moment of clearing, because clearing puts the order back in

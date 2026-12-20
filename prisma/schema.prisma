@@ -882,6 +882,20 @@ model orders {
   // who was not told, and this column names a payout with no record of the telling. Nullable, so
   // orders settled before it read as "not recorded", which is the truth about them.
   handPayoutNotifiedAt    DateTime?
+
+  // Set when an admin says the money for this order's refund left by hand and was
+  // never recorded here (row 1442). The case lane keeps the same fact on its own row
+  // for a decided case; a cancelled order has no case to keep it on, and the sweep
+  // that issues a pending refund reads orders, so the fact has to live here for the
+  // population that needs it. Nullable with no default: additive, and a row that
+  // does not carry it reads as never declared.
+  //
+  // The declaration route is the only writer. It is not an index: the sweep's
+  // selector is already a narrow AND and a column a person writes does not earn one
+  // until it has been seen queried.
+  handPayoutUnrecordedDeclaredAt     DateTime?
+  handPayoutUnrecordedDeclaredBy     String?
+  handPayoutUnrecordedNote           String?
   // Why a refund needs a person, in the words that person needs: the provider's
   // refusal, or the reason no automatic refund could be made. Written in the
   // same update that moves refundStatus to manual or manual_pending, so the

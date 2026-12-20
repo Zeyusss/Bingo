@@ -4539,6 +4539,20 @@ const ORDER_ADMIN_RECEIPT_VIEW = {
 // chargeback: `closeLostChargeback` writes no refunded amount on purpose
 // (reconciliation.ts:641-643), so that figure is not a refund and stays on the queue's
 // own record.
+// Row 1442's columns, read back to the admin page that renders the control.
+//
+// The write was right and the control was right and the two could not meet: the detail read
+// selected none of these, so the page's disabled state and its "Hand payout already declared"
+// label could never render. A declared order came back looking undeclared, and the button said
+// "Declare the refund was paid by hand" over a fact the row already carried - the operator only
+// learned otherwise by clicking, as a 409. A field a control renders has to be in the read the
+// control is drawn from, which is why the case for this is on the payload and not on the route.
+const ORDER_ADMIN_HAND_PAYOUT_VIEW = {
+  handPayoutUnrecordedDeclaredAt: true,
+  handPayoutUnrecordedDeclaredBy: true,
+  handPayoutUnrecordedNote: true,
+} as const;
+
 const ORDER_ADMIN_REFUND_VIEW = {
   refundedMinor: true,
   // What actually went back, not what was committed. The admin header's own verdict used to
@@ -4632,7 +4646,12 @@ export const orderDetailLineView = <A extends OrderAudience>(audience: A): Detai
   ...(audience === "buyer" ? { deliveryConfirmedAt: true } : {}),
   ...(audience === "seller" ? ORDER_SELLER_REFUND_VIEW : {}),
   ...(audience === "admin"
-    ? { ...ORDER_ADMIN_CHARGEBACK_LOSS_VIEW, ...ORDER_ADMIN_REFUND_VIEW, ...ORDER_ADMIN_RECEIPT_VIEW }
+    ? {
+        ...ORDER_ADMIN_CHARGEBACK_LOSS_VIEW,
+        ...ORDER_ADMIN_REFUND_VIEW,
+        ...ORDER_ADMIN_RECEIPT_VIEW,
+        ...ORDER_ADMIN_HAND_PAYOUT_VIEW,
+      }
     : {}),
 }) as DetailLineFor<A>;
 
@@ -7133,6 +7152,80 @@ const recordRefundOnOrder = async (
 // them twice while the seller's wallet carries it once. That question is asked
 // before any of the above, from handPayoutBlockedByDispute, and its refusal names
 // the dispute instead of guessing what the bank decided.
+/**
+ * An admin says this order's refund left by hand and was never recorded here (row 1442).
+ *
+ * A cancelled order sits at `refundStatus: "pending"`, which is exactly the pair the
+ * refund sweep selects, and the sweep issues unattended. If a person has already paid
+ * the buyer by hand - cash out of a drawer, a transfer, anything the platform did not
+ * send - then the sweep issuing is a second payment for one refund, and only the
+ * provider-side one is on the record.
+ *
+ * The declaration is the fact that stops it. It is the only writer of the three columns,
+ * and it refuses an order with no pending refund to be about: a declaration on an order
+ * with nothing to issue would silence a future refund rather than a current one, which is
+ * a worse state than the one this closes.
+ */
+export const declareHandPayoutUnrecorded = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const orderId = String(req.params.orderId || "");
+    const adminId = String(req.admin?.id ?? req.user?.id ?? "");
+    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
+    if (!orderId) return sendApiError(res, 400, "Which order?");
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        status: true,
+        refundStatus: true,
+        handPayoutUnrecordedDeclaredAt: true,
+      },
+    });
+    if (!order) return sendApiError(res, 404, "That order does not exist.");
+    if (order.status !== "Cancelled" || order.refundStatus !== "pending") {
+      return sendApiError(
+        res,
+        409,
+        "This order has no pending refund to be about. A declaration here would silence a refund rather than a payout somebody already made."
+      );
+    }
+    const now = new Date();
+    // The claim is the absence of the declaration: two admins clicking at once both
+    // find it unset, and only the first write records one.
+    const written = await prisma.orders.updateMany({
+      where: {
+        id: orderId,
+        status: "Cancelled",
+        refundStatus: "pending",
+        OR: [
+          { handPayoutUnrecordedDeclaredAt: null },
+          { handPayoutUnrecordedDeclaredAt: { isSet: false } },
+        ],
+      },
+      data: {
+        handPayoutUnrecordedDeclaredAt: now,
+        handPayoutUnrecordedDeclaredBy: adminId || null,
+        handPayoutUnrecordedNote: note || null,
+      },
+    });
+    if (written?.count !== 1) {
+      return sendApiError(
+        res,
+        409,
+        "This order is not waiting on an unrecorded payout any more: it was settled, declared or moved. Reload the row before doing anything else."
+      );
+    }
+    return res.status(200).json({ declared: true, declaredAt: now.toISOString() });
+  } catch (error: any) {
+    console.error("declare hand payout unrecorded failed", error);
+    return sendApiError(res, 500, "The declaration could not be recorded. Nothing more was written; reload and try again.");
+  }
+};
+
 export const settleManualOrderRefund = async (
   req: any,
   res: Response,
