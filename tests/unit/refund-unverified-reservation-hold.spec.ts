@@ -22,12 +22,27 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import { reservedRefundHoldMinorForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { SELLER_ENTRY } from "@packages/utils/seller-ledger";
 
+// The projection the pipeline asks for, applied the way a server applies it: only those keys, plus
+// `_id`, which an inclusion projection hands back by default. A double that answered every column
+// whatever was asked for would keep these cases green with the projection reverted to `{ _id: 1 }`,
+// and the hold would then compute the seller's share from columns that never arrived.
+const projectRow = (row: Record<string, any>, pipeline: any[]) => {
+  const project = pipeline?.[1]?.$project;
+  if (!project || typeof project !== "object") return { ...row };
+  const kept: Record<string, any> = { _id: row._id };
+  for (const key of Object.keys(project)) {
+    if (project[key] && key !== "_id" && key in row) kept[key] = row[key];
+  }
+  return kept;
+};
+
 const SHOP = "0123456789abcdef01234568";
 const ORDER = "0123456789abcdef01234567";
 const MATURED = new Date("2026-12-01T00:00:00Z");
 
+// The stored document: `orders.id` is `@map("_id")`, so the row carries `_id` and no `id`.
 const order = (refundStatus: string) => ({
-  id: ORDER,
+  _id: { $oid: ORDER },
   shopId: SHOP,
   status: "Paid",
   isDeleted: false,
@@ -70,12 +85,14 @@ const clientFor = (refundStatus: string) => {
         const states = pipeline?.[0]?.$match?.refundStatus?.$in;
         return orders
           .filter((row) => (Array.isArray(states) ? states.includes(row.refundStatus) : true))
-          .map((row) => ({ _id: { $oid: String(row.id) } }));
+          // The row through the projection it was given, with the `_id` the collection adds: the
+          // function reads these columns from this reply rather than re-reading the collection.
+          .map((row) => projectRow(row, pipeline ?? []));
       },
       findMany: async ({ where }: any) => {
         const ids = where?.id?.in;
         return orders.filter((row) => {
-          if (Array.isArray(ids) && !ids.map(String).includes(String(row.id))) return false;
+          if (Array.isArray(ids) && !ids.map(String).includes(String(row._id))) return false;
           if (where?.shopId && row.shopId !== where.shopId) return false;
           const list = where?.refundStatus?.in;
           // The list decides the population, exactly as the query does.
@@ -155,7 +172,9 @@ describe("the hold, when the shop's rows hold the other id form", () => {
       orders: {
         // The order ids now come from the raw pipeline, which is the whole point of this case: the
         // typed read below it is handed those ids rather than the shop column.
-        aggregateRaw: async () => [{ _id: { $oid: ORDER } }],
+        // The row itself, because the pipeline now projects the columns and the hold reads them from
+        // this reply: an id alone would be a reply the client no longer makes.
+        aggregateRaw: async () => [order("pending")],
         findMany: async () => [order("pending")],
       },
       ledger_entries: {

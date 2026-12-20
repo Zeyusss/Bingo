@@ -402,18 +402,23 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
     };
     const client: any = {
       orders: {
-        // The hold reads the shop's order ids through the raw pipeline first (both id types) and
-        // then the orders by id, so the states are filtered in the pipeline and the typed read
-        // answers the ids it was handed. A double that answers only findMany by shopId reports a
-        // hold of zero, which is the defect the row is about, dressed as a pass.
+        // The hold takes its rows from this one reply now - the typed second read is gone - so the
+        // double has to answer the way a server does: the stored `_id`, plus only the keys the
+        // pipeline's `$project` names. A double that answered every column whatever was asked for
+        // would keep this case green with the projection reverted to `{ _id: 1 }`, and the hold
+        // would then compute the seller's share from columns that never arrived and read zero -
+        // the permissive direction, dressed as a pass.
         aggregateRaw: jest.fn(async ({ pipeline }: any = {}) => {
           const states = pipeline?.[0]?.$match?.refundStatus?.$in ?? [];
-          return states.includes(live.refundStatus) ? [{ _id: { $oid: String(live.id) } }] : [];
-        }),
-        findMany: jest.fn(async ({ where }: any = {}) => {
-          const ids = where?.id?.in;
-          if (Array.isArray(ids) && !ids.map(String).includes(String(live.id))) return [];
-          return [{ ...live }];
+          if (!states.includes(live.refundStatus)) return [];
+          const project = pipeline?.[1]?.$project;
+          const stored: Record<string, any> = { _id: { $oid: String(live.id) }, ...live };
+          if (!project || typeof project !== "object") return [stored];
+          const kept: Record<string, any> = { _id: stored._id };
+          for (const key of Object.keys(project)) {
+            if (project[key] && key !== "_id" && key in stored) kept[key] = stored[key];
+          }
+          return [kept];
         }),
       },
       // The hold reads the ledger on the raw path, because `shopId` is an `@db.ObjectId` column

@@ -25,6 +25,20 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import { reservedRefundHoldMinorForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { SELLER_ENTRY } from "@packages/utils/seller-ledger";
 
+// The projection the pipeline asks for, applied the way a server applies it: only those keys, plus
+// `_id`, which an inclusion projection hands back by default. A double that answered every column
+// whatever was asked for would keep these cases green with the projection reverted to `{ _id: 1 }`,
+// and the hold would then compute the seller's share from columns that never arrived.
+const projectRow = (row: Record<string, any>, pipeline: any[]) => {
+  const project = pipeline?.[1]?.$project;
+  if (!project || typeof project !== "object") return { ...row };
+  const kept: Record<string, any> = { _id: row._id };
+  for (const key of Object.keys(project)) {
+    if (project[key] && key !== "_id" && key in row) kept[key] = row[key];
+  }
+  return kept;
+};
+
 const SHOP = "0123456789abcdef01234568";
 const STRING_ORDER = "0123456789abcdef01234561";
 const TYPED_ORDER = "0123456789abcdef01234562";
@@ -34,7 +48,10 @@ type KeyForm = "string" | "oid";
 
 // One order, with the shop id stored the way that row's shop was written.
 const order = (id: string, form: KeyForm) => ({
-  id,
+  // The stored document: `orders.id` is `@map("_id")`, so there is an `_id` and no `id`, and it is
+  // written the same way the shop id is. A typed read casts the value it is given, so a row whose
+  // `_id` is a plain string is exactly the row a typed `id: { in: [...] }` misses.
+  _id: form === "string" ? id : { $oid: id },
   shopId: form === "string" ? SHOP : { $oid: SHOP },
   status: "Paid",
   isDeleted: false,
@@ -79,11 +96,22 @@ const clientFor = (orders: Array<ReturnType<typeof order>>, ledger: Array<Return
       return orders
         .filter((row) => matchReaches(match.shopId, formOf(row.shopId)))
         .filter((row) => (Array.isArray(states) ? states.includes(row.refundStatus) : true))
-        .map((row) => ({ _id: { $oid: String(row.id) } }));
+        // The row through the projection it was given: an id alone would be a reply the client no
+        // longer makes, and every column regardless of the pipeline would be a reply that cannot
+        // catch the projection going back to `{ _id: 1 }`.
+        .map((row) => projectRow(row, pipeline ?? []));
     },
     findMany: async ({ where }: any = {}) => {
       const ids = where?.id?.in;
-      return orders.filter((row) => !Array.isArray(ids) || ids.map(String).includes(String(row.id)));
+      if (!Array.isArray(ids)) return orders;
+      // The client casts the filter to the field's type - `orders._id` is `@db.ObjectId` - so a row
+      // whose `_id` is a plain string does not match, whatever the string says. A double comparing
+      // the string form would reach both forms and would keep this file green over row 3396.
+      return orders.filter(
+        (row) =>
+          formOf(row._id) === "oid" &&
+          ids.map((value: any) => String(value?.$oid ?? value)).includes(String(row._id)),
+      );
     },
   },
   ledger_entries: {
@@ -141,5 +169,19 @@ describe("the reserved-refund hold, over the two ways a shop's orders are keyed"
     const client = clientFor([settled], [earning(STRING_ORDER, 45000)]);
 
     return expect(reservedRefundHoldMinorForShop(SHOP, client as never)).resolves.toBe(0);
+  });
+});
+
+// The pipeline's projection has to be the flat select's own keys. The ledger documents carry those
+// columns at the top level, so a projection that named `_id` alone answers with an id and no figures -
+// the shape of reply that made the typed re-read look necessary in the first place.
+import { ORDER_LEDGER_SELECT, orderLedgerProjection } from "../../apps/order-service/src/utils/seller-ledger-write";
+
+describe("the hold's order projection", () => {
+  it("projects exactly the flat select's keys, one each", () => {
+    const projection = orderLedgerProjection();
+    expect(Object.values(ORDER_LEDGER_SELECT).every((flag) => flag === true)).toBe(true);
+    expect(Object.keys(projection).sort()).toEqual(Object.keys(ORDER_LEDGER_SELECT).sort());
+    expect(Object.values(projection).every((value) => value === 1)).toBe(true);
   });
 });

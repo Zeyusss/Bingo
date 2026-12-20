@@ -60,6 +60,24 @@ import type { Prisma } from "@prisma/client";
  * direction that must never happen is a seller who was paid nothing because a
  * column was left out of this list.
  */
+/**
+ * The same list as a raw `$project`, derived rather than written twice.
+ *
+ * `reservedRefundHoldMinorForShop` finds a shop's orders through a raw pipeline, because Prisma cannot
+ * express `$in: [{ $oid }, string]` against an `@db.ObjectId` field. It used to project `_id` and then
+ * read the rows back through a typed select - which casts the ids to ObjectId and therefore misses a
+ * row whose `_id` is stored as a plain string, the same two-form problem one level down.
+ *
+ * So the pipeline carries the columns instead, and this function derives them from the list above: a
+ * column added to `ORDER_LEDGER_SELECT` reaches the raw read without a second edit, which is the one
+ * direction that must never be missed (see that list's own comment).
+ *
+ * Valid because the list is flat - every entry is `true`. A nested select or an alias would map to a
+ * wrong `$project` and return a shape nothing reds on, so the flatness is asserted in the hold's spec.
+ */
+export const orderLedgerProjection = (): Record<string, 1> =>
+  Object.fromEntries(Object.keys(ORDER_LEDGER_SELECT).map((key) => [key, 1 as const]));
+
 export const ORDER_LEDGER_SELECT = {
   id: true,
   shopId: true,
@@ -1280,20 +1298,26 @@ export const reservedRefundHoldMinorForShop = async (
           refundStatus: { $in: [...RESERVATION_REFUND_STATES] },
         },
       },
-      { $project: { _id: 1 } },
+      // The columns the typed read used to fetch, derived from the one list that names them.
+      { $project: orderLedgerProjection() },
     ],
   });
   if (!Array.isArray(rawOrderIds)) {
     throw new Error(`orders for shop ${shopId}: the database reply was not a list of rows`);
   }
-  const orderIds = (rawOrderIds as any[])
-    .map((row) => String((parseMongoValue(row) as Record<string, any>)?._id ?? ""))
-    .filter(Boolean);
-  if (orderIds.length === 0) return 0;
-  const orders = (await client.orders.findMany({
-    where: { id: { in: orderIds } },
-    select: ORDER_LEDGER_SELECT,
-  })) as OrderForLedger[];
+  // The rows come out of the reply the pipeline already made. Reading the collection a second time
+  // through a typed `findMany` cast the ids to ObjectId and dropped every row whose `_id` is stored as
+  // a plain string - found by the raw read, lost by the typed one, which is row 3396.
+  // `orders.id` is `@map("_id")`, so a stored document carries `_id` and no `id`, and an inclusion
+  // projection hands `_id` back by default. Renamed here, the way `order-case-rows.ts` does it, so
+  // the rows below are `OrderForLedger` and not a second shape of order.
+  const orders = (rawOrderIds as any[])
+    .map((row) => {
+      const parsed = parseMongoValue(row) as Record<string, any>;
+      if (parsed && parsed._id !== undefined && parsed.id === undefined) parsed.id = parsed._id;
+      return parsed;
+    })
+    .filter((row) => String(row?.id ?? "")) as OrderForLedger[];
   if (orders.length === 0) return 0;
 
   // Both types, because `ledger_entries.shopId` is `@db.ObjectId` and live rows hold the plain
