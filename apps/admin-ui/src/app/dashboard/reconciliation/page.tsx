@@ -94,6 +94,15 @@ export type ReconciliationQueueRow = {
   // An amount the order says is owed back. A refund on the record with no committed figure, which
   // is the shape the server's own predicate counts and this screen did not (row five).
   refundOwedMinor?: number | null;
+  /**
+   * The clear route's own refusal for this row, decided by the server from the row alone
+   * (`recordRefusalForQueue`, order-service reconciliation-money.ts). The screen prints this
+   * instead of composing one: the two computations drifted - on a legacy row this cell printed the
+   * raw `refundOwedMinor` while the route refused on the netted debt, one row and two figures
+   * (row 2233). `null` means the record raises no refusal; the provider questions are answered at
+   * the clear, which is the only place that can afford to ask.
+   */
+  recordRefusal?: { code: string; sentence: string } | null;
   needsReconciliationAt: string;
   reconciliationReason?: string | null;
   // Row 1189. Which of the four facts the stamp is, written with it. Absent on rows stamped
@@ -286,55 +295,16 @@ const committedRefusal = (row: ReconciliationQueueRow) => {
   // would be the same lie one layer down.
   return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled. Closing from this screen would record money as returned that has not moved, so the control is not offered here. The case on the order page is where a refund is decided and recorded.`;
 };
-// What a close would do, said once. The absence that holds it is stated by whichever sentence is
-// more precise - the row's own stamped reason when it has one, this cell's own arm when it does not -
-// so the line under the control never says it twice.
+// The refusal line under a record-level row is the clear route's own sentence, carried on the row
+// (`recordRefusal`). It used to be four arms composed here from the row's columns, and the second
+// computation is what let the screen and the route disagree about one fact - see the row's own
+// comment in the type above, and row 2233.
+//
+// The row's own stamped reason does not suppress this sentence, and that is a decision rather than
+// an oversight: the two are not the same statement - the reason says what is absent, the sentence
+// says what it costs in figures - and a person acting on the row needs the figures. A duplication
+// four lines apart is a smaller harm than a missing number.
 const CONSEQUENCE = "A close is refused until the whole order is back.";
-const onRecordRefusal = (row: ReconciliationQueueRow, reasonPrinted: boolean) => {
-  if (isDisputed(row)) {
-    return "The buyer's bank has this payment under a dispute, so a close is refused while the payment provider has not confirmed the money came back in full. Recording an amount here would not change that.";
-  }
-  // The owed arm carries a figure, and the sentence below named the one figure such a row does NOT
-  // have. rowMoney reaches this arm from refundOwedMinor as well as from a decided status
-  // (refund-on-record.ts, hasRefundOnRecord), so a row whose order records 30000 as owed back read
-  // "the amount is not recorded here" while its Total column printed 300.00 EGP beside it. It names
-  // the figure the row has instead, and says which one is missing, because the two are different
-  // facts: money owed back, and money settled.
-  //
-  // What it does not change is the refusal. The clear route closes only when the provider confirms
-  // the whole order came back (reconciliation.ts, `refund.kind === "refunded_in_full"`), so the
-  // last clause is the route's own condition rather than this file's summary of it.
-  const owed = Number(row.refundOwedMinor ?? 0);
-  const settled = Number(row.refundSettledMinor ?? 0);
-  // Three shapes reach this cell, and each one is missing a different figure. Naming a figure the
-  // row carries is the same false sentence as naming a zero: the first version of this arm said
-  // "the settled figure is not recorded here" to every row without an owed figure, which denied the
-  // settled figure on the shape that only gets here BECAUSE it has one - a settled amount with no
-  // order total to compare it against (rowMoney above). So each arm names what it has and what it
-  // lacks, and the arms are ordered by which figure the row is classified by.
-  if (settled > 0) {
-    // No total by construction: with a total this row is "full" or "partial" and never reaches here.
-    // The absent thing is the total to compare the settled figure against, so that is what the
-    // sentence says.
-    const alsoOwed = owed > 0 ? ` and ${money(owed / 100)} as owed back` : "";
-    const figures = `This order records ${money(settled / 100)} as settled back to the buyer${alsoOwed}.`;
-    return reasonPrinted
-      ? `${figures} ${CONSEQUENCE}`
-      : `${figures} This row carries no order total to compare it against, so a close is refused until the whole order is back.`;
-  }
-  if (owed > 0) {
-    const figures = `This order records ${money(owed / 100)} as owed back to the buyer.`;
-    return reasonPrinted
-      ? `${figures} ${CONSEQUENCE}`
-      : `${figures} The settled figure is not recorded here, so a close is refused until the whole order is back.`;
-  }
-  // The absence is in the row's own reason beside this line when there is one, so the line keeps
-  // the consequence and drops the repeat. Measured: the reason and this sentence stated the same
-  // absence four lines apart, on one row.
-  return reasonPrinted
-    ? CONSEQUENCE
-    : "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
-};
 
 // What a lost-claim row says about itself, as one paragraph.
 //
@@ -1042,7 +1012,7 @@ const ReconciliationQueuePage = () => {
                             <p
                               data-testid="action-detail"
                               className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
-                              {onRecordRefusal(row, Boolean(ownReason(row)))}
+                              {row.recordRefusal?.sentence ?? CONSEQUENCE}
                             </p>
                           </div>
                         ) : decisionOwedOnExpiryQueue(row) ? (

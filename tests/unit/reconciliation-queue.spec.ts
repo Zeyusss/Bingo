@@ -129,6 +129,10 @@ describe("the reconciliation queue", () => {
     // The two refund fields are what stop the row offering a completion the clear
     // route refuses: an order whose money has gone back shows no button.
     expect(Object.keys(select).sort()).toEqual([
+      // The chargeback record: the refusal tells a dispute the bank has decided from one it is
+      // still deciding, so both columns have to arrive with the row (row 2233).
+      "chargebackLostAt",
+      "chargebackLostMinor",
       "createdAt",
       "id",
       "needsReconciliationAt",
@@ -147,6 +151,9 @@ describe("the reconciliation queue", () => {
       // case pins, not an exception to it: a key added to the select without a line here is a
       // key nobody decided on.
       "refundOwedMinor",
+      // The marker a legacy cap was measured from, so the refusal prices what is still owed rather
+      // than the whole total the column carries (row 2233).
+      "refundSettledBaseMinor",
       // The money that moved. The screen classifies the row's action from this and names the
       // committed figure beside it: the cap alone offered "Close as refunded" on a reservation,
       // which closes an order as Cancelled on money that never left.

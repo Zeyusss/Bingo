@@ -105,6 +105,21 @@ export type RefundOutcome =
  * record in one place is what makes that order readable, and it is the same order it had
  * when this was one run of if-statements.
  */
+// The debt's sentence, from the one place that computes what is still owed (the netted figure,
+// not the raw column - see owedAgainstRecordedCapMinor). Shared by the two arms that read the
+// debt so the words cannot differ between them.
+const owedToBuyerRefusal = (owed: number, recorded: number, totalMinor: number): RefundOutcome => ({
+  kind: "refused",
+  reason: "owed_to_buyer",
+  // The comparison is only printed when there is a total to compare against: a row with no total
+  // reading "against 0.00 of the 0.00 refunded" names two figures that say nothing, and the fact
+  // that matters - money is owed - does not depend on them.
+  completionRefusal:
+    totalMinor > 0
+      ? `This order still owes ${money(owed)} to the buyer, against ${money(recorded)} of the ${money(totalMinor)} refunded. The clear cannot close the order as refunded until the buyer is paid.`
+      : `This order still owes ${money(owed)} to the buyer, and it records no total to compare that against. The clear cannot close the order as refunded until the buyer is paid.`,
+});
+
 const refundRecordOutcome = (
   order: {
     refundStatus?: string | null;
@@ -136,6 +151,19 @@ const refundRecordOutcome = (
   // amount can be called full - and "Cancelled" on a partial overstates what the
   // buyer got, which is the same class of wrong statement as a false note.
   const known = totalMinor > 0;
+
+  // The debt decides before the recorded amount does, and it is read OUTSIDE the `recorded > 0`
+  // block on purpose. An order that records money owed to the buyer must not complete on a
+  // provider answer of "nothing came back": `refundOwedMinor` is a statement that this order owes
+  // a person money, the admin queue calls that row "Refund on record" (hasRefundOnRecord counts
+  // the column) and the refunds queue refuses on it - so a clear that completed it would be the
+  // one route in the product disagreeing with every other one about the same fact. The shape is
+  // not hypothetical: the cancel door writes the cap with no recorded amount (order-cancel.ts,
+  // and its own comment in orders.ts:8003-8006 says a row is queued with refundOwedMinor and no
+  // amount). Refusing is also the safe direction - a refused close keeps the row visible, a
+  // completed order with money still owed makes it disappear.
+  const owedFirst = owedAgainstRecordedCapMinor(order);
+  if (owedFirst > 0) return owedToBuyerRefusal(owedFirst, recorded, totalMinor);
 
   if (recorded > 0) {
     // A recorded amount is not the same fact as money that left. The expiry writer
@@ -169,7 +197,6 @@ const refundRecordOutcome = (
     // it here. It keeps no view on the status, which is what this arm needs: it runs
     // before the status arm precisely because a row can read "refunded" with the debt
     // still on it.
-    const owed = owedAgainstRecordedCapMinor(order);
     // The only field that separates money that moved from money committed (order-refund-record
     // .ts:47), and it has to be read here because a settled partial beside a decided status is
     // reachable: case-decision increments refundedMinor and order-refund-record moves this marker
@@ -180,17 +207,6 @@ const refundRecordOutcome = (
       settled > 0
         ? `${money(settled)} of that has settled; the rest is committed and has not moved.`
         : "No settled amount is recorded on it, so the figure is the amount committed rather than money known to have moved.";
-    // The figure is what is still owed, and the sentence says so: "still owes" is a statement
-    // about the money, so it may only be printed over a figure that already has the settled
-    // money taken off it. The recorded total stays beside it because it is what makes the row
-    // look refunded, and a person reading the two together can see the row for what it is.
-    if (owed > 0) {
-      return {
-        kind: "refused",
-        reason: "owed_to_buyer",
-        completionRefusal: `This order still owes ${money(owed)} to the buyer, against ${money(recorded)} of the ${money(totalMinor)} refunded. The clear cannot close the order as refunded until the buyer is paid.`,
-      };
-    }
     if (status && status !== "refunded" && REFUND_DECIDED_STATES.includes(status)) {
       return {
         kind: "refused",
@@ -425,6 +441,62 @@ export const refundOutcome = (
     default:
       return assertNever(reading);
   }
+};
+
+/**
+ * The refusal the admin reconciliation queue prints for a row, decided from the row alone.
+ *
+ * The queue used to compose its own sentence from the row's columns, and the two computations
+ * drifted: on a legacy row the screen printed the raw `refundOwedMinor` (300.00) while this
+ * route's own refusal said the order still owes 100.00, one row and one fact with two figures
+ * (row 2233). The fix is that the screen prints this - the decision the clear makes - instead of
+ * rebuilding it.
+ *
+ * Record-level on purpose, and that is what makes it affordable: it reads the order row and
+ * nothing else, so a page of a hundred rows costs no provider call. The outcomes that need the
+ * provider - in flight, partial at the provider, unaskable, unattributable - are not decided here;
+ * they stay at the clear, which is the only place that can afford the round trip, and its error
+ * message already states them.
+ *
+ * `null` means "the record raises no refusal": either it reads as refunded in full (the clear
+ * closes it) or it says nothing and the provider decides. The caller prints nothing for a null.
+ */
+export const recordRefusalForQueue = (
+  order: Parameters<typeof refundOutcome>[0],
+): { code: string; sentence: string } | null => {
+  const outcome = refundRecordOutcome(
+    order,
+    totalMinorOf(order.total),
+    Number(order.refundedMinor ?? 0),
+    order.refundStatus ? String(order.refundStatus) : "",
+  );
+  if (outcome && outcome.kind === "refused") {
+    // The `in_flight` reasons are the ones whose route context and queue context differ. At the
+    // clear the provider has already been asked, so the record's own sentence is complete. On the
+    // queue it has not, and the route switches on the provider reading FIRST: a row under a
+    // dispute whose provider reports the whole order back is closed, not refused. So the queue's
+    // sentence adds the condition that is true in every state - the one the clear actually reads -
+    // rather than naming the status as though it decided the close.
+    const sentence =
+      outcome.reason === "in_flight"
+        ? `${outcome.completionRefusal} The clear closes the order only when the payment provider confirms the whole order came back, so the close stays refused until then.`
+        : outcome.completionRefusal;
+    return { code: outcome.reason, sentence };
+  }
+  // The one shape the record answers without refusing it: money that moved, and nothing recorded
+  // as a refund. The clear asks the provider here and may close the order, so this is not a
+  // refusal - it is the sentence that explains why the row is in the queue at all, which every
+  // row the queue lists has to carry (row 2233's rule: if the queue lists it, the server says
+  // why). Without it this cell printed a bare consequence with no figures, which is the page
+  // composing again with less to work with.
+  const settled = Number(order.refundSettledMinor ?? 0);
+  if (!outcome && settled > 0) {
+    return {
+      code: "settled_without_record",
+      sentence: `This order records ${money(settled)} settled back to the buyer and no refunded amount, so the clear asks the payment provider whether the whole order came back before it closes anything.`,
+    };
+  }
+  return null;
 };
 
 /**

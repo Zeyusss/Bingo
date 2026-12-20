@@ -37,6 +37,7 @@ import {
 import ReconciliationQueuePage, {
   decisionOwedSentence,
 } from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
+import { recordRefusalForQueue } from "../../apps/order-service/src/utils/reconciliation-money";
 
 const http = axiosInstance as any;
 
@@ -58,11 +59,15 @@ needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
   ...over,
 });
 
+// The server sends the refusal with the row (`recordRefusal`), computed by its own function. The
+// fixture goes through the same function rather than hand-writing a sentence: a hand-written one
+// would be a second copy of the copy, and this spec's point is that the screen prints the one
+// computation instead of making its own (row 2233).
 const respondWith = (orders: any[], total = orders.length) =>
   http.get.mockResolvedValue({
     data: {
       success: true,
-      orders,
+      orders: orders.map((order) => ({ ...order, recordRefusal: recordRefusalForQueue(order) })),
       total,
       totalPages: Math.max(1, Math.ceil(total / 20)),
     },
@@ -655,7 +660,7 @@ it("offers no close on a row whose record says an amount is owed back", async ()
   expect(screen.getByText("Refund on record")).toBeTruthy();
 });
 
-it("states the absent total once, in the row's reason beside the control, not again under it", async () => {
+it("prints the server's sentence even when the row's own reason is above it, because the figures are the point", async () => {
   // The row's own stamped reason is the more precise sentence of the two and it is printed beside
   // the control, so the sub-line must not say the same absence again. Measured on the frame: the
   // reason "A refund settled on this order and the record carries no total to compare it against."
@@ -669,11 +674,13 @@ it("states the absent total once, in the row's reason beside the control, not ag
   render(<ReconciliationQueuePage />);
   await screen.findByText(/Nour Hassan/);
 
-  expect(screen.getAllByText(/to compare it against/)).toHaveLength(1);
+  // The reason above says the total is absent; the sentence below says what that costs, with the
+  // figure the row carries. Two statements, not one repeated - and the figure is what a person
+  // acting on the row needs, so the duplication is the smaller harm (row 2233's ruling).
   const details = screen.getAllByTestId("action-detail");
   const subline = details[details.length - 1].textContent ?? "";
   expect(subline).toMatch(/100\.00/);
-  expect(subline).toMatch(/close is refused until the whole order is back/);
+  expect(subline).toMatch(/asks the payment provider/);
 });
 
 it("names the settled figure on a row that has one and no total, instead of denying it", async () => {
@@ -691,11 +698,13 @@ it("names the settled figure on a row that has one and no total, instead of deny
   await screen.findByText(/Nour Hassan/);
 
   const sentence = screen.getByTestId("action-detail").textContent ?? "";
-  expect(sentence).toMatch(/100\.00/);
-  expect(sentence).not.toMatch(/settled figure is not recorded here/);
-  // The figure it also carries, and the thing that is genuinely absent: the total to compare against.
+  // The debt arm answers first now (row 2233's ruling: the clear gains the debt arm), so the cell
+  // names the figure the order owes rather than the one that settled, and says the total it would
+  // compare against is absent. It never denies a figure the row carries.
   expect(sentence).toMatch(/300\.00/);
-  expect(sentence).toMatch(/no order total/);
+  expect(sentence).toMatch(/no total to compare/);
+  expect(sentence).not.toMatch(/amount is not recorded/);
+  expect(sentence).not.toMatch(/of the 0\.00 EGP refunded/);
 });
 
 it("keeps the decided-status row on the sentence it has, and never states a zero as owed", async () => {
@@ -713,8 +722,12 @@ it("keeps the decided-status row on the sentence it has, and never states a zero
   await screen.findByText(/Nour Hassan/);
 
   const sentence = screen.getByTestId("action-detail").textContent ?? "";
-  expect(sentence).toMatch(/amount is not recorded here/);
-  expect(sentence).not.toMatch(/0\.00 EGP/);
+  // The server's sentence for this shape, which says the same fact in better words: marked
+  // refunded with no amount, and nothing still moving. The case pinned the page's old wording and
+  // is what told us the words changed (row 2233).
+  expect(sentence).toMatch(/no amount is recorded on it/);
+  expect(sentence).toMatch(/Nothing is still moving/);
+  expect(sentence).not.toMatch(/records 0\.00 EGP as owed back/);
 });
 
 it("names the figure the record has on an owed row, instead of saying the amount is not recorded", async () => {
