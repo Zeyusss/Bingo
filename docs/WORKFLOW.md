@@ -116,6 +116,14 @@ The specs this branch changed, which is the command to run before a push:
 CI runs this same command on the diff a pull request brings, as a step in the `typecheck` job, so
 this is the local half of that gate and not a substitute for it.
 
+`npm ci` installs a pre-push hook that runs that same command, so the check happens before the push
+rather than in the `typecheck` job after it. That is not a convenience: three pull request heads in
+one evening were refused for two unused imports each (TS6133), which no reviewer catches by reading -
+an unused import is not wrong, it is merely unused. The hook blocks on exit 1 only; exit 2, the
+check could not run, prints a warning and lets the push through, because a hook that blocks on an
+environment is one people learn to bypass. `git push --no-verify` skips it once, deleting
+`.git/hooks/pre-push` stops it, and `node scripts/install-pre-push.mjs` puts it back.
+
 It takes the changed spec files from `git diff origin/master...HEAD`, the working tree's uncommitted
 edits to tracked specs, and untracked ones, writes
 the temp config described below, compiles only those, and compares the result with the recorded
