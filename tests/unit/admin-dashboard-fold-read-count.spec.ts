@@ -98,3 +98,49 @@ it("reads the fold in three queries for the whole widget, not one set per row", 
   expect(db.order_cases.findMany.mock.calls[0][0].where.orderId.in).toEqual(["ord-1", "ord-2", "ord-3"]);
   expect(res.json.mock.calls[0][0].orders).toHaveLength(3);
 });
+
+it("reads the log only for the rows whose snapshot cannot answer", async () => {
+  // The count above is not the assertion on its own: three reads for three orders and three reads
+  // for one order are the same number. What makes it an assertion is a row whose snapshot is
+  // current, because a per-row log read of a three-row page passes the count by coincidence and
+  // the case then certifies the cost it exists to catch. So this fixture has one row the fold can
+  // answer from its own snapshot, one it cannot, and one whose snapshot says Cancelled - the second
+  // condition the handler filters on.
+  //
+  // What is counted here is call sites, not round trips. The log, case and cash reads are awaited
+  // together in one Promise.all, so "one call each" says how many queries the handler builds for
+  // the page; it says nothing about how many sequential round trips a request pays for.
+  const current = {
+    version: 3,
+    status: "Paid",
+    deliveryStatus: "Delivered",
+    moneyState: "paid",
+    refundedMinor: 0,
+    paymentTerms: "prepaid",
+    problemOpen: false,
+    problemResolved: false,
+    caseOpen: false,
+    wasDelivered: true,
+    wasCancelled: false,
+    unknownKinds: [],
+  };
+  db.orders.findMany.mockResolvedValue([
+    orderRow({ id: "ord-fresh", stateProjection: current, stateVersion: 3 }),
+    orderRow({ id: "ord-stale", stateProjection: null, stateVersion: 3 }),
+    orderRow({ id: "ord-cancelled", stateProjection: { ...current, status: "Cancelled" }, stateVersion: 3 }),
+  ]);
+  db.products.findMany.mockResolvedValue([]);
+  db.order_events.findMany.mockResolvedValue([]);
+  db.order_cases.findMany.mockResolvedValue([]);
+  db.ledger_entries.findMany.mockResolvedValue([]);
+
+  await getRecentOrders({ query: {} } as any, makeRes(), jest.fn());
+
+  // One read, for the two rows that need it - and the fresh row is not in it, which is the half a
+  // call count cannot see.
+  expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
+  expect(db.order_events.findMany.mock.calls[0][0].where.orderId).toEqual({ in: ["ord-stale", "ord-cancelled"] });
+  // The other two are keyed on the widget's own take, so the fresh row is in both.
+  expect(db.order_cases.findMany.mock.calls[0][0].where.orderId.in).toEqual(["ord-fresh", "ord-stale", "ord-cancelled"]);
+  expect(db.ledger_entries.findMany.mock.calls[0][0].where.orderId.in).toEqual(["ord-fresh", "ord-stale", "ord-cancelled"]);
+});
