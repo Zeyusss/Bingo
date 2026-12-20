@@ -14,7 +14,7 @@ import { commitReservation, releaseReservation } from "../../utils/stock-reserva
 import { couponUsedCountIsAbsent, takeCouponUseWithoutTheCheck, takeFirstCouponUse } from "../../utils/coupon-data";
 import { countHeldCouponUses, couponLimitRefusal, releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
-import { caseHoldsTheMoney } from "../../utils/case-rules";
+import { caseHoldsTheMoney, noCaseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { recordRefundObligation, refundRecord, settledRefundRecord } from "../../utils/order-refund-record";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
@@ -499,7 +499,13 @@ export const handlePaidOrderCannotComplete = async (details: {
         data: { reason: what },
       },
       {
-      where: { id: order.id, status: order.status },
+      // Row 1689: the case hold, asked again at the write. A case decision refuses a hand payout
+      // on a row already reading refunded, so the harm needs the decision's read to land before
+      // this close: the decision reads the row unrefunded, the provider refund issues and closes
+      // it here, and the decision then pays by hand - the buyer is paid twice. The read above
+      // (`cancelled.filter((order) => caseHoldsTheMoney(order))`) is 300 lines away and another
+      // writer can land between it and this statement, so the guard belongs here too.
+      where: { id: order.id, status: order.status, ...noCaseHoldsTheMoney() },
       data: {
         status: "Cancelled",
         // The commit was refused and the provider has taken the money back, so the

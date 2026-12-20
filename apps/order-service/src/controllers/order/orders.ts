@@ -2753,7 +2753,13 @@ export const createOrder = async (
                     { refundStatus: { notIn: ["refunded", "disputed"] } },
                     { refundStatus: { isSet: false } },
                   ],
-                }],
+                },
+                // Row 1838: the same arm the two other refund writes in this file carry. Without
+                // it a provider refund landing on a row a case is still working erased the case's
+                // reservation - the marker went to "refunded" with the owed figure, the base and
+                // the note all nulled - and the person who owes the money had nothing to price
+                // against. A row a case holds is not this write's to close.
+                noCaseHoldsTheMoney()],
               },
               data: {
                 refundStatus: "refunded",
