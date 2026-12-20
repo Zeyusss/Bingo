@@ -162,13 +162,13 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       // and not what it was; row 407's sentence carried the figure and this one has to keep it.
       description:
         (stats?.earningsTotal || 0) < 0
-          ? stats?.refundsTotal
+          ? (stats?.refundsTotal || stats?.lossesTotal)
             // "refunds and chargebacks" over a figure that is refunds only is the same lie in
             // the other direction (row 1366): the chargeback loss has its own figure now, and it
             // is named beside the refunds rather than inside them.
             ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; ${refundsAndLosses(stats)} came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
             : `All time. Sales ${figureOrMissing(stats?.salesTotal)}; the platform fee and recorded chargebacks came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
-          : stats?.refundsTotal
+          : (stats?.refundsTotal || stats?.lossesTotal)
             ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; net of ${refundsAndLosses(stats)}, before fees: ${figureOrMissing(stats?.totalRevenue)} of revenue; the platform fee comes off that as well.`
             : `All time. Sales ${figureOrMissing(stats?.salesTotal)}; revenue before fees: ${figureOrMissing(stats?.totalRevenue)}; the platform fee and any recorded chargebacks come off that.`,
       // Each statement appears only when it is true of this shop, because a warning every

@@ -113,3 +113,16 @@ it("names no refunds on a figure that is below zero without any", () => {
   expect(text()).toContain("below zero");
   expect(text()).not.toContain("refunds and chargebacks of 0.00 EGP");
 });
+
+it("names a chargeback loss on a shop that refunded nothing", () => {
+  // Row 1366, the gap the reviewer found in the same pass: the description was gated on
+  // `refundsTotal`, so a shop whose only deduction is a decided chargeback loss - refunds 0,
+  // losses above zero - fell to the generic sentence and never named the loss at all. That is
+  // the split failing for exactly the seller the split is for.
+  state.current = stats({ refundsTotal: 0, lossesTotal: 100 });
+
+  render(<MetricsOverview wallet={WALLET} />);
+
+  expect(text()).toContain("100.00 EGP in chargeback losses");
+  expect(text()).not.toContain("0.00 EGP in refunds");
+});
