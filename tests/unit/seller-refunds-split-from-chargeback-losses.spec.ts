@@ -61,9 +61,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { getOrderDetails } from "../../apps/order-service/src/controllers/order";
 import { getSellerPayments } from "../../apps/order-service/src/controllers/order/seller-payments";
-import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 
 
 const db = prisma as any;
