@@ -19,21 +19,9 @@ import {
 import { Button } from "./ui/Button";
 import { formatEgp } from "@packages/utils/currency";
 import { formatDay } from "@packages/utils/date";
-
-const getStatusVariant = (status: string) => {
-  switch (status.toLowerCase()) {
-    case "paid":
-    case "completed":
-      return "success";
-    case "pending":
-      return "warning";
-    case "cancelled":
-    case "failed":
-      return "error";
-    default:
-      return "default";
-  }
-};
+// The colour of the word, from the module that owns the vocabulary - the same one the admin
+// widget reads, so the two screens cannot colour the same word two ways.
+import { statusVariantOf } from "@packages/utils/order-status-variant";
 
 /** What the chip says when the fold had no state to read. */
 const UNKNOWN_STATUS = "Unknown";
@@ -54,7 +42,7 @@ const UNKNOWN_STATUS = "Unknown";
  */
 const OrderStatusBadge: React.FC<{ order: any }> = ({ order }) => {
   const label: string = order?.statusLabel ?? UNKNOWN_STATUS;
-  return <Badge variant={getStatusVariant(label)}>{label}</Badge>;
+  return <Badge variant={statusVariantOf(label)}>{label}</Badge>;
 };
 
 const RecentOrdersTable: React.FC = () => {
