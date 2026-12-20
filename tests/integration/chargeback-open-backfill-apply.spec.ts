@@ -36,8 +36,15 @@ const insert = async (collection: string, document: Record<string, unknown>) => 
 
 const date = (iso: string) => ({ $date: iso });
 
+// Everything this file writes, so afterAll can take it away again. The plan count it asserts
+// ("plan: 2 to write") is read against the whole collection, not against what this run seeded, so
+// a second run in the same database would count the first run's rows and read as a broken script.
+const seededOrderIds: string[] = [];
+const seededDisputeIds: string[] = [];
+
 const makeOrder = async (fields: Record<string, unknown>) => {
   const orderId = hexId();
+  seededOrderIds.push(orderId);
   await insert("orders", {
     _id: { $oid: orderId },
     userId: { $oid: hexId() },
@@ -56,6 +63,7 @@ const makeOrder = async (fields: Record<string, unknown>) => {
 
 const makeDispute = async (fields: Record<string, unknown>) => {
   const disputeId = `dp_${hexId().slice(0, 12)}`;
+  seededDisputeIds.push(disputeId);
   await insert("chargeback_disputes", {
     _id: { $oid: hexId() },
     disputeId,
@@ -80,7 +88,16 @@ const openingsFor = async (orderId: string) =>
 const orderRow = async (orderId: string) =>
   (await prisma.orders.findUnique({
     where: { id: orderId },
-    select: { refundStatus: true, lastEventAt: true, stateVersion: true, chargebackLostAt: true },
+    select: {
+      refundStatus: true,
+      lastEventAt: true,
+      stateVersion: true,
+      chargebackLostAt: true,
+      // The one place this script changes what a screen says about money: the append folds
+      // chargeback_opened into the order's projection, so the buyer's page reads a disputed money
+      // state afterwards. The header promises the projection moves; nothing read it.
+      stateProjection: true,
+    },
   })) as any;
 
 /** The script as the person runs it: its own process, pointed at the test database. */
@@ -106,8 +123,35 @@ beforeAll(async () => {
   prisma = require("@packages/libs/prisma").default;
 });
 
+// The rows this file seeded, removed by id rather than by scoping the count. Two reasons: the
+// assertion is about the plan the script prints for the collection it is pointed at, so scoping it
+// would stop testing the thing the run does; and leaving three orders, three disputes and their
+// events behind is what made a second local run read as a broken script. Raw deletes because these
+// columns are `@db.ObjectId` and a typed filter is cast before it is sent, which would match
+// nothing for the plain-string ids this file also writes.
 afterAll(async () => {
-  if (prisma) await prisma.$disconnect();
+  if (!prisma) return;
+  try {
+    if (seededOrderIds.length > 0) {
+      const both = [...seededOrderIds.map((id) => ({ $oid: id })), ...seededOrderIds];
+      await prisma.$runCommandRaw({
+        delete: "order_events",
+        deletes: [{ q: { orderId: { $in: both } }, limit: 0 }],
+      });
+      await prisma.$runCommandRaw({
+        delete: "orders",
+        deletes: [{ q: { _id: { $in: seededOrderIds.map((id) => ({ $oid: id })) } }, limit: 0 }],
+      });
+    }
+    if (seededDisputeIds.length > 0) {
+      await prisma.$runCommandRaw({
+        delete: "chargeback_disputes",
+        deletes: [{ q: { disputeId: { $in: seededDisputeIds } }, limit: 0 }],
+      });
+    }
+  } finally {
+    await prisma.$disconnect();
+  }
 });
 
 it("records one opening per dispute, keeps the order's clock at the later of the two, and writes nothing for a row whose columns deny it", async () => {
@@ -187,6 +231,14 @@ it("records one opening per dispute, keeps the order's clock at the later of the
   expect(after.disputed.stateVersion).toBe(before.disputed.stateVersion + 1);
   expect(new Date(after.lost.lastEventAt).toISOString()).toBe("2026-11-15T00:00:00.000Z");
   expect(after.lost.stateVersion).toBe(before.lost.stateVersion + 1);
+
+  // The projection, which is the third thing the header promises and the only one a screen reads:
+  // chargeback_opened folds moneyState to "disputed" on the order row, so a repaired order's money
+  // axis changes for the buyer. Both repaired rows carry it; the declined row's does not move.
+  expect(after.disputed.stateProjection?.moneyState).toBe("disputed");
+  expect(after.lost.stateProjection?.moneyState).toBe("disputed");
+  expect(before.disputed.stateProjection?.moneyState ?? null).toBeNull();
+  expect(after.silent.stateProjection?.moneyState ?? null).toBeNull();
 
   // The declined row: nothing written, and its columns where they were.
   expect(await openingsFor(silentOrder)).toHaveLength(0);
