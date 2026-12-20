@@ -1162,21 +1162,29 @@ describe("an unverified row, settled by a person who read the provider", () => {
     return res;
   };
 
-  it("refuses an unverified row without the acknowledgement, and names the control that sends it", async () => {
+  it("refuses an unverified row without the acknowledgement, and names the control that reads it", async () => {
     db.orders.findUnique.mockResolvedValue({ ...unverifiedRow });
 
     const res = await settle();
 
     expect(res.status).toHaveBeenCalledWith(409);
     const message = String(res.json.mock.calls[0][0]?.message ?? "");
-    // The sentence names the control a person can see - the queue's own label - rather than the
-    // field the screen posts. A refusal that names only a field tells the person nothing they can
-    // act on: the field name exists nowhere they can read it.
-    expect(message).toContain("Confirm, then record it");
+    // The sentence names a control a person can see - the queue's own label - rather than the field
+    // the screen posts. A refusal that names only a field tells the person nothing they can act on:
+    // the field name exists nowhere they can read it.
+    //
+    // The control it names is the provider-only read, not the recording control. This case used to
+    // require "Confirm, then record it", which on an unverified row tells a person to record a payout
+    // before anyone has read the provider - and leaves the one control that can change the answer,
+    // "Check provider refund", unnamed. Second pass over the same sentence;
+    // admin-refund-queue.spec.ts and unverified-settle-refusal-copy.spec.ts carry the other two
+    // halves of it.
+    expect(message).toContain("Check provider refund");
+    expect(message).not.toContain("Confirm, then record it");
     // The pointer is gone. The sentence is printed on the refund queue itself, so naming "the refund
     // queue" sent a person back to the screen they were already on; what it keeps is the fact the row
-    // is still there and the control that records it. This is the second case in the repo that pinned
-    // the pointer rather than the fact - admin-refund-queue.spec.ts carried the first.
+    // is still there. This is the second case in the repo that pinned the pointer rather than the fact
+    // - admin-refund-queue.spec.ts carried the first.
     expect(message).not.toContain("refund queue");
     expect(message).toContain("still in the queue");
     expect(message).not.toContain("acknowledgeUnverified");

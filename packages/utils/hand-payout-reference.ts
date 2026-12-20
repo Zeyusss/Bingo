@@ -25,19 +25,28 @@ export const handPayoutReference = (raw: unknown): string => {
 };
 
 /**
- * What the settle route answers when an unverified refund is acknowledged and the provider still
- * cannot be read.
+ * What the settle route answers when an unverified refund is not acknowledged and no provider-only
+ * read was asked for.
  *
- * The sentence used to open with the same clause as the queue's own confirm text and to send the
- * person to "the refund queue with \"Confirm, then record it\"" - the control they had just pressed,
- * on the screen that owns it. The confirm text above the button already says why nobody could read
- * the refund and that the route asks again; this is what the route says afterwards, so it says what
- * happened and what is left to do, and it names the control without pointing at the queue it is on.
- * A caller reaching the route directly still learns which control records this, which is the part
- * that cannot be guessed from the field name.
+ * The sentence it replaced named the recording control - "Confirm, then record it" - on a row whose
+ * whole problem is that nobody had read the provider, so it told a person to record a payout before
+ * anyone had asked. An earlier pass had rewritten it for pointing at the refund queue the reader was
+ * already on, and that pass left the control's name; this one changes which control it names. The
+ * check is the only control on the row that can change the answer.
+ *
+ * The recording control does not reach this sentence at all: the queue's recording arm adds
+ * acknowledgeUnverified on every unverified row (apps/admin-ui/src/app/dashboard/refunds/page.tsx),
+ * so it passes the gate. What meets this refusal is a caller posting neither field. Saying that
+ * rather than the simpler story is the point, because the simpler story is a trap: a reader who
+ * believes the recording control prints this sentence concludes the queue's acknowledgement is
+ * redundant, removes it, and then the record path does meet the sentence - which sends them to the
+ * check, and after "none" they still cannot record without the acknowledgement they just removed.
+ *
+ * A caller reaching the route directly still learns which control asks the provider, which is the
+ * part that cannot be guessed from a field called acknowledgeUnverified.
  */
 export const UNVERIFIED_REFUND_PROVIDER_UNREADABLE =
-  'The provider still cannot be read, so nothing was recorded and this row is still in the queue. Use "Confirm, then record it" once it can be read.';
+  'The provider has not been read for this refund, so nothing was recorded and this row is still in the queue. Use "Check provider refund" to read it before recording anything.';
 
 export const REFUND_AMOUNT_NOT_RECORDED = {
   code: 409 as const,

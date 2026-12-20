@@ -7094,9 +7094,26 @@ export const settleManualOrderRefund = async (
         "This order has no payment provider to ask, so there is nothing to read and nothing to acknowledge: an unverified refund is one nobody could read, and this order has no provider to read it at."
       );
     }
+    // A provider-only request asks a question; it does not pay. It sends no money, and on the one
+    // answer that closes the row the provider has already sent it - so the acknowledgement, which
+    // exists so that nobody records a payout without knowing the provider was unreadable, is not
+    // what this request needs. It needs the read, and the gate below used to refuse it before the
+    // read happened: on an unverified row the queue's "Check provider refund" control answered 409
+    // every time, which made it dead on exactly the rows it exists for.
+    //
+    // Scoped to unverified because that is the only status the gate holds back and the queue offers
+    // the check on: a manual row passes the gate already, and a pending row is the reconciliation
+    // job's until its retries are spent.
+    const providerOnly = req.body?.providerOnly === true;
+    const providerOnlyRead = providerOnly && order.refundStatus === "unverified";
     const unverifiedAcknowledged =
       order.refundStatus === "unverified" && req.body?.acknowledgeUnverified === true;
-    if (order.refundStatus !== "manual" && !stuckPending && !unverifiedAcknowledged) {
+    if (
+      order.refundStatus !== "manual" &&
+      !stuckPending &&
+      !unverifiedAcknowledged &&
+      !providerOnlyRead
+    ) {
       return sendApiError(
         res,
         409,
@@ -7169,7 +7186,6 @@ export const settleManualOrderRefund = async (
     // (REFUND_MANUAL_AFTER_MS) without asking the provider again, so a manual row
     // can be exactly the refund that step 1 could not read. The question and its
     // three answers are the same for both statuses.
-    const providerOnly = req.body?.providerOnly === true;
     if (providerOnly && !hasRefundProviderToConfirm(order.paymentMethod, order.paymentIntentId)) {
       return sendApiError(res, 409, "This order has no payment provider refund to check. Nothing was written.");
     }

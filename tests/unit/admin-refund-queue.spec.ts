@@ -2674,9 +2674,13 @@ describe("an unverified refund in the queue", () => {
     expect(body(res).orders[0].settleKind).toBeNull();
   });
 
-  it("refuses an unverified row nobody has acknowledged, and names the control that settles it", async () => {
-    // The sentence a person meets before the control exists names the field they do not have. It
-    // has to name the control instead - the queue's own label - or the route's refusal is a wall.
+  it("refuses an unverified row nobody has acknowledged, and names the control that reads it", async () => {
+    // The sentence a person meets when they try to record without acknowledging. It has to name a
+    // control, or the route's refusal is a wall - and the control it names has to be one that can
+    // change the answer. The first pass over this sentence named the recording control, which on an
+    // unverified row tells a person to record a payout before anyone has read the provider; the
+    // control that can actually move the row is the provider-only read, printed on the row as
+    // "Check provider refund".
     db.orders.findUnique.mockResolvedValue({
       id: "o1",
       refundStatus: "unverified",
@@ -2690,20 +2694,77 @@ describe("an unverified refund in the queue", () => {
     const { res } = await settle("o1", { reference: "vodafone-1" });
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(String(body(res).message)).toContain("Confirm, then record it");
+    expect(String(body(res).message)).toContain("Check provider refund");
     // Named as the queue's control, not as a field on the order: the words a person can act on
     // are the ones printed on the button they are looking at.
     //
-    // And it must not name the queue it is printed on. This case used to require the words
-    // "refund queue" here, on the reasoning that a direct caller needs to be told where the
-    // control lives. On the queue screen that sentence is a loop: it tells the person to go to
-    // the refund queue and use "Confirm, then record it", and both are directly below the box
-    // saying it (frames 2209-refused-1280 and 2209-refused-390). The control's name is what a
-    // direct caller cannot guess; the page it is on is where that caller already is.
+    // And it must not name the recording control: on an unverified row that tells a person to record
+    // a payout before anyone has read the provider. (The recording arm does not reach this sentence at
+    // all - it posts acknowledgeUnverified and passes the gate - so a comment claiming the person is
+    // inside that control would invite someone to delete the acknowledgement as redundant.)
+    expect(String(body(res).message)).not.toContain("Confirm, then record it");
     expect(String(body(res).message)).not.toMatch(/refund queue/i);
     // Nothing was asked and nothing was written: this refusal is before the provider read.
     expect(refundStateAtProvider).not.toHaveBeenCalled();
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("asks the provider on a provider-only request, which is the whole job of that control", async () => {
+    // "Check provider refund" posts { providerOnly: true } and nothing else, with no acknowledgement
+    // and no reference. The acknowledgement gate used to refuse that request before the read, so the
+    // control answered 409 on every unverified row and the provider was never asked: the case that
+    // asserted the 409 could not see it, because a dead control and a working one answer the same
+    // thing on that arm. This one asserts the call.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "unverified",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
+
+    const { res } = await settle("o1", { providerOnly: true });
+
+    expect(refundStateAtProvider).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toContain("No payout was sent or recorded");
+    // A read that finds nothing sends nothing and records nothing: the payout is still the person's
+    // to record, with the reference the transfer carries.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("takes the row off the queue when the provider says it already sent the refund", async () => {
+    // The way out the row needs, and the reason the exemption is worth making: the check records what
+    // the provider did, and "refunded" is not a status the queue lists, so the row leaves without a
+    // payout ever being recorded.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "unverified",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle("o1", { providerOnly: true });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res).providerRefund).toBe(true);
+    const statusWrites = db.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .filter((call: any) => call?.data?.refundStatus === "refunded");
+    expect(statusWrites).toHaveLength(1);
+    // Guarded on the status it read, like every other close here.
+    expect(statusWrites[0].where).toEqual({ id: "o1", refundStatus: "unverified" });
+    // No hand payout: the money went back through the provider.
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
