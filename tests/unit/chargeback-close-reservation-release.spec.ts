@@ -407,6 +407,14 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
         // answers the ids it was handed. A double that answers only findMany by shopId reports a
         // hold of zero, which is the defect the row is about, dressed as a pass.
         aggregateRaw: jest.fn(async ({ pipeline }: any = {}) => {
+          // Two raw reads, two shapes: the id pipeline (a `$match` on the states) and the orders
+          // themselves, which are now read raw through `orderLedgerProjection()` so a plain-string
+          // `_id` survives - a typed read casts every id to an ObjectId and drops those rows. A
+          // double that answered only the id pipeline reports a hold of zero, which is the defect
+          // dressed as a pass, so both are answered here.
+          if ((pipeline ?? []).some((stage: any) => stage?.$project)) {
+            return [{ _id: { $oid: String(live.id) }, ...live }];
+          }
           const states = pipeline?.[0]?.$match?.refundStatus?.$in ?? [];
           return states.includes(live.refundStatus) ? [{ _id: { $oid: String(live.id) } }] : [];
         }),
