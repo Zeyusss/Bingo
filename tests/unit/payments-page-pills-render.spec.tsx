@@ -142,3 +142,36 @@ it("prints the state of the request where a figure would be, and no zero", async
     await screen.findByText(`Platform fees: ${formatEgp(baseSummary.platformFeeTotal)}`),
   ).toBeTruthy();
 });
+
+// Property: the pill that says rows were left out names what they are worth, not only how many
+// there are. The earnings figure counts only the rows whose fee was recorded, so a count with no
+// money beside it leaves a seller unable to tell a rounding gap from a month of missing orders.
+// Drive: drop the figure from the sentence and this reds; the count alone is what the pill used to
+// say.
+it("names the money the left-out rows are worth, beside the count", async () => {
+  await mount({ ...baseSummary, unrecordedFeePayments: 2, unrecordedFeeTotal: 125000 });
+  expect(
+    await screen.findByText(`${formatEgp(125000)} of order value across 2 orders left out: no recorded fee`),
+  ).toBeTruthy();
+  cleanup();
+
+  // One order reads "1 order", and the figure is still the order's own value.
+  await mount({ ...baseSummary, unrecordedFeePayments: 1, unrecordedFeeTotal: 2500 });
+  expect(
+    await screen.findByText(`${formatEgp(2500)} of order value across 1 order left out: no recorded fee`),
+  ).toBeTruthy();
+});
+
+// Property: the figure in that pill is attributed to something, so it cannot be read as money the
+// seller did not receive. Beside an earnings total, "1,250.00 EGP ... left out" reads as a sum the
+// seller lost; their share is exactly what is unknown, because the fee is what nobody recorded.
+// Drive: drop "of order value" from the sentence and this reds - which is the misreading the
+// pinned-string case above would have accepted just as happily.
+it("says what the left-out figure is the value of, rather than leaving it to be read as the seller's money", async () => {
+  await mount({ ...baseSummary, unrecordedFeePayments: 2, unrecordedFeeTotal: 125000 });
+  const pill = await screen.findByText(/left out: no recorded fee/);
+  // What the figure is: the order value of those rows.
+  expect(pill.textContent).toMatch(/\d.* of order value across 2 orders left out: no recorded fee/);
+  // And what it is not: a statement about what the seller earned or is owed.
+  expect(pill.textContent).not.toMatch(/you (earned|are owed)|your share|you did not get/i);
+});

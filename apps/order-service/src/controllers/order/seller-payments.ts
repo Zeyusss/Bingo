@@ -225,6 +225,10 @@ export const getSellerPayments = async (
     // would make the total look complete. Their revenue still counts - that
     // number does not need the fee.
     let unrecordedFeePayments = 0;
+    // The order value of those rows. Their earning is unknown - nobody recorded the fee -
+    // but the money they are worth is on the row, and a count with no figure beside it is a
+    // number a seller cannot reconcile against anything.
+    let unrecordedFeeTotal = 0;
     for (const order of matching) {
       const money = orderMoneyOf(order);
       const gross = Number(order.total ?? 0);
@@ -258,6 +262,7 @@ export const getSellerPayments = async (
       }
       if (money.platformFee === null || money.sellerEarning === null) {
         unrecordedFeePayments += 1;
+        unrecordedFeeTotal += gross;
         continue;
       }
       platformFeeTotal += money.platformFee;
@@ -343,6 +348,10 @@ export const getSellerPayments = async (
         // because their fee was never recorded. The page prints it beside the
         // figures so a partial total cannot be read as a whole one.
         unrecordedFeePayments,
+        // What those rows are worth, beside the count. The earning is unknown and is not
+        // guessed at; the order value is what the seller can see on the rows themselves, and
+        // it is the scale of what the figures above leave out.
+        unrecordedFeeTotal: round2(unrecordedFeeTotal),
       },
     });
   } catch (error) {
