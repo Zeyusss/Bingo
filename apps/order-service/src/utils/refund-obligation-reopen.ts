@@ -62,6 +62,17 @@ import { caseStanding, noCaseHoldsTheMoney } from "./case-rules";
  *   written before the field existed matches NEITHER arm and this claim does not re-open it.
  *
  * So the two arms cover the rows the field exists on, and nothing covers the rows it does not.
+ *
+ * That is not fixable here. A required scalar list has no filter that matches an absent field on
+ * this client: `isSet` is refused on an array before it reads a document, `null` is refused on a
+ * required field, and a negation carries a presence guard. `packages/libs/mongo/unset.ts` records
+ * the same measurement for a required Boolean. The repair is the default written onto those rows
+ * by scripts/backfill-legacy-defaults.mjs - `refund_obligations.reopenedByDisputeIds` is one of
+ * its targets - which turns an absent row into the present-and-empty one `isEmpty` matches, so a
+ * reinstatement reaches it afterwards. tests/unit/refund-obligation-reopen.spec.ts pins both
+ * halves: that the absent row is not claimed by either arm today, and that the repaired shape is.
+ * A filter shape that reached an absent row would be a behaviour change on this money path rather
+ * than a repair, and the row that recorded this defect says so.
  * Which shapes they reach is evaluated rather than compared in refund-obligation-reopen.spec.ts
  * ("leaves an obligation row written before the field existed un-re-opened"): present-and-empty
  * and present-and-carries-another-dispute are selected by the negation, present-and-carries-this-

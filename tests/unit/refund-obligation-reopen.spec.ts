@@ -1,3 +1,5 @@
+import { readFileSync } from "fs";
+import { join } from "path";
 import { transactionView } from "../helpers/interactive-transaction-fixture";
 // Row 1636, then row 2046. A chargeback loss can strand the refund it interrupted: the order's
 // refund state goes to "disputed", the drain writes nothing to it, and
@@ -247,9 +249,14 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
     //
     // The last line is the harm the feature was opened for: a reinstatement on a legacy
     // obligation does nothing. It is pinned here so that it cannot change quietly, and so that
-    // nobody reads the current behaviour as intended. When the filter shape is fixed so an absent
-    // row is re-opened, this case must be INVERTED - the absent row moves to `reopens: true` - and
-    // that inversion is the proof the fix landed. Do not delete it instead.
+    // nobody reads the current behaviour as intended.
+    //
+    // It is NOT fixed by a filter shape, and this case is where that is recorded: a required
+    // scalar list has no where that matches an absent field on this client - `isSet` is refused
+    // on an array and `null` on a required field, and the negation carries a presence guard. The
+    // repair is the default written onto those rows by scripts/backfill-legacy-defaults.mjs,
+    // which turns the absent row into the present-and-empty one the case above proves is claimed.
+    // The case below this one pins that repair and the shape it produces. Do not delete either.
     const shapes: Array<{ shape: string; row: Record<string, any>; reopens: boolean }> = [
       { shape: "present and empty", row: { sessionId: "sess-1", status: "drained", reopenedByDisputeIds: [] }, reopens: true },
       {
@@ -289,6 +296,41 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
       expect({ shape, reopened: r.reopened.length }).toEqual({ shape, reopened: reopens ? 1 : 0 });
       expect({ shape, skipped: r.skipped.length }).toEqual({ shape, skipped: reopens ? 0 : 1 });
     }
+  });
+
+  it("pins the repair for a legacy row: the backfill writes the default, and the repaired row is the one the claim selects", async () => {
+    // A text check on purpose. The script builds a PrismaClient at import time, so a spec cannot
+    // import it, and the question here is not what the script does at runtime - it is that the
+    // repair for THIS collection and THIS field still exists and still writes the default the
+    // claim's `isEmpty` arm matches. Remove the entry and this reds; the claim would then be
+    // back to skipping every legacy row with nothing in the tree saying so.
+    const script = readFileSync(join(__dirname, "../../scripts/backfill-legacy-defaults.mjs"), "utf8");
+    expect(script).toMatch(
+      /collection:\s*"refund_obligations",\s*field:\s*"reopenedByDisputeIds",\s*value:\s*\[\]/,
+    );
+
+    // And the row it repairs is the row the claim then selects: the same absent row, carrying the
+    // default the script writes, is present-and-empty - the shape the case above proves re-opens.
+    const repaired = { sessionId: "sess-1", status: "drained", reopenedByDisputeIds: [] as string[] };
+    const db = makeDb(
+      [
+        { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+        {
+          id: "o-open",
+          sessionId: "sess-1",
+          status: "pending_payment",
+          refundStatus: null,
+          openCaseId: null,
+          fundsFrozenAt: null,
+        },
+      ],
+      { claimRow: repaired },
+    );
+
+    const r = await reopenRefundObligationForClearedLoss(db, { orderIds: ["o-paid"], disputeId: DISPUTE });
+
+    expect(r.reopened).toEqual([{ sessionId: "sess-1", outcome: "drained" }]);
+    expect(r.skipped).toEqual([]);
   });
 
   it("asks the drain's criteria of the session's orders, and nothing of the cleared order's own status", async () => {
