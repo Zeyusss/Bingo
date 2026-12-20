@@ -1987,7 +1987,9 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
       where: { id: ORDER_ID, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
       data: { refundedMinor: 80_00, refundSettledMinor: 80_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
-    expect(redis.set).toHaveBeenLastCalledWith("case-decision:case-1", "decided", "EX", 86400);
+    // Its own key: the claim lease is a 60-second `case-decision:<id>` and the marker is a 24-hour
+    // fact, so a case reopened inside the day can no longer meet a key it cannot take.
+    expect(redis.set).toHaveBeenLastCalledWith("case-decided:case-1", "decided", "EX", 86400);
   });
 
   it("tells the buyer what was refunded, so the case does not close silently", async () => {
@@ -4388,7 +4390,7 @@ describe("the effects after the decision is committed", () => {
     // did. The marker is a breadcrumb - nothing reads it, the facts are in Mongo - so it is
     // the response that has to survive, not the write.
     redis.set.mockImplementation(async (key: string, ...rest: any[]) => {
-      if (key === "case-decision:case-1" && rest[0] === "decided") throw new Error("Command timed out");
+      if (key === "case-decided:case-1" && rest[0] === "decided") throw new Error("Command timed out");
       return "OK";
     });
 
@@ -4702,9 +4704,12 @@ describe("a case whose claim key is already held", () => {
   it("says a finished decision is a finished decision, not one in progress", async () => {
     takeTheClaim();
     redis.get.mockResolvedValue("decided");
+    // Read on the marker's own key: a leftover under the claim key from the old code must not
+    // resurrect the refusal this split exists to remove.
 
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
+    expect(redis.get).toHaveBeenCalledWith("case-decided:case-1");
     expect(result).toMatchObject({ ok: false, code: 409, reason: "recently_decided" });
     expect(String((result as any).message)).toContain("was decided recently");
     expect(String((result as any).message)).not.toContain("being processed");
@@ -4718,5 +4723,28 @@ describe("a case whose claim key is already held", () => {
 
     expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_in_progress" });
     expect(String((result as any).message)).toContain("already being processed");
+  });
+});
+
+
+// The split renames the marker's key; it does not lift the block. `decideCase` answers
+// `alreadyDecided` when the row carries `decidedAt` (:1793), so the marker is consulted only on a
+// case that was decided and then reopened - `decidedAt` null with the marker still standing. This
+// case enters exactly that state on the row rather than leaving it to the default, so the day the
+// marker branch is widened or a live claim starts matching it, this reds.
+describe("a reopened case inside the marker's day", () => {
+  it("is still refused, now on its own key", async () => {
+    redis.set.mockResolvedValue(null);
+    redis.get.mockResolvedValue("decided");
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: null,
+      reopenedAt: new Date("2026-12-09T07:00:00.000Z"),
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(redis.get).toHaveBeenCalledWith("case-decided:case-1");
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "recently_decided" });
   });
 });

@@ -316,6 +316,23 @@ export type DecideResult =
 
 const claimKey = (caseId: string) => `case-decision:${caseId}`;
 
+/**
+ * The key a finished decision leaves its breadcrumb on.
+ *
+ * Its own key, not the claim's. The claim is a 60-second lease and the marker is a 24-hour fact;
+ * they were the same string, so a case reopened inside the day met a key it could not take and was
+ * told a decision was being processed when none was. Sharing the string was the defect - the
+ * refusal now says which of the two it found, and this makes the collision impossible rather than
+ * repaired.
+ *
+ * The marker is read on this key only. A leftover under `case-decision:<id>` from before this
+ * change is therefore ignored, which is the deliberate choice: honouring it would block a case
+ * reopened today against a marker written yesterday, and the split would have fixed nothing for a
+ * day. Nothing is lost by ignoring it - the case row's own `decidedAt` is what refuses a second
+ * decision, and the marker has always been a breadcrumb rather than the guard.
+ */
+const decidedKey = (caseId: string) => `case-decided:${caseId}`;
+
 const toMinor = (total: number): number => Math.round(total * 100);
 
 /**
@@ -1834,7 +1851,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // says nothing reads its value; this is the reader that now does.
     let held = "";
     try {
-      held = String((await redis.get(claimKey(input.caseId))) ?? "");
+      held = String((await redis.get(decidedKey(input.caseId))) ?? "");
     } catch {
       // Unreadable is not "in progress": the refusal below stays the same either way, and the
       // claim is still the guard. Nothing is decided on a guess.
@@ -3290,7 +3307,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // are the case row, the order and the ledger row, all in Mongo. Nothing a person has to
   // repair, against a false failure on a money screen.
   try {
-    await redis.set(claimKey(input.caseId), DECIDED_MARKER, "EX", DECIDED_MARKER_SECONDS);
+    await redis.set(decidedKey(input.caseId), DECIDED_MARKER, "EX", DECIDED_MARKER_SECONDS);
   } catch (markerError: any) {
     logger.error(
       `Case ${input.caseId} was decided and recorded, but the decided marker could not be written: ${markerError?.message || markerError}. Nothing needs repairing: the case, the order and the ledger row carry the decision.`,
