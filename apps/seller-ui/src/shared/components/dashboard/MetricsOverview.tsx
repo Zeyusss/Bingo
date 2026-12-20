@@ -169,7 +169,7 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
             ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; ${refundsAndLosses(stats)} came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
             : `All time. Sales ${figureOrMissing(stats?.salesTotal)}; the platform fee and recorded chargebacks came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
           : stats?.refundsTotal
-            ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; net of ${refundsAndLosses(stats)} in refunds, before fees: ${figureOrMissing(stats?.totalRevenue)} of revenue; the platform fee comes off that as well.`
+            ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; net of ${refundsAndLosses(stats)}, before fees: ${figureOrMissing(stats?.totalRevenue)} of revenue; the platform fee comes off that as well.`
             : `All time. Sales ${figureOrMissing(stats?.salesTotal)}; revenue before fees: ${figureOrMissing(stats?.totalRevenue)}; the platform fee and any recorded chargebacks come off that.`,
       // Each statement appears only when it is true of this shop, because a warning every
       // seller sees about a thing that never happened to them is how a real one becomes
