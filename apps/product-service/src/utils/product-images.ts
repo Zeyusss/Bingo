@@ -88,12 +88,18 @@ export const applyProductImages = async (
       // this shop: either another of this shop's products holds it, or the row belongs to another
       // shop (or to no row of this shop at all), and the read above cannot tell those apart - the
       // candidate is a row with this file_id, this shopId and no product, so an empty match says
-      // only that no such row exists. So the sentence names both causes and both routes rather than
-      // asserting a product it cannot identify, and it does not say "reload": a reload re-reads the
-      // same form against the same conflict, and nothing about reloading detaches the image.
+      // only that no such row exists. So the sentence names both causes and offers only routes that
+      // work for either of them, rather than asserting a product it cannot identify. It does not
+      // say "reload", because a reload re-reads the same form against the same conflict and nothing
+      // about reloading detaches the image. And it no longer sends the seller to remove the image
+      // from the product that has it: when the holder is another shop's product, that product is not
+      // a page this seller can open, so the route existed for one cause and not the other. Support is
+      // named in words and not linked - seller-ui has no support route - which is how the rest of the
+      // seller's screens say it (verification/VerificationStatusCard.tsx records the dead link that
+      // taught them).
       throw new ProductImagesError(
         409,
-        "This image was not added: it is already attached to another product, or it is not one of this shop's uploads. Choose a different image, or remove it from the product that has it.",
+        "This image was not added: it is already attached to another product, or it is not one of this shop's uploads. Choose a different image. If you think it should be yours, contact support.",
       );
     }
     attached.push(fileId);

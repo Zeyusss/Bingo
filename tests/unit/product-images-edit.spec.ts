@@ -125,11 +125,20 @@ describe("applyProductImages", () => {
     expect(refused).toMatchObject({ status: 409 });
     // The sentence the seller reads, asserted because the branch knows one thing and not two: the
     // file is not free to attach for this shop, and the read cannot say whether another product of
-    // this shop holds it or the row belongs elsewhere. So it offers both causes and both ways out
-    // instead of asserting a product it cannot identify, and it does not send the seller to a
-    // reload that re-reads the same conflict.
+    // this shop holds it or the row belongs elsewhere. So it offers both causes and only ways out
+    // that work for either of them, instead of asserting a product it cannot identify. It does not
+    // send the seller to a reload that re-reads the same conflict, and it does not send them to
+    // "the product that has it": when that product belongs to another shop it is not a page this
+    // seller can open, so the route held for one cause and not the other.
     expect(refused.message).toContain("This image was not added");
-    expect(refused.message).toContain("remove it from the product that has it");
+    expect(refused.message).toContain("it is already attached to another product");
+    expect(refused.message).toContain("it is not one of this shop's uploads");
+    // The route that works for both causes: the upload control on the same form.
+    expect(refused.message).toContain("Choose a different image");
+    // And the one for a seller who is sure the image is theirs. Named in words, not linked:
+    // seller-ui has no support route.
+    expect(refused.message).toContain("contact support");
+    expect(refused.message).not.toContain("remove it from the product that has it");
     expect(refused.message).not.toMatch(/Reload/i);
     expect(del).not.toHaveBeenCalled();
     expect(db.images.deleteMany).not.toHaveBeenCalled();
