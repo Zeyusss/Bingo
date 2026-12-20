@@ -7,6 +7,9 @@
 // caller has to record the difference: a refund that came back pending has not
 // moved the money, and one that failed moved nothing at all.
 import { isCashOnDelivery } from "./payment-method";
+// Type-only: processRefund builds a Stripe client at module load, so importing it for a
+// value would give a COD-only deployment a client it has no key for.
+import type { RefundManualReason } from "./processRefund";
 
 export type RefundRequest = {
   order: {
@@ -51,10 +54,35 @@ export type RefundResult = {
    * manual_pending and an admin marks it settled, which writes the ledger row.
    */
   manual?: boolean;
+  /**
+   * Which fact made this `manual`, when the provider that answered can say.
+   *
+   * Two answers are `manual` and they carry opposite instructions: `provider-unreadable` means
+   * nobody read the provider, so it has to be asked again before anyone pays by hand, and
+   * `provider-refused` means the read itself was refused, so a refund may already exist. This
+   * field used to stop at the wrapper, so the case path stored `manual_pending` for both and
+   * offered a hand payout with nothing read.
+   */
+  manualReason?: RefundManualReason;
   /** The provider's own handle for the refund, when it gives one. */
   reference?: string;
   message: string;
 };
+
+/**
+ * Whether a person may pay this refund by hand without a read that establishes the provider did not.
+ *
+ * `no-provider` has nothing to read, and `provider-refused-send` means the provider answered a
+ * refund request and said no, so the money has to move another way: those two are the hand-payout
+ * route. Every other reason leaves the provider's state unknown or already holding money -
+ * `provider-unreadable` (nobody read it), `provider-refused` (the read itself was refused, so a
+ * refund may already exist), `provider-partial` and `provider-unattributable` - and paying any of
+ * them by hand is how a buyer is paid twice for one order.
+ *
+ * A result that carries no reason at all is the cash provider, which has no provider to read.
+ */
+export const handPayableWithoutRead = (reason: RefundManualReason | null | undefined): boolean =>
+  reason === undefined || reason === null || reason === "no-provider" || reason === "provider-refused-send";
 
 export interface PaymentProvider {
   readonly name: string;
@@ -170,7 +198,9 @@ export const stripeProvider: PaymentProvider = {
       // Dropped here, a refund no machine will send reached the case decision as
       // a failure: it records "failed" and offers a retry that answers the same
       // way. A person pays these.
-      ...(result.manual ? { manual: true } : {}),
+      ...(result.manual
+        ? { manual: true, ...(result.manualReason ? { manualReason: result.manualReason } : {}) }
+        : {}),
       message: result.message,
     };
   },

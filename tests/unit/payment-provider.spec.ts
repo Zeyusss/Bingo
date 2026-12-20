@@ -11,6 +11,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 const {
   codProvider,
+  handPayableWithoutRead,
   paymobProvider,
   resolveProvider,
   stripeProvider,
@@ -80,6 +81,43 @@ describe("the card provider is the refund path the service already has", () => {
       pending: true,
       message: "still pending",
     });
+  });
+
+  it("carries the reason out with a manual answer, because the case path branches on it", async () => {
+    // The reason used to stop at this wrapper. Both of these arrive as `manual`, and they carry
+    // opposite instructions: one may be asked again before anyone pays, the other may already have
+    // a refund behind it. Dropping the field is what let a case record a hand payout with nobody
+    // having read the provider.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unreadable",
+      message: "The payment provider could not be read, so no refund was sent.",
+    });
+    const unreadable = await stripeProvider.refund({
+      order: { ...order, paymentMethod: "Stripe" },
+      amountMinor: 50_00,
+      idempotencyKey: "case-refund-unreadable",
+    });
+    expect(unreadable).toMatchObject({ answer: "manual", manual: true, manualReason: "provider-unreadable" });
+    expect(handPayableWithoutRead(unreadable.manualReason)).toBe(false);
+
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-refused-send",
+      message: "The provider refused this refund.",
+    });
+    const refusedSend = await stripeProvider.refund({
+      order: { ...order, paymentMethod: "Stripe" },
+      amountMinor: 50_00,
+      idempotencyKey: "case-refund-refused",
+    });
+    expect(refusedSend).toMatchObject({ manualReason: "provider-refused-send" });
+    // The other side: the provider answered and said no, so nothing moved and a person pays it.
+    expect(handPayableWithoutRead(refusedSend.manualReason)).toBe(true);
   });
 });
 

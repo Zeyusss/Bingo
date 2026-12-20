@@ -621,6 +621,10 @@ export default function CaseRefundPanel({
   // money went back over. The figure the function already carries is what says so.
   const coveredMinor = price?.kind === "covered" ? price.settledSinceDecisionMinor : null;
   const waiting = row.refundStatus === "manual_pending" && !recorded && !taken && !blocked;
+  // Nobody read the provider, so this row is not a hand payout waiting to be paid: the settle
+  // route refuses it, and the panel must not offer what the route refuses. `unverified` is the
+  // state the decision records for a manual answer that left the provider's money unknown.
+  const unconfirmed = String(row.refundStatus ?? "").trim() === "unverified" && !recorded && !taken && !blocked;
   // Whether a person paid this by hand, from the case read's own record of the settle route's
   // `cod_settlement` debit - a positive fact, not one inferred from the status. `recorded` and
   // `taken` are both false on a reload of a case settled yesterday, which is the ordinary way an
@@ -1143,9 +1147,11 @@ export default function CaseRefundPanel({
         <h2 id="case-refund-heading" className="text-lg font-bold text-gray-100 mb-1">
           {blocked && !recorded && !taken
             ? "Refund, not payable by hand"
-            : waiting || recorded || taken
-              ? "Refund by hand"
-              : "Case on this order"}
+            : unconfirmed
+              ? "Refund, not payable by hand"
+              : waiting || recorded || taken
+                ? "Refund by hand"
+                : "Case on this order"}
         </h2>
         {blocked ? (
           <p className="text-sm text-amber-300 mb-4" role="status">
@@ -1211,6 +1217,17 @@ export default function CaseRefundPanel({
             {refundOffered
               ? "A refund of the buyer's money is recorded from this screen, and so are the two closes that pay nobody. Whichever you choose decides the case."
               : null}
+          </p>
+        ) : unconfirmed ? (
+          // The sentence a person acts on. "Pay it, then record it here" was printed on this arm
+          // with the provider never asked, and on a refused read it is an instruction to pay a
+          // buyer twice. The row is not a payout waiting; it is a question the provider has to
+          // answer first.
+          <p className="text-sm text-amber-300 mb-4" role="status">
+            Nobody could read this refund at the payment provider, so nothing here is settled as
+            paid, and nothing is paid by hand from this screen. Check the provider first: if a
+            refund is already there, paying it by hand pays the buyer twice. If it is not, decide
+            the case again and it will be recorded as owed.
           </p>
         ) : closedWithoutMoney ? (
           <p className="text-sm text-gray-400 mb-4">

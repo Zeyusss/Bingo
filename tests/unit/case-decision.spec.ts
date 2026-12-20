@@ -130,9 +130,12 @@ jest.mock("@packages/libs/redis", () => ({
   default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
 }));
 
-jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
-  resolveProvider: jest.fn(),
-}));
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => {
+  // The provider lookup is faked; the rule that decides which manual answers a person may pay by
+  // hand is not, because it is the thing these cases are about.
+  const actual = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+  return { resolveProvider: jest.fn(), handPayableWithoutRead: actual.handPayableWithoutRead };
+});
 
 // The refund arm under test is the one that ships, so the case below drives the real
 // processRefund instead of a return value invented in the test. Only the provider's own
@@ -460,7 +463,7 @@ it("clears the hand-payout clock when it decides the case again", async () => {
   expect(storedRow.handPayoutOverdueAt).toBeNull();
 });
 
-describe("a provider that could not be read leaves the decision open", () => {
+describe("a provider that could not be read leaves the decision unpayable by hand", () => {
   it("records the refund as owed, not as money that is on its way", async () => {
     // The real processRefund, so this pins what the shipped arm does to a decision rather
     // than what a stub returns. A rate limit on the pre-send check is the answer that means
@@ -483,15 +486,64 @@ describe("a provider that could not be read leaves the decision open", () => {
 
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
+    // "unverified", not "manual_pending": nobody read the provider, and the settle route's
+    // hand payout is exactly what must not happen on a row in that state. It refuses an
+    // unverified case with its own sentence, so the state is the guard rather than a note.
+    expect(result).toMatchObject({ ok: true, refundStatus: "unverified" });
+    expect(moneyMovedByRefundStatus("unverified")).toBe(false);
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "case-1" }),
+      data: expect.objectContaining({
+        refundStatus: "unverified",
+        refundError: expect.stringContaining("could not be read"),
+      }),
+    });
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("records a refused read as unverified too, because a refund may already exist", async () => {
+    // The other manual answer nobody read: the pre-send check was answered with a permanent
+    // failure rather than an outage, so a refund may already be there and paying by hand could
+    // pay the buyer twice. The reason is carried from the provider wrapper for this arm.
+    provider(async () => ({
+      provider: "stripe",
+      answer: "manual",
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-refused",
+      message: "The payment provider refused the refund-state check.",
+    }));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true, refundStatus: "unverified" });
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "case-1" }),
+      data: expect.objectContaining({ refundStatus: "unverified" }),
+    });
+  });
+
+  it("still offers the hand payout when the provider answered and refused the refund", async () => {
+    // The other side of the rule: the provider was asked and said no, so no money moved and the
+    // refund has to go another way. Blocking this arm would leave an order nobody can pay.
+    provider(async () => ({
+      provider: "stripe",
+      answer: "manual",
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-refused-send",
+      message: "The provider refused this refund.",
+    }));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
     expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending" });
-    // "pending" is the status that counts as money moved; "manual_pending" is the one that
-    // puts the row in front of a person.
-    expect(moneyMovedByRefundStatus("manual_pending")).toBe(false);
     expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
       where: expect.objectContaining({ id: "case-1" }),
       data: expect.objectContaining({ refundStatus: "manual_pending" }),
     });
-    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 });
 
