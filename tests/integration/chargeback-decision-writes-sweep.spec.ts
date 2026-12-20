@@ -21,6 +21,7 @@
 process.env.DATABASE_URL = process.env.MONGO_TEST_URL;
 
 const { assertTestDatabase } = require("../support/test-database");
+const { clearCollections } = require("../support/clear-collections");
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -190,20 +191,23 @@ afterAll(async () => {
 // fails here instead of clearing nothing. The rows keyed by this order's own id could not collide
 // with this file's rows anyway; they are in the list so the clear is a statement about the file
 // rather than about the shape of a key.
+const CLEARED = [
+  "chargeback_disputes",
+  "orders",
+  "shops",
+  "sellers",
+  "ledger_entries",
+  "ledger_refusals",
+  "chargeback_caps",
+  "wallet_locks",
+  "order_events",
+] as const;
+
+// Every model is attempted even when one throws, and the failure names the ones that were not
+// emptied: a bare loop stops at the first error and leaves every collection after it dirty, which
+// is how a case that measures a difference starts measuring rows from the case before it.
 beforeEach(async () => {
-  for (const model of [
-    "chargeback_disputes",
-    "orders",
-    "shops",
-    "sellers",
-    "ledger_entries",
-    "ledger_refusals",
-    "chargeback_caps",
-    "wallet_locks",
-    "order_events",
-  ] as const) {
-    await (prisma as any)[model].deleteMany({});
-  }
+  await clearCollections(prisma, CLEARED);
 });
 
 describe("a decided row another spec could have left behind", () => {
