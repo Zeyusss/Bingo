@@ -71,11 +71,37 @@ const countBy = (breaks: Break[]) =>
     return acc;
   }, {});
 
+/**
+ * The prose a policy page states, from whichever file holds it.
+ *
+ * Row 325 split the buyer policy into a server page and a client body, and the prose moved with
+ * it. The subject of these cases is what the page states to a buyer, not which file holds the
+ * default export, so a route with a client body is read from that body.
+ */
+const sourceOf = (dir: string, name: string): string => {
+  const clientFile = join(dir, name, `${camel(name)}Client.tsx`);
+  return existsSync(clientFile) ? readFileSync(clientFile, "utf8") : readFileSync(join(dir, name, "page.tsx"), "utf8");
+};
+
+/** buyer-policy -> BuyerPolicyClient */
+const camel = (name: string): string =>
+  name
+    .split("-")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("");
+
 describe("policy pages wrap on their container instead of breaking by hand", () => {
   it("has no hard line break inside a paragraph", () => {
     const hits: string[] = [];
     for (const name of pages) {
-      const { breaks } = scan(readFileSync(join(dir, name, "page.tsx"), "utf8"));
+      // Row 325 split the buyer policy into a server page and a client body, and the prose moved
+      // with it: the subject is what the page states, not which file holds it. Read the client
+      // file when the route has one.
+      const clientFile = join(dir, name, `${camel(name)}Client.tsx`);
+      const source = existsSync(clientFile)
+        ? readFileSync(clientFile, "utf8")
+        : readFileSync(join(dir, name, "page.tsx"), "utf8");
+      const { breaks } = scan(source);
       for (const b of breaks) {
         if (b.container === "p") hits.push(`${name}:${b.line} <p>`);
       }
@@ -86,7 +112,7 @@ describe("policy pages wrap on their container instead of breaking by hand", () 
   it("keeps the remaining breaks between blocks, by page and by container", () => {
     const counted: Record<string, Record<string, number>> = {};
     for (const name of pages) {
-      const { breaks } = scan(readFileSync(join(dir, name, "page.tsx"), "utf8"));
+      const { breaks } = scan(sourceOf(dir, name));
       counted[name] = countBy(breaks);
     }
     expect(counted).toEqual({
@@ -106,7 +132,7 @@ describe("policy pages wrap on their container instead of breaking by hand", () 
   it("never breaks a sentence, in a list item or anywhere else", () => {
     const hits: string[] = [];
     for (const name of pages) {
-      const { breaks } = scan(readFileSync(join(dir, name, "page.tsx"), "utf8"));
+      const { breaks } = scan(sourceOf(dir, name));
       for (const b of breaks) {
         const before = b.before.trimEnd();
         const after = b.after.trimStart();

@@ -264,7 +264,7 @@ describe("row 24: an answer that arrives for a cart the buyer has left", () => {
 // "this was not sent" toast while the buyer has sent nothing.
 describe("row 24: a quiet re-check, and a notice instead of an error", () => {
   const page = require("fs").readFileSync(
-    require("path").join(__dirname, "../../apps/user-ui/src/app/(routes)/cart/page.tsx"),
+    require("path").join(__dirname, "../../apps/user-ui/src/app/(routes)/cart/CartClient.tsx"),
     "utf8",
   );
 
@@ -287,7 +287,7 @@ describe("row 24: a quiet re-check, and a notice instead of an error", () => {
 describe("row 24: a fresh coupon clears the old notice", () => {
   const page = () =>
     require("fs").readFileSync(
-      require("path").join(__dirname, "../../apps/user-ui/src/app/(routes)/cart/page.tsx"),
+      require("path").join(__dirname, "../../apps/user-ui/src/app/(routes)/cart/CartClient.tsx"),
       "utf8",
     );
 
