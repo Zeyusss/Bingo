@@ -266,7 +266,19 @@ const RefundsTable = ({
                   ? ` \u00b7 ${row.refundAttempts} ${row.refundAttempts === 1 ? "attempt" : "attempts"}`
                   : ""}
               </div>
-              {row.handPayoutBlocked ? (
+              {row.settleKind === "close_chargeback_loss" && onSettle ? (
+                // Row 1298. This row is not payable by hand and never will be - the bank returned
+                // the money - but it used to have no action at all, which is what left it in the
+                // queue for good. The one job left is recording the loss, and the dialog behind this
+                // button names the figure the route will accept.
+                <button
+                  onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, false)}
+                  disabled={settling === row.id}
+                  className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  {settling === row.id ? "Recording..." : settleActionLabel(row.settleKind)}
+                </button>
+              ) : row.handPayoutBlocked ? (
                 // No action at all: the reason above is the answer, and a button
                 // here would invite a payout the route refuses.
                 <span className="text-xs text-gray-500">Not payable by hand</span>

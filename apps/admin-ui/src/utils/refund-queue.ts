@@ -72,7 +72,20 @@ export interface RefundQueueRow {
    * from `canSettle` alone, and it must not be read from
    * refundNote, which is a sentence a person wrote.
    */
-  settleKind?: "pay_by_hand" | "confirm_provider_first" | "confirm_provider_only" | null;
+  settleKind?:
+    | "pay_by_hand"
+    | "confirm_provider_first"
+    | "confirm_provider_only"
+    | "close_chargeback_loss"
+    | null;
+  /**
+   * The figure the bank took, on the one row whose only job left is to record it (row 1298).
+   *
+   * The row is not payable by hand and never will be: the bank returned the money. What it needs is
+   * a person to confirm the loss by naming it, and the route accepts that figure and no other, so
+   * the screen sends the number it was given rather than composing one.
+   */
+  chargebackLossMinor?: number | null;
   /**
    * True when the row is here because a case owns the refund, not because of what
    * the order says. The provider's own refund can leave the order reading
@@ -177,6 +190,8 @@ export const settleConfirmText = (
     ? "Nobody has been able to read this refund at the payment provider. Check it there first - this route asks again, and refuses if it still cannot read it - then record the payout here: this marks the order refunded and takes it off the queue."
     : settleKind === "pay_by_hand"
     ? "Have you already refunded the buyer by hand? This marks the order refunded and takes it off the queue."
+    : settleKind === "close_chargeback_loss"
+      ? "The bank already returned this money to the buyer, so nothing is sent from here. Confirming records the loss on the order and closes this row; it does not pay anyone."
     : settleKind === "confirm_provider_first"
       ? "The provider may already have sent this refund, or may still be sending it. Check it at the provider first, then record the payout here: this marks the order refunded and takes it off the queue."
       : refundStatus === "pending"
@@ -195,7 +210,9 @@ export const settleActionLabel = (kind?: RefundQueueRow["settleKind"]): string =
     ? "Record a hand payout"
     : kind === "confirm_provider_first"
       ? "Confirm, then record it"
-      : "Mark settled";
+      : kind === "close_chargeback_loss"
+        ? "Record the loss and close"
+        : "Mark settled";
 
 /**
  * The figure a settle answered with, or null when it did not send a readable one.
@@ -284,6 +301,12 @@ export function refundReason(order: RefundQueueRow): string {
   // the server withholds canSettle on the same stamp - so the row cannot invite the payout
   // it is warning about.
   if (order.providerCheckNote) return order.providerCheckNote;
+  // Row 1298: the row whose loss is already recorded. It is not a payout and its blocked sentence
+  // says what happened; this says what to do about it, because until this control existed the answer
+  // was nothing and the row sat in the queue for good.
+  if (order.settleKind === "close_chargeback_loss") {
+    return `The bank took ${formatEgp(Number(order.chargebackLossMinor ?? 0) / 100)} of this payment back in a chargeback, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.`;
+  }
   // The clock the sweep keeps. It sits after the two refusals above on purpose: on a row
   // the bank has taken back, or one whose money the record cannot place, the answer is
   // that refusal and not "pay this" - a single overdue badge would tell an admin to do the
