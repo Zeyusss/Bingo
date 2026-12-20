@@ -179,8 +179,11 @@ export const recordOwedNeedsAFigure = (amountText: string): string | null =>
  * "yes, the provider sent it", the opposite of what the route writes.
  */
 export const settleConfirmText = (
-  refundStatus?: string | null,
-  settleKind?: RefundQueueRow["settleKind"],
+  // All three required, and all three explicitly nullable: a required parameter cannot follow an
+  // optional one, and a default on the provider flag would let the call site omit the one fact the
+  // panel must not guess.
+  refundStatus: string | null | undefined,
+  settleKind: RefundQueueRow["settleKind"] | null,
   /**
    * Whether this row has a provider to ask - the server's own `canConfirmProvider`, the same flag
    * the row's sentence and the "Check provider refund" control read.
