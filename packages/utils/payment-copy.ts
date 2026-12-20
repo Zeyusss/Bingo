@@ -482,7 +482,24 @@ export const paymentFiguresOf = ({
     0,
     Math.round(Number(refundedMinor ?? (state ? (state.refundedMinor ?? 0) : 0))),
   );
-  const owedHandMinor = refundHandPaid ? Math.max(0, committedMinor - rowSettled) : 0;
+  // A row whose money a person owes, whether or not a payout row exists yet. The hand-paid flag
+  // covers the rows a payout was recorded for; a `manual` row is "a person pays this back" from the
+  // moment the sweep writes it, and the sentence above these figures already says so. Reading the
+  // label off one fact with the sentence is what stops the block saying "Refunded 80.00 EGP" two
+  // lines above "The money is still owed to you".
+  //
+  // The row's own column is part of the condition, and that is not tidiness. This function is also
+  // called with a fold state and no row column, where `state.refundedMinor` is money that MOVED
+  // (`order-refund-record.ts:21-25`), not money committed: reading that figure as a commitment told
+  // the buyer "Refund owed" or "Not confirmed back" about money the fold records as already back.
+  // Both new arms speak only for the row's committed figure.
+  const owedByHand =
+    Boolean(refundHandPaid) ||
+    (refundedMinor != null &&
+      (state?.moneyState === "refund_manual" ||
+        refundStatus === "manual" ||
+        refundStatus === "manual_pending"));
+  const owedHandMinor = owedByHand ? Math.max(0, committedMinor - rowSettled) : 0;
   const relabel = Boolean(state && settledForLabel > 0) || cameBackInFull || owedHandMinor > 0;
   if (relabel) {
     figures[0] = { label: PAYMENT_FIGURE_LABEL.orderTotal, value: formatEgp(totalMajor) };
@@ -490,14 +507,35 @@ export const paymentFiguresOf = ({
     // two cannot disagree about a refund both of them saw.
     // The hand arm prints what is still owed, not what has come back: the two figures differ
     // whenever a hand payout has paid part of the commitment, and the label on this arm says owed.
-    const figured = refundHandPaid ? owedHandMinor : settledBack;
+    const figured = owedByHand ? owedHandMinor : settledBack;
     if (figured > 0) {
       // Owed is not returned. On a hand-paid refund the figure is the amount a person still has to
       // pay, and the sentence above these lines says so; printing it as "Refunded" told the buyer
       // the money was back while the paragraph said it was not. The settled arms keep "Refunded",
       // where the money really has gone back.
+      // Three arms, and each names what the figure is. Owed is not returned. On an unconfirmed
+      // refund the row's committed figure is what the buyer was told they would get, not money that
+      // has come back, and calling it "Refunded" told the buyer it was back while the sentence above
+      // said it could not be confirmed. Where the settled column holds a figure the money moved, and
+      // the settled word stays.
+      //
+      // `refundedMinor != null` is what makes the figure a commitment, and it is the arm's meaning
+      // rather than a guard around it. Without a row column the number is the fold's, and the fold
+      // records money that MOVED (`order-refund-record.ts:21-25`), so this arm would be calling
+      // returned money unconfirmed - the same defect as "Refunded" over "still owed", mirrored.
+      // Dropping the gate is what reds the fold cases in payment-figures.spec.ts.
+      const unconfirmed =
+        !columnSettled &&
+        refundedMinor != null &&
+        (state?.moneyState === "refund_pending" ||
+          state?.moneyState === "refund_unverified" ||
+          refundStatus === "pending");
       figures.push({
-        label: refundHandPaid ? PAYMENT_FIGURE_LABEL.refundOwed : PAYMENT_FIGURE_LABEL.refunded,
+        label: owedByHand
+          ? PAYMENT_FIGURE_LABEL.refundOwed
+          : unconfirmed
+            ? PAYMENT_FIGURE_LABEL.notConfirmedBack
+            : PAYMENT_FIGURE_LABEL.refunded,
         value: formatEgp(figured / 100),
       });
     }
