@@ -10,6 +10,14 @@
 # tree. `edited` is in the trigger list so that adding the verdict line re-runs the check
 # without a new commit.
 #
+# The BODY is read live too, and that sentence used to be false for it. Until this change the
+# body came from `github.event.pull_request.body` - a snapshot taken when the event fired - while
+# the head, base and tree beside it were fetched fresh. A re-run replays the original payload, so
+# a re-cut pull was compared against the body as it stood at the first event: #2344 was refused
+# twice for naming its previous head's patch-id while the gate computed the current one. The step
+# below reads the body from the API at check time, and fails rather than falling back to the
+# snapshot, because a gate that quietly reads a stale body is the bug this fixes.
+#
 # What it compares is the PRE-MERGE head. It cannot see the tree that lands: a rebase-merge
 # rewrites the objects, and a conflict resolved at merge time changes the tree with no
 # re-check. So a green check is evidence that someone wrote a verdict on a pushed tree, not
@@ -41,6 +49,9 @@ on:
 
 permissions:
   contents: read
+  # Reading the body at check time rather than out of the event payload. Without this the API
+  # answers 403 and the step fails, which is the direction it should fail in.
+  pull-requests: read
 
 jobs:
   verdict:
@@ -68,11 +79,27 @@ jobs:
           fi
       - name: Write the body, the head and the commit list the gate reads
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          printf '%s' "$PR_BODY" > /tmp/pr-body.txt
+          # The body, read at check time. It used to be `github.event.pull_request.body`, the
+          # snapshot the event carried: a re-run replays that payload, so the check read the body
+          # as it stood at the first event while the head and base beside it were fetched fresh,
+          # and a re-cut pull was refused for naming its previous head's patch-id (#2344, twice).
+          #
+          # A failed read fails the step. It must not fall back to the snapshot: the gate refuses
+          # an empty body as "no verdict line", so a silent fallback would be a refusal about the
+          # wrong thing, and a snapshot fallback is the bug itself. The old line is kept here for
+          # one release, commented, so the way back is one line rather than a rewrite if the live
+          # read breaks for a reason nobody has thought of:
+          #   printf '%s' "$PR_BODY" > /tmp/pr-body.txt   # needs PR_BODY back in the env above
+          gh pr view "$PR_NUMBER" --json body --jq .body > /tmp/pr-body.txt
+          if [ ! -s /tmp/pr-body.txt ]; then
+            echo "the pull request body came back empty, so the gate would refuse a body nobody wrote"
+            exit 1
+          fi
           git rev-parse refs/remotes/origin/pr-head > /tmp/pr-head.txt
           git rev-parse "refs/remotes/origin/pr-head^{tree}" > /tmp/pr-head-tree.txt
           # The base recorded on the pull request, not the branch tip. On a merged pull request a
