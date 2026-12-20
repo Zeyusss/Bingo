@@ -83,14 +83,30 @@ import {
   sameNumberAsRead,
 } from "../../apps/order-service/src/utils/order-refund-record";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
-import { sellerLedgerReversalWhere } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
+import {
+  sellerLedgerCardEarningWhere,
+  sellerLedgerCashEarningWhere,
+  sellerLedgerChargebackDebitWhere,
+  sellerLedgerReversalWhere,
+  sellerLedgerStrandedCashWhere,
+  sellerLedgerUnknownDirectionWhere,
+} from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 import {
   feeUnknownWithoutIntentWhere,
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
 } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
-import { RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
+import { LEDGER_DIRECTION, RESERVATION_REFUND_STATES, SELLER_ENTRY } from "@packages/utils/seller-ledger";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  chargebackLossAbsentWhere,
+  chargebackLossRecordedWhere,
+  chargebackLossStampWhere,
+  chargebackWinClearWhere,
+} from "@packages/utils/reconciliation-chargeback";
+import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import {
   sellerMessagedCaseWhere,
   sellerMessagedClaimWhere,
@@ -1082,5 +1098,251 @@ describe("the claim the buyer's receipt confirmation makes", () => {
     expect(where.id).toBe("order-1");
     expect(where.deliveryStatus).toBe("Delivered");
     expect(where.status).toEqual({ notIn: ["Cancelled", "Paid"] });
+  });
+});
+
+// The model's own field list, read from the schema, so a case here and the double it runs
+// against cannot invent a column the table does not have.
+const PRISMA_SCHEMA = fs.readFileSync(path.join(__dirname, "../../prisma/schema.prisma"), "utf8");
+const modelFields = (model: string): string[] => {
+  const body = PRISMA_SCHEMA.match(new RegExp(`model ${model} \\{([\\s\\S]*?)\\n\\}`));
+  if (!body) throw new Error(`model ${model} not found in prisma/schema.prisma`);
+  return body[1]
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("//") && !line.startsWith("@@"))
+    .map((line) => line.split(/\s+/)[0]);
+};
+const ORDER_FIELDS = modelFields("orders");
+const idsWhere = async (db: any, where: any): Promise<string[]> =>
+  (await db.client.orders.findMany({ where })).map((row: any) => row.id).sort();
+
+// The chargeback loss clauses decide whether money the bank took is recorded, so these cases
+// assert the population each clause selects rather than the shape of the clause. Every row
+// below is one the table can hold: an absent column, an explicit null, a zero, a negative, a
+// figure with no marker, a marker with no figure, and a dispute identity. This is coverage for
+// builders nothing asserted before, not a defect class of its own.
+describe("the chargeback loss filters, on the rows they turn on", () => {
+  const ORDER = (id: string, extra: Record<string, any> = {}) => ({
+    id,
+    paymentIntentId: "pi_1",
+    isDeleted: false,
+    ...extra,
+  });
+  const LOST_AT = new Date("2026-12-01T00:00:00Z");
+
+  it("selects the rows with no loss recorded, and none that carry a figure or a date", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("never-stamped"),
+        ORDER("explicit-nulls", { chargebackLostAt: null, chargebackLostMinor: null }),
+        ORDER("zero", { chargebackLostMinor: 0 }),
+        ORDER("negative", { chargebackLostMinor: -5 }),
+        ORDER("dated", { chargebackLostAt: LOST_AT }),
+        ORDER("amount-only", { chargebackLostMinor: 250 }),
+      ],
+    });
+
+    // The two rows whose columns are absent or null are the ones a plain `null` filter loses,
+    // and the two whose figure is zero or negative are not losses either - the roll-up reads
+    // them as nothing.
+    expect(await idsWhere(db, chargebackLossAbsentWhere())).toEqual([
+      "explicit-nulls",
+      "negative",
+      "never-stamped",
+      "zero",
+    ]);
+  });
+
+  it("selects the rows the bank has taken money back on, by date, figure or identity", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("never-stamped"),
+        ORDER("explicit-null-at", { chargebackLostAt: null, chargebackLostMinor: 0 }),
+        ORDER("dated", { chargebackLostAt: LOST_AT }),
+        ORDER("amount-only", { chargebackLostMinor: 250 }),
+        ORDER("ids-only", { chargebackLossIds: ["d-1"] }),
+        ORDER("empty-ids", { chargebackLossIds: [] }),
+      ],
+    });
+
+    // Each arm answers the same question a different way, so the population is their union and
+    // a row carrying none of the three is not in it.
+    expect(await idsWhere(db, chargebackLossRecordedWhere())).toEqual(["amount-only", "dated", "ids-only"]);
+  });
+
+  it("stamps the orders of a payment that carry no loss, and re-stamps another dispute's", async () => {
+    const closed = { needsReconciliationAt: null, chargebackLostAt: LOST_AT };
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("unstamped"),
+        ORDER("open-stamp", { needsReconciliationAt: LOST_AT }),
+        ORDER("closed", closed),
+        ORDER("other-dispute", { ...closed, chargebackDisputeId: "d-other" }),
+        ORDER("same-dispute", { ...closed, chargebackDisputeId: "d-mine" }),
+        ORDER("soft-deleted", { isDeleted: true }),
+        ORDER("other-payment", { paymentIntentId: "pi_2" }),
+      ],
+    });
+
+    // Without an id, a row that already carries a loss is left alone: that is what stops a
+    // redelivery re-stamping a closed order.
+    expect(await idsWhere(db, chargebackLossStampWhere("pi_1"))).toEqual(["unstamped"]);
+    // With one, the loss record answers for itself: a second dispute on the same payment is
+    // stamped, and a redelivery of the dispute already recorded matches nothing.
+    expect(await idsWhere(db, chargebackLossStampWhere("pi_1", "d-mine"))).toEqual(["other-dispute", "unstamped"]);
+  });
+
+  it("clears a win on the rows that name no dispute, and leaves another dispute's loss alone", async () => {
+    const stamped = {
+      needsReconciliationAt: LOST_AT,
+      reconciliationKind: "dispute",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    };
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("no-id", stamped),
+        ORDER("null-id", { ...stamped, chargebackDisputeId: null }),
+        ORDER("mine", { ...stamped, chargebackDisputeId: "d-mine" }),
+        ORDER("other", { ...stamped, chargebackDisputeId: "d-other" }),
+        ORDER("unstamped"),
+        ORDER("other-payment", { ...stamped, paymentIntentId: "pi_2" }),
+      ],
+    });
+
+    // A row stamped before the field existed carries no id and a win is the only event that can
+    // ever take its stamp off, so it is cleared; another dispute's row is not.
+    expect(await idsWhere(db, chargebackWinClearWhere("pi_1", "d-mine"))).toEqual(["mine", "no-id", "null-id"]);
+    // An empty id cannot widen the clear to every stamped row of the payment: the arm that names
+    // the dispute is dropped, and what is left is the two absence arms.
+    expect(await idsWhere(db, chargebackWinClearWhere("pi_1", ""))).toEqual(["no-id", "null-id"]);
+  });
+});
+
+const LEDGER_FIELDS = modelFields("ledger_entries");
+const idsFrom = async (db: any, model: string, where: any): Promise<string[]> =>
+  (await db.client[model].findMany({ where })).map((row: any) => row.id).sort();
+
+// The seller-ledger repair pass re-derives money from four populations, and none of the five
+// clauses it selects them with had a case. They are the ones where an absent column and a null
+// one are different rows on purpose: the earning arms must reach a row whose refundStatus was
+// never written, and the direction arm must not report one whose direction was never written.
+describe("the seller-ledger repair selections, on the rows they turn on", () => {
+  const NOW = new Date("2026-12-20T12:00:00Z");
+  const HOURS = 60 * 60 * 1000;
+  const DAYS = 24 * HOURS;
+  const ORDER = (id: string, extra: Record<string, any> = {}) => ({
+    id,
+    isDeleted: false,
+    updatedAt: new Date(NOW.getTime() - 2 * HOURS),
+    ...extra,
+  });
+
+  it("reads a remitted order the pass has not touched for one interval, and no other", async () => {
+    const remitted = new Date(NOW.getTime() - 2 * HOURS);
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("remitted-old", { cashRemittedAt: remitted }),
+        ORDER("remitted-just-now", { cashRemittedAt: remitted, updatedAt: new Date(NOW.getTime() - 5 * 60 * 1000) }),
+        ORDER("never-remitted"),
+        ORDER("deleted", { cashRemittedAt: remitted, isDeleted: true }),
+      ],
+    });
+
+    // The settle window is the point: an order touched inside it may be sitting between the
+    // writer's two writes, and a sweep that arrives there reports a repair it did not make.
+    //
+    // A row whose cashRemittedAt is an explicit null is deliberately not in this fixture: the
+    // clause asks `{ isSet: true }` alone, which on Mongo matches a stored null too, so such a row
+    // would be credited as a remitted earning. No writer stores null there today, so nothing is
+    // selected that should not be - but a case asserting the population would have to assert that
+    // shape, and a case written to match it is worse than no case. It is a finding, not a fixture.
+    expect(await idsWhere(db, sellerLedgerCashEarningWhere(NOW))).toEqual(["remitted-old"]);
+  });
+
+  it("credits a delivered card order in the window, and keeps a reserved refund out of it", async () => {
+    const delivered = new Date(NOW.getTime() - 5 * DAYS);
+    const card = (id: string, extra: Record<string, any> = {}) =>
+      ORDER(id, {
+        status: "Paid",
+        deliveryStatus: "Delivered",
+        fundsHeldBy: "platform",
+        deliveredAt: delivered,
+        ...extra,
+      });
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        card("clean"),
+        card("reserved-refund", { refundStatus: "pending" }),
+        // The row this whole guard exists for: checkout writes the order without refundStatus,
+        // and a clause built only from the negation misses it.
+        card("absent-status"),
+        card("delivered-too-long-ago", { deliveredAt: new Date(NOW.getTime() - 40 * DAYS) }),
+        card("touched-recently", { updatedAt: new Date(NOW.getTime() - 5 * 60 * 1000) }),
+        card("destination-charge", { fundsHeldBy: null }),
+        card("not-delivered", { deliveryStatus: "Shipped" }),
+      ],
+    });
+
+    expect(await idsWhere(db, sellerLedgerCardEarningWhere(NOW))).toEqual(["absent-status", "clean"]);
+  });
+
+  it("reports the cash order the sweep is holding, and not one it is still reminding", async () => {
+    const stranded = {
+      paymentMethod: "Cash on Delivery",
+      status: "Pending",
+      deliveryStatus: "Delivered",
+      deliveredAt: new Date(NOW.getTime() - 10 * DAYS),
+      deliveryConfirmReminderSentAt: new Date(NOW.getTime() - 6 * DAYS),
+    };
+    // Absence is a missing key, not a key holding undefined: the double reads presence from the
+    // row's keys, and a fixture that seeds undefined is asserting the helper rather than Mongo.
+    const notReminded = { ...stranded };
+    delete (notReminded as Record<string, any>).deliveryConfirmReminderSentAt;
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("stranded", stranded),
+        ORDER("not-reminded", notReminded),
+        // An explicit null is what `isSet: true` alone would wrongly read as reminded.
+        ORDER("explicit-null-reminder", { ...stranded, deliveryConfirmReminderSentAt: null }),
+        ORDER("disputed", { ...stranded, deliveryDisputedAt: new Date(NOW.getTime() - 3 * DAYS) }),
+        ORDER("cash-recorded", { ...stranded, cashRemittedAt: new Date(NOW.getTime() - 3 * DAYS) }),
+        ORDER("delivered-yesterday", { ...stranded, deliveredAt: new Date(NOW.getTime() - 1 * DAYS) }),
+        ORDER("card-order", { ...stranded, paymentMethod: "Card" }),
+      ],
+    });
+
+    expect(await idsWhere(db, sellerLedgerStrandedCashWhere(NOW))).toEqual(["stranded"]);
+  });
+
+  it("reads the chargeback debits that name an order, and leaves the withdrawal rows alone", async () => {
+    const db = prismaDouble({ ledger_entries: LEDGER_FIELDS }, {
+      ledger_entries: [
+        { id: "debit-with-order", entryType: SELLER_ENTRY.chargeback, direction: LEDGER_DIRECTION.debit, orderId: "o1" },
+        { id: "credit", entryType: SELLER_ENTRY.chargeback, direction: LEDGER_DIRECTION.credit, orderId: "o1" },
+        { id: "no-order", entryType: SELLER_ENTRY.chargeback, direction: LEDGER_DIRECTION.debit, orderId: null },
+        { id: "other-type", entryType: SELLER_ENTRY.earning, direction: LEDGER_DIRECTION.debit, orderId: "o1" },
+      ],
+    });
+
+    // A row with no orderId hands `null` to orders.findUnique, which throws once per row per
+    // pass - the arm keeps those out and the pass counts them separately.
+    expect(await idsFrom(db, "ledger_entries", sellerLedgerChargebackDebitWhere())).toEqual(["debit-with-order"]);
+  });
+
+  it("reports a direction that is neither credit nor debit, and not a row written before the column", async () => {
+    const db = prismaDouble({ ledger_entries: LEDGER_FIELDS }, {
+      ledger_entries: [
+        { id: "credit", direction: LEDGER_DIRECTION.credit },
+        { id: "debit", direction: LEDGER_DIRECTION.debit },
+        { id: "unknown", direction: "sideways" },
+        { id: "absent" },
+      ],
+    });
+
+    // The absence is deliberate here rather than the bug: rows written before the column existed
+    // carry no direction, the balance already reads them as a credit, and this arm must not
+    // report them. That is why it has no unset() arm - so the case has to hold the two apart.
+    expect(await idsFrom(db, "ledger_entries", sellerLedgerUnknownDirectionWhere())).toEqual(["unknown"]);
   });
 });
