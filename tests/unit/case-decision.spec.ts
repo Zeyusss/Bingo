@@ -536,6 +536,46 @@ describe("a provider that could not be read leaves the decision unpayable by han
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
   });
 
+  it("leaves the settled marker where it was when a pending decision loses the case row and the retry records it", async () => {
+    // The same refund, one arm over. When the decision loses the case row to a decision or a reopen
+    // that landed first, the transaction throws CASE_MOVED and a fresh one records the money this
+    // decision's own provider call moved. That retry passed `moneyMoved: true` and no `moneySettled`,
+    // and `recordRefundedMinor` falls back to the moved flag when the settled flag is absent - so the
+    // marker rose here for exactly the refund the main path had just stopped counting. A default that
+    // reads correctly on every path that passes the flag explicitly and wrongly on the one that
+    // forgets is the whole of this defect.
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: stripeWebhookOrderPaymentMethod(),
+      paymentIntentId: "pi_case_pending",
+    });
+    mockStripeRefundList.mockResolvedValueOnce({ data: [] });
+    mockStripeRefundCreate.mockResolvedValueOnce({ id: "re_pending_retry", status: "pending" });
+    // The case row is the winner's: the claim inside the transaction matches nothing, which is the
+    // CASE_MOVED the retry exists for. Once, so the cases after this one get the harness default back.
+    prisma.__tx.order_cases.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // This decision lost the case row, and its sentence says so. What the case is about is the money
+    // it recorded on the way out.
+    expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+    const orderWrites = prisma.__tx.orders.updateMany.mock.calls.map(([args]: any[]) => args);
+    const raised = orderWrites.filter((args: any) => args?.data && "refundedMinor" in args.data);
+    // Two writes: the arm inside the transaction that lost the case row, and the retry's in a fresh
+    // one. The first rolls back with its transaction and the second is the one that counts, and the
+    // assertion is on both because the defect was the retry disagreeing with the arm it retried.
+    expect(raised.length).toBeGreaterThanOrEqual(2);
+    for (const write of raised) {
+      expect(write.data.refundSettledMinor).toBeUndefined();
+    }
+    // And the retry still writes the ledger row: the refund exists and the platform owes it.
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
+  });
+
   it("tells the buyer nothing was confirmed, not that the refund is on its way", async () => {
     // The half the row, the route and the panel did not cover. On this arm the buyer was told the
     // refund "is being refunded" and would show in their bank in 5 to 10 business days, while
