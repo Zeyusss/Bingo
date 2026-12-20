@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import prisma from "@packages/libs/prisma";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 
@@ -68,7 +69,10 @@ export type PayoutDestinationWrite =
  * the same moment.
  */
 export const writePayoutDestination = async (
-  data: Record<string, unknown>,
+  // The row as the caller built it, typed by the schema rather than as an open record: a create
+  // whose payload the compiler cannot see is a money row that can be written with a field missing,
+  // and the `any` on the transaction callback was what let that through.
+  data: Prisma.seller_payout_methodsUncheckedCreateInput,
   options: { shopId: string; wantsDefault: boolean },
   client: any = prisma,
 ): Promise<PayoutDestinationWrite> => {
@@ -77,7 +81,7 @@ export const writePayoutDestination = async (
   for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt += 1) {
     await ensureGuard(client, shopId);
     try {
-      return await client.$transaction(async (tx: any) => {
+      return await client.$transaction(async (tx: Prisma.TransactionClient) => {
         // The bump is the serialization point, and it comes first: whatever this transaction
         // reads of the destination set afterwards is read after the winner committed.
         const bumped = await tx.payout_default_guards.updateMany({

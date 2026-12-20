@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import prisma from "@packages/libs/prisma";
 import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
 import { isWriteConflict } from "@packages/utils/write-conflict";
@@ -160,7 +161,7 @@ const ensureHold = async (client: any, shopId: string): Promise<void> => {
  * `decideWithdrawalRequest` built, including the idempotency key.
  */
 export const commitWithdrawalRequest = async (
-  data: Record<string, unknown>,
+  data: Prisma.withdrawal_requestsUncheckedCreateInput,
   idempotencyKey: string,
   options: { shopId: string; capMinor: number },
   client: any = prisma,
@@ -179,7 +180,9 @@ export const commitWithdrawalRequest = async (
 };
 
 const commitWithRetries = async (
-  data: Record<string, unknown>,
+  // Typed by the schema, not an open record: the withdrawal row this creates is the request a
+  // seller is paid against.
+  data: Prisma.withdrawal_requestsUncheckedCreateInput,
   idempotencyKey: string,
   options: { shopId: string; capMinor: number; amountMinor: number },
   client: any,
@@ -190,7 +193,7 @@ const commitWithRetries = async (
   for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt += 1) {
     await ensureHold(client, shopId);
     try {
-      return await client.$transaction(async (tx: any) => {
+      return await client.$transaction(async (tx: Prisma.TransactionClient) => {
         // The read comes first, so this transaction's snapshot is taken before the bump.
         // That ordering is what makes the bump mean something: a commit that happened
         // after this snapshot changed the hold row, so the bump below cannot succeed, and

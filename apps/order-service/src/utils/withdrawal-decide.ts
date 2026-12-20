@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // Performing a withdrawal decision: the compare-and-set, and the debit it writes.
 //
 // The rule that decides what is legal lives in packages/utils/seller-withdrawal-decision.ts
@@ -176,7 +177,7 @@ export const decideWithdrawalById = async (
   try {
     let attemptNumber = 0;
     const payOnce = () =>
-      client.$transaction(async (tx: any) => {
+      client.$transaction(async (tx: Prisma.TransactionClient) => {
       attemptNumber += 1;
       // What the shop holds at this moment, read through the transaction's own client so
       // the figure cannot come from outside it. The request's own amount is added back

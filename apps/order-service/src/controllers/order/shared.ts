@@ -259,7 +259,7 @@ export const handlePaidOrderCannotComplete = async (details: {
     // still pending_payment - no refund queued, nothing left for the settle job to
     // select, and the next redelivery takes the drained branch and acks. That is
     // the stranded session this guard exists to prevent, arriving through the guard.
-    const drainedNow = await prisma.$transaction((tx: any) =>
+    const drainedNow = await prisma.$transaction((tx: Prisma.TransactionClient) =>
       drainRefundObligationBySession(tx, {
         sessionId: details.sessionId,
         now: new Date(),

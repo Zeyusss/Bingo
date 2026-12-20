@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // What an order records about a refund, in one place.
 //
 // Two fields, because two different questions are asked of them: refundStatus
@@ -1602,7 +1603,7 @@ export const withRefundedMinor = async <T>(input: {
    * transaction lets a second call pass a check the first has already settled, and
    * two concurrent clears then both add and both write their event.
    */
-  precondition?: (tx: any) => Promise<{ reason: string; message: string } | null>;
+  precondition?: (tx: Prisma.TransactionClient) => Promise<{ reason: string; message: string } | null>;
   write: (tx: any, refundedTotal: number) => Promise<T>;
 }): Promise<
   | { ok: true; result: T; refundedTotal: number; overTotal: boolean }
@@ -1612,7 +1613,7 @@ export const withRefundedMinor = async <T>(input: {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let outcome: any;
     try {
-      outcome = await prisma.$transaction(async (tx: any) => {
+      outcome = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         if (input.precondition) {
           const refusal = await input.precondition(tx);
           if (refusal) {

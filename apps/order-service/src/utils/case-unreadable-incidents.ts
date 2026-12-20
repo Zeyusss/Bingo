@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // The incident a person owes an answer on when the case sweep cannot read a document.
 //
 // The sweep names the documents it could not convert, and until this module the only trace was a
@@ -263,7 +264,7 @@ export const reportUnreadableCase = async (
     const admin = sending ? await adminRecipient(logger, db) : null;
     if (sending && !admin?.id) throw new Error("no admin account to notify");
 
-    const write = () => db.$transaction(async (tx: any) => {
+    const write = () => db.$transaction(async (tx: Prisma.TransactionClient) => {
       // The last thing read before the write, and the one that answers "was this break answered
       // for while we were getting here". A verified repair whose event is NEWER than the
       // observation means the break this row would describe has already been repaired, so the
@@ -420,7 +421,7 @@ export const recordVerifiedRepair = async (input: {
     return { ok: false, reason: "a repair needs a note saying what was done" };
   }
 
-  return db.$transaction(async (tx: any) => {
+  return db.$transaction(async (tx: Prisma.TransactionClient) => {
     const event = await tx.case_events.create({
       data: {
         caseId,

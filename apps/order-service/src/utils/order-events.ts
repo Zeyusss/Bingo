@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // The one writer of an order's state.
 //
 // Every place that moves `orders.status` or `orders.deliveryStatus` goes through
@@ -769,7 +770,7 @@ export const withOrderEvent = async (
   for (let attempt = 0; ; attempt++) {
     try {
       return await prisma.$transaction(
-        (tx: any) => recordOrderEvent(tx, event, projection),
+        (tx: Prisma.TransactionClient) => recordOrderEvent(tx, event, projection),
         { maxWait: 5000, timeout: 15000 },
       );
     } catch (error) {

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // The other half of a reinstatement. A case's hand refund is not the session's obligation,
 // so the drain cannot carry it and the re-open in refund-obligation-reopen.ts never sees it.
 //
@@ -394,7 +395,7 @@ const repriceForClearedLoss = async (
       // that started, or a loss that landed, between the read and this write makes the
       // reservation wrong, and a write that cannot see that would put a hold on a row
       // somebody else has since decided.
-      precondition: async (tx: any) => {
+      precondition: async (tx: Prisma.TransactionClient) => {
         const fresh = await tx.orders.findUnique({
           where: { id: orderId },
           select: { refundStatus: true, chargebackLostAt: true },
@@ -469,7 +470,7 @@ const repriceForClearedLoss = async (
         // inside the transaction protects nothing on its own - see the claim for why.
         return null;
       },
-      write: async (tx: any) => {
+      write: async (tx: Prisma.TransactionClient) => {
         // The precondition's read is a message; this claim is the condition. On MongoDB a
         // transaction aborts on a write-write conflict and not on a read-write one, and nothing
         // in this tree asks for a serialisable level, so a read inside the transaction protects

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { Response } from "express";
 import { formatEgp } from "@packages/utils/currency";
 import { RETIRED_DESTINATION_TYPES } from "@packages/utils/seller-payout-retired";
@@ -72,9 +73,24 @@ export type WithdrawalRecord = {
   idempotencyKey: string;
 };
 
+/**
+ * What the decision tells the route to do, discriminated on the status it answers with.
+ *
+ * A replay is a 200 and has no row to create; a new request is a 201 and carries the row, typed by
+ * the schema. The arm used to be `create?: Record<string, unknown>` on both - an open record, and
+ * optional - which meant the commit that writes a seller's payout row could not be checked against
+ * anything, and a 200 that reached it was representable. Both of those are the type's job, not a
+ * comment's.
+ */
 export type WithdrawalDecision =
   | { ok: false; status: number; message: string }
-  | { ok: true; status: 200 | 201; replay: boolean; create?: Record<string, unknown> };
+  | { ok: true; status: 200; replay: true }
+  | {
+      ok: true;
+      status: 201;
+      replay: false;
+      create: Prisma.withdrawal_requestsUncheckedCreateInput;
+    };
 
 export type WithdrawalRequestInput = {
   now?: Date;
@@ -399,7 +415,9 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       refundReservedMinor,
     }).availableMinor;
     const committed = await commitWithdrawalRequest(
-      decision.create as Record<string, unknown>,
+      // Typed by the decision's 201 arm, so the cast that opened it up here is gone: the commit's
+      // parameter and the row the decision builds are the same schema type now.
+      decision.create,
       idempotencyKey,
       { shopId, capMinor: headroomCapMinor },
     );

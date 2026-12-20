@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 // Row 693, the release half: the money an order's cases were holding is released
 // once, when the last open case closes.
 //
@@ -243,7 +244,7 @@ const logger = createLogger("order-service");
 
 
 /** A transaction runner, injectable so a spec can drive these without a store. */
-export type ReleaseTransaction = (work: (tx: any) => Promise<ReleaseOutcome>) => Promise<ReleaseOutcome>;
+export type ReleaseTransaction = (work: (tx: Prisma.TransactionClient) => Promise<ReleaseOutcome>) => Promise<ReleaseOutcome>;
 
 const runner = (transaction?: ReleaseTransaction): ReleaseTransaction =>
   transaction ?? ((work) => prismaClient().$transaction(work));
