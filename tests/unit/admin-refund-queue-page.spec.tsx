@@ -147,6 +147,54 @@ it("asks each row the question its own kind calls for", async () => {
   expect(screen.queryByText(/Have you already refunded the buyer by hand\?/)).toBeNull();
 });
 
+// Property: the panel a row opens says what that row says about the provider check.
+//
+// The row's sentence follows `canConfirmProvider` and always did; the panel's did not, and on a cash
+// row it promised "the system checks for a provider refund before it saves anything" over a route
+// whose provider read sits inside `if (couldHaveProviderRefund)`. A cash row has no intent, so
+// nothing is read and nothing can be refused. Drive: drop the flag from the panel's call and the
+// second assertion fails while the first still passes, which is why both are here.
+it("says what the row says about the provider check, on a row with no provider to ask", async () => {
+  await mount([row({
+    id: "person-cash-1",
+    orderNumber: "ORD-1044",
+    paymentMethod: "COD",
+    refundStatus: "manual",
+    refundOwedMinor: 5000,
+    settleKind: "settle_person_priced",
+    canSettle: true,
+    canConfirmProvider: false,
+  })]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Record the hand payout" }));
+  const panel = await screen.findByText(/No provider check is available on this row\. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue\./);
+  expect(panel).toBeTruthy();
+  // The row and the panel say it in the same words - one on the row, one in the dialog it opened.
+  expect(screen.getAllByText(/No provider check is available on this row/).length).toBe(2);
+  // And nothing on this screen claims a guard the route does not run on this row.
+  expect(screen.queryByText(/checks for a provider refund before it saves anything/)).toBeNull();
+});
+
+// The card row keeps the provider-check sentence, because there the route does read the provider:
+// `canConfirmProvider` is the server's answer to whether this row has one to ask.
+it("keeps the provider-check sentence on a person-priced card row, where the route reads it", async () => {
+  await mount([row({
+    id: "person-card-1",
+    orderNumber: "ORD-1044",
+    paymentMethod: "Credit Card",
+    refundStatus: "manual",
+    refundOwedMinor: 5000,
+    settleKind: "settle_person_priced",
+    canSettle: true,
+    canConfirmProvider: true,
+  })]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Record the hand payout" }));
+  const panel = await screen.findByText(/Use "Check provider refund" first: it asks the provider and sends no money from here\. Then record here only a payout you have already made by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue\./);
+  expect(panel).toBeTruthy();
+  expect(screen.queryByText(/No provider check is available on this row/)).toBeNull();
+});
+
 // The shape between the two cases around it, and the one my gate broke: a card row that carries a
 // figure AND a payment intent has both controls, so it can open the provider-only dialog, which
 // renders no reference field - and a gate keyed on the row's figure disabled "Check provider" there

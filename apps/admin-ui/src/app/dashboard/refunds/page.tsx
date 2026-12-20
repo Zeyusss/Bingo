@@ -57,6 +57,8 @@ const RefundsNeedingAttentionPage = () => {
     needsReference?: boolean;
     /** Whether the field is required, optional, or priced only when the row is recorded. */
     referenceState?: "required" | "optional" | "unknown";
+    /** The row's own `canConfirmProvider`, from the server, for the panel's provider sentence. */
+    canConfirmProvider?: boolean | null;
   } | null>(null);
   const [reference, setReference] = useState("");
   const providerOnly = pendingSettle?.settleKind === "confirm_provider_only";
@@ -264,7 +266,7 @@ const RefundsNeedingAttentionPage = () => {
           <p className="mb-3">
             {providerOnly
               ? "Check whether the payment provider already sent this refund and record it if confirmed. No payout will be sent."
-              : settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind)}
+              : settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind, pendingSettle.canConfirmProvider)}
           </p>
           {!providerOnly && !closesAsChargebackLoss && (<>
           <label htmlFor="settle-reference" className="block font-medium mb-1">
@@ -338,11 +340,11 @@ const RefundsNeedingAttentionPage = () => {
           rows={rows}
           loading={loading}
           error={error}
-          onSettle={(id, status, kind, needsReference, referenceState) => {
+          onSettle={(id, status, kind, needsReference, referenceState, canConfirmProvider) => {
             setSettleError("");
             setNotice("");
             setReference("");
-            setPendingSettle({ id, refundStatus: status, settleKind: kind, needsReference, referenceState });
+            setPendingSettle({ id, refundStatus: status, settleKind: kind, needsReference, referenceState, canConfirmProvider });
           }}
           settling={settling}
           onRecordOwed={(row, amountText) => void recordOwed(row, amountText)}

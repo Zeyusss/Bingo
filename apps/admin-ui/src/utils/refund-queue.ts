@@ -181,6 +181,18 @@ export const recordOwedNeedsAFigure = (amountText: string): string | null =>
 export const settleConfirmText = (
   refundStatus?: string | null,
   settleKind?: RefundQueueRow["settleKind"],
+  /**
+   * Whether this row has a provider to ask - the server's own `canConfirmProvider`, the same flag
+   * the row's sentence and the "Check provider refund" control read.
+   *
+   * The panel needs it for the one arm whose promise depends on it. `settleManualOrderRefund`
+   * carries both provider refusals inside `if (couldHaveProviderRefund)`, and that flag is
+   * `Boolean(order.paymentIntentId)` - so on a cash row nothing is read and nothing can be refused,
+   * and a panel saying the system checks for a provider refund would promise a guard that does not
+   * run. It is passed in rather than derived here: the row already carries the server's answer, and
+   * two places deciding one fact is how the panel and the row came to disagree.
+   */
+  canConfirmProvider?: boolean | null,
 ): string =>
   // The kind first: it is the question this dialog asks, and it is the last thing a person
   // reads before the write. A confirm-first row asked "have you already paid the buyer by
@@ -194,7 +206,9 @@ export const settleConfirmText = (
   refundStatus === "unverified"
     ? "Nobody has been able to read this refund at the payment provider. Check it there first - this route asks again, and refuses if it still cannot read it - then record the payout here: this marks the order refunded and takes it off the queue."
     : settleKind === "settle_person_priced"
-    ? "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. Record this only if you have already paid the buyer by hand: it records your payout and takes the row off the queue. The system checks for a provider refund before it saves anything, and refuses if one is already on its way."
+    ? canConfirmProvider
+      ? "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. Use \"Check provider refund\" first: it asks the provider and sends no money from here. Then record here only a payout you have already made by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
+      : "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. No provider check is available on this row. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
     : settleKind === "pay_by_hand"
     ? "Have you already refunded the buyer by hand? This marks the order refunded and takes it off the queue."
     : settleKind === "close_chargeback_loss"
