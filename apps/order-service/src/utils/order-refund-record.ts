@@ -294,7 +294,7 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
  * from the recorder", because nothing here is. If the recorder's own early return grows a state,
  * this array does not follow it on its own.
  */
-const REFUND_SETTLED_ELSEWHERE = ["refunded", "disputed", "manual_pending"] as const;
+export const REFUND_SETTLED_ELSEWHERE = ["refunded", "disputed", "manual_pending"] as const;
 
 /**
  * The refund obligation, written before the send that will try to pay it.

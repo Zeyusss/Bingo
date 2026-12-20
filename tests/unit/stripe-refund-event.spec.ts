@@ -233,7 +233,9 @@ describe("charge.refunded", () => {
       id: "o1",
       AND: [{
         OR: [
-          { refundStatus: { notIn: ["refunded", "disputed"] } },
+          // The door now names the same three states the recorder refuses to overwrite: a
+          // `manual_pending` row is a case's own money, and this webhook used to clear it.
+          { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
           { refundStatus: { isSet: false } },
         ],
       }],
@@ -355,11 +357,33 @@ describe("charge.refunded", () => {
     expect(notices).not.toContain("Refund recorded");
   });
 
+  it("leaves a case's hand payout alone when the provider settles the payment in full", async () => {
+    // A `manual_pending` row is a case's own money: the case recorded the amount a person is
+    // about to pay, and its own route is what settles it. The recorder next door already refuses
+    // to overwrite that state (`REFUND_SETTLED_ELSEWHERE`), and this door used a shorter list, so
+    // a provider refund that settled in full raised the figure, stamped "refunded" and cleared
+    // `refundOwedMinor`, `refundSettledBaseMinor` and `refundNote` - a case's reservation and its
+    // reason, from a webhook that never read the case.
+    db.orders.findUnique.mockResolvedValue({ refundStatus: "manual_pending", refundedMinor: 0 });
+    db.order_cases.findMany.mockResolvedValue([{ orderId: "o1" }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data?.refundStatus === "refunded")).toBe(false);
+    expect(writes.some((w: any) => w.data?.refundOwedMinor === null)).toBe(false);
+    // The row is left entirely alone: nothing clears the case's reservation or its reason, and
+    // nothing claims the money came back through this door.
+    expect(writes.some((w: any) => w.data?.refundStatus !== undefined)).toBe(false);
+  });
+
   it("still records the settled refund on a row the case does not own", async () => {
-    // The harness this cut adds: the `charge.refunded` door driven as a process, with the fresh
-    // read inside its transaction answering a row that no case owns. It is the control for the
-    // case that follows in the next commit - the door's behaviour on an ordinary row must not
-    // change when it learns to leave a case's money alone.
+    // The control for the case above: the same event on a row that is merely `pending` writes
+    // exactly what it wrote before - the fix must not become a change of behaviour for everyone.
     db.orders.findUnique.mockResolvedValue({ refundStatus: "pending", refundedMinor: 0 });
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
