@@ -263,13 +263,18 @@ export const chargebackLossRecordedWhere = () => ({
 });
 
 /**
- * The one sentence a cancellation writes when the bank already returned the money.
+ * The one sentence a cancellation writes when the payment already came back.
+ *
+ * It names neither the bank nor cash: a cash-on-delivery order reaches this same arm
+ * (row 2516), and "the buyer's bank returned it" describes a bank handing back money
+ * that was handed over in cash. The route is the same on both rails; only the words
+ * were card-shaped.
  *
  * Exported so the cancel route's answer and the claim's note cannot drift: the buyer
  * reads one of them and the row keeps the other.
  */
 export const CHARGEBACK_LOSS_NO_REFUND_NOTE =
-  "No refund is owed: the buyer's bank already returned this payment when the chargeback was lost.";
+  "No refund is owed: this payment was already returned to the buyer when the chargeback was lost.";
 
 export const handPayoutBlockedByDispute = (order: {
   needsReconciliationAt?: Date | string | null;

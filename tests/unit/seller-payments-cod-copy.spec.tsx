@@ -44,7 +44,7 @@ const renderPage = () => {
 // Paid by more than one route, so an unqualified list would read as exhaustive
 // and be wrong - which is the same defect this row is about.
 const COD_RULE =
-  "Cash on delivery appears once it is confirmed collected, usually when the buyer confirms receipt or 7 days after delivery.";
+  "Cash on delivery appears once it is confirmed collected, usually when the buyer confirms receipt or the platform's 7-day auto-confirmation.";
 
 afterEach(() => {
   cleanup();
@@ -87,7 +87,7 @@ describe("the payments page states what it counts", () => {
       const text = document.body.textContent || "";
       expect(text).toContain("No confirmed payments yet");
       expect(text).toContain(
-        "appears here once it is confirmed collected, usually when the buyer confirms receipt or 7 days after delivery",
+        "appears here once it is confirmed collected, usually when the buyer confirms receipt or the platform's 7-day auto-confirmation",
       );
     });
   });
@@ -163,7 +163,7 @@ describe("the payments page states what it counts", () => {
       const text = document.body.textContent || "";
       // The definition, then the usual routes offered as usual ones.
       expect(text).toContain("once it is confirmed collected");
-      expect(text).toContain("usually when the buyer confirms receipt or 7 days after delivery");
+      expect(text).toContain("usually when the buyer confirms receipt or the platform's 7-day auto-confirmation");
       // Not "the buyer confirms receipt, or 7 days after delivery" as a closed
       // list: the dispute route would be missing from it.
       expect(text).not.toContain("receipt, or 7 days after delivery.");

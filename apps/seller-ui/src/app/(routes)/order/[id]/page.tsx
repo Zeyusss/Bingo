@@ -820,7 +820,7 @@ const Page = () => {
                             buyer is not an answer. Both are offered at once, so neither
                             reads as a step the other waits for. */}
                         <p className="text-xs text-gray-600 font-[Work Sans]">
-                          Your answer goes to the buyer and hands the case back to an admin.
+                          Your answer is recorded in the conversation with the buyer and hands the case back to an admin.
                           Asking the buyer a question is a message, not your answer: it does
                           not answer the case or stop the deadline.
                         </p>
