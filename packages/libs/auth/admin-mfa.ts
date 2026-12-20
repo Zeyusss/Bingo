@@ -98,13 +98,27 @@ export const recoveryCodeHash = (code: string, userId: string): string => {
   return crypto.createHash("sha256").update(`${userId}:${normalised}`).digest("hex");
 };
 
-/** What the money routes say when a code has not been entered recently enough. */
+/**
+ * What a guarded route says when a code has not been entered recently enough.
+ *
+ * The guard is no longer only about money: it is mounted on the case decisions, the seller payout
+ * routes, the reconciliation and remittance writes, the delivery-status and dispute routes, the
+ * order cancellation, the withdrawal-destination verification, and the two routes that mint an
+ * admin (grep `requireRecentAdminMfa` across each app's routes directory). The sentence used to say "before
+ * you move money", which was false on the delivery-status change, on a dispute resolution, on an
+ * order cancellation and on both admin-minting routes.
+ *
+ * It is deliberately not a list. The list has grown twice under a sentence that enumerated it, and
+ * each growth left the sentence wrong on the newest routes until somebody noticed. It names the
+ * three kinds of thing a guarded action changes, and the census lives where the routes are.
+ */
+
 export const stepUpRefusal = (input: {
   lastAt?: Date | string | null;
   now?: Date;
 }): string | null => {
   const sentence =
-    "Enter a code from your authenticator app before you move money. It is good for fifteen minutes.";
+    "Enter a code from your authenticator app: this changes money, an order or an admin account. It is good for fifteen minutes.";
   if (!input.lastAt) return sentence;
   const at = input.lastAt instanceof Date ? input.lastAt : new Date(input.lastAt);
   if (Number.isNaN(at.getTime())) return sentence;

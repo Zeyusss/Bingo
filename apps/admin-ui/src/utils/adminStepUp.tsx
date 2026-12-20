@@ -17,6 +17,61 @@ import axiosInstance from "./axiosInstance";
 
 export const STEP_UP_REQUIRED = "REAUTH_REQUIRED";
 
+/**
+ * The line the operator reads before typing a code.
+ *
+ * It has to be true over every route the guard covers, and it must agree with the sentence the
+ * server sends when it refuses (`stepUpRefusal` in packages/libs/auth/admin-mfa.ts) - a screen
+ * that says one thing and a refusal that says another is how an operator learns to distrust both.
+ *
+ * THE LIST HAS GROWN TWICE UNDER A SENTENCE THAT ENUMERATED IT. #2262 covered seven routes and the
+ * dialog said "This moves money", false on a case reopen where nothing is paid out. The first
+ * correction named "a refund or a case", false on the withdrawal decision, which is a payout.
+ * #2290 then added eleven more mounts - the reconciliation and remittance writes, the delivery
+ * status and dispute routes, the order cancellation, the destination verification, the two routes
+ * that mint an admin - and every one of them made an enumerated sentence wrong again.
+ *
+ * So this sentence names the three kinds of thing a guarded action changes and no longer tries to
+ * carry the list. The census below is what the list is for, and it is re-derived by grepping
+ * `requireRecentAdminMfa` across each app's src/routes:
+ *
+ *   order-service/order.routes.ts
+ *     POST /cases/:id/decision                     decides a refund          - money
+ *     POST /cases/:id/reopen                       reopens a decided case    - an order
+ *     POST /cases/:id/settle-refund                records a refund settled  - money
+ *     POST /cases/:id/clear-unattributed           records an accounting fact - money
+ *     POST /cases/:id/clear-refund-owed            records an accounting fact - money
+ *     POST /admin/seller-withdrawals/:id/decide    approves or refuses a payout - money
+ *     POST /admin-settle-refund/:orderId           records a manual settlement - money
+ *     POST /admin-clear-reconciliation/:orderId    clears a reconciliation row - money
+ *     POST /admin-cash-remitted/:orderId           records a cash remittance  - money
+ *     POST /admin-close-lost-chargeback/:orderId   closes a lost chargeback   - money
+ *     POST /admin-close-uncollected-cod            closes an uncollected COD  - money
+ *     POST /admin-reconciliation-work-items/:id/decide  completes or cancels an order - an order
+ *     PUT  /admin-update-status/:orderId           changes a delivery status  - an order
+ *     POST /resolve-delivery-dispute/:orderId      resolves a delivery dispute - an order
+ *     POST /admin-cancel-order/:orderId            cancels an order           - an order
+ *     POST (withdrawal destination verification)   verifies a payout destination - money
+ *   admin-service/admin.routes.ts
+ *     POST /add-new-admin                          mints an admin             - an admin account
+ *     POST /sellers/:sellerId/promote-to-admin     mints an admin             - an admin account
+ *
+ * The test for a new sentence is the longest list, not the route it was written for.
+ */
+export const STEP_UP_PROMPT_SENTENCE =
+  "This needs a code from your authenticator app: it changes money, an order or an admin account. One code is good for fifteen minutes of decisions.";
+
+/**
+ * The refusal shown when the server answers without a sentence of its own.
+ *
+ * "Check the app" named one of the two things this dialog accepts: a recovery code works here
+ * too (the route normalises it as one first - apps/auth-service/src/controllers/auth/admin-mfa.ts),
+ * and telling a person who has lost the phone to check the app is the one instruction they
+ * cannot follow.
+ */
+export const STEP_UP_CODE_REFUSED_FALLBACK =
+  "That code did not work. Check it and try again.";
+
 /** Is this the refusal that means "enter a code"? A 503 (the marker could not be read) is
  * not: asking for a code would not fix it, and the sentence on the wire says to retry. */
 export const isStepUpRefusal = (error: any): boolean => {
@@ -97,7 +152,7 @@ export const AdminStepUpProvider = ({ children }: { children: React.ReactNode })
     } catch (failure: any) {
       setError(
         failure?.response?.data?.message ||
-          "That code did not work. Check the app and try again.",
+          STEP_UP_CODE_REFUSED_FALLBACK,
       );
       setBusy(false);
     }
@@ -113,10 +168,7 @@ export const AdminStepUpProvider = ({ children }: { children: React.ReactNode })
         size="sm"
       >
         <div className="space-y-4">
-          <p className="text-gray-700 text-sm">
-            This moves money, so it needs a code from your authenticator app. One code is good
-            for fifteen minutes of decisions.
-          </p>
+          <p className="text-gray-700 text-sm">{STEP_UP_PROMPT_SENTENCE}</p>
           <input
             className="w-full rounded border border-gray-400 p-2 text-center text-lg tracking-[0.3em]"
             placeholder="123456"
