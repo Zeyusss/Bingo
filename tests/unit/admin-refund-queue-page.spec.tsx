@@ -197,15 +197,15 @@ it("keeps the provider-check sentence on a person-priced card row, where the rou
   expect(panel.queryByText(/No provider check is available on this row/)).toBeNull();
 });
 
-// Property: the flag the panel cannot read falls to the side that costs less.
+// Property: a flag the panel could not read gets its own sentence, and names no control.
 //
-// `canConfirmProvider` is `boolean | null` on the row, so null is a real answer - and the two
-// directions are not symmetric. Reading null as "no provider check" tells an admin there is nothing
-// to ask on a row that has a provider, and the next thing they do is pay by hand on top of a refund
-// already on its way; reading it as "there is a check" costs a read that finds nothing. Drive: make
-// the arm `canConfirmProvider === true` and this case fails while the false-flag case above still
-// passes, which is why both are here.
-it("keeps the provider-check sentence when the row's flag could not be read", async () => {
+// `canConfirmProvider` is `boolean | null` on the row, and the "Check provider refund" control
+// renders only when the flag is truthy - so on a null row there is no check button on screen. Both
+// other sentences would lie there: the provider sentence would name a button the row does not carry,
+// and the no-check sentence would rule out a check nobody has ruled out, which is the direction that
+// ends with an admin paying by hand on top of a refund already on its way. Drive: point the null arm
+// at either of the other two sentences and this case fails while both cases above still pass.
+it("gives a flag it could not read its own sentence, naming no control", async () => {
   await mount([row({
     id: "person-unknown-1",
     orderNumber: "ORD-1044",
@@ -217,9 +217,13 @@ it("keeps the provider-check sentence when the row's flag could not be read", as
     canConfirmProvider: null,
   })]);
 
+  // The control the panel must not name is genuinely absent on this row.
+  expect(screen.queryByRole("button", { name: "Check provider refund" })).toBeNull();
+
   fireEvent.click(screen.getByRole("button", { name: "Record the hand payout" }));
   const panel = within(await screen.findByTestId("refund-settle-panel"));
-  expect(panel.getByText(/Use "Check provider refund" first: it asks the provider and sends no money from here\./)).toBeTruthy();
+  expect(panel.getByText(/We could not tell whether a provider check applies to this row, so check the provider's dashboard before recording anything here\./)).toBeTruthy();
+  expect(panel.queryByText(/Use "Check provider refund" first/)).toBeNull();
   expect(panel.queryByText(/No provider check is available on this row/)).toBeNull();
 });
 
