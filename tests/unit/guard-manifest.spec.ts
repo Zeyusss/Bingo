@@ -20,11 +20,13 @@ const step = (name: string, run: string) => `      - name: ${name}\n        run:
 
 function tree({
   scripts,
+  lib = [],
   manifest,
   steps,
   docs = {},
 }: {
   scripts: string[];
+  lib?: string[];
   manifest: any;
   steps: string;
   docs?: Record<string, string>;
@@ -33,6 +35,10 @@ function tree({
   fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
   for (const name of scripts) fs.writeFileSync(path.join(dir, "scripts", name), "// planted\n");
+  if (lib.length) {
+    fs.mkdirSync(path.join(dir, "scripts/lib"), { recursive: true });
+    for (const name of lib) fs.writeFileSync(path.join(dir, "scripts/lib", name), "// planted\n");
+  }
   fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), `jobs:\n  unit:\n    steps:\n${steps}`);
   for (const [name, text] of Object.entries(docs)) fs.writeFileSync(path.join(dir, name), text);
   return audit({ rootDir: dir, manifest });
@@ -233,5 +239,59 @@ describe("the script register", () => {
       fs.readFileSync(path.join(ROOT, "scripts/guard-manifest.json"), "utf8"),
     );
     expect(manifest.scripts["check-class-contains.js"].doesNotCover).toMatch(/style file|CSS-in-JS/);
+  });
+});
+
+// The walk's reach, which is the half of this register that cannot be seen by reading the manifest:
+// a green run of a register that names 83 of 97 scripts proves it looked at something, never that it
+// looked at the right something. These two cases are the denominator.
+describe("the walk's reach", () => {
+  it("sees a .ts script and a file under lib/, and reds on both when neither is declared", () => {
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "order-events-replay.ts"],
+      lib: ["strip-comments.js"],
+      manifest: base(),
+      steps: baseSteps,
+    });
+    expect(result.findings.map((finding: any) => finding.script)).toEqual([
+      "lib/strip-comments.js",
+      "order-events-replay.ts",
+    ]);
+    expect(codes(result)).toEqual(["UNLISTED", "UNLISTED"]);
+  });
+
+  it("resolves a ci.yml step by the path the manifest uses, so a lib/ script it runs is not called missing", () => {
+    // A step that runs a helper under scripts/lib/ was keyed by basename, so the register was
+    // asked for `db-name.mjs`, found nothing, and reported BROKEN_STEP "runs a script that is not
+    // in scripts/" about a file that is there. Nothing runs a lib/ script from ci.yml today, which
+    // is why this has to be pinned now rather than when somebody wires one.
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "order-events-replay.ts"],
+      lib: ["db-name.mjs"],
+      manifest: {
+        ...base(),
+        "order-events-replay.ts": { kind: "tool", why: "A read-only replay check a person runs against one database." },
+        "lib/db-name.mjs": { kind: "library", why: "The database name a run resolves, imported by the scripts that need one." },
+      },
+      steps: baseSteps + step("unit", "node scripts/lib/db-name.mjs"),
+    });
+    // The entry resolves, so the finding is about the kind and not about a missing file: a wired
+    // library is a real inconsistency, and saying so is the register working.
+    expect(codes(result)).toEqual(["UNLISTED_RUN"]);
+    expect(result.findings[0].detail).toContain("calls it a library");
+  });
+
+  it("is clean once both are declared, and a lib/ entry is keyed by its path", () => {
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "order-events-replay.ts"],
+      lib: ["strip-comments.js"],
+      manifest: {
+        ...base(),
+        "order-events-replay.ts": { kind: "tool", why: "A read-only replay check a person runs against one database." },
+        "lib/strip-comments.js": { kind: "library", why: "Source with comments blanked, imported by two checkers." },
+      },
+      steps: baseSteps,
+    });
+    expect(result.findings).toEqual([]);
   });
 });

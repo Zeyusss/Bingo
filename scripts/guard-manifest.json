@@ -462,6 +462,67 @@
       "step": "Every empty arm asks the read's status before it states one",
       "covers": "Every .ts/.tsx file under apps/{seller,admin,user}-ui/src that imports @tanstack/react-query and carries an empty arm - a `length === 0` comparison or an `=== 0 ?` conditional. Each of those must import packages/utils/query-read-state, which is the module whose five answers replace the loading flag, or appear in the script's EXEMPT map keyed to the exact line it excuses. An exemption is a clause rather than a file: it dies when that line changes, and an entry that no longer matches anything - converted, deleted, edited - is a finding, not a pass. It prints its population on every run: the react-query files read, the arms found, how many ask the predicate, how many are exempt and of which kind, every stale exemption, and each finding by path. Exit 1 on a finding or a stale exemption.",
       "doesNotCover": "The other half of the same defect: a page that states a figure or a sentence from a read that has not answered without an empty arm - the `isLoading ? 'reading' : 'could not be read'` shape, which has no length comparison to find. It cannot see whether an arm that does ask the predicate asks it correctly: it reads for the module's name in the file, so a page that imports it and then guards on isLoading anyway passes. And it keys an exemption to the line, not to the semantics: a line that keeps its text while the arm it guards changes meaning is still exempt. The 23 unconverted exemptions are the sweep in todo-01MA2FZX8DPXQGAV8196GE0AW1 and are printed by path on every run, so the number the guard does not cover is never a silent one."
+    },
+    "order-events-replay.ts": {
+          "kind": "tool",
+          "why": "Read-only replay check: does every order's log still say what its columns say? The rule lives in apps/order-service/src/utils/order-events-replay.ts so the nightly job and this script cannot drift into two implementations, and the job records what it finds where a person sees it while this prints it for whoever asks about a row. It needs a live database, so it cannot be a ci.yml step."
+    },
+    "preview-coupon-redemption-collapse.ts": {
+          "kind": "manual",
+          "why": "What a boot would collapse, before a deploy runs one. The boot's coupon_redemptions collapse is the only thing in this repo that removes redemption rows, and a deploy is a bad place to find out what it would remove. It asks the same function the boot asks and writes nothing, so it is safe against a database that matters - and it needs that database, so it is a person's step rather than a ci.yml one.",
+          "documented": "DEPLOY.md"
+    },
+    "repair-orphaned-platform-fees.ts": {
+          "kind": "tool",
+          "why": "One-time repair: record the platform's fee on card orders whose charge went through and whose fee never landed, so a shop's earning stops being left out of the figure the buyer's intent already carries. It writes a money column, so it is run by hand against one database with its own dry run, and it is not a ci.yml step."
+    },
+    "backfill-chargeback-opens.ts": {
+          "kind": "tool",
+          "why": "One-time backfill: record a dispute's opening on the order log for the disputes that are on the row and nowhere on the log. The plan lives in scripts/lib/chargeback-open-backfill.ts so a spec can drive it; this owns the argv, the client and the exit code. One-off against a live database, so it is not a ci.yml step."
+    },
+    "lib/case-photo-sweep.js": {
+          "kind": "library",
+          "why": "Which case photos a sweep may delete, and why each one is on the list. Imported by the sweep and by tests/unit/case-photo-sweep.spec.ts, which requires it by relative path; it is not runnable alone."
+    },
+    "lib/chargeback-open-backfill.ts": {
+          "kind": "library",
+          "why": "The plan for recording a dispute's opening on the order log, and the only place that decides which rows need one. Imported by scripts/backfill-chargeback-opens.ts and by tests/unit/chargeback-open-backfill.spec.ts."
+    },
+    "lib/create-admin.js": {
+          "kind": "library",
+          "why": "The first admin on an empty database, written the way the product writes one. Imported by scripts/create-admin.mjs and required by tests/unit/create-admin-script.spec.ts, so the spec drives the same body the script runs."
+    },
+    "lib/db-name.mjs": {
+          "kind": "library",
+          "why": "The database a script is about to write to, by name and never by URL, because the URL carries the password and the point of printing this is a look before --apply. Imported by the backfill runners."
+    },
+    "lib/image-dedupe-plan.js": {
+          "kind": "library",
+          "why": "Plans the merge of image rows that share one file_id, so a unique index on images.file_id can be added. Pure: no database and no writes, which is what lets a spec drive every conflict shape."
+    },
+    "lib/ledger-precheck-decision.js": {
+          "kind": "library",
+          "why": "The decision behind the ledger idempotency pre-check, kept out of the runner so a spec can call it: the runner does the reading and this says what the reading means."
+    },
+    "lib/notification-bodies.js": {
+          "kind": "library",
+          "why": "What a notification body says about an order, and where the order it names comes from. One reader for three callers - the read list, the register of bodies that are not fixed yet, and the scan - so the three cannot disagree about one sentence."
+    },
+    "lib/order-number-backfill.js": {
+          "kind": "library",
+          "why": "The body of scripts/backfill-order-numbers.mjs, kept out of the runner so a spec can drive it against a fake client. The runner owns the argv, the client and the exit code; this owns what the readings mean and what gets written."
+    },
+    "lib/reset-admin-2fa.js": {
+          "kind": "library",
+          "why": "What resetting an admin's second factor means and which rows it clears. Imported by scripts/reset-admin-2fa.mjs, which is the shell around it - Prisma and a terminal - and by tests/unit/reset-admin-2fa-script.spec.ts; it is not runnable alone."
+    },
+    "lib/strip-comments.js": {
+          "kind": "library",
+          "why": "Source with comments blanked out and strings left alone. Two checkers need it: the route-guard check and the CSRF-caller check both prove a call exists rather than a mention, and a comment that names a check is exactly the thing that would fool them."
+    },
+    "lib/unread-input-fields.js": {
+          "kind": "library",
+          "why": "The rule behind scripts/check-unread-input-fields.js: a money-path input field can be declared, populated by every call site and read by nothing, and the compiler cannot see it. Kept here so the spec can drive the declaration forms."
     }
   },
   "pinnedChecks": {
