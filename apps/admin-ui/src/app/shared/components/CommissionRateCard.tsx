@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { useAdminStepUp, withStepUp } from "apps/admin-ui/src/utils/adminStepUp";
 import { Button, Input } from "packages/ui";
 
 // The platform's commission on a card payment, read and changed here.
@@ -25,6 +26,11 @@ const asPercent = (rate: number) => `${Math.round(rate * 10000) / 100}%`;
 
 export const CommissionRateCard: React.FC = () => {
   const queryClient = useQueryClient();
+  // The server refuses this write without a code entered in the last fifteen minutes: one
+  // request moves the multiplier every future payout is computed from, for every seller. The
+  // prompt is asked for on the refusal and the same body is sent again once, which is what
+  // withStepUp does - without it the card would show "not saved" and no field to enter a code.
+  const stepUp = useAdminStepUp();
   const { data, isLoading, error } = useQuery<RateResponse>({
     queryKey: ["platform-fee-rate"],
     queryFn: async () => {
@@ -42,9 +48,11 @@ export const CommissionRateCard: React.FC = () => {
 
   const save = useMutation({
     mutationFn: async (value: string) => {
-      const res = await axiosInstance.patch("/admin/api/platform-fee-rate", {
-        rate: Number(value) / 100,
-      });
+      const res = await withStepUp(stepUp.ensure, () =>
+        axiosInstance.patch("/admin/api/platform-fee-rate", {
+          rate: Number(value) / 100,
+        }),
+      );
       return res.data as RateResponse;
     },
     onSuccess: (body) => {
