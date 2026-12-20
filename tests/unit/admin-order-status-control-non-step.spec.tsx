@@ -98,6 +98,27 @@ describe("the admin order page's delivery control", () => {
     await renderOrder("Packed", "Cancelled");
     expect(document.getElementById("status-select")).toBeNull();
     expect(screen.getByTestId("status-cancelled")).toBeTruthy();
+    // And the card, which is what an operator actually reads. This page fed the card the delivery
+    // column alone while the seller's page folded the order's own word in first, so the same
+    // cancelled order drew step 1 of five in orange here and the red banner there. The control
+    // assertion above never looked at the card, which is how that survived (row 1431's card, on the
+    // screen that work did not finish).
+    const card = screen.getByTestId("delivery-cancelled");
+    expect(card.textContent).toContain("This delivery was cancelled");
+    expect(card.textContent).toContain("there is no step in progress");
+    // The mutation that decides this case: feed the card `deliveryProgressOf(order.deliveryStatus)`
+    // again and this page draws the stepper for a cancelled order, so this fails.
+    expect(screen.queryByTestId("delivery-stepper")).toBeNull();
+  });
+
+  it("keeps a delivered parcel delivered when the order says cancelled", async () => {
+    // #1545's close: the cash never came, the parcel did. The order ends and the delivery stays
+    // where it is, so the card may not tell an operator the parcel was not delivered.
+    await renderOrder("Delivered", "Cancelled");
+    expect(screen.queryByTestId("delivery-cancelled")).toBeNull();
+    expect(screen.queryByText("The order will not be delivered, so there is no step in progress.")).toBeNull();
+    // The parcel's own fact is on the card instead.
+    expect(document.body.textContent).toContain("Delivered");
   });
 
   it("names a status it does not know and offers the one step the route accepts", async () => {

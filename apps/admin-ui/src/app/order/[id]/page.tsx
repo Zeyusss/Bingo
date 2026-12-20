@@ -436,7 +436,22 @@ const Page = () => {
   // Where the delivery is, read from the one list the API and both screens share.
   // This page kept its own five names, and that second opinion is how it came to
   // show "Ordered" for a delivery that was cancelled (row 1431).
-  const deliveryProgress = deliveryProgressOf(order.deliveryStatus);
+  //
+  // The order's own word folds in first, the way the seller's page does it. Cancellation no longer
+  // writes `deliveryStatus` (order-cancel.ts), so an order cancelled before packing keeps the
+  // parcel's last real step - and this page drew step 1 of five in orange on an order whose own text
+  // twelve lines above said nothing could put it back, while the seller read the red cancelled
+  // banner for the same order. The card has had that arm all along; this page was feeding it the
+  // column alone.
+  //
+  // The `parcelArrived` exception is not optional. #1545 writes a close that ends the order and
+  // leaves the delivery alone on purpose - the cash never came, the parcel did - so without it a
+  // delivered parcel would print "The order will not be delivered" over a delivery that happened.
+  const parcelArrived = order.deliveryStatus === "Delivered";
+  const deliveryProgress: ReturnType<typeof deliveryProgressOf> =
+    order.status === "Cancelled" && !parcelArrived
+      ? { kind: "cancelled" }
+      : deliveryProgressOf(order.deliveryStatus);
   const currentStatusIdx =
     deliveryProgress.kind === "step" ? deliveryProgress.index : -1;
   // A cancelled order cannot move: the route refuses it whichever field carries
