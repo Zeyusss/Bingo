@@ -41,7 +41,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
 import { unset } from "@packages/libs/mongo/unset";
 import { stampedOrderStatuses } from "./reconciliation-statuses";
-import { resolveProvider } from "./payment-provider";
+import { handPayableWithoutRead, resolveProvider } from "./payment-provider";
 import {
   allocateDecisionLines,
   canTransition,
@@ -2129,8 +2129,25 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // answered failed or canceled, and the wrapper turns that answer into a result, so a returned
       // result can be a refusal and a throw is left meaning only "nobody knows".
       providerOutcome = result.answer === "refused" ? "refused" : null;
-      refundStatus = result.manual ? "manual_pending" : result.refunded ? "refunded" : result.pending ? "pending" : "failed";
-      if (refundStatus === "failed") providerError = result.message;
+      // A manual answer is a hand payout only when nothing about the provider has to be read
+      // first. `manual` covers six facts and four of them leave the provider unknown or already
+      // holding money, so a row recorded `manual_pending` for those offers a person a payout with
+      // nobody having read the provider - which is the double-pay shape #2204 closed on the order
+      // side, one door over. Those arms record `unverified`, whose settle refusal already says
+      // there is nothing to settle as paid until the provider has been read.
+      refundStatus = result.manual
+        ? handPayableWithoutRead(result.manualReason)
+          ? "manual_pending"
+          : "unverified"
+        : result.refunded
+          ? "refunded"
+          : result.pending
+            ? "pending"
+            : "failed";
+      // The sentence the person acts on comes from the reason, so the row carries it. A null
+      // refundError on a manual_pending row was how a row with nothing read read as a plain
+      // hand payout.
+      if (refundStatus === "failed" || refundStatus === "unverified") providerError = result.message;
     } catch (error: any) {
       providerError = String(error?.message || error);
       // A throw that says nothing was sent is not an unreadable answer: the provider was never

@@ -131,7 +131,24 @@ it("does not label an unpriced waiting row as an amount", async () => {
   expect(screen.getByText(/No refund amount was agreed on this case/)).toBeTruthy();
 });
 
+it("offers no hand payout on a case nobody could read at the provider", async () => {
+  // `unverified` is what the decision records when the provider could not be read or refused the
+  // read. The settle route refuses it, so the screen must not print "pay the buyer, then record it
+  // here" over a row it cannot pay - on the refused arm that sentence is an instruction to pay a
+  // buyer twice.
+  wire(order({ refundStatus: "manual_pending", total: 50000 }), handCase({ refundStatus: "unverified" }));
+  render(React.createElement(OrderPage));
+
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Refund, not payable by hand" })).toBeTruthy(),
+  );
+  expect(screen.getByText(/Check the provider first/)).toBeTruthy();
+  expect(screen.queryByText("I paid this by hand")).toBeNull();
+  expect(screen.queryByText(/pay the buyer, then record it here/)).toBeNull();
+});
+
 it("shows no panel on an order that needs no hand refund", async () => {
+
   wire(order({ refundStatus: "refunded" }), handCase({ refundStatus: "refunded" }));
   render(React.createElement(OrderPage));
   await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());

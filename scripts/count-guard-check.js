@@ -229,9 +229,9 @@ const ALLOW = [
     fn: "cancelOrder",
     stmt: "prisma.orders.updateMany({ where: refundRecordWhere({ orderId: order.id, statusAsRead: order.refundStatus ?? null, refundedMinor: order.refundedMinor ?? null, refundSettledMinor: (order as any).refundSettledMinor ?? null, }), data: refusedNothingToSend ? nothingOwedRecord() : { refundStatus: \"manual\", ...(refusedQueued.owedMinor === null || !isSendableRefundMinor(refusedQueued.owedMinor) ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: refusedQueued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: refusedQueued.baseMinor, }), refundNote: \"The payment provider refused the refund-state request permanently, so the refund needs a person: check the provider before sending anything.\", }, })",
     reason:
-      "The second arm of the same door: a provider that refuses the refund-state request permanently. Rule 3060 is why it writes the same record and the same word as the unattributable arm - two doors onto one rail speak one vocabulary - so this is one writer in a second statement, not a new writer. The count is not read for the same reason as the entry above: a zero means the row was not at the status this write pinned, which is the pin working. It was `pending` until this cut, on a rail whose own comment said asking again would be refused again, which spent a day of sweep retries before a person saw it.",
+      "The second arm of the same door: a provider that refuses the refund-state request permanently. Rule 3060 is why it writes the same record and the same word as the unattributable arm - two doors onto one rail speak one vocabulary - so this is one writer in a second statement, not a new writer. The count is not read for the same reason as the entry above: a zero means the row was not at the status this write pinned, which is the pin working. It was `pending` until this cut, on a rail whose own comment said asking again would be refused again, which spent a day of sweep retries before a person saw it. Re-read on 2026-12-20, when the case decision started recording a manual answer nobody read as `unverified` rather than `manual_pending` (handPayableWithoutRead in payment-provider.ts). The function body changed above this write; the guarded statement, its where and its data are untouched, and zero still means what it meant.",
     fnHash: "f7582149ec36dd8a",
-    claimHash: "8092ba6654aa2737",
+    claimHash: "1b9588aeafffa8c3",
   },
   {
     rule: "A",
@@ -241,7 +241,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: refundRecordWhere({ orderId: existing.orderId, statusAsRead: null, refundedMinor: beforeProvider?.refundedMinor ?? null, refundSettledMinor: beforeProvider?.refundSettledMinor ?? null, }), data: { refundStatus: \"manual\", ...(queued.owedMinor === null ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: queued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: queued.baseMinor, }), refundNote: \"The refund needs a person: this order's payment method has no provider that can send it.\", }, })",
     reason:
       "The order-side record of a rail that has no provider that can send: it writes the hand refund the queue reads, which is the shape the cancel door writes for the same rail, priced by that door's own function and written with that door's own where. The count is not read because a zero means the order's refund status was already set and this write deliberately does not replace it - the where is guarded on that status being unset or absent, so a zero is the guard working rather than a lost write. The where also pins the two figures the cap and its base were priced from, in separate AND entries so neither can overwrite the other, so a settlement landing between the read and this write matches nothing and queues no stale cap. The case keeps its own failed record of what happened to this decision either way.",
-    fnHash: "c92ec05934bb3408",
+    fnHash: "b32e1595a7e39044",
     claimHash: "674ec1d9e4b1de48",
   },
   {
