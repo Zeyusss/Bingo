@@ -24,6 +24,30 @@ const pairs = (text: string): string[] =>
     .map((match) => `${match[1]}.${match[2]}`)
     .sort();
 
+// The entries with the field that decides whether the repair can touch the row. `owner` exists on
+// the repair's side only - the guard's table is collection/column/label - so comparing the pairs
+// above alone leaves the one field that matters uncomparable, and a tenth entry added with a null
+// owner to both tables would stay green while the run threw: `ownerExists` builds its skip
+// sentence with `owner.slice(0, -1)`, so a null there is a TypeError, not a report.
+const entries = (text: string) =>
+  [...text.matchAll(/\{\s*collection:\s*"([^"]+)",\s*column:\s*"([^"]+)"([^}]*)\}/g)].map(
+    (match) => {
+      const rest = match[3] ?? "";
+      const owner = rest.match(/owner:\s*(null|"([^"]+)")/);
+      return {
+        key: `${match[1]}.${match[2]}`,
+        // null when the entry writes `owner: null`, the collection name when it names one, and
+        // undefined when the entry says nothing about an owner at all.
+        owner: owner ? (owner[1] === "null" ? null : owner[2]) : undefined,
+      };
+    },
+  );
+
+// The only entries that may carry no owner, named rather than counted: a row whose own `_id` is a
+// string cannot be addressed as an ObjectId, so the repair lists it and never converts it. Anything
+// else without an owner is a crash waiting for the first row it finds.
+const OWNERLESS = ["orders._id", "order_cases._id"];
+
 describe("the string-ObjectId guard and the repair cover one table", () => {
   const guard = pairs(source("scripts/check-objectid-columns.mjs"));
   const repair = pairs(source("scripts/migrate-string-objectids.mjs"));
@@ -35,8 +59,27 @@ describe("the string-ObjectId guard and the repair cover one table", () => {
     expect(repair.length).toBeGreaterThanOrEqual(9);
   });
 
-  it("covers the same columns, so the report never names a row the repair cannot touch", () => {
+  it("covers the same columns, so the report never names a row the repair has not been told about", () => {
     expect(repair).toEqual(guard);
+  });
+
+  it("gives every repair entry the owner it needs, and only the two _id columns none", () => {
+    const repairEntries = entries(source("scripts/migrate-string-objectids.mjs"));
+
+    expect(repairEntries.length).toBe(repair.length);
+    // Every entry says something about its owner: an absent field is the shape that reads as
+    // "null" to a person and as `undefined` to `owner.slice(0, -1)`.
+    expect(repairEntries.filter((entry) => entry.owner === undefined)).toEqual([]);
+    // The two that carry none are the ones that can never reach the lookup, and they are named
+    // rather than counted so a third cannot slip in quietly.
+    expect(repairEntries.filter((entry) => entry.owner === null).map((entry) => entry.key).sort()).toEqual(
+      [...OWNERLESS].sort(),
+    );
+    // The rest name a collection, which is what `ownerExists` reads.
+    for (const entry of repairEntries.filter((row) => row.owner !== null)) {
+      expect(typeof entry.owner).toBe("string");
+      expect(entry.owner).not.toBe("");
+    }
   });
 
   it("still covers the columns the order and case reads filter on", () => {
