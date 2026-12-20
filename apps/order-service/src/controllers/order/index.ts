@@ -10,7 +10,7 @@ export { getSellerPayments, buildSellerPaymentsWhere } from "./seller-payments";
 export { listUnreadableCases, recordCaseRepair } from "./case-unreadable";
 export { getSellerWallet, recordCashRemittance } from "./wallet";
 export { getOrderDetails } from "./orders";
-export { updateDeliveryStatus } from "./orders";
+export { updateDeliveryStatus, reverseDeliveryStep } from "./orders";
 export { confirmDeliveryReceived, disputeDelivery, resolveDeliveryDispute } from "./orders";
 export { getUserOrders } from "./orders";
 export { getRecentOrders } from "./orders";

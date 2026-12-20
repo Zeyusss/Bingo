@@ -151,9 +151,10 @@ import {
   type ReinstatedAudience,
   type ReinstatedWallet,
 } from "../../utils/chargeback-reinstated-notice";
-import { LEDGER_DIRECTION, refundEventIdOf } from "@packages/utils/seller-ledger";
+import { LEDGER_DIRECTION, earningKeyOf, refundEventIdOf } from "@packages/utils/seller-ledger";
 import { deliveryStepEventKind, recordOrderEvent, recordOrderEventIn, withOrderEvent, type OrderEventInput } from "../../utils/order-events";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { bumpWalletLock } from "../../utils/wallet-lock";
 import { driftStampFor, unclearedDriftWhere } from "@packages/utils/payment-drift";
 
 // A charge's refunds, each with its own amount and the order it names.
@@ -5096,6 +5097,21 @@ export const getOrderDetails = async (
 };
 
 // update order status
+/**
+ * The delivery ladder, in the order a parcel climbs it.
+ *
+ * Module scope because two writers read it now: the forward step and the admin reversal. Two
+ * copies would let one of them accept a step the other refuses, which is the shape of a control
+ * that offers a move the route then rejects.
+ */
+const DELIVERY_STEP_LADDER = [
+  "Ordered",
+  "Packed",
+  "Shipped",
+  "Out for Delivery",
+  "Delivered",
+];
+
 export const updateDeliveryStatus = async (
   req: any,
   res: Response,
@@ -5200,13 +5216,7 @@ export const updateDeliveryStatus = async (
     // Delivery is a one-way street: each step follows the last, never
     // backwards and never a repeat. Regressing Delivered to Ordered used to
     // re-open cancellation on goods already out the door.
-    const statusOrder = [
-      "Ordered",
-      "Packed",
-      "Shipped",
-      "Out for Delivery",
-      "Delivered",
-    ];
+    const statusOrder = DELIVERY_STEP_LADDER;
     const currentIndex = statusOrder.indexOf(
       existingOrder.deliveryStatus || "Ordered",
     );
@@ -5379,6 +5389,229 @@ export const updateDeliveryStatus = async (
     return res.status(200).json({
       success: true,
       message: "Delivery status updated successfully.",
+      order: updatedOrder,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * Run a transactional write, once more if the first attempt lost a write conflict.
+ *
+ * The reversal bumps the shop's wallet lock, which is what makes it conflict with a payout
+ * committing beside it - so the conflict is expected rather than exceptional, and the second
+ * attempt re-reads the order it claims. Bounded at one retry, the same bound `withOrderEvent`
+ * uses: a third attempt would be guessing that the first two lost for different reasons.
+ */
+const runWithWriteConflictRetry = async <T>(run: () => Promise<T>): Promise<T> => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      if (attempt >= 1 || !isWriteConflict(error)) throw error;
+    }
+  }
+};
+
+/**
+ * Undo one delivery step, as an admin, with a reason.
+ *
+ * The forward route refuses to go backwards on purpose - a regression of Delivered used to
+ * re-open cancellation on goods already out the door - and that left a mis-click with no
+ * correction at all: the parcel never arrived, the order says it did, and the seller's release
+ * clock is counting from a delivery that did not happen.
+ *
+ * So this is not the forward route with the guard removed. It is a separate fact with its own
+ * rules:
+ *
+ *   - one step at a time, so a single call cannot take a delivered order back to Ordered and
+ *     erase the steps in between;
+ *   - a reason, required, because the row is a person's correction and the log has to say why;
+ *   - refused when money is attached to the delivery. A refund on the order, or a seller's
+ *     earning that is already available to withdraw, means the delivery has been acted on as
+ *     money - walking the step back would leave a released credit behind a parcel that "never
+ *     arrived", so it refuses and says which of the two it found.
+ *
+ * What it does to the clock is the point: the release date is derived from `deliveredAt` and
+ * `deliveryConfirmedAt`, so both are cleared with the step, and the seller's earning row for
+ * this order is removed in the same transaction. The next Delivered writes them again, dated
+ * from that moment - the clock re-arms rather than continuing from the delivery being undone.
+ */
+export const reverseDeliveryStep = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const orderId = pathParam(req, "orderId");
+    const reason =
+      typeof (req.body ?? {}).reason === "string" ? String(req.body.reason).trim() : "";
+    if (!reason) {
+      return next(
+        new ValidationError(
+          "Say why this delivery step is being reversed. The reason is recorded on the order."
+        )
+      );
+    }
+    if (reason.length > 500) {
+      return next(new ValidationError("Keep the reason under 500 characters."));
+    }
+
+    const order = (await prisma.orders.findUnique({ where: { id: orderId } })) as any;
+    if (!order) return next(new ValidationError("Order not found."));
+    if (order.status === "Cancelled" || order.deliveryStatus === "Cancelled") {
+      return next(
+        new ValidationError("This order was cancelled, so there is no delivery step to reverse.")
+      );
+    }
+
+    const current = order.deliveryStatus ?? "Ordered";
+    const index = DELIVERY_STEP_LADDER.indexOf(current);
+    if (index === -1) {
+      return next(
+        new ValidationError(
+          `This order's delivery status (${current}) is not a step this control knows, so there is nothing to reverse.`
+        )
+      );
+    }
+    if (index === 0) {
+      return next(
+        new ValidationError("This order is at its first delivery step, so there is nothing to reverse.")
+      );
+    }
+    const from = DELIVERY_STEP_LADDER[index];
+    const to = DELIVERY_STEP_LADDER[index - 1];
+
+    // Money attached to the delivery refuses the reversal, and the two reasons are said
+    // separately because the person acting has two different jobs to do about them.
+    const refundedMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+    if (order.refundStatus != null || refundedMinor > 0) {
+      return next(
+        new ValidationError(
+          "This order has a refund on it, so its delivery cannot be walked back. Clear or settle the refund first."
+        )
+      );
+    }
+    const earning = (await prisma.ledger_entries.findFirst({
+      where: { orderId, idempotencyKey: earningKeyOf(orderId) },
+      select: { availableAt: true, amountMinor: true },
+    })) as { availableAt?: Date | null; amountMinor?: number } | null;
+    const earningAvailableAt = earning?.availableAt ? new Date(earning.availableAt) : null;
+    if (earningAvailableAt && earningAvailableAt.getTime() <= Date.now()) {
+      return next(
+        new ValidationError(
+          "The seller's money for this delivery has already been released to them, so the delivery cannot be walked back. Settle the money first."
+        )
+      );
+    }
+
+    // The reversal moves money in the shop's wallet, so it needs the shop to take the barrier on.
+    // An order with no shop is refused rather than run without one: a money movement that
+    // silently skips its lock is worse than one that fails, and the order is a data defect a
+    // person has to fix either way.
+    if (!order.shopId) return next(new ValidationError(MONEY_REFUSALS.orderNamesNoShop));
+
+    const leavingDelivered = from === "Delivered";
+    // The reversal is a money movement on the shop, so it takes the same barrier every other
+    // transactional money write takes (seller-ledger-write.ts:396, withdrawal-decide.ts:224):
+    // a payout reads the shop's balance inside its own transaction, and the earning row this
+    // reversal removes is part of that balance. Mongo conflicts write-write only, so without a
+    // common document the two commit independently and the seller is paid money this reversal
+    // took out of the balance. Taken first inside the transaction, so a payout that bumps after
+    // us conflicts with us rather than committing beside us.
+    const claimed = await runWithWriteConflictRetry(async () => prisma.$transaction(async (tx: any) => {
+      await bumpWalletLock(tx, String(order.shopId));
+      const claim = await recordOrderEvent(
+        tx,
+        {
+          orderId,
+          kind: "delivery_reverted",
+          actorType: "admin",
+          actorId: req.user?.id ?? null,
+          // The step it moved from, so a retried click is the same fact rather than a second
+          // reversal of a step that already moved.
+          discriminator: `from:${current}`,
+          position: "rowVersion",
+          data: { from, to, reason },
+        },
+        {
+          where: {
+            id: orderId,
+            status: order.status,
+            AND: [{ deliveryStatus: current }, unset("refundStatus")],
+          },
+          data: {
+            deliveryStatus: to,
+            // The clock, undone with the step. Both dates are what `releaseAtOf` dates the
+            // seller's money from, so leaving either behind keeps a release running on a
+            // delivery that did not happen.
+            ...(leavingDelivered ? { deliveredAt: null, deliveryConfirmedAt: null } : {}),
+            updatedAt: new Date(),
+          },
+        }
+      );
+      if (claim.count !== 1) return claim;
+      if (leavingDelivered) {
+        // The earning row carries the release date the wallet reads, and the sync only ever
+        // adds it - an order that stops being delivered writes nothing. Removing it in the
+        // same transaction is what makes the clock re-arm: the next Delivered writes a fresh
+        // row dated from that delivery, under the same key.
+        //
+        // Read, then delete by the id just read, and the count is checked: a delete that
+        // matches nothing is the failure nobody would ever see - the key drifts, or the row
+        // was removed between the two statements, and the release clock keeps counting from a
+        // delivery that was undone. Zero is legitimate only when this transaction found no row
+        // to remove, which is an order that never earned: cash not yet remitted, a card fee
+        // never recorded, or no shop. The dates are cleared either way; that case has no
+        // earning to re-date.
+        // The key comes from the module that writes it (`earningKeyOf`), not from a literal: a
+        // copy here would stop matching the moment the writer's key moved, and zero would then
+        // read as "this order never earned" while the row survived with its old release date -
+        // the drifted key this arm exists to notice.
+        const earningRow = (await tx.ledger_entries.findFirst({
+          where: { orderId, idempotencyKey: earningKeyOf(orderId) },
+          select: { id: true },
+        })) as { id: string } | null;
+        if (earningRow) {
+          const removed = await tx.ledger_entries.deleteMany({ where: { id: earningRow.id } });
+          if (removed.count !== 1) throw new ValidationError(MONEY_REFUSALS.deliveryEarningChanged);
+        }
+      }
+      return claim;
+    }));
+    if (claimed.count === 0) {
+      return sendApiError(res, 409, "The order changed. Reload and try again.");
+    }
+
+    // The buyer's page shows the step, so a reversal without a word leaves them reading a
+    // parcel that moved backwards with no explanation. Sent after the fact and never allowed
+    // to fail the response: the correction happened whether or not the notice lands.
+    try {
+      await prisma.notifications.create({
+        data: {
+          title: "Your order's delivery status was corrected",
+          // The number the buyer's own pages print, from the row this handler already read
+          // (the whole order, no select), rather than the hex id: a notice that names the
+          // order by the fragment only the database uses is one the buyer cannot match to
+          // the page it links to. `orderReferenceOf` falls back to the fragment for a row
+          // written before the numbers existed.
+          message: `Order ${orderReferenceOf(order)} is now ${to}. If you have a question about it, contact support.`,
+          creatorId: req.user?.id ?? null,
+          receiverId: order.userId,
+          redirect_link: `/order/${orderId}`,
+        },
+      });
+    } catch (notifyError) {
+      logger.error(
+        `Delivery reversal notification failed for order ${orderId}: ${(notifyError as Error)?.message}`
+      );
+    }
+
+    const updatedOrder = await prisma.orders.findUnique({ where: { id: orderId } });
+    return res.status(200).json({
+      success: true,
+      message: `Delivery step reversed to ${to}.`,
       order: updatedOrder,
     });
   } catch (error) {

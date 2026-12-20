@@ -186,6 +186,13 @@ const EXPECTED: Record<string, Expectation> = {
   shipped: { from: PAID, to: { ...PAID, deliveryStatus: "Shipped" } },
   out_for_delivery: { from: PAID, to: { ...PAID, deliveryStatus: "Out for Delivery" } },
   delivered: { from: PAID, to: { ...PAID, deliveryStatus: "Delivered", wasDelivered: true } },
+  // The step it goes back to is the payload's, and nothing about the money is decided: a
+  // reversal that also moved the status would be two facts in one event.
+  delivery_reverted: {
+    from: { ...PAID, deliveryStatus: "Delivered", wasDelivered: true },
+    data: { deliveryStatus: "Out for Delivery" },
+    to: { ...PAID, deliveryStatus: "Out for Delivery", wasDelivered: false },
+  },
   receipt_confirmed: { from: EMPTY, to: { ...EMPTY, status: "Paid", moneyState: "paid" } },
   problem_reported: {
     from: PAID,

@@ -314,6 +314,11 @@ const Page = () => {
   // The declaration below is a money record, so it waits on a code like every other one on
   // this page, and the button stays disabled while it is in flight.
   const [declaring, setDeclaring] = useState(false);
+  // Undoing one delivery step. The reason is the operator's, so it starts empty and the button
+  // stays disabled until they write one: a default here would be a reason nobody gave, recorded
+  // on the order and read later as the account of why a parcel was walked back.
+  const [reverseReason, setReverseReason] = useState("");
+  const [reversing, setReversing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const router = useRouter();
@@ -379,6 +384,35 @@ const Page = () => {
     }
   };
 
+  // One step back, with a reason. The route refuses when money is attached to the delivery, and
+  // its sentence names which - a refund on the order, or a seller's money already released - so
+  // the refusal is shown as the route wrote it. A generic "could not reverse" would hide the one
+  // thing the operator has to act on.
+  const handleReverseStep = async () => {
+    const reason = reverseReason.trim();
+    if (!reason) {
+      setToast({
+        message: "Say why this step is being undone. The reason is recorded on the order.",
+        type: "error",
+      });
+      return;
+    }
+    setReversing(true);
+    try {
+      await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(`/order/api/admin-reverse-status/${order?.id}`, { reason })
+      );
+      setReverseReason("");
+      await fetchOrder();
+      setToast({ message: "Delivery step reversed.", type: "success" });
+    } catch (err: any) {
+      const message = err?.response?.data?.message || "Failed to reverse the step.";
+      setToast({ message, type: "error" });
+    } finally {
+      setReversing(false);
+    }
+  };
+
   useEffect(() => {
     if (orderId) fetchOrder();
 
@@ -427,6 +461,13 @@ const Page = () => {
   // stranded" - so the control names the value it read and offers that one step.
   const unknownStatus =
     deliveryProgress.kind === "unrecognised" ? order.deliveryStatus : null;
+  // A step can be undone when there is one behind it. The ladder is the shared one the select
+  // draws, so the control cannot offer a reversal of a step the route does not know, and a
+  // cancelled order has no control at all - the same rule the select follows.
+  const currentStepIndex = (DELIVERY_STEPS as readonly string[]).indexOf(
+    String(order.deliveryStatus ?? "Ordered")
+  );
+  const canReverseStep = !isCancelled && currentStepIndex > 0;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-950 to-gray-900 pb-10">
@@ -560,6 +601,36 @@ const Page = () => {
               )}
               {updating && <Loader2 className='animate-spin w-4 h-4 text-blue-500 ml-2' />}
             </div>
+            {/* Undoing a step, on the card that moves it. The forward control offers one step
+                ahead and disables everything behind it, which is right - and it left a mis-click
+                with no correction at all: the parcel never arrived, the order says it did, and
+                the seller's release clock is counting from a delivery that did not happen. The
+                route behind this is admin-only and asks for a code; the reason is required
+                because the order's log records who undid it and why. */}
+            {canReverseStep && (
+              <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-3" data-testid="reverse-step">
+                <label htmlFor="reverse-reason" className='text-sm font-semibold text-gray-300'>
+                  Undo one step:
+                </label>
+                <input
+                  id="reverse-reason"
+                  value={reverseReason}
+                  onChange={(e) => setReverseReason(e.target.value)}
+                  placeholder="Why is this step being undone?"
+                  maxLength={500}
+                  disabled={reversing}
+                  className="flex-1 min-w-0 border border-gray-700 bg-gray-900 text-gray-200 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150"
+                />
+                <button
+                  type="button"
+                  onClick={handleReverseStep}
+                  disabled={reversing || reverseReason.trim() === ""}
+                  className="bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed text-gray-100 text-sm font-semibold px-4 py-2 rounded-md transition duration-150"
+                >
+                  {reversing ? "Reversing..." : "Reverse one step"}
+                </button>
+              </div>
+            )}
           </div>
         </section>
 

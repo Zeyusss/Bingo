@@ -1,0 +1,370 @@
+// The delivery clock, driven: deliver, reverse, deliver again.
+//
+// An admin can undo one delivery step. The point of the route is not the status column - it is
+// the seller's release clock, which is derived from `deliveredAt`/`deliveryConfirmedAt` and
+// carried on the earning row's `availableAt`. A reversal that moved the step and left those
+// behind would keep releasing money for a parcel that never arrived, which is the defect the
+// route exists to fix, so the case here runs the two real handlers over one row and asks the
+// money module what the release date is after each step.
+//
+// The row is a small stateful double: it applies the writes the handlers claim, so the second
+// delivery is dated by the second delivery and not by a fixture. What is doubled is the
+// database, not the clock - `releaseAtOf` is the real function the wallet and the ledger use.
+import { transactionView } from "../helpers/interactive-transaction-fixture";
+
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), incr: jest.fn(), pexpire: jest.fn(), pttl: jest.fn(), decr: jest.fn() },
+}));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  __esModule: true,
+  createLogger: () => ({ info: jest.fn(), error: jest.fn(), debug: jest.fn(), warning: jest.fn() }),
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+
+// The row the two handlers move, and the ledger row the reversal removes.
+type Row = Record<string, any>;
+let row: Row;
+let ledger: Array<Record<string, any>>;
+let events: Array<Record<string, any>>;
+let updateAttempts: Array<Record<string, any>>;
+// Every call the handler made through the transaction client, by name, so a write that went
+// through the root client instead can be told apart rather than assumed.
+let calledInsideTransaction: string[];
+
+const matches = (where: any, subject: Row): boolean => {
+  for (const [key, value] of Object.entries(where ?? {})) {
+    if (key === "AND") {
+      if (!(value as any[]).every((arm) => matches(arm, subject))) return false;
+      continue;
+    }
+    if (key === "OR") {
+      if (!(value as any[]).some((arm) => matches(arm, subject))) return false;
+      continue;
+    }
+    if (value && typeof value === "object" && "isSet" in (value as any)) {
+      const present = subject[key] != null;
+      if ((value as any).isSet !== present) return false;
+      continue;
+    }
+    if (value === null) {
+      if (subject[key] != null) return false;
+      continue;
+    }
+    if (subject[key] !== value) return false;
+  }
+  return true;
+};
+
+jest.mock("@packages/libs/prisma", () => {
+  const db: any = {
+    // The version write answers the version it lands on: the writer compares that reply with
+    // the number it computed and refuses to report a version the row does not hold.
+    $runCommandRaw: jest.fn(async () => {
+      row.stateVersion = Number(row.stateVersion ?? 0) + 1;
+      return { value: { stateVersion: row.stateVersion } };
+    }),
+    order_events: {
+      findMany: jest.fn(async () => []),
+      findUnique: jest.fn(async () => null),
+      create: jest.fn(async (args: any) => {
+        events.push(args?.data ?? {});
+        return args?.data ?? {};
+      }),
+    },
+    orders: {
+      findUnique: jest.fn(async () => (row ? { ...row } : null)),
+      findFirst: jest.fn(async (args: any) => (row && matches(args?.where, row) ? { ...row } : null)),
+      updateMany: jest.fn(async (args: any) => {
+        updateAttempts.push(args);
+        if (!row || !matches(args?.where, row)) return { count: 0 };
+        for (const [key, value] of Object.entries(args?.data ?? {})) {
+          if (value && typeof value === "object" && "unset" in (value as any)) {
+            delete row[key];
+          } else {
+            row[key] = value;
+          }
+        }
+        return { count: 1 };
+      }),
+      update: jest.fn(async (args: any) => {
+        Object.assign(row, args?.data ?? {});
+        return { ...row };
+      }),
+    },
+    ledger_entries: {
+      findFirst: jest.fn(async (args: any) => {
+        const found = ledger.find((entry) => matches(args?.where, entry));
+        return found ? { ...found } : null;
+      }),
+      findMany: jest.fn(async (args: any) => ledger.filter((entry) => matches(args?.where, entry))),
+      create: jest.fn(async (args: any) => {
+        ledger.push(args?.data ?? {});
+        return args?.data ?? {};
+      }),
+      deleteMany: jest.fn(async (args: any) => {
+        const before = ledger.length;
+        ledger = ledger.filter((entry) => !matches(args?.where, entry));
+        return { count: before - ledger.length };
+      }),
+    },
+    shops: { findUnique: jest.fn(async () => ({ id: "shop-1", releaseDelayDays: 3 })) },
+    notifications: { create: jest.fn(async () => ({})) },
+    // The shop's guard row the reversal bumps. The real one upserts and answers the row it
+    // wrote; this answers the same shape, and the case below asserts the call was made from
+    // inside the transaction.
+    wallet_locks: { upsert: jest.fn(async () => ({ shopId: "shop-1", serial: 1 })) },
+    $transaction: jest.fn(),
+  };
+  // The transaction client is distinguishable from the root one on purpose. `transactionView`
+  // hands the callback a proxy that reads through to the same fixture, so a handler that wrote
+  // `prisma.` instead of `tx.` would leave every case green - the shape the reviewer pinned.
+  // Every call made through this proxy records that it went through the transaction, and the
+  // ledger delete is the call that has to be inside it.
+  const txHandle = transactionView(db);
+  const txProxy = new Proxy(txHandle, {
+    get(target: any, prop: string) {
+      const value = target[prop];
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        return new Proxy(value, {
+          get(inner: any, innerProp: string) {
+            const innerValue = inner[innerProp];
+            if (typeof innerValue !== "function") return innerValue;
+            return (...args: any[]) => {
+              calledInsideTransaction.push(`${prop}.${innerProp}`);
+              return innerValue(...args);
+            };
+          },
+        });
+      }
+      if (typeof value === "function") {
+        return (...args: any[]) => {
+          calledInsideTransaction.push(prop);
+          return value(...args);
+        };
+      }
+      return value;
+    },
+  });
+  db.$transaction.mockImplementation(async (fn: any) => fn(txProxy));
+  return { __esModule: true, default: db };
+});
+
+import { earningKeyOf, releaseAtOf } from "@packages/utils/seller-ledger";
+import {
+  updateDeliveryStatus,
+  reverseDeliveryStep,
+} from "../../apps/order-service/src/controllers/order";
+
+const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const deliver = async (deliveryStatus: string, now?: Date) => {
+  const res = makeRes();
+  const next = jest.fn();
+  await updateDeliveryStatus(
+    { params: { orderId: oid }, body: { deliveryStatus }, seller: { id: "seller-1" }, user: { id: "admin-1" } } as any,
+    res as any,
+    next
+  );
+  return { res, next };
+};
+
+const reverse = async (reason = "the parcel went back to the shop") => {
+  const res = makeRes();
+  const next = jest.fn();
+  await reverseDeliveryStep(
+    { params: { orderId: oid }, body: { reason }, user: { id: "admin-1" } } as any,
+    res as any,
+    next
+  );
+  return { res, next };
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  updateAttempts = [];
+  calledInsideTransaction = [];
+  events = [];
+  row = {
+    id: oid,
+    userId: "buyer-1",
+    shopId: "shop-1",
+    status: "Paid",
+    paymentMethod: "Credit Card",
+    deliveryStatus: "Out for Delivery",
+    fundsHeldBy: "platform",
+    // The money the delivery releases: a card order whose fee was recorded, so the ledger sync
+    // writes a real earning row for it rather than answering "unknown".
+    total: 200,
+    platformFeeMinor: 2000,
+    refundedMinor: 0,
+    stateVersion: 1,
+  };
+  ledger = [];
+});
+
+// The clock is the subject, so the case moves it: the two deliveries are an hour apart rather
+// than microseconds, and a release date that did not move would be a fact about the fixture.
+beforeEach(() => {
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "setTimeout", "queueMicrotask"] });
+  jest.setSystemTime(new Date("2026-12-20T09:00:00Z"));
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+describe("reversing a delivery step", () => {
+  it("moves the release clock back with the step, and re-arms it on the next delivery", async () => {
+    // The first delivery. The clock starts here.
+    const delivered = await deliver("Delivered");
+    expect(delivered.next).not.toHaveBeenCalled();
+    const firstDelivery = new Date(row.deliveredAt);
+    expect(firstDelivery).toBeInstanceOf(Date);
+    const firstRelease = releaseAtOf(row as any);
+    expect(firstRelease).toBeInstanceOf(Date);
+    // The earning row the delivery wrote: the wallet reads its date, not the order's.
+    expect(ledger.map((entry) => entry.idempotencyKey)).toContain(earningKeyOf(oid));
+    expect(ledger.find((entry) => entry.idempotencyKey === earningKeyOf(oid))?.availableAt).toBeInstanceOf(Date);
+
+    // The correction: the parcel never arrived.
+    const reversed = await reverse();
+    expect(reversed.next).not.toHaveBeenCalled();
+    expect(reversed.res.status).toHaveBeenCalledWith(200);
+    expect(row.deliveryStatus).toBe("Out for Delivery");
+    // The clock has no date to count from, which is the whole point: `releaseAtOf` answers null
+    // for an order that is not Delivered, and the dates it would have read are gone.
+    expect(row.deliveredAt).toBeNull();
+    expect(releaseAtOf(row as any)).toBeNull();
+    // And the earning row is gone, so nothing is left counting from the delivery being undone.
+    expect(ledger.map((entry) => entry.idempotencyKey)).not.toContain(earningKeyOf(oid));
+    // Inside the transaction, not beside it: the delete and the shop's guard row both went
+    // through the transaction client, which is what makes the removal and the claim one fact.
+    expect(calledInsideTransaction).toContain("ledger_entries.deleteMany");
+    expect(calledInsideTransaction).toContain("wallet_locks.upsert");
+    // The fact is in the log, with who did it and why.
+    const reversalEvent = events.find((event) => event.kind === "delivery_reverted");
+    expect(reversalEvent).toBeTruthy();
+    expect(reversalEvent?.actorType).toBe("admin");
+    expect(reversalEvent?.actorId).toBe("admin-1");
+    expect(reversalEvent?.data).toMatchObject({ from: "Delivered", to: "Out for Delivery" });
+    expect(String(reversalEvent?.data?.reason)).toContain("went back to the shop");
+
+    // The second delivery re-arms the clock from that moment rather than continuing from the
+    // one being undone. The clock is moved on before it so the two answers cannot be the same
+    // instant by accident: two hours later, the release is two hours later.
+    jest.setSystemTime(new Date(firstDelivery.getTime() + 2 * 60 * 60 * 1000));
+    const again = await deliver("Delivered");
+    expect(again.next).not.toHaveBeenCalled();
+    const secondDelivery = new Date(row.deliveredAt);
+    expect(secondDelivery).toBeInstanceOf(Date);
+    expect(secondDelivery.getTime()).toBe(firstDelivery.getTime() + 2 * 60 * 60 * 1000);
+    const secondRelease = releaseAtOf(row as any);
+    expect(secondRelease).toBeInstanceOf(Date);
+    expect(secondRelease!.getTime()).not.toBe(firstRelease!.getTime());
+    // The default hold, counted from the second delivery and not from the first.
+    expect(secondRelease!.getTime() - secondDelivery.getTime()).toBe(7 * DAY_MS);
+    jest.useRealTimers();
+  });
+
+  it("refuses when the order carries a refund, and names the refund rather than the step", async () => {
+    row.deliveryStatus = "Delivered";
+    row.deliveredAt = new Date(Date.now() - DAY_MS);
+    row.refundStatus = "manual_pending";
+
+    const { next, res } = await reverse();
+
+    expect(res.status).not.toHaveBeenCalledWith(200);
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/refund/i) })
+    );
+    // Nothing moved: the step, the dates and the log are as they were.
+    expect(row.deliveryStatus).toBe("Delivered");
+    expect(events).toEqual([]);
+  });
+
+  it("refuses when the seller's money for the delivery is already released", async () => {
+    row.deliveryStatus = "Delivered";
+    row.deliveredAt = new Date(Date.now() - 5 * DAY_MS);
+    ledger.push({
+      orderId: oid,
+      account: "seller",
+      entryType: "sale_earning",
+      direction: "credit",
+      amountMinor: 5000,
+      idempotencyKey: earningKeyOf(oid),
+      availableAt: new Date(Date.now() - DAY_MS),
+    });
+
+    const { next } = await reverse();
+
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/released/i) })
+    );
+    expect(row.deliveryStatus).toBe("Delivered");
+    expect(ledger).toHaveLength(1);
+  });
+
+  it("refuses a reversal with no reason, because the row has to say why", async () => {
+    row.deliveryStatus = "Delivered";
+    const { next } = await reverse("   ");
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/why/i) })
+    );
+    expect(row.deliveryStatus).toBe("Delivered");
+  });
+
+  it("refuses at the first step and on a status the ladder does not know", async () => {
+    row.deliveryStatus = "Ordered";
+    expect((await reverse()).next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/first delivery step/i) })
+    );
+
+    row.deliveryStatus = "Handed to a neighbour";
+    expect((await reverse()).next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/not a step this control knows/i) })
+    );
+  });
+
+  it("refuses an order that names no shop, rather than moving money without the barrier", async () => {
+    row.deliveryStatus = "Delivered";
+    row.deliveredAt = new Date();
+    row.shopId = null;
+
+    const { next } = await reverse();
+
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/could not find the shop/i) })
+    );
+    // Nothing moved and no lock was taken: the refusal is before the transaction, not inside it.
+    expect(row.deliveryStatus).toBe("Delivered");
+    expect(calledInsideTransaction).toEqual([]);
+  });
+
+  it("refuses a cancelled order", async () => {
+    row.deliveryStatus = "Delivered";
+    row.status = "Cancelled";
+    const { next } = await reverse();
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/cancelled/i) })
+    );
+  });
+
+  it("reverses one step at a time, so a delivered order cannot jump back to Ordered", async () => {
+    row.deliveryStatus = "Delivered";
+    row.deliveredAt = new Date();
+    await reverse();
+    expect(row.deliveryStatus).toBe("Out for Delivery");
+    await reverse();
+    expect(row.deliveryStatus).toBe("Shipped");
+  });
+});
