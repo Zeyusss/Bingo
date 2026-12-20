@@ -90,6 +90,15 @@ export type RepairResult = {
    * the receipt sweep's auto-confirm therefore holds as unpaid. Counted and warned, never
    * written: recording the cash is a person's act. */
   strandedCashOrders: number;
+  /** Remitted cash orders the cash arm selected whose sync answered `no-earning-to-write`:
+   * the courier's cash is recorded and the order has not reached Paid and Delivered, so the
+   * writer refuses and nothing is written. Counted and warned, never rewritten.
+   *
+   * Before this counter existed the population was invisible in a particular way: the arm
+   * selected it every run, `examined` counted it, and `examined` also counts the healthy skips -
+   * an order that already has its earning, one that is not cash at all - so the rows were
+   * counted as examined and never as themselves (row 2262). */
+  cannotEarnCashOrders: number;
   /** Orders whose read or write threw. One bad order no longer stops the pass. */
   errors: number;
 };
@@ -171,10 +180,16 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     unremittedEarnings: 0,
     unknownDirectionRows: 0,
     strandedCashOrders: 0,
+    cannotEarnCashOrders: 0,
     moneyRowsWithNoOrder: 0,
     errors: 0,
   };
   const counters = { errors: 0 };
+
+  // The orders this arm selected whose writer refused because the order cannot earn yet. Named
+  // rather than merely counted: the ids are what a person needs to find the order whose cash was
+  // recorded and which never moved to Paid.
+  const cannotEarn: string[] = [];
 
   // 1. Remitted cash orders whose earning row is missing, of any age. The bounds this
   // arm does have - the settle skip - live in the filter module with the reason.
@@ -196,6 +211,11 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
           const before = await totalsFor(order.id);
           if (before.hasEarning) return;
           const sync = await syncSellerLedgerForOrder(order.id);
+          // The sync answers the reason it wrote nothing, and the cash arm is the one caller that
+          // can use it: the where selects a remitted order, so `no-earning-to-write` here means
+          // the remittance is recorded and the order is not Paid and Delivered. The reason was
+          // already being returned and thrown away - `countWhatTheSyncWrote` reads `written` only.
+          if (sync.earningWhy === "no-earning-to-write") cannotEarn.push(String(order.id));
           // Counted from the keys this call created, not from the difference between two
           // reads. A concurrent writer's row moves that difference while this run wrote
           // nothing, so two sweeps racing each reported the other's repair; a writer that
@@ -207,6 +227,14 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
       );
     },
   );
+
+  result.cannotEarnCashOrders = cannotEarn.length;
+  if (result.cannotEarnCashOrders > 0) {
+    const shown = cannotEarn.slice(0, 10);
+    logger.warning(
+      `[seller-ledger] ${result.cannotEarnCashOrders} remitted cash order(s) have no earning row and cannot earn yet: the courier's cash is recorded and the order has not reached Paid and Delivered, so the writer refuses. Not written here - the order has to move before it can earn: ${shown.join(", ")}${cannotEarn.length > shown.length ? `, and ${cannotEarn.length - shown.length} more` : ""}.`,
+    );
+  }
 
   // 2. Delivered card orders whose earning row is missing. A card order earns on the
   // delivery transition, so a sync that threw there leaves nothing behind and no later
@@ -643,6 +671,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     result.unremittedEarnings ||
     result.unknownDirectionRows ||
     result.strandedCashOrders ||
+    result.cannotEarnCashOrders ||
     result.errors
   ) {
     logger.info(`[seller-ledger] repair pass: ${JSON.stringify(result)}`);
