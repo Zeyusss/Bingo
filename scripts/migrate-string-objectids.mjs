@@ -44,11 +44,31 @@ import { DEFAULT_BASELINE, isAddressableId, readBaseline, rowsFrom, verdict, ver
 const prisma = new PrismaClient();
 
 /** The columns that carry an ObjectId, and the field a person recognises the row by. */
+// The same nine columns check-objectid-columns.mjs reports, because a report a person cannot act on
+// is half a tool: the guard was widened to the case's other references and the two collections' own
+// `_id` on 20 December, and a string in any of them is the same invisible-row problem one level
+// down. The two `_id` entries carry no owner on purpose - a row whose own id is a string cannot be
+// addressed as an ObjectId, so it is reported as unaddressable and left to a person, which is what
+// the guard's own header says about that column.
+//
+// A null owner is safe only because those two entries never reach the owner lookup: `ownerExists`
+// reads the owner's collection and builds its skip sentence with `owner.slice(0, -1)`, so a null
+// there throws rather than reporting. A tenth entry with a null owner, or a reference column that
+// can arrive without an owner, would crash the run instead of listing the row - give it an owner
+// collection, or teach the lookup the null before adding it.
 const COLUMNS = [
   { collection: "order_events", column: "orderId", label: "kind", owner: "orders" },
   { collection: "order_cases", column: "orderId", label: "status", owner: "orders" },
   { collection: "orders", column: "userId", label: "orderNumber", owner: "users" },
   { collection: "orders", column: "shopId", label: "orderNumber", owner: "shops" },
+  // The case's own references. A string in any of these makes the case invisible to the reads that
+  // join it to its buyer, its shop or its help request.
+  { collection: "order_cases", column: "userId", label: "status", owner: "users" },
+  { collection: "order_cases", column: "shopId", label: "status", owner: "shops" },
+  { collection: "order_cases", column: "helpRequestId", label: "status", owner: "help_requests" },
+  // The row's own id: reported, never converted.
+  { collection: "orders", column: "_id", label: "orderNumber", owner: null },
+  { collection: "order_cases", column: "_id", label: "status", owner: null },
 ];
 
 const BACKUPS = "objectid_migration_backups";

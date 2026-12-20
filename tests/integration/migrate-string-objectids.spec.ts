@@ -454,9 +454,12 @@ describe("apply, revert, apply, revert", () => {
 // That is the half of this defect that fails quietly - nothing looks broken, a list is just short -
 // so it is the half worth proving against the real client rather than against the report's count.
 //
-// The migration covers all four columns in one pass; these cases seed the two the marketplace reads
-// through, and the typed read is the assertion: before the migration the order is not there, after
-// it is, and after a revert it is not again.
+// The migration covers every column the guard reports, in one pass; these cases seed the two the
+// marketplace reads through, and the typed read is the assertion: before the migration the order is
+// not there, after it is, and after a revert it is not again. tests/unit/objectid-guard-and-repair-
+// agree.spec.ts pins that "every column the guard reports" is the same nine for both scripts, so a
+// widening on one side without the other reds there rather than showing up as a repair that reports
+// rows it cannot fix.
 describe("the columns an order is seen through", () => {
   const USER_ID = "0123456789abcdef0123458a";
   const SHOP_ID = "0123456789abcdef0123458b";
