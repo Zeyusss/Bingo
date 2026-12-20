@@ -368,7 +368,14 @@ describe("getRefundsNeedingAttention", () => {
     // Both of these ask `isSet: false` - the absence side of the chargeback pair, spelled by `unset()`.
     // The side that asks for a value uses `not: null` and appears in no clause here, which is the
     // point: nothing in this filter asks "is set" any more.
-    expect(isSetFieldsIn(where).sort()).toEqual(["chargebackLostAt", "chargebackLostMinor"]);
+    // `chargebackLossClosedAt` joins them for the same reason and in the same spelling: `unset()`
+    // asks the absence side, so a closed row leaves this arm. The rule above is untouched - it is
+    // `isSet: true` that lies, and `isSet: false` is the honest half of the same pair.
+    expect(isSetFieldsIn(where).sort()).toEqual([
+      "chargebackLossClosedAt",
+      "chargebackLostAt",
+      "chargebackLostMinor",
+    ]);
     // The owed-refund statuses, minus the orders the bank already took the money
     // back on: a lost chargeback is recorded on the order and carried in the ledger,
     // so a row here would ask a person to send money that is not owed. Both loss
@@ -399,8 +406,9 @@ describe("getRefundsNeedingAttention", () => {
       refundStatus: "pending",
       refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
       // Row 1298: a row a person closed on its recorded loss leaves this arm. The close keeps the
-      // status pending, so the stamp is the only thing on the row that says it is done.
-      chargebackLossClosedAt: null,
+      // status pending, so the stamp is the only thing on the row that says it is done. `unset`,
+      // not a bare null, because a null filter never matches a row that has not carried the column.
+      AND: [{ OR: [{ chargebackLossClosedAt: null }, { chargebackLossClosedAt: { isSet: false } }] }],
     });
     expect(REFUND_QUEUE_STATUSES).toEqual(["manual", "manual_pending"]);
     // Two lists, and the difference between them is one state whose meaning differs. The
@@ -442,7 +450,7 @@ describe("getRefundsNeedingAttention", () => {
       refundStatus: "pending",
       refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
       // Row 1298's clause, on the arm it belongs to; the case exclusion is what this case is about.
-      chargebackLossClosedAt: null,
+      AND: [{ OR: [{ chargebackLossClosedAt: null }, { chargebackLossClosedAt: { isSet: false } }] }],
       id: { notIn: ["order-refused"] },
     });
     // The case-driven arm is untouched: a decision that grants a refund still lists.
@@ -485,7 +493,7 @@ describe("getRefundsNeedingAttention", () => {
       refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
       // Row 1298's clause is not an exclusion the case list adds: it belongs to the arm itself,
       // and it is here in the case that says "no exclusion" so the two cannot be confused.
-      chargebackLossClosedAt: null,
+      AND: [{ OR: [{ chargebackLossClosedAt: null }, { chargebackLossClosedAt: { isSet: false } }] }],
     });
   });
 

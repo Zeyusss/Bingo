@@ -5,12 +5,6 @@
       "field": "needsReconciliationAt",
       "fnHash": "4d3411e048adbbfe",
       "reason": "The loss claim's compare-and-set, where the same transaction writes every column of the row above this clause, so needsReconciliationAt is present on that row - possibly as an explicit null - and matching an explicit null is the intent. It would be wrong if a row could reach this claim without the close having written that column: the claim would then match nothing and the loss would go unrecorded. Reviewing that means reading the close's write, not this line."
-    },
-    {
-      "file": "apps/order-service/src/controllers/order/orders.ts",
-      "field": "chargebackLossClosedAt",
-      "fnHash": "3fa0a35aa73064d3",
-      "reason": "The close arm's compare-and-set. A null here means null OR absent, and on this column that is exactly the set the close has to win against: every row written before the column existed carries no field at all, so a where of { isSet: true, equals: null } would exclude every one of them and let a second press through on precisely the rows the stamp was added to protect. Absence is the unstamped state and absence includes a row that predates the column; the close must win against both. Two admins pressing at once both pass the read above this write, and only the first finds the row still unstamped, so the concurrency lives in this clause rather than in the check. It would be wrong if a row could be closed without this field being written by the same statement - the stamp is written by this write and by nothing else, so a row that is closed carries it and a row that is not carries nothing. If a future cut ever adds a path that clears the stamp, this declaration must be re-read."
     }
   ]
 }

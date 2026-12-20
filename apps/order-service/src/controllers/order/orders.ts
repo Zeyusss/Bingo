@@ -6999,9 +6999,14 @@ export const getRefundsNeedingAttention = async (
           refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
           // A row a person already closed on its recorded loss is done: the close stamps this and
           // leaves the status pending on purpose, so without the clause the row came straight back
-          // with its button and invited a second press. `not: null` and not `isSet`: the clear
-          // shapes in this tree write an explicit null, and the arm would then keep listing them.
-          chargebackLossClosedAt: null,
+          // with its button and invited a second press.
+          //
+          // `unset`, not `chargebackLossClosedAt: null`. A bare null filter matches nothing on Mongo
+          // for a row where the field was never written, and every row that predates this column is
+          // exactly that - the integration flow that seeds a stuck pending refund on a fresh
+          // database caught it, naming the row that had vanished from the queue. `unset` is the
+          // two-arm OR this tree already uses for every optional column, for this reason.
+          AND: [unset("chargebackLossClosedAt")],
           // The same exclusion as the arm above, because the same defect sits here: a
           // refund the provider may still be sending that a case then refused is not
           // work for a person either, and this arm reads the order's status alone just
@@ -7963,10 +7968,13 @@ export const settleManualOrderRefund = async (
           where: {
             id: orderId,
             refundStatus: order.refundStatus as string,
-            AND: pricedAsRead,
             // The claim on the close arm, in the write's own filter: two admins pressing at once
-            // both pass the read above, and only the first finds the row still unstamped.
-            ...(closesAsChargebackLoss ? { chargebackLossClosedAt: null } : {}),
+            // both pass the read above, and only the first finds the row still unstamped. `unset`
+            // for the same reason as the queue's clause: a bare null never matches a row that has
+            // not carried the column, which is every row this close is for.
+            ...(closesAsChargebackLoss
+              ? { AND: [...pricedAsRead, unset("chargebackLossClosedAt")] }
+              : { AND: pricedAsRead }),
           },
           data: {
             // Row 1298: a row closed because the bank already returned the money keeps the refund
