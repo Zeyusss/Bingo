@@ -11,20 +11,22 @@
 // is not in that list.
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
+import { checkoutPaymentMethods } from "@packages/utils/payment-method";
 import PaymentMethodsPanel from "../../apps/user-ui/src/shared/components/cart/PaymentMethodsPanel";
 
-const html = renderToStaticMarkup(React.createElement(PaymentMethodsPanel));
+// Row 325: the panel draws what the route's server component read. The flag on is the shape the
+// cases below were written against; the off case is at the end of the file.
+const html = renderToStaticMarkup(React.createElement(PaymentMethodsPanel, { cashEnabled: true }));
 
 // Methods a buyer can be told about only if checkout takes them.
 const NOT_OFFERED = ["PayPal", "Apple Pay", "Google Pay", "Amazon Pay"];
 
 it("names every method checkout offers", () => {
-  for (const method of CHECKOUT_PAYMENT_METHODS) {
+  for (const method of checkoutPaymentMethods(true)) {
     expect(html).toContain(method.label);
   }
   // Both paths are named: card and cash.
-  expect(CHECKOUT_PAYMENT_METHODS.map((method) => method.id)).toEqual([
+  expect(checkoutPaymentMethods(true).map((method) => method.id)).toEqual([
     "card",
     "cash",
   ]);
@@ -66,4 +68,12 @@ it("scopes the refund route to the report the buyer can actually make", () => {
   expect(html).toContain("report the problem from the order page");
   expect(html).not.toContain("open a case from the order");
   expect(html).not.toMatch(/within \d+ days/i);
+});
+
+it("names only the card when the deploy has cash off", () => {
+  // Row 325: a deploy with ENABLE_COD=false refuses cash at the last step, so the panel must not
+  // offer it. This is the case a wrapper that forgot to pass the flag fails.
+  const off = renderToStaticMarkup(React.createElement(PaymentMethodsPanel, { cashEnabled: false }));
+  expect(off).toContain("Card payment (Stripe)");
+  expect(off).not.toContain("Cash on delivery");
 });
