@@ -23,6 +23,14 @@ jest.mock("@packages/libs/job-runs", () => ({
   runningHeartbeatOf: jest.requireActual("@packages/libs/job-runs").runningHeartbeatOf,
 }));
 jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn().mockResolvedValue(true) }));
+// The job claims its reminder-failure notice in Redis now, so the module graph carries a real
+// ioredis client unless one is stood in for. It retries a refused connection with backoff, which
+// does not fail the spec - it hangs it, and the hang reads as a slow suite rather than as a
+// missing double.
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { set: jest.fn().mockResolvedValue("OK"), get: jest.fn(), del: jest.fn() },
+}));
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
