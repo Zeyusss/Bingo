@@ -400,7 +400,16 @@ export function refundReason(order: RefundQueueRow): string {
     // it there: a number the code computed from the order and a number a person typed are the same
     // digits, and only one of them is a claim about what the buyer is owed rather than an
     // arithmetic over what the order says.
-    return "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. There is no separate provider check on this row: the settle route asks the provider before it saves anything, and refuses if a refund is already on its way. So record it only if you have already paid the buyer by hand.";
+    // The row renders a "Check provider refund" control only when it has a payment intent to ask
+    // about (`canConfirmProvider`, RefundsTable). Saying the control is absent on a row that shows
+    // it, and promising it on a row that does not, are both false - so the sentence follows the
+    // row. What does not vary is the safeguard: record only a payout already made by hand, because
+    // the transfer is the person's and nothing here sends one.
+    const figure =
+      "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports.";
+    return order.canConfirmProvider
+      ? `${figure} Use "Check provider refund" first: it asks the provider and writes nothing. Then record here only a payout you have already made by hand.`
+      : `${figure} There is no provider refund to check on this row, so the settle route asks the provider itself before it saves anything and refuses if a refund is already on its way. Record it only if you have already paid the buyer by hand.`;
   }
   if (order.settleKind === "confirm_provider_first") {
     // Two writers park a row here and neither knows what the provider did: a refund
