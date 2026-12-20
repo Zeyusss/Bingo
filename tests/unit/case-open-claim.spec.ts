@@ -350,7 +350,9 @@ it("answers 409 when the winner claimed the order through the buyer's other ask"
   // ask - tells the buyer their case was filed when it was not.
   const message = String(res.json.mock.calls[0][0].message);
   expect(message).toContain("already has a case open");
-  expect(message).toContain("opened on 2026-12-10");
+  // The marketplace's day, not the UTC one: the fixture opens at 09:00Z, which is 11:00 in Cairo
+  // on the same day, and `formatDay` is the reader every other day on Bingo goes through.
+  expect(message).toContain("opened on 10 Dec 2026");
   expect(message).toContain("were not attached to it");
   expect(remove).toHaveBeenCalledWith("f1");
   // The read this test is about, not the eligibility read above it: only the conflict
