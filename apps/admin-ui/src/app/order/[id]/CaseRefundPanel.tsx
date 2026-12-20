@@ -6,6 +6,7 @@ import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { stepUpPrompt, withStepUp } from '../../../utils/adminStepUp';
 import { formatEgp } from "@/utils/format-currency";
 import { toMinorUnits } from "@packages/utils/currency";
+import { PAYOUT_NOTE_MIN_CHARS, payoutNoteIsASentence } from "@packages/utils/case-note";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 import { caseRefusalCopy, splitRefusalText } from "./case-refusal-copy";
 import { caseHandRefundPrice, type CaseHandRefundPrice } from "@packages/utils/order-status";
@@ -1998,6 +1999,81 @@ export default function CaseRefundPanel({
           </div>
         )}
 
+        {/* The declare control comes first, above the settle field, because the field on screen
+            has to belong to the button you are about to press. It used to sit below: the settle
+            reference was visible before anything was pressed, directly above both buttons, and the
+            declare arm's note only appeared after its own press - so someone who came to declare a
+            non-payout could type a bank reference, press the button, and watch the field become
+            irrelevant while the note they now needed was empty. The two arms are now read in the
+            order they are used. */}
+        {/* A hand payout made outside this screen writes nothing at all - no ledger key, no
+            settled marker, no status - so a decided case can sit here with the money already
+            gone and every guard reading a clean order. The reopen guard refuses to let this
+            order move until somebody says which it was; this is that answer, and it is the
+            only one that neither pays the buyer again nor throws the decision away. */}
+        {waiting && row.handPayoutOverdueAt && (
+          <div className="mt-4">
+            {declaredNote ? (
+              <p className="text-sm text-green-400" role="status">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4" /> {declaredNote}
+                </span>
+              </p>
+            ) : declaring ? (
+              <div className="rounded-lg border border-gray-600 bg-gray-900/60 p-4">
+                <label htmlFor="no-payout-note" className="block text-sm font-semibold text-gray-300 mb-1">
+                  What you checked, and why no payout was recorded
+                </label>
+                <input
+                  id="no-payout-note"
+                  value={noPayoutNote}
+                  onChange={(e) => setNoPayoutNote(e.target.value)}
+                  // Measured, not guessed: the field is sm:w-96 (384px) less px-3 (24) and the 2px
+                  // border, 358px of usable width, and the first string here -
+                  // "Bank statement and the provider's refund list, both show nothing" - clipped at
+                  // "refund lis" in the rendered panel. This one is the same length class as the
+                  // settle reference's placeholder beside it, which measures 287.6px.
+                  placeholder="Bank statement and provider list"
+                  className="block w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-3"
+                />
+                <p className="text-xs text-gray-400 mb-3">
+                  This records that you looked and found no payout for this decision. Say where you
+                  looked and what you found - at least {PAYOUT_NOTE_MIN_CHARS} characters, the same
+                  sentence the route asks for. It does not cancel the decision, close the case or move
+                  any money, and the question comes back in a day if nothing is recorded.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={declareNoPayout}
+                    disabled={posting || !payoutNoteIsASentence(noPayoutNote)}
+                    className="px-4 py-2 rounded-md border border-gray-500 text-gray-100 hover:bg-gray-700 disabled:opacity-60 flex items-center gap-2"
+                  >
+                    {posting && <Loader2 className="animate-spin w-4 h-4" />}
+                    Declare that no payout was recorded
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeclaring(false)}
+                    disabled={posting}
+                    className="px-4 py-2 rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDeclaring(true)}
+                className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700"
+              >
+                No payout was recorded
+              </button>
+            )}
+            {refusalIn("declare")}
+          </div>
+        )}
         {(closeOnly || (waiting && payableMinor !== null)) && (
           <>
             <label htmlFor="settle-reference" className="block text-sm font-semibold text-gray-300 mb-1">
@@ -2074,73 +2150,6 @@ export default function CaseRefundPanel({
           </>
         )}
 
-        {/* A hand payout made outside this screen writes nothing at all - no ledger key, no
-            settled marker, no status - so a decided case can sit here with the money already
-            gone and every guard reading a clean order. The reopen guard refuses to let this
-            order move until somebody says which it was; this is that answer, and it is the
-            only one that neither pays the buyer again nor throws the decision away. */}
-        {waiting && row.handPayoutOverdueAt && (
-          <div className="mt-4">
-            {declaredNote ? (
-              <p className="text-sm text-green-400" role="status">
-                <span className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4" /> {declaredNote}
-                </span>
-              </p>
-            ) : declaring ? (
-              <div className="rounded-lg border border-gray-600 bg-gray-900/60 p-4">
-                <label htmlFor="no-payout-note" className="block text-sm font-semibold text-gray-300 mb-1">
-                  What you checked, and why no payout was recorded
-                </label>
-                <input
-                  id="no-payout-note"
-                  value={noPayoutNote}
-                  onChange={(e) => setNoPayoutNote(e.target.value)}
-                  // Measured, not guessed: the field is sm:w-96 (384px) less px-3 (24) and the 2px
-                  // border, 358px of usable width, and the first string here -
-                  // "Bank statement and the provider's refund list, both show nothing" - clipped at
-                  // "refund lis" in the rendered panel. This one is the same length class as the
-                  // settle reference's placeholder beside it, which measures 287.6px.
-                  placeholder="Bank statement and provider list"
-                  className="block w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-3"
-                />
-                <p className="text-xs text-gray-400 mb-3">
-                  This records that you looked and found no payout for this decision. It does not
-                  cancel the decision, close the case or move any money, and the question comes back
-                  in a day if nothing is recorded.
-                </p>
-                <div className="flex flex-wrap gap-3">
-                  <button
-                    type="button"
-                    onClick={declareNoPayout}
-                    disabled={posting || noPayoutNote.trim().length < 3}
-                    className="px-4 py-2 rounded-md border border-gray-500 text-gray-100 hover:bg-gray-700 disabled:opacity-60 flex items-center gap-2"
-                  >
-                    {posting && <Loader2 className="animate-spin w-4 h-4" />}
-                    Declare that no payout was recorded
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeclaring(false)}
-                    disabled={posting}
-                    className="px-4 py-2 rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setDeclaring(true)}
-                className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700"
-              >
-                No payout was recorded
-              </button>
-            )}
-            {refusalIn("declare")}
-          </div>
-        )}
 
         {recorded && (
           <div className="text-sm text-green-400">

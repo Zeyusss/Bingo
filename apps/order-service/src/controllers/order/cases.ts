@@ -35,7 +35,7 @@ export { orderReturnWindowDays } from "../../utils/order-support";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
-import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT, CASE_NOTE_TOO_SHORT_TO_OPEN } from "@packages/utils/case-note";
+import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT, CASE_NOTE_TOO_SHORT_TO_OPEN, PAYOUT_NOTE_TOO_SHORT, payoutNoteIsASentence } from "@packages/utils/case-note";
 import {
   CASE_NOTE_ACCEPTING_STATUSES,
   isCaseNoteRefusedStatus,
@@ -2613,12 +2613,11 @@ export const declarePayoutNotRecorded = async (req: Request, res: Response) => {
   try {
     const adminId = String((req as any).user?.id);
     const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
-    if (note.length < 3) {
-      return sendApiError(
-        res,
-        400,
-        "Say in a sentence why no payout was recorded, so the next person can see what was checked. Nothing was declared.",
-      );
+    // The same rule the panel enables the button with, from one module: the refusal asks for a
+    // sentence, and this is what a sentence means here. Three characters was the client's gate and
+    // this check copied it, so "ok." recorded a declaration nobody could act on.
+    if (!payoutNoteIsASentence(note)) {
+      return sendApiError(res, 400, PAYOUT_NOTE_TOO_SHORT);
     }
     const orderCase = await prisma.order_cases.findUnique({ where: { id: String(req.params.id) } });
     if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
