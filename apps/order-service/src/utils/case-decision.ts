@@ -103,6 +103,16 @@ const CLAIM_TTL_SECONDS = 60;
 // coupled to STRIPE_TIMEOUT_MS and STRIPE_MAX_RETRIES: if either grows, so must it.
 const PROVIDER_CLAIM_MS = 2 * 60 * 1000;
 const DECIDED_MARKER_SECONDS = 86_400;
+/**
+ * The value the finished decision leaves on the case's claim key.
+ *
+ * Named because two places now depend on the spelling: the write that leaves it, and the claim
+ * refusal that reads it back to tell a decision in flight from one that finished. A second literal
+ * is how those two drift apart, and the failure would be silent - the refusal would go back to
+ * calling a finished decision "in progress".
+ */
+const DECIDED_MARKER = "decided";
+
 
 /**
  * The buyer hears what their own case decided.
@@ -1816,6 +1826,29 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // cannot clear the claim a later caller took.
   const claim = await claimLease(claimKey(input.caseId), CLAIM_TTL_SECONDS * 1000);
   if (!claim) {
+    // Two different facts hold this key, and telling them apart is the whole point of reading it
+    // back. A live claim is a decision in flight, which lasts CLAIM_TTL_SECONDS. The decided
+    // marker is the breadcrumb a finished decision leaves for DECIDED_MARKER_SECONDS, and a case
+    // reopened inside that window carries it while `decidedAt` is already null - so the caller was
+    // told a decision was being processed when nobody was processing one. The marker's own write
+    // says nothing reads its value; this is the reader that now does.
+    let held = "";
+    try {
+      held = String((await redis.get(claimKey(input.caseId))) ?? "");
+    } catch {
+      // Unreadable is not "in progress": the refusal below stays the same either way, and the
+      // claim is still the guard. Nothing is decided on a guess.
+      held = "";
+    }
+    if (held === DECIDED_MARKER) {
+      return {
+        ok: false,
+        code: 409,
+        reason: "recently_decided",
+        message:
+          "This case was decided recently, and a decision recorded here is not one in progress. A decided case cannot be decided again: it has to be reopened first, and reopening is what makes it decidable.",
+      };
+    }
     return {
       ok: false,
       code: 409,
@@ -3257,7 +3290,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // are the case row, the order and the ledger row, all in Mongo. Nothing a person has to
   // repair, against a false failure on a money screen.
   try {
-    await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
+    await redis.set(claimKey(input.caseId), DECIDED_MARKER, "EX", DECIDED_MARKER_SECONDS);
   } catch (markerError: any) {
     logger.error(
       `Case ${input.caseId} was decided and recorded, but the decided marker could not be written: ${markerError?.message || markerError}. Nothing needs repairing: the case, the order and the ledger row carry the decision.`,
