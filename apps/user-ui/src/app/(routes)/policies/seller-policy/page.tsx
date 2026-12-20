@@ -190,7 +190,7 @@ Any use of Messages to harass other members is strictly prohibited. Similarly, M
 Forums and Teams are public spaces provided by Bingo where sellers can connect, but there are communication standards that must be followed.<br/>
 </li>
 <li><strong className="text-[18px] text-gray-700 font-semibold">3-Communicating Cancellations</strong><br/>
-If you are unable to complete a transaction, you must notify the buyer via Messages and cancel the transaction. If the buyer already submitted payment, you must issue a full refund. You are encouraged to keep proof of any refunds in the event a dispute arises.
+If you are unable to complete a transaction, notify the buyer via Messages so they can cancel the order from their side, or ask the operator to cancel it. If the buyer already submitted payment, tell the buyer and the operator; the refund is issued when the order is cancelled. You are encouraged to keep proof of any refunds in the event a dispute arises.
 </li>
 </ol>
 </li>
