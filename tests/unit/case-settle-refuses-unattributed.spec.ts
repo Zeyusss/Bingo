@@ -55,9 +55,13 @@ jest.mock("@packages/libs/redis", () => ({
   default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
 }));
 
-jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
-  resolveProvider: jest.fn(),
-}));
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => {
+  // Only the provider lookup is faked. Every other member is the shipped one, so a test cannot
+  // pass against a rule the tree no longer has - which is what a hand-written factory did here
+  // until a production import (handPayableWithoutRead) landed on a hole in it.
+  const actual = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+  return { ...actual, resolveProvider: jest.fn() };
+});
 
 jest.mock("../../apps/order-service/src/utils/payment-capture", () => ({
   captureStateAtProvider: jest.fn(async () => "captured"),
