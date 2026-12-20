@@ -72,6 +72,7 @@ import {
   refundedMinorRefusal,
   refundStatusPromotion,
   settledMarkerFor,
+  settledRefundRecord,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
 import { recordOrderEventIn } from "./order-events";
@@ -659,6 +660,15 @@ export const settleManualRefund = async (input: {
   // answers, which is pinned in payment-drift-holds-case.spec.ts so the order is a decision rather
   // than an accident of where the two reads live.
   const providerPaidThisRefund = String(order.refundStatus ?? "").trim() === "refunded";
+  // The provider's own ids for the refunds it has already paid back, when it says the whole of
+  // this order's share is back. Held out of the block below because the answer is not a refusal:
+  // it is the close this route performs, in the same arm an order that already reads `refunded`
+  // takes. The charge.refunded door leaves a row a case holds alone - its raise refuses the
+  // status and the allocation's promotion refuses it too, both saying that row's status is the
+  // case's to close - so without this arm the case it holds can never be closed: this route
+  // refuses on the provider's answer and the sentence it refuses with names a close nothing
+  // offers. That is a case stuck at `manual_pending` with the buyer's money already back.
+  let providerSettledIds: string[] | null = null;
   if (order.paymentIntentId && !providerPaidThisRefund) {
     let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
     try {
@@ -670,11 +680,17 @@ export const settleManualRefund = async (input: {
         total: order.total ?? 0,
       });
       providerState = reading.state;
+      if (reading.state === "succeeded") providerSettledIds = reading.refundIds;
     } catch {
       // Unknown is not "none": nothing is recorded on a guess.
       providerState = "unknown";
     }
-    if (providerState !== "none") {
+    // "succeeded" is an answer this route acts on rather than refuses, and it is the only one
+    // that is: `inflight` means the money is still moving, and `unknown` covers every shape the
+    // read could not tie to this order, so both fail closed. `succeeded` says the order's whole
+    // share has already gone back, which is the one state a hand payout cannot be recorded in and
+    // a close can.
+    if (providerState !== "none" && providerState !== "succeeded") {
       return {
         ok: false,
         code: 409,
@@ -940,7 +956,7 @@ export const settleManualRefund = async (input: {
       };
       return;
     }
-    if (fresh?.refundStatus === "refunded") {
+    if (fresh?.refundStatus === "refunded" || providerSettledIds) {
       // The money is already back with the buyer, so a hand payout here would pay
       // them twice. The charge.refunded webhook closes a fully settled refund over a
       // case's row on purpose - the money is back, and leaving the row to the case
@@ -979,6 +995,42 @@ export const settleManualRefund = async (input: {
         }
       }
       closedWithoutPayout = paidByHand ? "hand_payout_recorded" : "provider_refund";
+      if (!paidByHand && providerSettledIds) {
+        // The row this arm reached through the provider's answer, rather than through an order
+        // that already reads `refunded`: the door refused to write it (a case holds it), so the
+        // figure the provider settled and the status that goes with it are written here, by the
+        // route that owns the row. Without this the order keeps a `manual_pending` token and a
+        // settled marker of 0 while the buyer's money is back and the case is closed - the stale
+        // token every other reader of this column prices against.
+        //
+        // `settledRefundRecord` is the shape the four provider-close sites already write, so this
+        // is not a fifth spelling of "settled": the figure is the order's own share, the marker
+        // lands on it, the base is 0 (the money arrived here, not before the decision), and the
+        // provider's ids ride along so a later failure can take its money back off.
+        const settled = settledRefundRecord(order as any, now, providerSettledIds);
+        const written = await tx.orders.updateMany({
+          // Guarded on the figure this transaction read, like every other write here: a row that
+          // moved between the read and this write is not this close's to overwrite.
+          where: {
+            id: orderCase.orderId,
+            ...sameNumberAsRead("refundedMinor", fresh?.refundedMinor),
+          },
+          data: {
+            ...settled,
+            // Named rather than left inside the descriptor's spread: a status that arrives as a
+            // spread is a non-write to the one-writer census and an unprovable pair to the count
+            // guard, so the column would be watched by neither instrument. The two guards that do
+            // watch it are the reason this line is spelled out.
+            refundStatus: "refunded",
+            updatedAt: now,
+          },
+        });
+        if (written?.count !== 1) {
+          throw new Error(
+            "the order this case belongs to is no longer in the state this close read, so nothing was settled",
+          );
+        }
+      }
       // One sentence for the reference and the event, because for a seller the
       // reference is stripped out of the case while the events are not: the note is
       // the only place they read what closed it. A settled case also leaves the open

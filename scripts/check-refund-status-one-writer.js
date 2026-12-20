@@ -266,6 +266,15 @@ const ALLOW = [
   {
     rule: "RS1",
     file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "settleManualRefund",
+    stmt:
+      "const written = await tx.orders.updateMany({ // Guarded on the figure this transaction read, like every other write here: a row that // moved between the read and this write is not this close's to overwrite. where: { id: orderCase.orderId, ...sameNumberAsRead(\"refundedMinor\", fresh?.refundedMinor), }, data: { ...settled, // Named rather than left inside the descriptor's spread: a status that arrives as a // spread is a non-write to the one-writer census and an unprovable pair to the count // guard, so the column would be watched by neither instrument. The two guards that do // watch it are the reason this line is spelled out. refundStatus: \"refunded\", updatedAt: now, }, });",
+    reason:
+      "Closes a case on a refund the payment provider has already paid back: the where pins the figure this transaction read, and the status goes in the same statement as the settled figure and the provider's refund ids, so the order stops carrying a manual_pending token under money that is already back with the buyer. The status is spelled here rather than left inside settledRefundRecord's spread because a spread status is a non-write to this census. A row that moved under the close matches nothing and the close throws, so the case stays where a person can see it rather than half-written.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/case-decision.ts",
     fn: "decideCase",
     stmt:
       "const cleared = await tx.orders.updateMany({ where: { id: existing.orderId, refundStatus: refundStatusRead }, data: { refundStatus: null }, });",

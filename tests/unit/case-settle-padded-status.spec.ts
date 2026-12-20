@@ -19,6 +19,10 @@ jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0), aggregateRaw: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    // The payment-level drift, read inside the transaction for any row that names a payment
+    // intent: a card order reaches it, so a double without it throws rather than answering "no
+    // drift". The case that wants a drift stamps its own answer.
+    payment_drifts: { findUnique: jest.fn(async () => null) },
     case_events: { create: jest.fn() },
     // The settle appends its `refund_settled` to the ORDER's log too (row 2657), so this transaction
     // answers the writer's reads and the version mover.
@@ -177,6 +181,9 @@ beforeEach(() => {
   db.__tx.order_cases.update.mockResolvedValue({});
   db.__tx.case_events.create.mockResolvedValue({});
   db.__tx.ledger_entries.create.mockResolvedValue({});
+  // `handPayoutRecordedForOrder` reads this handle and counts anything that is not null as a
+  // payout, so a bare jest.fn() answering undefined claimed one on every row.
+  db.__tx.ledger_entries.findFirst.mockResolvedValue(null);
   db.ledger_entries.findFirst.mockResolvedValue(null);
   mockRefundAtProvider.mockResolvedValue({ state: "none", refundIds: [] });
 });
@@ -222,11 +229,12 @@ describe("a hand payout on a case whose stored status carries padding", () => {
     expect(caseWrites()).toHaveLength(0);
   });
 
-  it("refuses a hand payout on an old row the provider has already refunded", async () => {
+  it("closes a case on the refund the provider already sent, rather than paying it a second time", async () => {
     // A row stored before the reason survived the boundary: manual_pending, no refundError, and
-    // nothing on it saying which answer produced it. The provider is the only thing that can
-    // settle the question, and it says a refund exists - so recording a hand payout here pays the
-    // buyer twice.
+    // nothing on it saying which answer produced it. The provider is the only thing that can settle
+    // the question, and it says the order's whole share is back - so a hand payout here pays the
+    // buyer twice. The close is the only route out: the charge.refunded door refuses a row a case
+    // holds, so a refusal here leaves the case at `manual_pending` with the money already back.
     const legacyOrder = { ...orderWithReservation, paymentIntentId: "pi_legacy", paymentMethod: "Credit Card" };
     db.orders.findUnique.mockResolvedValue({ ...legacyOrder });
     readOrderAs(legacyOrder);
@@ -234,11 +242,21 @@ describe("a hand payout on a case whose stored status carries padding", () => {
 
     const result = await settle();
 
-    expect(result.ok).toBe(false);
-    expect((result as any).reason).toBe("provider_refund_unsettled");
-    expect((result as any).message).toMatch(/holds a refund for this order/);
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "provider_refund" });
     expect(settlementDebits()).toHaveLength(0);
-    expect(caseWrites()).toHaveLength(0);
+    expect(caseWrites()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          refundStatus: "manual_settled",
+          refundReference: expect.stringContaining("paid by the payment provider, not by hand"),
+        }),
+      ]),
+    );
+    const orderWrite = db.__tx.orders.updateMany.mock.calls
+      .map(([args]: any[]) => args)
+      .find((args: any) => args?.data?.refundStatus === "refunded");
+    expect(orderWrite).toBeDefined();
+    expect(orderWrite.data.refundSettledIds).toEqual({ push: ["re_legacy"] });
   });
 
   it("still settles an old row the provider answers no refund for", async () => {
