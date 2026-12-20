@@ -222,3 +222,38 @@ it("does not pre-announce the refusal in the paragraph above it", () => {
   expect(source).not.toContain("The case cannot be reopened either");
 });
 
+
+// The reference lived only in this component's state, set after a settle, so a reload lost it: the
+// one string that proves a cash transfer left the platform was visible once and then gone. The case
+// read carries it now and this arm - the one a reloaded, already-settled row reaches - prints it.
+it("shows the reference the payout was recorded under after a reload, not only in the session that typed it", async () => {
+  getMock.mockResolvedValueOnce(
+    body(handCase({ refundStatus: "manual_settled" }), {
+      handPayoutRecorded: true,
+      handPayoutReference: "TRX-9001",
+      refundSettledMinor: 125000,
+    }),
+  );
+
+  render(<CaseRefundPanel caseId="case-1" />);
+
+  await waitFor(() => expect(screen.getByText("TRX-9001")).toBeTruthy());
+});
+
+it("says no reference was recorded when the row carries none, rather than showing nothing", async () => {
+  getMock.mockResolvedValueOnce(
+    body(handCase({ refundStatus: "manual_settled" }), {
+      handPayoutRecorded: true,
+      handPayoutReference: null,
+      refundSettledMinor: 125000,
+    }),
+  );
+
+  render(<CaseRefundPanel caseId="case-1" />);
+
+  await waitFor(() =>
+    expect(screen.getByTestId("no-recorded-reference").textContent).toContain(
+      "No transfer reference was recorded",
+    ),
+  );
+});

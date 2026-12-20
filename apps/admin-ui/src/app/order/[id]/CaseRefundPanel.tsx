@@ -2017,6 +2017,22 @@ export default function CaseRefundPanel({
             )}
           </div>
         )}
+        {!recorded && handPayoutRecorded === true && (
+          // A reloaded page: the payout landed in another session, so nothing here remembers it -
+          // the ledger does, and the case read carries the reference the person typed. Printed on
+          // this arm so the fact survives the page rather than only the click.
+          <div className="text-sm">
+            {recordedReference ? (
+              <p className="mt-1 ml-6 text-gray-300">
+                Reference: <span className="font-semibold text-gray-100">{recordedReference}</span>
+              </p>
+            ) : (
+              <p data-testid="no-recorded-reference" className="mt-1 ml-6 text-amber-300">
+                No transfer reference was recorded with this payout.
+              </p>
+            )}
+          </div>
+        )}
         {taken && (
           <p className="text-sm text-gray-300" role="status">
             Someone else settled this case while this page was open. Nothing was changed here.
