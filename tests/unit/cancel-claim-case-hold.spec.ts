@@ -23,7 +23,13 @@ jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
-    get: jest.fn(),
+    // The step-up marker this session wrote when a code was entered, and it is recent: the
+    // money route's guard passes here, so each case reaches the refusal it was written for
+    // rather than stopping at the second factor. The guard's own refusal is proven in
+    // admin-step-up-guard.spec.ts and on the real routes in admin-step-up-reconciliation.spec.ts.
+    get: jest.fn(async (key: string) =>
+      String(key).startsWith("recent-admin-mfa:") ? new Date().toISOString() : null,
+    ),
     del: jest.fn(),
     set: jest.fn(),
     incr: jest.fn().mockResolvedValue(1),

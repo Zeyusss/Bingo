@@ -72,6 +72,7 @@ import {
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 import { hasUserAccount, isAdmin } from "@packages/middleware/authorizeRoles";
+import { requireRecentAdminMfa } from "@packages/middleware/requireRecentAdminMfa";
 import cronJobsRouter from "./cron-jobs.routes";
 import { requireCsrf } from "@packages/middleware/csrf";
 
@@ -140,7 +141,7 @@ router.post("/reviews/hide", isAuthenticatedFresh, isAdmin, adminCsrf, adminWrit
 router.post("/reviews/delete", isAuthenticatedFresh, isAdmin, adminCsrf, adminWriteLimiter, deleteReviewAsAdmin);
 router.get("/get-all-events", isAuthenticated, isAdmin, getAllEvents);
 router.get("/get-all-admins", isAuthenticated, isAdmin, getAllAdmins);
-router.post("/add-new-admin", isAuthenticatedFresh, isAdmin, adminCsrf, adminWriteLimiter, addNewAdmin);
+router.post("/add-new-admin", isAuthenticatedFresh, isAdmin, adminCsrf, adminWriteLimiter, requireRecentAdminMfa, addNewAdmin);
 router.get("/get-all-users", isAuthenticated, isAdmin, getAllUsers);
 router.get("/get-all-sellers", isAuthenticated, isAdmin, getAllSellers);
 router.post("/sellers/:sellerId/block", isAuthenticatedFresh, isAdmin, adminCsrf, adminWriteLimiter, blockSeller);
@@ -158,6 +159,7 @@ router.post(
   isAdmin,
   adminCsrf,
   adminWriteLimiter,
+  requireRecentAdminMfa,
   promoteSellerToAdmin,
 );
 router.delete("/sellers/:sellerId", isAuthenticatedFresh, isAdmin, adminCsrf, adminWriteLimiter, deleteSeller);

@@ -10,29 +10,39 @@
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
+    // The step-up marker this session wrote when a code was entered, and it is recent: the
+    // money route's guard passes here, so each case reaches the refusal it was written for
+    // rather than stopping at the second factor. The guard's own refusal is proven in
+    // admin-step-up-guard.spec.ts and on the real routes in admin-step-up-reconciliation.spec.ts.
+    get: jest.fn(async (key: string) =>
+      String(key).startsWith("recent-admin-mfa:") ? new Date().toISOString() : null,
+    ),
     incr: jest.fn().mockResolvedValue(1),
     pexpire: jest.fn().mockResolvedValue(1),
     pttl: jest.fn().mockResolvedValue(60_000),
     decr: jest.fn().mockResolvedValue(0),
     del: jest.fn().mockResolvedValue(1),
-    get: jest.fn().mockResolvedValue(null),
     set: jest.fn().mockResolvedValue("OK"),
   },
 }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
+// The identity the real middleware would load. It carries the admin role because two of the
+// routes below are the admin's own and the money guard on them reads the role to decide whether
+// the second factor applies at all; the buyer routes here are not gated, so the role changes
+// nothing about what they count.
 jest.mock("@packages/middleware/isAuthenticated", () => ({
   __esModule: true,
   default: (req: any, _res: any, next: any) => {
-    req.user = { id: "user-1" };
+    req.user = { id: "user-1", role: "admin" };
     next();
   },
 }));
 jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({
   __esModule: true,
   default: (req: any, _res: any, next: any) => {
-    req.user = { id: "user-1" };
+    req.user = { id: "user-1", role: "admin" };
     next();
   },
 }));
@@ -56,8 +66,10 @@ jest.mock("../../apps/order-service/src/controllers/order", () => asHandler());
 jest.mock("../../apps/admin-service/src/controllers/admin", () => asHandler());
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { once } from "events";
 import redis from "@packages/libs/redis";
+import { sessionFor } from "../helpers/csrf-session";
 
 const r = redis as any;
 
@@ -131,6 +143,9 @@ beforeAll(async () => {
   const adminRouter = require("../../apps/admin-service/src/routes/admin.routes").default;
   const app = express();
   app.use(express.json());
+  // The money guard reads this browser's admin refresh session off the cookie to find the
+  // step-up marker; without a parser every gated route would answer as if there were none.
+  app.use(cookieParser());
   app.use(orderRouter);
   app.use(adminRouter);
   server = app.listen(0);
@@ -147,8 +162,15 @@ beforeEach(() => {
   r.pttl.mockResolvedValue(60_000);
 });
 
+// A signed-in admin browser. The two admin routes need a code entered in the last fifteen
+// minutes, and the guard reads the session off this cookie to find the marker it wrote; the
+// buyer routes ignore it.
+const adminSession = sessionFor("admin", "user-1");
 const call = (route: { method: string; path: string }) =>
-  fetch(`${base}${route.path}`, { method: route.method });
+  fetch(`${base}${route.path}`, {
+    method: route.method,
+    headers: { cookie: adminSession.cookie },
+  });
 
 describe.each(limited)("$name", (route) => {
   it("counts on its own bucket, keyed by the account", async () => {

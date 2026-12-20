@@ -10,7 +10,13 @@ jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
-    get: jest.fn(),
+    // The step-up marker this session wrote when a code was entered, and it is recent: the
+    // money route's guard passes here, so each case reaches the refusal it was written for
+    // rather than stopping at the second factor. The guard's own refusal is proven in
+    // admin-step-up-guard.spec.ts and on the real routes in admin-step-up-reconciliation.spec.ts.
+    get: jest.fn(async (key: string) =>
+      String(key).startsWith("recent-admin-mfa:") ? new Date().toISOString() : null,
+    ),
     del: jest.fn(),
     set: jest.fn(),
     incr: jest.fn().mockResolvedValue(1),
@@ -198,7 +204,21 @@ it("records the operator who acted, not the buyer whose order it is", async () =
   // read `req.user`, the identity isAdmin settled on. The order belongs to
   // buyer-1, so a record built from the order or from a second identity would
   // name the buyer; these name the operator.
-  const res = await cancel({ reason: "buyer asked on WhatsApp" }, { "x-test-decoy-admin": "1" });
+  // The decoy is a second admin identity on the request, so the session cookie is that
+  // admin's: the money guard names the identity the request carries and looks for the code
+  // marker on that identity's session, and a cookie for the first admin would leave it with
+  // nothing to find. What this case is about - the audit naming the operator on `req.user` -
+  // is unchanged.
+  // The cookie and the CSRF token travel as a pair, so the second admin's session is both.
+  const decoySession = sessionFor("admin", "admin-2");
+  const res = await cancel(
+    { reason: "buyer asked on WhatsApp" },
+    {
+      "x-test-decoy-admin": "1",
+      cookie: decoySession.cookie,
+      "x-csrf-token": decoySession.headers["x-csrf-token"],
+    },
+  );
 
   expect(res.status).toBe(200);
   expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
