@@ -8,6 +8,7 @@ import {
   MAX_STOCK_FIXES_PER_RUN,
   MAX_EXCESS_SAMPLES,
 } from "../../apps/order-service/src/utils/stock-reconcile";
+import { asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 type Product = { id: string; title: string; reservedStock?: number | null };
 
@@ -104,7 +105,7 @@ describe("reconcileReservedStock", () => {
     );
     const logger = makeLogger();
 
-    const result = await reconcileReservedStock({ prisma, logger, apply: false });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger, apply: false });
 
     expect(result).toMatchObject({
       checked: 1,
@@ -127,7 +128,7 @@ describe("reconcileReservedStock", () => {
     const products: Product[] = [{ id: "p1", title: "Lamp", reservedStock: 2 }];
     const { prisma, writes } = makePrisma(products, { p1: 5 });
 
-    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(result.fixed).toBe(1);
     expect(writes).toEqual([
@@ -141,7 +142,7 @@ describe("reconcileReservedStock", () => {
       p1: 4,
     });
 
-    await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(writes).toHaveLength(1);
     // The mock throws if any write touches stock, so reaching here proves it did not.
@@ -154,7 +155,7 @@ describe("reconcileReservedStock", () => {
     // A reserve lands between the read and the write: the conditional filter misses.
     prisma.products.updateMany.mockImplementationOnce(async () => ({ count: 0 }));
 
-    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(result.fixed).toBe(0);
     expect(result.differing).toBe(1);
@@ -168,7 +169,7 @@ describe("reconcileReservedStock", () => {
     );
     const logger = makeLogger();
 
-    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({
       differing: 0,
@@ -186,7 +187,7 @@ describe("reconcileReservedStock", () => {
     const { prisma, writes } = makePrisma([], { gone: 3 });
     const logger = makeLogger();
 
-    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ danglingRows: 1, danglingUnits: 3, differing: 0 });
     expect(writes).toHaveLength(0);
@@ -201,7 +202,7 @@ describe("reconcileReservedStock", () => {
     });
     const logger = makeLogger();
 
-    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ differing: 1, fixed: 0, unwritable: 1 });
     expect(writes).toHaveLength(0);
@@ -221,7 +222,7 @@ describe("reconcileReservedStock", () => {
     for (const product of products) held[product.id] = 2;
     const { prisma, writes } = makePrisma(products, held);
 
-    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(MAX_STOCK_FIXES_PER_RUN).toBe(50);
     expect(writes).toHaveLength(50);
@@ -234,8 +235,8 @@ describe("reconcileReservedStock", () => {
     const products: Product[] = [{ id: "p1", title: "Lamp", reservedStock: 1 }];
     const { prisma } = makePrisma(products, { p1: 4 });
 
-    const first = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
-    const second = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    const first = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
+    const second = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(first.fixed).toBe(1);
     expect(second).toMatchObject({ differing: 0, fixed: 0 });
@@ -256,7 +257,7 @@ describe("reconcileReservedStock", () => {
     );
 
     const result = await reconcileReservedStock({
-      prisma,
+      prisma: asPrismaClient(prisma),
       logger: makeLogger(),
       apply: true,
       maxFixes: 1,
@@ -274,7 +275,7 @@ describe("reconcileReservedStock", () => {
     ];
     const { prisma, writes } = makePrisma(products, { short: 5, surplus: 2 });
 
-    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(writes).toHaveLength(1);
     expect(writes[0].where).toEqual({ id: "short", reservedStock: 2 });
@@ -296,7 +297,7 @@ describe("reconcileReservedStock", () => {
     const { prisma, writes } = makePrisma(products, {});
     const logger = makeLogger();
 
-    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(MAX_EXCESS_SAMPLES).toBe(10);
     expect(result.excessSamples).toHaveLength(10);
@@ -314,7 +315,7 @@ describe("reconcileReservedStock", () => {
     });
 
     const result = await reconcileReservedStock({
-      prisma,
+      prisma: asPrismaClient(prisma),
       logger: makeLogger(),
       apply: true,
       maxFixes: 0,
@@ -336,7 +337,7 @@ describe("reconcileReservedStock", () => {
       counterAbsent: products.map((product) => product.id),
     });
 
-    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(prisma.$runCommandRaw).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ differing: 5, unwritable: 5, fixed: 0 });
@@ -355,7 +356,7 @@ describe("reconcileReservedStock", () => {
     });
     const logger = makeLogger();
 
-    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ differing: 150, unwritable: 150, fixed: 0 });
     expect(writes).toHaveLength(0);
@@ -368,7 +369,7 @@ describe("reconcileReservedStock", () => {
   it("leaves a product with no held rows and a zero counter alone", async () => {
     const { prisma, writes } = makePrisma([{ id: "p1", title: "Lamp", reservedStock: 0 }], {});
 
-    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(result).toMatchObject({ checked: 1, differing: 0, excessProducts: 0, fixed: 0 });
     expect(writes).toHaveLength(0);
@@ -380,7 +381,7 @@ describe("reconcileReservedStock", () => {
     });
     const logger = makeLogger();
 
-    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+    const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ differing: 0, fixed: 0 });
     expect(writes).toHaveLength(0);
@@ -407,7 +408,7 @@ it("counts the reservations that lost their counter conversion, beside the exces
   );
   const logger = makeLogger();
 
-  const result = await reconcileReservedStock({ prisma, logger, apply: false });
+  const result = await reconcileReservedStock({ prisma: asPrismaClient(prisma), logger, apply: false });
 
   expect(result.lostReservations).toBe(2);
   expect(result.lostUnits).toBe(3);

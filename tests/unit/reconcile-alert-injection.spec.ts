@@ -35,6 +35,7 @@ import {
   STOCK_RECONCILE_ALERT_TITLE,
 } from "../../apps/order-service/src/jobs/lifecycle-alerts";
 import { runCouponUsageReconcile } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 const client = () => ({
   users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }), findMany: jest.fn().mockResolvedValue([]) },
@@ -105,7 +106,7 @@ it("writes the admin notification through the job's own alert path when it is gi
     stopped: "3 coupons differ in total, more than the 0 a run may rewrite",
   });
 
-  await runCouponUsageReconcile({ prisma: db, logger: log(), reconcile });
+  await runCouponUsageReconcile({ prisma: asPrismaClient(db), logger: log(), reconcile });
 
   expect(db.notifications.create).toHaveBeenCalledWith({
     data: expect.objectContaining({

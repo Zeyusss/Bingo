@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 // Test-only shape of the handle a Prisma interactive transaction callback receives.
 //
@@ -56,3 +56,15 @@ export const transactionView = <T extends object>(root: T): T =>
  */
 export const asTransactionClient = <T extends object>(tx: T): T & Prisma.TransactionClient =>
   tx as T & Prisma.TransactionClient;
+
+/**
+ * Stand a fixture in for the root client, the same trade `asTransactionClient` takes.
+ *
+ * A deps object or a helper that takes the whole client is typed `PrismaClient` now, and the specs
+ * that drive it inject a double modelling the delegates that spec needed. This asserts the fixture
+ * satisfies the shape, in one place, and returns `T & PrismaClient` so the spec keeps its own jest
+ * mock types on the members it does model. A fixture missing a delegate the code reads fails at the
+ * runtime read rather than here.
+ */
+export const asPrismaClient = <T extends object>(tx: T): T & PrismaClient =>
+  tx as T & PrismaClient;
