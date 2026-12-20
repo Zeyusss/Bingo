@@ -13,6 +13,7 @@ import {
   settlementChoiceHelper,
   settlementChoicePrompt,
   settlementChoicesFor,
+  settlementExpectationLabel,
 } from "@packages/utils/seller-withdrawal";
 import {
   RETIRED_DESTINATION_TYPES,
@@ -1029,7 +1030,7 @@ const WithdrawalsQueuePage = () => {
             ) : null}
             {open.row.settlementExpectation ? (
               <p className="text-xs text-gray-600">
-                Promised to the seller at approval: {open.row.settlementExpectation}
+                Promised to the seller at approval: {settlementExpectationLabel(open.row.settlementExpectation)}
               </p>
             ) : null}
 
