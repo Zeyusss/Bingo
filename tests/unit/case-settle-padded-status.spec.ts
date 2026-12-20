@@ -1,6 +1,6 @@
 // Row 2077. The hand-payout gate compared the stored refund status with a strict
 // `!== "manual_pending"`, while every other reader of that column in the tree judges it on
-// its trimmed form: `moneyMovedByRefundStatus` trims, the decision's own status clear trims
+// its trimmed form: `refundCommittedByStatus` trims, the decision's own status clear trims
 // (:1878), and the reopen's two neighbouring arms trim (cases.ts:1512 and :1538). So the two
 // readers that decide whether money moves were the two that did not trim, and a case stored
 // as "manual_pending " - a row this tree cannot write, since every writer of

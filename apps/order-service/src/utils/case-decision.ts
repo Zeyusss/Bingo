@@ -325,28 +325,51 @@ export class CaseOrderHeld extends Error {
   }
 }
 
-// Row 1133. Which of the decision's own refund statuses mean money moved.
+// Row 1133, split on 20 Dec into the two questions one predicate was answering at once.
 //
 // The predicate used to be `refundStatus !== "manual_pending"`, which names one value as "not
 // moved" and reads every other value as moved. A value added to this vocabulary later would
 // then be recorded as money moved without anyone deciding that it means that, so the values
 // that do mean it are named here and everything else is not moved.
 //
-// "pending" is in the set because that is the existing design, not a choice this row made: the
-// provider holds the refund and the order is read as paid back from that moment. It is named
-// here so the set can be read, and a later reader should not take its presence as this row
-// deciding that a pending refund has moved.
+// The single predicate was then read by three sites that are not asking the same thing: whether
+// a ledger row is written, whether the cap applies inside `recordRefundedMinor`, and whether
+// `orders.refundSettledMinor` rises. The first two are about a refund existing and being owed;
+// the third is about the money having left. `pending` sits on the wrong side of the third and
+// the right side of the first two - the provider has accepted the refund and has not paid it
+// out - so one set could only ever be wrong for one of them. Each question is named now, and
+// the marker's question is the one that excludes `pending`.
 //
-// Deliberately not a refusal. This decides whether a ledger row and a refunded amount are
+// Deliberately not a refusal. These decide whether a ledger row and a refunded amount are
 // written inside a decision that has already called the provider, so for a value nobody has
 // classified the safe direction is to leave the money unrecorded rather than assert that it
 // moved: an unrecorded payout is a row a person can add, while a refusal here aborts a decision
 // mid-transaction, and a recorded payout that did not happen is the failure the old predicate
 // wrote.
-const REFUND_STATUSES_THAT_MOVED_MONEY = ["manual_settled", "refunded", "pending"] as const;
+const REFUND_STATUSES_THAT_COMMITTED_MONEY = ["manual_settled", "refunded", "pending"] as const;
+const REFUND_STATUSES_THAT_SETTLED_MONEY = ["manual_settled", "refunded"] as const;
 
-export const moneyMovedByRefundStatus = (refundStatus?: string | null): boolean =>
-  (REFUND_STATUSES_THAT_MOVED_MONEY as readonly string[]).includes(String(refundStatus ?? "").trim());
+/**
+ * The refund exists and the order is owed or has paid it: the ledger row and the cap.
+ *
+ * `pending` is here because the provider has accepted the refund - the money is committed - and
+ * the order is read as refunded from that moment for the cap and the ledger.
+ */
+export const refundCommittedByStatus = (refundStatus?: string | null): boolean =>
+  (REFUND_STATUSES_THAT_COMMITTED_MONEY as readonly string[]).includes(String(refundStatus ?? "").trim());
+
+/**
+ * The money has left: `orders.refundSettledMinor`, which every hand payout is priced against.
+ *
+ * `pending` is not here. The provider has accepted the refund and has not paid it out, and no
+ * lane appends a `refund_settled` event for it - so a marker counting it says the money left on
+ * the same row whose own sentence says the refund cannot be confirmed, and prices a hand payout
+ * as covered for money the buyer has not received. The replay reads the marker against the log,
+ * so the two now agree on this arm instead of the log being reported as silent for every pending
+ * decision.
+ */
+export const moneySettledByStatus = (refundStatus?: string | null): boolean =>
+  (REFUND_STATUSES_THAT_SETTLED_MONEY as readonly string[]).includes(String(refundStatus ?? "").trim());
 
 /**
  * The one writer of the frozen state. orders.fundsFrozenAt is what the refund,
@@ -557,7 +580,7 @@ export const settleManualRefund = async (input: {
   const orderCase = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
   if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
   // Row 2077. The stored status is judged on its trimmed form, the way every other reader of
-  // this column in the tree already judges it - `moneyMovedByRefundStatus` trims, the decision's
+  // this column in the tree already judges it - `refundCommittedByStatus` trims, the decision's
   // own status clear trims (`refundStatusRead` in decideCase), and reopenCase's two arms that
   // read this column trim. This gate compared the raw string, so a row stored as "manual_pending "
   // was refused here for a status this screen does not know and could never be paid by any route:
@@ -2548,7 +2571,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               // follows does not record an amount - it verifies this reservation and
               // refuses with `not_reserved` when it is gone (settleManualRefund) -
               // so a write there would count the same payout twice.
-              moneyMoved: moneyMovedByRefundStatus(refundStatus),
+              // Two questions, two answers: the cap is about the refund being owed (committed),
+              // and the marker is about the money having left (settled). `pending` is committed
+              // and not settled, which is the whole of this change.
+              moneyMoved: refundCommittedByStatus(refundStatus),
+              moneySettled: moneySettledByStatus(refundStatus),
             });
             if (!recorded.ok) {
               // A lost race is the only thing the retry can fix. A cap refusal is
@@ -2690,7 +2717,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // The ledger records money that moved. A provider refund moved it now; a
       // cash payout has not happened yet, so its row is written when an admin
       // settles it, not here - and a lost chargeback moved nothing at all.
-      if (check.refunds && !lostChargeback && moneyMovedByRefundStatus(refundStatus)) {
+      if (check.refunds && !lostChargeback && refundCommittedByStatus(refundStatus)) {
         await tx.ledger_entries.create({
           data: {
             orderId: existing.orderId,
@@ -3053,7 +3080,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // this decision moved was not recorded yet, or it conflicts because the
       // winner recorded the same key, which means exactly one payment happened.
       let recordedElsewhere: "recorded" | "already_recorded" | "nothing_moved" = "nothing_moved";
-      if (check.refunds && moneyMovedByRefundStatus(refundStatus)) {
+      if (check.refunds && refundCommittedByStatus(refundStatus)) {
         try {
           await prisma.$transaction(async (tx: any) => {
             await tx.ledger_entries.create({
@@ -3099,7 +3126,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // alone. The figure is pinned to what this transaction just wrote, so a row that moved
             // underneath is untouched.
             //
-            // This path cannot enter manual_pending: moneyMovedByRefundStatus admits only
+            // This path cannot enter manual_pending: refundCommittedByStatus admits only
             // refunded, manual_settled and pending, so the recovery never writes the state the
             // refundNotifiedAt stamp belongs to (it is per entry into manual_pending, and the
             // sibling exit clears it when its own transaction ends one - #1588). There is
