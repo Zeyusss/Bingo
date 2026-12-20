@@ -15,7 +15,9 @@
 //   npx ts-node scripts/order-events-replay.ts --json           # the findings as JSON
 //
 // Exit 0 means the columns agree with the logs, 1 means at least one order does
-// not and every disagreement is listed, 2 means the database could not be read.
+// not and every disagreement is listed, 2 means the database could not be read,
+// and 3 means the page held rows and none of them could be compared, which is not
+// the same answer as an empty table and must not read as one to a shell.
 // A non-zero answer is information: nothing in the deploy branches on it. The
 // thing that pages someone is the nightly job's recorded run, not this.
 import { PrismaClient } from "@prisma/client";
@@ -54,7 +56,9 @@ export const main = async (argv: string[], deps: ReplayDeps): Promise<number> =>
       console.log(
         `Nothing to compare: the page held ${excludedFixtures} order(s) and none of them had a bare-UUID session id, so none was compared.`,
       );
-      return 0;
+      // 3, not 0: an operator reading this by hand is told, and a script calling it can tell this
+      // apart from a page where every order agreed.
+      return 3;
     }
     console.log(orderId ? `No order ${orderId}.` : "No orders to replay.");
     return 0;

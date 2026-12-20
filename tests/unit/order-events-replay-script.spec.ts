@@ -12,6 +12,9 @@
 // The client is never built by these cases - main takes it as an argument - but the script still
 // imports the class at module scope, and this lane has no generated client. The mock keeps the
 // import resolvable without pretending a database is there.
+import path from "path";
+import { spawnSync } from "child_process";
+
 jest.mock("@prisma/client", () => ({ PrismaClient: class { $disconnect = jest.fn(); } }));
 
 const findProjectionDrift = jest.fn();
@@ -48,7 +51,9 @@ it("says the page held only fixture-marked rows instead of saying there is nothi
   // operator to look for a thing that does not exist.
   expect(out).not.toContain("mizan-");
   expect(out).not.toContain("No orders to replay.");
-  expect(code).toBe(0);
+  // Its own exit code, because "compared nothing" is not "everything agreed": a shell that reads
+  // only the code cannot tell those apart when both are 0.
+  expect(code).toBe(3);
 });
 
 it("still says there is nothing to replay when the page held no rows at all", async () => {
@@ -66,4 +71,36 @@ it("names the order it was asked about when that order does not exist", async ()
 it("passes the arguments through to the replay rather than reading the process", async () => {
   await run(["--limit", "5000", "--order", "ORD-1"], page({ orders: 1, compared: 1 }));
   expect(findProjectionDrift).toHaveBeenCalledWith({}, { limit: 5000, orderId: "ORD-1" });
+});
+
+describe("the script as an operator runs it", () => {
+  // The one line these cases cannot reach is `if (require.main === module)` at the bottom of the
+  // script, and it is the whole difference between a working script and a silent exit 0: with that
+  // line forced false the command below prints nothing and exits 0, which an operator reads as
+  // "the columns agree". Every other case imports the module, and under jest the module is never
+  // `require.main`, so nothing here executed it until this case.
+  //
+  // It runs the file as a process rather than through the import, with no DATABASE_URL, so the
+  // client cannot read anything: the answer has to be the failure sentence and exit 2. The
+  // invocation is the form that works today (`-r tsconfig-paths/register` for the `@packages/*`
+  // imports, transpile-only because the root tsconfig has `files: []`); the header's bare
+  // `npx ts-node scripts/...` form is a separate row and is not what this pins.
+  it("prints the failure and exits 2 when it cannot read the database, rather than exiting 0 in silence", () => {
+    const root = path.join(__dirname, "..", "..");
+    const env: NodeJS.ProcessEnv = { ...process.env, TS_NODE_TRANSPILE_ONLY: "1" };
+    delete env.DATABASE_URL;
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(root, "node_modules", "ts-node", "dist", "bin.js"),
+        "-r",
+        "tsconfig-paths/register",
+        path.join(root, "scripts", "order-events-replay.ts"),
+      ],
+      { cwd: root, env, encoding: "utf8", timeout: 120_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("Could not replay the order logs:");
+  }, 150_000);
 });
