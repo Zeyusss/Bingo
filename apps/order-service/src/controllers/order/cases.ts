@@ -2360,7 +2360,13 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     if (
       error?.code === "CASE_MONEY_OUT" ||
       error?.code === "CASE_EARNING_UNKNOWN" ||
-      error?.code === "CASE_SELLER_DEBT"
+      error?.code === "CASE_SELLER_DEBT" ||
+      // A case the bank closed. The arm and its sentence have both existed since the close was
+      // written - `CASE_CHARGEBACK_LOST` is in the union and `reopenRefusalMessage` answers for
+      // it - but the code was never in this list, so a reopen over such a case threw, missed
+      // every branch here and left through `next` as a 500. The admin read a server error where
+      // the sentence says why the case stays closed.
+      error?.code === "CASE_CHARGEBACK_LOST"
     ) {
       return sendApiError(res, 409, reopenRefusalMessage(error as ReopenRefusal));
     }
