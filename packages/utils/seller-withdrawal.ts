@@ -368,7 +368,31 @@ export type WithdrawalStatus = (typeof WITHDRAWAL_STATUSES)[number];
  * make before the seller asks. A declined or cancelled request stops counting by its own
  * status, so the headroom comes back without a second write.
  */
-export const COUNTED_TOWARD_CAPS: readonly WithdrawalStatus[] = ["pending", "approved"];
+/**
+ * Which statuses count, keyed by the enum rather than listed beside it.
+ *
+ * The list below is built from this record, so a status added to WITHDRAWAL_STATUSES fails to
+ * compile here until someone says whether it counts - the same shape WITHDRAWAL_WAIT uses, and for
+ * the same reason: a status nobody classified is a row that silently stops counting toward a cap,
+ * and the cap then lets a seller ask for money the rail will refuse at send.
+ *
+ * `paid` is false here on purpose and is true on the rail's clock, which is a different set with a
+ * different reason (apps/order-service/src/utils/withdrawal-caps.ts). A paid payout has already
+ * left the ledger, so counting it here would subtract the same money twice from the available
+ * balance.
+ */
+export const CAP_COUNTS: Record<WithdrawalStatus, boolean> = {
+  pending: true,
+  approved: true,
+  declined: false,
+  cancelled: false,
+  paid: false,
+  failed: false,
+};
+
+export const COUNTED_TOWARD_CAPS: readonly WithdrawalStatus[] = WITHDRAWAL_STATUSES.filter(
+  (status) => CAP_COUNTS[status],
+);
 
 /**
  * Which of the seller's two waits a status sits in.

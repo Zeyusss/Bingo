@@ -1,6 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { BUSINESS_TIME_ZONE, startOfBusinessMonthIn, startOfDayIn } from "@packages/utils/day-window";
-import { WALLET_CAP_MINOR, isWalletIssuer } from "@packages/utils/seller-withdrawal";
+import { WALLET_CAP_MINOR, isWalletIssuer, WITHDRAWAL_STATUSES, type WithdrawalStatus } from "@packages/utils/seller-withdrawal";
 import { rowAmountMinor } from "@packages/utils/seller-ledger";
 
 /**
@@ -17,7 +17,18 @@ import { rowAmountMinor } from "@packages/utils/seller-ledger";
  * the cap is the rail's, counted from the day the request started holding it: a pending
  * request asked for at 23:50 and approved at 00:10 belongs to the day the seller made it.
  */
-export const OPEN_CAP_STATUSES = ["pending", "approved"] as const;
+export const CAP_COUNTS_ON_REQUESTED_AT: Record<WithdrawalStatus, boolean> = {
+  pending: true,
+  approved: true,
+  declined: false,
+  cancelled: false,
+  paid: false,
+  failed: false,
+};
+
+export const OPEN_CAP_STATUSES: readonly WithdrawalStatus[] = WITHDRAWAL_STATUSES.filter(
+  (status) => CAP_COUNTS_ON_REQUESTED_AT[status],
+);
 
 /**
  * The statuses that hold a cap from the day the money moved, matched on settledAt.
@@ -40,7 +51,22 @@ export const OPEN_CAP_STATUSES = ["pending", "approved"] as const;
  * refused send. It stays out until a provider integration or its documentation says which, and
  * the assumption is recorded here rather than in a guess.
  */
-export const SETTLED_CAP_STATUSES = ["paid"] as const;
+export const CAP_COUNTS_ON_SETTLED_AT: Record<WithdrawalStatus, boolean> = {
+  pending: false,
+  approved: false,
+  declined: false,
+  cancelled: false,
+  paid: true,
+  // Deliberately not counted, and the one value here that is a judgement rather than a fact:
+  // nothing in this repository says whether the rail counts an attempt it refused. Counting it
+  // would refuse a seller money the rail would pay; leaving it out risks one refused send. It
+  // stays out until a provider integration or its documentation says which.
+  failed: false,
+};
+
+export const SETTLED_CAP_STATUSES: readonly WithdrawalStatus[] = WITHDRAWAL_STATUSES.filter(
+  (status) => CAP_COUNTS_ON_SETTLED_AT[status],
+);
 
 /**
  * Every payout already spent against one recipient's caps since a moment.
