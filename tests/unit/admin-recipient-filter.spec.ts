@@ -21,6 +21,7 @@ import {
   reportUnresolvedIntents,
   UNRESOLVED_INTENT_ALERT_TITLE,
 } from '../../apps/order-service/src/jobs/lifecycle-alerts';
+import { asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 // The digests take the caller's logger so a digest that was not written leaves a
 // line. These cases are not about that line, so they pass one that records
@@ -71,7 +72,7 @@ const recipientsOf = (notifications: { receiverId: string; title: string }[], ti
 describe('admin digest recipients (rows 184, 13)', () => {
   it('queries on the role alone and selects the flags instead of filtering on them', async () => {
     const { db } = makeDb();
-    await reportUnresolvedIntents(db, quietLog(), now);
+    await reportUnresolvedIntents(asPrismaClient(db), quietLog(), now);
     expect(ADMIN_ROLE_WHERE).toEqual({ role: 'admin' });
     expect(db.users.findMany).toHaveBeenCalledWith({
       where: { role: 'admin' },
@@ -103,7 +104,7 @@ describe('admin digest recipients (rows 184, 13)', () => {
     ]);
     const log = quietLog();
 
-    await reportUnresolvedIntents(db, log, now);
+    await reportUnresolvedIntents(asPrismaClient(db), log, now);
 
     expect(recipientsOf(notifications, UNRESOLVED_INTENT_ALERT_TITLE)).toEqual([]);
     expect(log.warning).toHaveBeenCalledTimes(1);
@@ -116,7 +117,7 @@ describe('admin digest recipients (rows 184, 13)', () => {
     db.users.findMany.mockResolvedValue([{ id: 'deleted-admin', role: 'admin', isDeleted: true, isBlocked: false }]);
     const log = quietLog();
 
-    await reportUndeliveredCardOrders(db, log, now);
+    await reportUndeliveredCardOrders(asPrismaClient(db), log, now);
 
     expect(recipientsOf(notifications, CARD_DELIVERY_ALERT_TITLE)).toEqual([]);
     // The seller reminder still went out: only the admin escalation had nobody.
@@ -131,7 +132,7 @@ describe('admin digest recipients (rows 184, 13)', () => {
     db.orders.findMany.mockResolvedValue([{ id: 'o-no-shop', shop: null }]);
     const log = quietLog();
 
-    await reportUndeliveredCardOrders(db, log, now);
+    await reportUndeliveredCardOrders(asPrismaClient(db), log, now);
 
     expect(recipientsOf(notifications, CARD_DELIVERY_REMINDER_TITLE)).toEqual([]);
     const lines = log.warning.mock.calls.map((call: any[]) => call[0]).join('\n');
@@ -143,16 +144,16 @@ describe('admin digest recipients (rows 184, 13)', () => {
     const { db } = makeDb();
     const log = quietLog();
 
-    await reportUnresolvedIntents(db, log, now);
-    await reportUndeliveredCardOrders(db, log, now);
+    await reportUnresolvedIntents(asPrismaClient(db), log, now);
+    await reportUndeliveredCardOrders(asPrismaClient(db), log, now);
 
     expect(log.warning).not.toHaveBeenCalled();
   });
 
   it('sends both admin digests to the legacy admin as well as the explicit one, and the reminder to the seller', async () => {
     const { db, notifications } = makeDb();
-    await reportUnresolvedIntents(db, quietLog(), now);
-    await reportUndeliveredCardOrders(db, quietLog(), now);
+    await reportUnresolvedIntents(asPrismaClient(db), quietLog(), now);
+    await reportUndeliveredCardOrders(asPrismaClient(db), quietLog(), now);
     expect(recipientsOf(notifications, UNRESOLVED_INTENT_ALERT_TITLE)).toEqual(['explicit-admin', 'legacy-admin']);
     expect(recipientsOf(notifications, CARD_DELIVERY_ALERT_TITLE)).toEqual(['explicit-admin', 'legacy-admin']);
     expect(recipientsOf(notifications, CARD_DELIVERY_REMINDER_TITLE)).toEqual(['s1']);

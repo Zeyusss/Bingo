@@ -49,6 +49,7 @@ import {
   COUPON_RECONCILE_ALERT_TITLE,
   alertCouponReconcileStopped,
 } from "../../apps/order-service/src/jobs/lifecycle-alerts";
+import { asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
 const cleanResult = { checked: 5, differing: 0, fixed: 0, wouldFix: 0, unwritable: 0, danglingRows: 0 };
@@ -62,7 +63,7 @@ describe("runCouponUsageReconcile", () => {
       stopped: "57 coupons differ, more than the 50 a run may rewrite",
     });
 
-    await runCouponUsageReconcile({ prisma: {}, logger, reconcile: reconcile as any, alert });
+    await runCouponUsageReconcile({ prisma: asPrismaClient({}), logger, reconcile: reconcile as any, alert });
 
     expect(alert).toHaveBeenCalledTimes(1);
     expect(alert.mock.calls[0][0]).toContain("57 coupons differ");
@@ -80,7 +81,7 @@ describe("runCouponUsageReconcile", () => {
       stopped: "57 coupons differ, more than the 50 a run may rewrite; this run rewrites the first 50 and the rest wait for the next",
     });
 
-    await runCouponUsageReconcile({ prisma: {}, logger, reconcile: reconcile as any, alert });
+    await runCouponUsageReconcile({ prisma: asPrismaClient({}), logger, reconcile: reconcile as any, alert });
 
     expect(alert).not.toHaveBeenCalled();
     expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("fixed 50 of the 57 coupons that differ"));
@@ -92,7 +93,7 @@ describe("runCouponUsageReconcile", () => {
     const alert = jest.fn();
     const reconcile = jest.fn().mockResolvedValue({ ...cleanResult, differing: 2, fixed: 2 });
 
-    const result = await runCouponUsageReconcile({ prisma: {}, logger, reconcile: reconcile as any, alert });
+    const result = await runCouponUsageReconcile({ prisma: asPrismaClient({}), logger, reconcile: reconcile as any, alert });
 
     expect(alert).not.toHaveBeenCalled();
     expect(result.fixed).toBe(2);

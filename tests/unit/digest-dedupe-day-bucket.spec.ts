@@ -8,6 +8,7 @@
 // too. On the hourly cron the same window drifted the seller reminder to ~25h.
 // These tests pin the boundary in both directions.
 import { reportUndeliveredCardOrders, reportUnresolvedIntents, startOfUtcDay } from '../../apps/order-service/src/jobs/lifecycle-alerts';
+import { asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 // The digests take the caller's logger so a digest that was not written leaves a
 // line. These cases are not about that line, so they pass one that records
@@ -65,54 +66,54 @@ describe('dedupe window is the calendar day (rows 184, 13)', () => {
   it('lets the daily intent digest land two days running, even when the second run starts early', async () => {
     const dayOne = Date.parse('2026-12-06T03:00:00.000Z');
     const first = makeDb(dayOne, { admins: [{ id: 'a1' }] });
-    await reportUnresolvedIntents(first.db, quietLog(), dayOne);
+    await reportUnresolvedIntents(asPrismaClient(first.db), quietLog(), dayOne);
     expect(createdTitles(first.db)).toHaveLength(1);
 
     // Next day, 500ms earlier than yesterday's run: the old 24h window skipped here.
     const dayTwo = Date.parse('2026-12-07T03:00:00.000Z') - 500;
     const second = makeDb(dayTwo, { admins: [{ id: 'a1' }], seed: first.notifications });
-    await reportUnresolvedIntents(second.db, quietLog(), dayTwo);
+    await reportUnresolvedIntents(asPrismaClient(second.db), quietLog(), dayTwo);
     expect(createdTitles(second.db)).toHaveLength(1);
 
     // And the day after that.
     const dayThree = Date.parse('2026-12-08T03:00:00.000Z');
     const third = makeDb(dayThree, { admins: [{ id: 'a1' }], seed: second.notifications });
-    await reportUnresolvedIntents(third.db, quietLog(), dayThree);
+    await reportUnresolvedIntents(asPrismaClient(third.db), quietLog(), dayThree);
     expect(createdTitles(third.db)).toHaveLength(1);
   });
 
   it('still refuses a second intent digest on the same day', async () => {
     const morning = Date.parse('2026-12-06T03:00:00.000Z');
     const first = makeDb(morning, { admins: [{ id: 'a1' }] });
-    await reportUnresolvedIntents(first.db, quietLog(), morning);
+    await reportUnresolvedIntents(asPrismaClient(first.db), quietLog(), morning);
     const later = makeDb(Date.parse('2026-12-06T03:10:00.000Z'), { admins: [{ id: 'a1' }], seed: first.notifications });
-    await reportUnresolvedIntents(later.db, quietLog(), Date.parse('2026-12-06T03:10:00.000Z'));
+    await reportUnresolvedIntents(asPrismaClient(later.db), quietLog(), Date.parse('2026-12-06T03:10:00.000Z'));
     expect(createdTitles(later.db)).toHaveLength(0);
   });
 
   it('reminds the seller again on the next day instead of drifting to ~25 hours', async () => {
     const yesterday = Date.parse('2026-12-06T10:37:00.000Z');
     const first = makeDb(yesterday);
-    await reportUndeliveredCardOrders(first.db, quietLog(), yesterday);
+    await reportUndeliveredCardOrders(asPrismaClient(first.db), quietLog(), yesterday);
     expect(createdTitles(first.db)).toEqual(['Paid order awaiting delivery', 'Paid card orders need delivery review']);
 
     // 900ms earlier than yesterday's run, 24h later: a 24h window skipped this run.
     const today = Date.parse('2026-12-07T10:37:00.000Z') - 900;
     const second = makeDb(today, { seed: first.notifications });
-    await reportUndeliveredCardOrders(second.db, quietLog(), today);
+    await reportUndeliveredCardOrders(asPrismaClient(second.db), quietLog(), today);
     expect(createdTitles(second.db)).toEqual(['Paid order awaiting delivery', 'Paid card orders need delivery review']);
 
     // An hour later the same day: both already went out, so nothing new.
     const anHourLater = Date.parse('2026-12-07T11:37:00.000Z');
     const third = makeDb(anHourLater, { seed: second.notifications });
-    await reportUndeliveredCardOrders(third.db, quietLog(), anHourLater);
+    await reportUndeliveredCardOrders(asPrismaClient(third.db), quietLog(), anHourLater);
     expect(createdTitles(third.db)).toHaveLength(0);
   });
 
   it('asks for notifications created since the start of the run day', async () => {
     const now = Date.parse('2026-12-06T03:00:00.000Z');
     const { db } = makeDb(now, { admins: [{ id: 'a1' }] });
-    await reportUnresolvedIntents(db, quietLog(), now);
+    await reportUnresolvedIntents(asPrismaClient(db), quietLog(), now);
     expect(db.notifications.findFirst).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
         receiverId: 'a1',

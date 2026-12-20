@@ -11,6 +11,7 @@
 // The fix marks the row rather than dropping it, so these tests pin both
 // halves: the soft-deleted order is still named, and it is named as one.
 import { reportUnresolvedIntents } from "../../apps/order-service/src/jobs/lifecycle-alerts";
+import { asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 // The digests take the caller's logger so a digest that was not written leaves a
 // line. These cases are not about that line, so they pass one that records
@@ -53,7 +54,7 @@ describe("unresolved intent digest names a soft-deleted order (row 240)", () => 
       { id: "deleted-order", paymentIntentId: "pi_deleted", isDeleted: true },
     ]);
 
-    await reportUnresolvedIntents(db, quietLog(), NOW);
+    await reportUnresolvedIntents(asPrismaClient(db), quietLog(), NOW);
 
     const message = messageOf(created);
     // Named, not dropped: the intent reference is the only handle left on a row
@@ -78,7 +79,7 @@ describe("unresolved intent digest names a soft-deleted order (row 240)", () => 
       { id: "live-order", paymentIntentId: "pi_live", isDeleted: false },
     ]);
 
-    await reportUnresolvedIntents(db, quietLog(), NOW);
+    await reportUnresolvedIntents(asPrismaClient(db), quietLog(), NOW);
 
     const message = messageOf(created);
     expect(message).toContain("live-order (pi_live)");

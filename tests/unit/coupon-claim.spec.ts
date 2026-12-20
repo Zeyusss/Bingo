@@ -1,7 +1,7 @@
 // A coupon use held by a checkout in progress. The point of the claim is that
 // the per-user limit is checked against uses that are in flight, not only
 // against redemptions, which are written when the money arrives.
-import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+import { asTransactionHandle, asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 jest.mock("@packages/libs/logs/structured-logger", () => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
@@ -211,7 +211,7 @@ describe("claimCouponForCheckout", () => {
     expect(store.usages[0].count).toBe(1);
 
     // The cron sweep that runs afterwards finds nothing to hand back twice.
-    expect(await sweepExpiredCouponClaims({ prisma })).toBe(0);
+    expect(await sweepExpiredCouponClaims({ prisma: asPrismaClient(prisma) })).toBe(0);
     expect(store.usages[0].count).toBe(1);
   });
 
@@ -385,7 +385,7 @@ describe("release paths", () => {
     const { prisma, store } = makePrisma();
     await claimWith({ ...base, prisma, perUserLimit: 1 });
 
-    const released = await releaseCouponClaim({ prisma, sessionId: "s1" });
+    const released = await releaseCouponClaim({ prisma: asPrismaClient(prisma), sessionId: "s1" });
     const afterRelease = await claimWith({
       ...base,
       sessionId: "s2",
@@ -401,7 +401,7 @@ describe("release paths", () => {
   it("is not an error to release a session that holds nothing", async () => {
     const { prisma } = makePrisma();
 
-    await expect(releaseCouponClaim({ prisma, sessionId: "never" })).resolves.toBe(0);
+    await expect(releaseCouponClaim({ prisma: asPrismaClient(prisma), sessionId: "never" })).resolves.toBe(0);
   });
 
   it("records a give-back that matched nothing, and names the use it was for", async () => {
@@ -412,7 +412,7 @@ describe("release paths", () => {
     const logger = (globalThis as any).__couponLogger;
     logger.warning.mockClear();
 
-    await giveBackCouponUse({ prisma, couponId: "c1", userId: "u1", claimRef: "s1" });
+    await giveBackCouponUse({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1", claimRef: "s1" });
 
     expect(logger.warning).toHaveBeenCalledTimes(1);
     const message = String(logger.warning.mock.calls[0][0]);
@@ -428,7 +428,7 @@ describe("release paths", () => {
     const logger = (globalThis as any).__couponLogger;
     logger.warning.mockClear();
 
-    await giveBackCouponUse({ prisma, couponId: "c1", userId: "u1", claimRef: "s1" });
+    await giveBackCouponUse({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1", claimRef: "s1" });
 
     expect(store.usages[0].count).toBe(0);
     expect(logger.warning).not.toHaveBeenCalled();
@@ -446,7 +446,7 @@ describe("release paths", () => {
     const logger = (globalThis as any).__couponLogger;
     logger.warning.mockClear();
 
-    await sweepExpiredCouponClaims({ prisma });
+    await sweepExpiredCouponClaims({ prisma: asPrismaClient(prisma) });
 
     expect(logger.warning).toHaveBeenCalledTimes(1);
     expect(String(logger.warning.mock.calls[0][0])).toContain("for s-old");
@@ -464,7 +464,7 @@ describe("release paths", () => {
     const logger = (globalThis as any).__couponLogger;
     logger.warning.mockClear();
 
-    expect(await releaseCouponClaim({ prisma, sessionId: "s1" })).toBe(1);
+    expect(await releaseCouponClaim({ prisma: asPrismaClient(prisma), sessionId: "s1" })).toBe(1);
 
     expect(logger.warning).toHaveBeenCalledTimes(1);
     expect(String(logger.warning.mock.calls[0][0])).toContain("for s1");
@@ -480,7 +480,7 @@ describe("release paths", () => {
       ],
     });
 
-    const removed = await sweepExpiredCouponClaims({ prisma });
+    const removed = await sweepExpiredCouponClaims({ prisma: asPrismaClient(prisma) });
 
     expect(removed).toBe(1);
     expect(store.claims.map((claim) => claim.id)).toEqual(["new"]);
@@ -520,7 +520,7 @@ describe("a swept claim and its use", () => {
       }
     };
 
-    expect(await sweepExpiredCouponClaims({ prisma })).toBe(1);
+    expect(await sweepExpiredCouponClaims({ prisma: asPrismaClient(prisma) })).toBe(1);
 
     // Both writes, both inside the transaction, and the use actually moved.
     expect(seen).toEqual([1, 1]);
@@ -609,7 +609,7 @@ describe("the buyer's allowance", () => {
         // payment.ts creates the document before the transaction opens and
         // claims inside it, so the two steps use different clients.
         await ensureCouponUsageDocument({
-          prisma,
+          prisma: asPrismaClient(prisma),
           couponId: base.couponId,
           userId: base.userId,
           perUserLimit: 2,
@@ -617,7 +617,7 @@ describe("the buyer's allowance", () => {
         return claimCouponForCheckout({
           ...base,
           sessionId,
-          prisma: tx,
+          prisma: asPrismaClient(tx),
           perUserLimit: 2,
         });
       })();
@@ -680,7 +680,7 @@ describe("the buyer's allowance", () => {
     // Cancelled: the use comes back with the claim, so the buyer can try again.
     const cancelled = makePrisma();
     await claimWith({ ...base, prisma: cancelled.prisma, perUserLimit: 1 });
-    await releaseCouponClaim({ prisma: cancelled.prisma, sessionId: "s1" });
+    await releaseCouponClaim({ prisma: asPrismaClient(cancelled.prisma), sessionId: "s1" });
 
     const afterRelease = await claimWith({
       ...base,
@@ -699,7 +699,7 @@ describe("the buyer's allowance", () => {
     });
     store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
 
-    await sweepExpiredCouponClaims({ prisma });
+    await sweepExpiredCouponClaims({ prisma: asPrismaClient(prisma) });
 
     expect(store.usages[0].count).toBe(0);
     const claim = await claimWith({ ...base, prisma, perUserLimit: 1 });
@@ -720,10 +720,10 @@ describe("the buyer's allowance", () => {
       ],
     });
 
-    await ensureCouponUsageDocument({ prisma, couponId: "c1", userId: "u1", perUserLimit: 3 });
+    await ensureCouponUsageDocument({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1", perUserLimit: 3 });
     expect(store.usages[0].count).toBe(2);
 
-    await sweepExpiredCouponClaims({ prisma });
+    await sweepExpiredCouponClaims({ prisma: asPrismaClient(prisma) });
     expect(store.usages[0].count).toBe(1);
   });
 
@@ -734,10 +734,10 @@ describe("the buyer's allowance", () => {
     // the seed never repairs it.
     const { prisma, store } = makePrisma({ redemptions: [{ couponId: "c1", userId: "u1" }] });
 
-    await ensureCouponUsageDocument({ prisma, couponId: "c1", userId: "u1", perUserLimit: 3 });
+    await ensureCouponUsageDocument({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1", perUserLimit: 3 });
     expect(store.usages[0].count).toBe(1);
 
-    await ensureCouponUsageDocument({ prisma, couponId: "c1", userId: "u1", perUserLimit: 3 });
+    await ensureCouponUsageDocument({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1", perUserLimit: 3 });
     expect(store.usages).toHaveLength(1);
     expect(store.usages[0].count).toBe(1);
   });
@@ -766,9 +766,9 @@ describe("a buyer whose checkout is replaced", () => {
 
     // The release that runs after the commit, and the sweep that runs if it
     // does not, both find nothing to give back.
-    await releaseCouponClaim({ prisma, sessionId: "b" });
+    await releaseCouponClaim({ prisma: asPrismaClient(prisma), sessionId: "b" });
     expect(store.usages[0].count).toBe(1);
-    expect(await sweepExpiredCouponClaims({ prisma, now: Date.now() + 60 * 1000 })).toBe(0);
+    expect(await sweepExpiredCouponClaims({ prisma: asPrismaClient(prisma), now: Date.now() + 60 * 1000 })).toBe(0);
     expect(store.usages[0].count).toBe(1);
   });
 });
@@ -798,7 +798,7 @@ describe("a coupon use with no buyer attached", () => {
     const { prisma, store } = makePrisma({});
 
     const result = await claimCouponForCheckout({
-      prisma,
+      prisma: asPrismaClient(prisma),
       couponId: "c1",
       userId: undefined as any,
       sessionId: "s1",
@@ -819,8 +819,8 @@ describe("a coupon use with no buyer attached", () => {
     });
     store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
 
-    await giveBackCouponUse({ prisma, couponId: "c1", userId: undefined as any });
-    await retakeCouponUse({ prisma, couponId: "c1", userId: undefined as any });
+    await giveBackCouponUse({ prisma: asPrismaClient(prisma), couponId: "c1", userId: undefined as any });
+    await retakeCouponUse({ prisma: asPrismaClient(prisma), couponId: "c1", userId: undefined as any });
 
     expect(prisma.coupon_user_usage.updateMany).not.toHaveBeenCalled();
     expect(store.usages).toEqual([{ couponId: "c1", userId: "u1", count: 1 }]);
@@ -839,7 +839,7 @@ describe("taking a use back with no claim in hand", () => {
     const { prisma, store } = makePrisma({ redemptions: [{ couponId: "c1", userId: "u1" }] });
     store.usages.push(usage(0));
 
-    await retakeCouponUse({ prisma, couponId: "c1", userId: "u1" });
+    await retakeCouponUse({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1" });
 
     // One redemption row, one use: the count lands on the row that justifies it.
     expect(store.usages).toEqual([usage(1)]);
@@ -849,8 +849,8 @@ describe("taking a use back with no claim in hand", () => {
     const { prisma, store } = makePrisma({ redemptions: [{ couponId: "c1", userId: "u1" }] });
     store.usages.push(usage(0));
 
-    await retakeCouponUse({ prisma, couponId: "c1", userId: "u1" });
-    await retakeCouponUse({ prisma, couponId: "c1", userId: "u1" });
+    await retakeCouponUse({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1" });
+    await retakeCouponUse({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1" });
 
     // Two calls for one use: the allowance is the rows, not the calls. Without the
     // ceiling this reads 2 and the buyer loses a use of the code for good.
@@ -866,7 +866,7 @@ describe("taking a use back with no claim in hand", () => {
     });
     store.usages.push(usage(1));
 
-    await retakeCouponUse({ prisma, couponId: "c1", userId: "u1" });
+    await retakeCouponUse({ prisma: asPrismaClient(prisma), couponId: "c1", userId: "u1" });
 
     // Two rows, two uses: the ceiling is the rows, not the redemptions alone.
     expect(store.usages).toEqual([usage(2)]);

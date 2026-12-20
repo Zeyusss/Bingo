@@ -8,6 +8,7 @@ import {
   MAX_FIXES_PER_RUN,
   MAX_PLAUSIBLE_ROWS,
 } from "../../apps/order-service/src/utils/coupon-usage-reconcile";
+import { asPrismaClient } from "../helpers/interactive-transaction-fixture";
 
 type Coupon = { id: string; discountCode: string; usedCount?: number | null };
 
@@ -66,7 +67,7 @@ describe("reconcileCouponUsage", () => {
     const { prisma, writes } = makePrisma(coupons, { "code-1": 2 });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: false });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: false });
 
     expect(result).toMatchObject({
       checked: 1,
@@ -99,13 +100,13 @@ describe("reconcileCouponUsage", () => {
     });
     const logger = makeLogger();
 
-    const dry = await reconcileCouponUsage({ prisma, logger, apply: false });
+    const dry = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: false });
 
     expect(dry).toMatchObject({ differing: 2, wouldFix: 2, fixed: 0, seeded: 0, unwritable: 0 });
     expect(writes).toHaveLength(0);
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("2 would be fixed"));
 
-    const applied = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+    const applied = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(applied.fixed).toBe(dry.wouldFix);
   });
@@ -114,7 +115,7 @@ describe("reconcileCouponUsage", () => {
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 2 }];
     const { prisma } = makePrisma(coupons, { "code-1": 2 });
 
-    const result = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     // The fake throws on any raw aggregate or update, so reaching here at all
     // means the count came from groupBy and the write from updateMany.
@@ -131,7 +132,7 @@ describe("reconcileCouponUsage", () => {
     const { prisma, writes } = makePrisma(coupons, { "code-1": 3 });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ checked: 1, differing: 1, fixed: 1 });
     expect(coupons[0].usedCount).toBe(3);
@@ -146,8 +147,8 @@ describe("reconcileCouponUsage", () => {
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 1 }];
     const { prisma, writes } = makePrisma(coupons, { "code-1": 2 });
 
-    await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
-    const second = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+    await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
+    const second = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(second).toMatchObject({ differing: 0, fixed: 0 });
     expect(writes).toHaveLength(1);
@@ -173,7 +174,7 @@ describe("reconcileCouponUsage", () => {
     });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true, maxFixes: 1 });
 
     expect(result.stopped).toBeDefined();
     expect(result.unwritable).toBe(1);
@@ -191,7 +192,7 @@ describe("reconcileCouponUsage", () => {
     });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ checked: 1, differing: 0, fixed: 0, danglingRows: 6 });
     expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("4 redemption rows point at coupon code-gone"));
@@ -213,7 +214,7 @@ describe("reconcileCouponUsage", () => {
     const { prisma, writes } = makePrisma(coupons, rows);
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result.stopped).toContain(`${MAX_FIXES_PER_RUN + 1} coupons differ in total`);
     expect(result.stopped).toContain(`this run rewrites the first ${MAX_FIXES_PER_RUN}`);
@@ -235,9 +236,9 @@ describe("reconcileCouponUsage", () => {
     const { prisma, writes } = makePrisma(coupons, rows);
     const logger = makeLogger();
 
-    const first = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
-    const second = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
-    const third = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
+    const first = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true, maxFixes: 3 });
+    const second = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true, maxFixes: 3 });
+    const third = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true, maxFixes: 3 });
 
     expect([first.fixed, second.fixed, third.fixed]).toEqual([3, 3, 1]);
     expect(third.stopped).toBeUndefined();
@@ -256,7 +257,7 @@ describe("reconcileCouponUsage", () => {
     const { prisma } = makePrisma(coupons, rows, { counterAbsent: [] });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 5 });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true, maxFixes: 5 });
 
     expect(result.fixed).toBe(5);
     expect(prisma.$runCommandRaw).toHaveBeenCalledTimes(5);
@@ -273,7 +274,7 @@ describe("reconcileCouponUsage", () => {
     const { prisma } = makePrisma(coupons, rows);
 
     const result = await reconcileCouponUsage({
-      prisma,
+      prisma: asPrismaClient(prisma),
       logger: makeLogger(),
       apply: true,
       maxFixes: MAX_FIXES_PER_RUN + 1,
@@ -288,7 +289,7 @@ describe("reconcileCouponUsage", () => {
     const { prisma, writes } = makePrisma(coupons, { "code-1": 500000 });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ differing: 0, fixed: 0 });
     expect(writes).toHaveLength(0);
@@ -307,7 +308,7 @@ describe("reconcileCouponUsage", () => {
     const { prisma, writes } = makePrisma(coupons, { big: MAX_PLAUSIBLE_ROWS + 1, fine: 1 });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ checked: 2, differing: 0, fixed: 0, implausible: 1 });
     expect(writes).toHaveLength(0);
@@ -320,7 +321,7 @@ describe("reconcileCouponUsage", () => {
     const coupons: Coupon[] = [{ id: "edge", discountCode: "EDGE", usedCount: 1 }];
     const { prisma } = makePrisma(coupons, { edge: MAX_PLAUSIBLE_ROWS });
 
-    const result = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(result.implausible).toBe(0);
     expect(result).toMatchObject({ differing: 1, fixed: 1 });
@@ -331,7 +332,7 @@ describe("reconcileCouponUsage", () => {
     const { prisma } = makePrisma(coupons, { "code-1": 2 });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result.implausible).toBe(0);
     expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining("implausible"));
@@ -351,7 +352,7 @@ describe("reconcileCouponUsage", () => {
     });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ fixed: 1, seeded: 1, unwritable: 0 });
     // The compare-and-set is never used for this row: it could only miss.
@@ -396,7 +397,7 @@ describe("reconcileCouponUsage", () => {
 
     const runs = [];
     for (let index = 0; index < 5; index += 1) {
-      runs.push(await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 }));
+      runs.push(await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true, maxFixes: 1 }));
     }
 
     expect(runs.map((run) => run.fixed)).toEqual([1, 1, 1, 1, 0]);
@@ -415,7 +416,7 @@ describe("reconcileCouponUsage", () => {
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 0 }];
     const { prisma } = makePrisma(coupons, { "code-1": 2 });
 
-    const result = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger: makeLogger(), apply: true });
 
     expect(result.fixed).toBe(1);
     expect(coupons[0].usedCount).toBe(2);
@@ -446,7 +447,7 @@ describe("a counter that was never written", () => {
     });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     const seeds = seedCalls(prisma);
     expect(seeds).toHaveLength(1);
@@ -467,7 +468,7 @@ describe("a counter that was never written", () => {
     const { prisma } = makePrisma(coupons, { "code-1": 3 }, { counterAbsent: true });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: false });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: false });
 
     expect(result).toMatchObject({ differing: 1, wouldFix: 1, fixed: 0, seeded: 0, unwritable: 0 });
     expect(seedCalls(prisma)).toHaveLength(0);
@@ -485,7 +486,7 @@ describe("a counter that was never written", () => {
     });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+    const result = await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(result).toMatchObject({ fixed: 0, seeded: 0, unwritable: 1 });
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("next run"));
@@ -504,7 +505,7 @@ describe("a counter that was never written", () => {
     });
     const logger = makeLogger();
 
-    await reconcileCouponUsage({ prisma, logger, apply: true });
+    await reconcileCouponUsage({ prisma: asPrismaClient(prisma), logger, apply: true });
 
     expect(seedCalls(prisma)[0].updates[0].u.$set).toEqual({ usedCount: 2 });
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("a claim in flight is not in the figure"));
