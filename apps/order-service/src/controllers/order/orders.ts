@@ -2877,16 +2877,7 @@ export const createOrder = async (
                   : watchedByTheJob
                     ? why
                     : `${why} A person has to confirm it at the payment provider before this order is settled.`,
-              // A figure is written only when the provider's list was read. `refundedMinor`
-              // on this row is exactly what that list would have corrected, and when the list
-              // could not be read it is the one figure this handler knows to be unverified:
-              // pricing a cap from it puts a definite amount owed in front of a person who is
-              // about to send money, derived from the read that failed. The reader above
-              // refuses to guess and logs "rather than guessing" - this write would have been
-              // the guess. A queued row with no owed figure is a shape the queue already
-              // carries (the cancel path queues one), so the note above and the settle route's
-              // own provider read answer the absence.
-              ...(owesNothingYet && refundsNow !== null
+              ...(owesNothingYet
                 ? {
                     // Priced by this route from the row, not chosen by a person, and written
                     // beside the figure so a cap and its provenance are one statement.
