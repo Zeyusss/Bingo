@@ -1281,6 +1281,10 @@ describe("the seller-ledger repair selections, on the rows they turn on", () => 
         card("touched-recently", { updatedAt: new Date(NOW.getTime() - 5 * 60 * 1000) }),
         card("destination-charge", { fundsHeldBy: null }),
         card("not-delivered", { deliveryStatus: "Shipped" }),
+        // The card arm's own `isDeleted: false`, which the cash arm beside it already pins: a
+        // soft-deleted order is not credited, and without this row the clause could be dropped
+        // from the card arm with every case still green.
+        card("soft-deleted", { isDeleted: true }),
       ],
     });
 
