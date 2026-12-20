@@ -138,6 +138,24 @@ describe("what the refunds queue says after a settle", () => {
     expect(notice).not.toBe("Marked refunded. The order has left the queue.");
   });
 
+  it("says the row closed on the chargeback loss, and claims neither a refund nor that it left", async () => {
+    // Row 1298's arm. The route closes a row whose recorded loss covers the refund, answers
+    // `closedAsChargebackLoss` with the figure the bank took, and sends no money. It also leaves
+    // the order's own status alone on purpose, so a notice reading "Marked refunded ... The order
+    // has left the queue" was wrong on both halves at once.
+    const notice = await settleAndReadNotice({
+      settled: true,
+      amountMinor: 0,
+      closedAsChargebackLoss: true,
+      chargebackLossMinor: 20000,
+    });
+    expect(notice).toBe(
+      "Closed on the chargeback loss: the buyer's bank already returned the money, so nothing was sent from here and no refund is owed on this row. The loss is recorded on the order.",
+    );
+    expect(notice).not.toContain("Marked refunded");
+    expect(notice).not.toContain("left the queue");
+  });
+
   it("carries no figure on the provider arm when the total is larger than what went back", async () => {
     // The provider sent 200.00 back on an order whose total is 480.00. The answer
     // carries the total and nothing about the refund, so a sentence naming 480.00

@@ -7169,11 +7169,17 @@ export const getRefundsNeedingAttention = async (
         // purpose so it can be seen and reported (row 1298). Its message says that instead
         // of the refusal, because a person should not have to press a row to learn that
         // nothing is owed.
+        // The figure is part of the question, not decoration: the close route refuses a lost
+        // chargeback that records no figure ("there is nothing to confirm and nothing to close
+        // here"), so a queue that offers the control on that row offers one whose only outcome is
+        // a 409. The row stays listed - the bank has taken money back and the row says so - with
+        // no button, and the message under it says what is missing.
         const listedAfterLoss =
           disputeBlock.blocked &&
           disputeBlock.lost &&
           order.refundStatus === "pending" &&
-          Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS;
+          Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS &&
+          Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0))) > 0;
         // Money moved that this order cannot account for. Read once, because the row has to
         // answer two questions with it: whether it may be settled from here, and what it says.
         const needsProviderCheck = Boolean(
