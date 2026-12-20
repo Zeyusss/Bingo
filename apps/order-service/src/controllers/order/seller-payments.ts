@@ -5,7 +5,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
-import { NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf } from "@packages/utils/order-status";
+import { NET_MONEY_SELECT, atRiskOf, netRevenueOf, refundOwedReading, reportedRevenueOf } from "@packages/utils/order-status";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { orderMoneyOf } from "@packages/utils/order-money";
@@ -203,6 +203,7 @@ export const getSellerPayments = async (
     // what they will actually receive, with the refunds as their own visible line).
     let grossRevenue = 0;
     let refundsTotal = 0;
+    let lossesTotal = 0;
     // A chargeback is not a refund: the bank has taken nothing yet and may take
     // nothing. It is reported beside the net figure rather than subtracted from
     // it, and what is at risk is what is still on the order (row 840).
@@ -233,12 +234,17 @@ export const getSellerPayments = async (
       const money = orderMoneyOf(order);
       const gross = Number(order.total ?? 0);
       // The reported figure, so a decided chargeback loss leaves the revenue it was
-      // taken out of (row 1267). The gap this line names therefore includes losses as
-      // well as refunds, which the card's own words still call refunds; naming that is
-      // the next thing this screen needs, and it is filed rather than folded in here.
+      // taken out of (row 1267). That subtraction is two different things and this line
+      // used to name both as refunds: `gross - netRevenueOf` is what went back to buyers
+      // as a refund, and `netRevenueOf - reportedRevenueOf` is what the bank took as a
+      // decided loss. A lost chargeback printed under "Refunds" tells a seller they
+      // refunded money they never refunded, while the same screen lists that chargeback
+      // as a loss elsewhere.
       const reported = reportedRevenueOf(order);
+      const refunded = netRevenueOf(order);
       grossRevenue += gross;
-      refundsTotal += gross - reported;
+      refundsTotal += gross - refunded;
+      lossesTotal += refunded - reported;
       totalRevenue += reported;
       if (order.refundStatus === "disputed" && !chargebackLossRecorded(order)) {
         atRiskTotal += atRiskOf(order);
@@ -319,6 +325,7 @@ export const getSellerPayments = async (
         // cause beside it instead of a number that is lower for no stated reason.
         grossRevenue: round2(grossRevenue),
         refundsTotal: round2(refundsTotal),
+        lossesTotal: round2(lossesTotal),
         // Both sit beside the net figure and are never folded into it: at risk is
         // money that may not come back, owed is money that has not left yet.
         atRiskTotal: round2(atRiskTotal),

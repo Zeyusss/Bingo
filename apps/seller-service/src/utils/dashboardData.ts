@@ -516,8 +516,17 @@ export async function fetchShopStats(sellerId: string) {
   // card leads with the net figure, which is what the seller is paid on; this is
   // the cause of it being lower than the money that passed through, and the card
   // names it rather than leaving a smaller number unexplained (row 407).
-  const refundsTotal =
-    revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0) - totalRevenue;
+  //
+  // That gap is two things and this line used to name both as refunds: the money
+  // that went back to buyers, and the money a bank took as a decided chargeback
+  // loss. `gross - netRevenueOf` is the refunds; `netRevenueOf - reportedRevenueOf`
+  // is the loss, which is the same subtraction `reportedRevenueOf` performs, read
+  // the other way. A lost chargeback printed as a refund tells a seller they paid
+  // out money the bank took.
+  const grossTotal = revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0);
+  const netTotal = revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+  const refundsTotal = grossTotal - netTotal;
+  const lossesTotal = netTotal - totalRevenue;
   // The money in open chargebacks, reported beside the revenue rather than
   // subtracted from it: the bank has taken nothing yet (row 840). A dispute the bank
   // has decided is not open - the close records the loss and leaves the status
@@ -564,6 +573,7 @@ export async function fetchShopStats(sellerId: string) {
     salesTotal,
     totalRevenue,
     refundsTotal,
+    lossesTotal,
     earningsTotal: earnings.earningsMinor / 100,
     // The clamp, said out loud: a loss larger than its own row's earning is deducted only as
     // far as the row could absorb it, so the total's deduction is smaller than the losses
