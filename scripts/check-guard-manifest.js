@@ -38,12 +38,32 @@ const SELF = "check-guard-manifest.js";
 const MIN_WHY = 20;
 const KINDS = new Set(["guard", "manual", "tool", "library"]);
 
+// Every script the register can see, keyed the way the manifest keys it: the bare
+// name at the top level, and `<dir>/<name>` one level down.
+//
+// Two populations used to be invisible here, and both were invisible by construction
+// rather than by omission. `.ts` was not in the filter, so the four TypeScript entry
+// points had no entry and could not have one - a `.ts` name in the manifest came back
+// DEAD_ENTRY for a file that was right there. And the walk read only the top level, so
+// the ten helpers under scripts/lib/ were outside the register entirely, `.js` and `.ts`
+// alike, which is why the `library` kind was declared six times at the top level and not
+// once where the libraries actually live.
+//
+// One level, deliberately: a second level is not walked and its files would be as
+// invisible as these were, so a directory deeper than lib/ needs this function changed
+// rather than a convention written down.
 function scriptFiles(dir) {
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(js|mjs)$/.test(entry.name))
-    .map((entry) => entry.name)
-    .sort();
+  const files = [];
+  const collect = (base, prefix) => {
+    for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+      if (entry.isFile() && /\.(js|mjs|ts)$/.test(entry.name)) files.push(prefix + entry.name);
+    }
+  };
+  collect(dir, "");
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) collect(path.join(dir, entry.name), `${entry.name}/`);
+  }
+  return files.sort();
 }
 
 // The steps of a workflow, as the block of text each one owns. `- name:` starts
@@ -86,7 +106,13 @@ function ciScriptRuns(text) {
   text.split("\n").forEach((line, index) => {
     const match = /node\s+(scripts\/[\w./-]+)/g;
     let hit;
-    while ((hit = match.exec(line))) runs.push({ script: path.basename(hit[1]), line: index + 1 });
+    // Keyed the way the manifest keys it - the path relative to scripts/ - and not by
+    // basename. With basename, a step running `node scripts/lib/db-name.mjs` asked the register
+    // for `db-name.mjs`, found nothing and reported BROKEN_STEP "runs a script that is not in
+    // scripts/" about a file that is there: the same false sentence this walk was widened to
+    // stop, arriving from the run side instead of the directory side. One key for both
+    // directions is also what keeps them from drifting apart again.
+    while ((hit = match.exec(line))) runs.push({ script: hit[1].replace(/^scripts\//, ""), line: index + 1 });
   });
   return runs;
 }
