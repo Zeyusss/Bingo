@@ -15,7 +15,7 @@ import { caseUnreadableMessage } from "@packages/error-handler/unreadable-record
 import { conversionFieldOf, conversionValueOf } from "../../utils/conversion-failure";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../utils/case-refusal-messages";
-import { handPayoutRecordedForCase, handPayoutRecordedForOrder } from "../../utils/case-hand-payout";
+import { handPayoutMemoForOrder, handPayoutRecordedForCase, handPayoutRecordedForOrder, type HandPayoutMemo } from "../../utils/case-hand-payout";
 import {
   CASE_TYPES,
   adminRequestDueAt,
@@ -1594,6 +1594,12 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // admin's card prints a word for that answer, and the buyer's sentences refuse the payer claim
     // on it rather than guessing one.
     let handPayoutRecorded: boolean | undefined;
+    // The memo on the ORDER's own hand-refund row, and its three states. It rides the case read
+    // because the admin's panel is the screen a person opens after a payout, but it is a fact about
+    // the order: the case's own payout sentence answers "did this case's payer claim get paid", and
+    // this row does not answer that question - it is keyed to the order, with no case on it - so the
+    // panel prints it beside that sentence rather than inside it.
+    let handPayoutMemo: HandPayoutMemo | null = null;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
@@ -1645,6 +1651,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         reconciliationReason: order?.reconciliationReason ?? null,
       };
       handPayoutRecorded = await handPayoutRecordedForCase(orderCase.id);
+      handPayoutMemo = await handPayoutMemoForOrder(prisma, String(orderCase.orderId));
       refundSettledMinor = order?.refundSettledMinor ?? null;
       orderRefundedMinor = order?.refundedMinor ?? null;
       refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
@@ -1739,6 +1746,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       // Off the payload entirely for the seller and for a lookup that did not answer: an absent key is
       // the honest shape for both, and a `false` in its place is a claim about who paid.
       ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }),
+      ...(handPayoutMemo === null ? {} : { handPayoutMemo }),
       orderStamp,
       reopen,
       role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",

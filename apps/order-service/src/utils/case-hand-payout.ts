@@ -46,3 +46,52 @@ export const handPayoutRecordedForOrder = async (
   });
   return row !== null;
 };
+
+/**
+ * The memo a hand settle left on this order, or why the read could not say.
+ *
+ * The order-level route (`settleManualOrderRefund`) writes one memo, and only on the arm where a
+ * person recorded a payout on a refund the provider could not be read for and this request read the
+ * provider itself (`orders.ts`, the `unverifiedAcknowledged` ledger row). It is the only record of
+ * what the provider answered at the moment the money was handed over, and until this read nothing
+ * selected it: the record existed for whoever could query the database.
+ *
+ * Three states, and the third is not an absence. `none` covers both the ordinary hand settle, which
+ * writes no memo, and an order with no hand refund at all - on a normal row the column is absent, so
+ * the screen says nothing rather than "no memo was recorded", which would turn the ordinary case into
+ * an accusation. `read_failed` is named for what happened: the ledger read threw, and a caller that
+ * rendered it as `none` would print a clean ordinary row over a question nobody answered - the shape
+ * this file's own reference read was filed for.
+ */
+export type HandPayoutMemo =
+  | { state: "recorded"; memo: string }
+  | { state: "none" }
+  | { state: "read_failed" };
+
+/**
+ * The memo on the order's own hand-refund row, read through the client it is given.
+ *
+ * The same where clause as `handPayoutRecordedForOrder` above, because it is the same row: the
+ * question is not "is there a memo" but "what does the payout this order records say". A row with no
+ * memo is `none` - the settle wrote none - and only a read that threw is `read_failed`.
+ */
+export const handPayoutMemoForOrder = async (
+  db: { ledger_entries: { findFirst: (args: any) => Promise<any> } },
+  orderId: string,
+): Promise<HandPayoutMemo> => {
+  try {
+    const row = await db.ledger_entries.findFirst({
+      where: {
+        orderId,
+        account: "platform",
+        entryType: HEADLINE_CASH_ENTRY,
+        direction: LEDGER_DIRECTION.debit,
+      },
+      select: { memo: true },
+    });
+    const memo = typeof row?.memo === "string" ? row.memo.trim() : "";
+    return memo ? { state: "recorded", memo } : { state: "none" };
+  } catch {
+    return { state: "read_failed" };
+  }
+};
