@@ -659,6 +659,30 @@ describe("readMoneyState", () => {
   });
 });
 
+// Row 1905. A reinstatement that cleared the orders but could not re-open the refund obligation
+// leaves a buyer whose money has nothing left to send it back. The standing instruction sends a
+// person to refund at the provider, which leaves the obligation closed and erases the record of
+// what the buyer is owed - and the re-open itself is reachable only from the webhook that queued
+// this, so no screen can do it. The notice has to say both, not just the honest half.
+describe("the reopen-missed notice", () => {
+  it("says the obligation is still closed, that no screen re-opens it, and never sends the person to refund", async () => {
+    const cache = makeCache();
+    queueWith(cache, record({ kind: "refund-obligation-reopen-missed" }));
+    const db = makeDb();
+
+    await run(cache, db, makeApi(intentWith(heldCharge)));
+
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("still closed");
+    expect(notice.message).toContain("nothing will send the buyer their money back");
+    expect(notice.message).toContain("No screen re-opens it yet");
+    expect(notice.message).toContain("erases the record of what the buyer is owed");
+    // The instruction that would leave the obligation closed and the payment record wrong.
+    expect(notice.message).not.toContain("refund it");
+    expect(notice.message).not.toContain("Check the payment in Stripe");
+  });
+});
+
 // The one reason in this queue where the held money may be a completed sale. The standing
 // instruction every other arm carries - refund it - is wrong here in both directions, so this
 // reason names which figure is larger and says what that means instead.

@@ -2314,7 +2314,10 @@ export const createOrder = async (
       // obligation is still drained, and no redelivery of this event re-derives it - the Redis
       // marker makes Stripe's retry a no-op. That case is not left to a log line: it goes on
       // the reconciliation queue, the list a person actually works, and the refund queue owns
-      // it from there. A person re-opens the row and the drain does the rest.
+      // it from there. No screen re-opens the row yet: the function above is called only from
+      // this webhook arm, so the notice for this kind says the obligation is still closed and
+      // that no screen can re-open it, rather than telling the person to refund at the provider -
+      // which would leave the obligation closed and erase the record of what the buyer is owed.
       if (reinstated && blockedOrderIds.length > 0) {
         try {
           const reopened = await reopenRefundObligationForClearedLoss(prisma, {
