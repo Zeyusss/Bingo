@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan, report, entryFor, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar, claimHashOf, resolvedReading } = require("../../scripts/count-guard-check");
+const { scan, report, entryFor, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar, claimHashOf, resolvedReading, collectHelpers } = require("../../scripts/count-guard-check");
 
 const FIXTURES = path.join(__dirname, "fixtures/count-guard");
 
@@ -537,6 +537,22 @@ describe("the guarded-write check", () => {
     helpers.set("guardFor", { bodies: new Set(["() => ({ status: 'open', kind: 'probe' })"]), aliases: new Set() });
     const after = resolvedReading("prisma.orders.updateMany({ where: guardFor() })", helpers);
     expect(claimHashOf("a reason", after.text)).not.toBe(first);
+  });
+
+  it("resolves an arrow whose return type is written down", () => {
+    // The matcher looked for `=>` directly after the parameters, so a return type made the helper
+    // invisible: helperBody returned null, the alias followed into nothing, and every entry resting
+    // on it became unreadable. That is not hypothetical - annotating withNotDeleted's return type
+    // turned three green entries into three PROBLEMs, and a guard whose reading depends on a
+    // signature being inferred breaks the first time somebody writes one down.
+    const annotated = collectHelpers([
+      { source: "export const guardFor = (id: string): Record<string, any> => ({ id });" },
+    ]);
+    const plain = collectHelpers([{ source: "export const guardFor = (id: string) => ({ id });" }]);
+    const statement = "prisma.orders.updateMany({ where: guardFor(id) })";
+
+    expect(resolvedReading(statement, annotated).missing).toEqual([]);
+    expect(resolvedReading(statement, annotated).text).toBe(resolvedReading(statement, plain).text);
   });
 
   it("refuses to hash a reading it could not resolve", () => {
