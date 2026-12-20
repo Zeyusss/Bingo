@@ -369,7 +369,7 @@ describe("cancelOrder", () => {
     expect(data.refundStatus).toBeNull();
     expect(data.refundOwedMinor).toBeNull();
     expect(data.refundNote).toBe(
-      "No refund is owed: the buyer's bank already returned this payment when the chargeback was lost.",
+      "No refund is owed: this payment was already returned to the buyer when the chargeback was lost.",
     );
   });
 
