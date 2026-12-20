@@ -85,7 +85,7 @@ describe("the request that is written", () => {
   it("carries the destination as it read, and the currency the amount is in", () => {
     const decision = decideWithdrawalRequest(base());
     expect(decision).toMatchObject({ ok: true, status: 201, replay: false });
-    if (!decision.ok) throw new Error("expected a create");
+    if (!decision.ok || decision.replay) throw new Error("expected a create");
     expect(decision.create).toMatchObject({
       shopId: "shop_1",
       sellerId: "seller_1",
@@ -104,8 +104,8 @@ describe("the request that is written", () => {
 
   it("defaults the currency to EGP when the request says nothing", () => {
     const decision = decideWithdrawalRequest(base({ currency: null }));
-    if (!decision.ok) throw new Error("expected a create");
-    expect(decision.create?.currency).toBe("EGP");
+    if (!decision.ok || decision.replay) throw new Error("expected a create");
+    expect(decision.create.currency).toBe("EGP");
   });
 });
 
@@ -265,11 +265,19 @@ describe("the commit that enforces the cap", () => {
     return { client, state, tx };
   };
 
+  // The row the commit is handed is the schema's create input, field for field. Typing the
+  // transaction callbacks made the parameter that type, so a fixture short of the destination
+  // snapshot no longer compiles: these are the same four fields the decision itself writes
+  // (methodId, methodType, methodIdentifierHash, methodMasked), taken from the arms spec's row.
   const request = (amountMinor: number, idempotencyKey: string) => ({
     shopId: "shop_1",
     sellerId: "seller_1",
     amountMinor,
     currency: "EGP",
+    methodId: "pm_1",
+    methodType: "vodafone",
+    methodIdentifierHash: "hash_5678",
+    methodMasked: "•••• 5678",
     status: "pending",
     idempotencyKey,
   });
