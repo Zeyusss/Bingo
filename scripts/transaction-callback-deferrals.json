@@ -17,11 +17,6 @@
       "deps": "NotifyDeps"
     },
     {
-      "file": "apps/order-service/src/utils/order-expiry-decision.ts",
-      "count": 1,
-      "deps": "ExpiryDecisionDeps"
-    },
-    {
       "file": "apps/product-service/src/jobs/product-cron.job.ts",
       "count": 1,
       "deps": "ProductCleanupDeps"

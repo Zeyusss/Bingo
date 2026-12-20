@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 // What a person's decision on an expiry row does to the order. Row 1139.
 //
 // Until this module existed the queue row was a record and nothing else: the decide route wrote
@@ -519,7 +519,13 @@ export type ExpiryCompletionRefusal = "no_buyer" | "stock_short" | "coupon_refus
 export type ExpiryCompletion = { completed: boolean; refusal?: ExpiryCompletionRefusal };
 
 export type ExpiryDecisionDeps = {
-  prisma: any;
+  /**
+   * The client the applier reads and opens its transactions on, named by what this module uses of
+   * it rather than as `PrismaClient`. A dep that named the whole client would refuse every test
+   * double that models three delegates, and one that said `any` refused nothing: the three members
+   * below are the ones this module reads, so a caller that hands it something else is told so.
+   */
+  prisma: Pick<PrismaClient, "$transaction" | "orders" | "reconciliation_work_items">;
   /**
    * Completes a stamped order through the clear's own call, which opens its own transaction and
    * takes stock. It cannot be nested inside the applier's transaction, which is why it arrives as a
@@ -567,7 +573,7 @@ export type ExpiryDecisionResult = {
   refundKind: string | null;
 };
 
-const readOrder = (client: any, orderId: string) =>
+const readOrder = (client: Pick<PrismaClient, "orders">, orderId: string) =>
   client.orders.findUnique({ where: { id: orderId }, include: { items: true } });
 
 const result = (
