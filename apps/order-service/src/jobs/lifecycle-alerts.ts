@@ -1,6 +1,7 @@
 import { adminRecipientId } from '@packages/libs/notify/admin-recipient';
 import { orderReferenceOf } from '@packages/utils/order-number';
 import { ADMIN_ROLE_WHERE, isActiveAdmin, unresolvedIntentAgeWhere, undeliveredCardWhere, awaitingShipmentCardWhere, REMINDER_CAP } from './lifecycle-alert-filters';
+import type { PrismaClient } from "@prisma/client";
 
 export const UNRESOLVED_INTENT_ALERT_TITLE = 'Checkout payment intents need manual review';
 
@@ -24,7 +25,7 @@ const sentTodayWhere = (now: number, receiverId: string, title: string, extra: R
 // flags are decided here, because a Prisma predicate cannot match an admin row
 // written before those columns existed - the connector will not return a
 // document missing a required field, whatever the operator. See isActiveAdmin.
-const findActiveAdmins = async (prisma: any): Promise<{ id: string }[]> => {
+const findActiveAdmins = async (prisma: PrismaClient): Promise<{ id: string }[]> => {
   const admins = await prisma.users.findMany({
     where: ADMIN_ROLE_WHERE,
     select: { id: true, isDeleted: true, isBlocked: true },
@@ -65,7 +66,7 @@ const SOFT_DELETED_ORDER_MARKER = '[soft-deleted: not in the order list]';
 // hold a double. It is required, not optional, because the warning below is the
 // only trace of a digest that was not written - a caller that could forget it
 // would be back to a silent skip.
-export const reportUnresolvedIntents = async (prisma: any, log: any, now = Date.now()) => {
+export const reportUnresolvedIntents = async (prisma: PrismaClient, log: any, now = Date.now()) => {
   const where = unresolvedIntentAgeWhere(now);
   const count = await prisma.orders.count({ where });
   if (!count) return 0;
@@ -110,7 +111,7 @@ export const CARD_DELIVERY_REMINDER_TITLE = 'Paid order awaiting delivery';
 // Remind the seller from day 5, until the order ships (at most three times),
 // and escalate from day 7. Never mark delivered,
 // refund, or cancel automatically: age alone cannot prove what happened.
-export const reportUndeliveredCardOrders = async (prisma: any, log: any, now = Date.now()) => {
+export const reportUndeliveredCardOrders = async (prisma: PrismaClient, log: any, now = Date.now()) => {
   const due = awaitingShipmentCardWhere(now);
   let cursor: string | undefined;
   let reminded = 0;

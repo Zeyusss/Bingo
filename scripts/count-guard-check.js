@@ -504,9 +504,9 @@ const ALLOW = [
     stmt:
       "prisma.coupon_user_usage.updateMany({ where: { couponId, userId, count: { lt: held } }, data: { count: { increment: 1 } }, })",
     reason:
-      "Bounded by the rows that justify a use: the allowance is read from the redemption and claim rows first, and this write only lands while the stored count is below that number, so a repeated call for the same use adds nothing and the count cannot be pushed above the rows behind it. A miss is still harmless - an absent allowance document is seeded from the buyer's redemption rows on the next claim.",
-    fnHash: "eb4fcad5041c8841",
-    claimHash: "53edc49c6a4bac3b",
+      "Bounded by the rows that justify a use: the allowance is read from the redemption and claim rows first, and this write only lands while the stored count is below that number, so a repeated call for the same use adds nothing and the count cannot be pushed above the rows behind it. A miss is still harmless - an absent allowance document is seeded from the buyer's redemption rows on the next claim. Re-read on 2026-12-20, when this cut typed the handle this function takes as `Prisma.TransactionClient` rather than `any`: the guarded statement is unchanged - same where, same data, same predicate - so zero still means exactly what this reason says it means; what moved is the type of the handle, and the function around it was split so the transaction-taking path and the root-client path are two functions rather than one with a flag.",
+    fnHash: "da4bacc140fe0619",
+    claimHash: "228c77e6cea3c3e2",
   },
   {
     rule: "A",

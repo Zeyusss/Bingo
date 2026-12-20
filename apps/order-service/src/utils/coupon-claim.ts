@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { canTransact } from "./wallet-lock";
+import type { PrismaClient } from "@prisma/client";
 
 // A coupon use that a checkout in progress holds.
 //
@@ -45,7 +46,7 @@ export const perUserCouponRefusal = async ({
   userId,
   perUserLimit,
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   couponId: string;
   userId: string;
   perUserLimit: number | null | undefined;
@@ -214,7 +215,7 @@ export const countHeldCouponUses = async ({
   userId,
   ownSessions,
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   couponId: string;
   userId: string;
   ownSessions?: string[];
@@ -238,7 +239,7 @@ export const countHeldCouponClaims = async ({
   userId,
   ownSessions,
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   couponId: string;
   userId?: string;
   ownSessions?: string[];
@@ -271,7 +272,7 @@ const takeUserUse = async ({
   userId,
   perUserLimit,
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   couponId: string;
   userId: string;
   perUserLimit: number;
@@ -323,7 +324,7 @@ export const ensureCouponUsageDocument = async ({
   userId,
   perUserLimit,
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   couponId: string;
   userId: string;
   perUserLimit?: number | null;
@@ -360,7 +361,7 @@ export const giveBackCouponUse = async ({
   userId,
   claimRef,
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   couponId: string;
   userId: string;
   // What this use is being handed back for: the session whose claim is being
@@ -556,7 +557,7 @@ export const retakeCouponUse = async ({
   couponId,
   userId,
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   couponId: string;
   userId: string;
 }) => {
@@ -593,7 +594,7 @@ const releaseOneClaim = async ({
   prisma,
   claim,
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   claim: { sessionId: string; couponId: string; userId: string };
 }): Promise<number> => {
   const gone = await prisma.coupon_claims.deleteMany({
@@ -623,20 +624,45 @@ const releaseOneClaim = async ({
  * atomic is this row and this use, and a backlog of expired rows must not have to
  * fit inside a single transaction's timeout to make any progress at all.
  */
-const releaseExpiredClaims = async ({
+const releaseExpiredClaimsIn = async ({
   prisma,
   expired,
-  inTransaction = false,
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   expired: Array<{ sessionId: string; couponId: string; userId: string }>;
-  inTransaction?: boolean;
 }): Promise<number> => {
   let removed = 0;
   for (const claim of expired) {
-    removed += inTransaction
-      ? await releaseOneClaim({ prisma, claim })
-      : await prisma.$transaction((tx: Prisma.TransactionClient) => releaseOneClaim({ prisma: tx, claim }));
+    removed += await releaseOneClaim({ prisma, claim });
+  }
+  return removed;
+};
+
+/**
+ * The same release on the root client: one transaction per claim, opened here.
+ *
+ * Per claim and not one for the sweep: the pair that has to be atomic is this row and this use,
+ * and a backlog of expired rows must not have to fit inside a single transaction's timeout to make
+ * any progress at all.
+ *
+ * Two functions rather than one with an `inTransaction` flag, because the flag is the type: the
+ * branch that passes the caller's handle straight through needs a transaction client, and the
+ * branch that calls `$transaction` needs a client that has the method - a transaction client
+ * cannot open another. A boolean cannot tell the compiler which one it holds, and the flag was the
+ * one thing a caller could get wrong without a type saying so.
+ */
+const releaseExpiredClaims = async ({
+  prisma,
+  expired,
+}: {
+  prisma: PrismaClient;
+  expired: Array<{ sessionId: string; couponId: string; userId: string }>;
+}): Promise<number> => {
+  let removed = 0;
+  for (const claim of expired) {
+    removed += await prisma.$transaction((tx: Prisma.TransactionClient) =>
+      releaseOneClaim({ prisma: tx, claim }),
+    );
   }
   return removed;
 };
@@ -660,23 +686,17 @@ export const sweepExpiredCouponClaimsForCoupon = async ({
   prisma,
   couponId,
   now = Date.now(),
-  inTransaction = false,
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   couponId: string;
   now?: number;
-  // Same fact, same rule: the caller says whether its client is a transaction. The
-  // only caller holds the root prisma and says false, so each claim gets its own
-  // transaction here - and it says it rather than leaning on the default, because
-  // an unstated default is how the flag came to be assumed in the first place.
-  inTransaction?: boolean;
 }): Promise<number> => {
   const expired = await prisma.coupon_claims.findMany({
     where: { couponId, expiresAt: { lte: new Date(now) } },
     select: { sessionId: true, couponId: true, userId: true },
   });
   if (expired.length === 0) return 0;
-  return releaseExpiredClaims({ prisma, expired, inTransaction });
+  return releaseExpiredClaims({ prisma, expired });
 };
 
 /**
@@ -701,38 +721,60 @@ export const sweepExpiredCouponClaimsForCoupon = async ({
  * and the uses back together, and a row the cron swept a moment earlier simply
  * matches nothing here.
  */
+const expiredClaimsForBuyer = async (
+  prisma: Pick<PrismaClient, "coupon_claims">,
+  couponId: string,
+  userId: string,
+  now: number,
+) => {
+  // Same reason as everywhere else here: without a buyer the filter would widen
+  // to the coupon and hand back uses on other buyers' allowances.
+  if (!userId) return [];
+  return prisma.coupon_claims.findMany({
+    where: { couponId, userId, expiresAt: { lte: new Date(now) } },
+    select: { sessionId: true, couponId: true, userId: true },
+  });
+};
+
 export const sweepExpiredCouponClaimsForBuyer = async ({
   prisma,
   couponId,
   userId,
   now = Date.now(),
-  inTransaction = false,
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   couponId: string;
   userId: string;
   now?: number;
-  // Whether `prisma` is already a transaction client. It is the caller's fact, not
-  // this function's, so the caller states it: the claim path runs on the checkout's
-  // transaction and passes true, and the coupon-validation path holds the root
-  // client and passes false, which gets one transaction per claim from here.
-  inTransaction?: boolean;
 }): Promise<number> => {
-  // Same reason as everywhere else here: without a buyer the filter would widen
-  // to the coupon and hand back uses on other buyers' allowances.
-  if (!userId) return 0;
-  const expired = await prisma.coupon_claims.findMany({
-    where: { couponId, userId, expiresAt: { lte: new Date(now) } },
-    select: { sessionId: true, couponId: true, userId: true },
-  });
+  const expired = await expiredClaimsForBuyer(prisma, couponId, userId, now);
   if (expired.length === 0) return 0;
-  // Whatever the caller said about its client. On the checkout's transaction the
-  // delete and the give-back are already atomic with everything else that checkout
-  // does, and opening a second transaction there is not allowed. On the root client
-  // - the coupon-validation path, whose three callers all reach it that way - each
-  // claim gets its own transaction here, or the two writes land separately and a
-  // buyer who loses the give-back is left one use short.
-  return releaseExpiredClaims({ prisma, expired, inTransaction });
+  return releaseExpiredClaims({ prisma, expired });
+};
+
+/**
+ * The same sweep on a transaction the caller already holds.
+ *
+ * Two functions rather than one with a flag, for the reason `releaseExpiredClaims` gives: the
+ * checkout's handle cannot open a transaction of its own, so the branch that needs one cannot be
+ * reached from it, and a boolean was the only thing keeping the two apart. On the checkout's
+ * transaction the delete and the give-back are already atomic with everything else that checkout
+ * does, and opening a second transaction there is not allowed.
+ */
+export const sweepExpiredCouponClaimsForBuyerInTransaction = async ({
+  prisma,
+  couponId,
+  userId,
+  now = Date.now(),
+}: {
+  prisma: Prisma.TransactionClient;
+  couponId: string;
+  userId: string;
+  now?: number;
+}): Promise<number> => {
+  const expired = await expiredClaimsForBuyer(prisma, couponId, userId, now);
+  if (expired.length === 0) return 0;
+  return releaseExpiredClaimsIn({ prisma, expired });
 };
 
 export const claimCouponForCheckout = async ({
@@ -747,7 +789,7 @@ export const claimCouponForCheckout = async ({
   expiresAt: expiresAtInput,
   now = Date.now(),
 }: {
-  prisma: any;
+  prisma: Prisma.TransactionClient;
   couponId: string;
   userId: string;
   sessionId: string;
@@ -784,7 +826,7 @@ export const claimCouponForCheckout = async ({
     // decides below is the stored one. Waiting for the cron sweep would let a
     // stalled job refuse them, so this checkout hands back what has expired for
     // this buyer and this code before it counts anything.
-    await sweepExpiredCouponClaimsForBuyer({ prisma, couponId, userId, now, inTransaction: true });
+    await sweepExpiredCouponClaimsForBuyerInTransaction({ prisma, couponId, userId, now });
 
     // Neither this session's own claim nor the replaced one's counts against the
     // buyer: the first is the use being refreshed, the second is a checkout they
@@ -891,7 +933,7 @@ export const releaseCouponClaim = async ({
   prisma,
   sessionId,
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   sessionId: string;
 }): Promise<number> => {
   // One transaction, because the row and the use are one fact. releaseOneClaim
@@ -956,7 +998,7 @@ export const sweepExpiredCouponClaims = async ({
   prisma,
   now = Date.now(),
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   now?: number;
 }): Promise<number> => {
   const expired = await prisma.coupon_claims.findMany({

@@ -32,8 +32,15 @@ function tree(source?: string, file = "apps/probe/src/call.ts"): string {
   return dir;
 }
 
-function scan(source?: string): { code: number | null; out: string } {
-  const run = spawnSync(process.execPath, [SCRIPT, "--root", tree(source)], { encoding: "utf8" });
+function scan(source?: string, deferrals?: Array<{ file: string; count: number; deps: string }>): { code: number | null; out: string } {
+  const dir = tree(source);
+  const args = [SCRIPT, "--root", dir];
+  if (deferrals) {
+    const list = path.join(dir, "deferrals.json");
+    fs.writeFileSync(list, JSON.stringify({ deferred: deferrals }));
+    args.push("--deferrals", list);
+  }
+  const run = spawnSync(process.execPath, args, { encoding: "utf8" });
   return { code: run.status, out: `${run.stdout}${run.stderr}` };
 }
 
@@ -128,6 +135,52 @@ ${CALL(": Prisma.TransactionClient")}`);
     expect(code).toBe(0);
     expect(out).toContain("1 typed");
     expect(out).toContain("0 problems");
+  });
+});
+
+describe("the prisma arm, and the six deferrals", () => {
+  const FIELD_PRISMA = `const take = async (prisma: any, shopId: string) => {
+  await prisma.shop_locks.updateMany({ where: { shopId }, data: { bumped: true } });
+};
+`;
+
+  it("reds on a handle named prisma annotated any that is not deferred", () => {
+    const { code, out } = scan(FIELD_PRISMA);
+    expect(code).toBe(1);
+    expect(out).toContain("apps/probe/src/call.ts:1");
+    expect(out).toContain("`Prisma.TransactionClient`");
+    expect(out).toContain("`PrismaClient`");
+  });
+
+  it("passes a deferred deps field at its declared count", () => {
+    const { code, out } = scan(FIELD_PRISMA, [{ file: "apps/probe/src/call.ts", count: 1, deps: "ProbeDeps" }]);
+    expect(code).toBe(0);
+    expect(out).toContain("1 `prisma: any` site deferred");
+    expect(out).toContain("ProbeDeps");
+  });
+
+  it("reds when a deferred file gains a site, because the deferral was not re-read", () => {
+    const { code, out } = scan(`${FIELD_PRISMA}${FIELD_PRISMA}`, [
+      { file: "apps/probe/src/call.ts", count: 1, deps: "ProbeDeps" },
+    ]);
+    expect(code).toBe(1);
+    expect(out).toContain("deferred for 1");
+  });
+
+  it("reds when a deferred file has no site left, because the deferral is stale", () => {
+    // A tree with no call sites at all is exit 2, so the fixture carries one: the walk read
+    // something, and the deferral is stale against a file that is there and has no site.
+    const { code, out } = scan(CALL(": Prisma.TransactionClient"), [
+      { file: "apps/probe/src/call.ts", count: 1, deps: "ProbeDeps" },
+    ]);
+    expect(code).toBe(1);
+    expect(out).toContain("stale");
+  });
+
+  it("reads the six deferrals in the tree and finds nothing else", () => {
+    const run = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", cwd: ROOT });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("6 `prisma: any` sites deferred");
   });
 });
 

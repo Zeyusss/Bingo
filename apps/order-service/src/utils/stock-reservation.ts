@@ -4,6 +4,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import type { Prisma } from "@prisma/client";
+import { rawCursorBatch } from "./raw-cursor";
 
 const logger = createLogger("order-service");
 
@@ -562,39 +563,6 @@ const giveBackStock = async (
   return res.n;
 };
 
-/**
- * The documents a `$runCommandRaw` cursor answered with, as a list.
- *
- * The command's result is `Prisma.JsonValue`, so the cursor and its batches are a union until
- * something narrows them: under the `any` this function used to take, `res?.cursor?.firstBatch`
- * compiled and nothing proved the result was shaped that way. This reads the shape instead of
- * asserting it - a result that is not an object, or a cursor that is not an object, answers an
- * empty list, which is the same answer the failed lookup below gives.
- */
-const rawCursorBatch = (result: Prisma.JsonValue): Prisma.JsonArray => {
-  const cursor =
-    typeof result === "object" && result !== null && !Array.isArray(result)
-      ? (result as Prisma.JsonObject).cursor
-      : null;
-  if (typeof cursor !== "object" || cursor === null || Array.isArray(cursor)) return [];
-  const batches = cursor as Prisma.JsonObject;
-  if (Array.isArray(batches.firstBatch)) return batches.firstBatch;
-  if (Array.isArray(batches.nextBatch)) return batches.nextBatch;
-  return [];
-};
-
-/**
- * Is this product's `reservedStock` field absent rather than zero?
- *
- * Prisma answers the schema default for an absent field - 0, with the property
- * present - so the row cannot tell the two apart, and a where-clause on
- * `reservedStock: null` is rejected for a required Int. This is the same raw
- * command the reconcile uses for the same question.
- *
- * It is a log line and nothing else: which state the release handled was decided
- * by giveBackStock's filter, and a wrong answer here only mislabels a message. A
- * failed lookup answers "not absent", which logs the plainer line.
- */
 const counterIsAbsent = async (tx: Prisma.TransactionClient, productId: string): Promise<boolean> => {
   try {
     const res = await tx.$runCommandRaw({

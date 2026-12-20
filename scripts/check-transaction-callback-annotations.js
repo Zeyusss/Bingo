@@ -25,6 +25,15 @@
 // called it read as typed. A census that covered only the callbacks would have reported a clean
 // surface it had not read.
 //
+// It reads a third arm too: `prisma: any`. The same defect lives under another name - a handle
+// called `prisma` annotated `any` - and a census that reads one name reports a clean surface while
+// the other sits in the tree. That is not hypothetical: `coupon-usage-reconcile.ts` held
+// `counterIsAbsent(prisma: any, couponId)` while this walk reported no other sites, and 36 more
+// sites across 13 files named the handle `prisma`. Thirty of those are typed. Six are fields on
+// injected deps objects and are deferred by name to their own row (DEFERRED below), because each
+// needs the narrowest structural type read off its own module's calls and that is a design decision
+// per module rather than a mechanical edit.
+//
 // What it reports:
 //
 //   `any`       an explicit `any` on a `$transaction` callback opts the body out of the overload's
@@ -62,13 +71,30 @@
 // tree, and 36 more sites across 13 files name the handle `prisma`. Reading every parameter name instead is a different rule with a different false-positive
 // rate, and it is a decision rather than a tidy.
 //
-//   node scripts/check-transaction-callback-annotations.js [--root DIR] [--json]
+//   node scripts/check-transaction-callback-annotations.js [--root DIR] [--deferrals FILE] [--json]
 //
 // Exit 0 clean, 1 on any finding, 2 when the walk reads no files or no call sites (a scan that read
 // nothing is not a pass).
 
 const fs = require("fs");
 const path = require("path");
+
+// The six deps fields this walk does not type yet live in
+// scripts/transaction-callback-deferrals.json, so the list a reviewer checks is data rather than
+// code and the walk can be pointed at a fixture's list. A file listed there must carry exactly
+// `count` sites: one more is a new site and reds, one fewer means the deferral is stale and reds.
+function loadDeferrals(file) {
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    process.stderr.write(`could not read the deferral list at ${file}: ${error.message}\n`);
+    process.exit(2);
+  }
+  const map = new Map();
+  for (const entry of parsed.deferred ?? []) map.set(entry.file, { count: entry.count, deps: entry.deps });
+  return map;
+}
 
 const SKIP = new Set([
   "node_modules",
@@ -311,6 +337,13 @@ function collectSites(root) {
     // The second arm: any other `tx` annotated `any`. Read off the masked source, so a `tx: any`
     // quoted in a comment, a string, a template or a regex is not a site - and a callback already
     // reported above is not reported twice.
+    const prismaRe = /\bprisma\s*:\s*any\b/g;
+    let deferred;
+    while ((deferred = prismaRe.exec(src))) {
+      const line = src.slice(0, deferred.index).split("\n").length;
+      sites.push({ where: `${path.relative(root, file)}:${line}`, kind: "deps", first: deferred[0] });
+    }
+
     const fieldRe = /\btx\s*:\s*any\b/g;
     let field;
     while ((field = fieldRe.exec(src))) {
@@ -323,7 +356,7 @@ function collectSites(root) {
   return sites;
 }
 
-function report(sites) {
+function report(sites, deferred = DEFERRED, root = null) {
   const problems = [];
   for (const site of sites) {
     if (site.kind === "any") {
@@ -337,6 +370,8 @@ function report(sites) {
         message:
           "`tx` is annotated `any` here, so every write this handle makes is checked against nothing; annotate it `Prisma.TransactionClient`, or the narrowest type that is true of every call site if this helper is also called outside a transaction",
       });
+    } else if (site.kind === "deps") {
+      // Reported through the deferral check above, which reads the file rather than the site.
     } else if (site.kind === "unread") {
       problems.push({
         where: site.where,
@@ -350,6 +385,45 @@ function report(sites) {
       });
     }
   }
+  const depsByFile = new Map();
+  for (const site of sites.filter((s) => s.kind === "deps")) {
+    const file = site.where.split(":")[0];
+    depsByFile.set(file, (depsByFile.get(file) ?? 0) + 1);
+  }
+  const deferredFiles = [];
+  for (const [file, seen] of depsByFile) {
+    const entry = deferred.get(file);
+    if (!entry) {
+      for (const site of sites.filter((s) => s.kind === "deps" && s.where.startsWith(`${file}:`))) {
+        problems.push({
+          where: site.where,
+          message:
+            "`prisma` is annotated `any` here and is not one of the six deps fields deferred to the deps-object row; type it with the narrowest type true of every call site - `Prisma.TransactionClient` if any caller passes a transaction handle, `PrismaClient` if every caller passes the root client",
+        });
+      }
+      continue;
+    }
+    if (seen !== entry.count) {
+      problems.push({
+        where: `${file}: ${seen} \`prisma: any\` site${seen === 1 ? "" : "s"}`,
+        message: `this file is deferred for ${entry.count} (${entry.deps}), so a site was added or removed without the deferral being re-read`,
+      });
+      continue;
+    }
+    deferredFiles.push(`${entry.deps} (${file.split("/").pop()})`);
+  }
+  for (const file of deferred.keys()) {
+    // A deferral is only stale in a tree that holds the file: a fixture root holds none of them,
+    // and reporting six stale deferrals there would be the walk describing a tree it was not given.
+    if (root !== null && !fs.existsSync(path.join(root, file))) continue;
+    if (!depsByFile.has(file)) {
+      problems.push({
+        where: file,
+        message: `deferred for ${deferred.get(file).deps}, but no \`prisma: any\` site is there any more: the deferral is stale`,
+      });
+    }
+  }
+
   const count = (kind) => sites.filter((s) => s.kind === kind).length;
   return {
     files: null,
@@ -357,6 +431,8 @@ function report(sites) {
     typed: count("typed"),
     contextual: count("contextual"),
     fields: count("field"),
+    deferred: count("deps"),
+    deferredFiles,
     problems,
     skips: {
       batch: count("batch"),
@@ -372,9 +448,14 @@ function main() {
   const rootFlag = argv.indexOf("--root");
   const root = rootFlag === -1 ? process.cwd() : path.resolve(argv[rootFlag + 1]);
   const json = argv.includes("--json");
+  const deferralsFlag = argv.indexOf("--deferrals");
+  const deferrals =
+    deferralsFlag === -1
+      ? loadDeferrals(path.join(__dirname, "transaction-callback-deferrals.json"))
+      : loadDeferrals(path.resolve(argv[deferralsFlag + 1]));
 
   const sites = collectSites(root);
-  const summary = report(sites);
+  const summary = report(sites, deferrals, root);
 
   if (json) {
     process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
@@ -386,6 +467,7 @@ function main() {
       [
         `${summary.sites} $transaction call sites: ${summary.typed} typed, ${summary.contextual} contextual (no annotation, typed by the overload).`,
         `${summary.fields} other \`tx: any\` site${summary.fields === 1 ? "" : "s"}.`,
+        `${summary.deferred} \`prisma: any\` site${summary.deferred === 1 ? "" : "s"} deferred by name to the deps-object row: ${summary.deferredFiles.join(", ") || "none"}.`,
         `Skipped and counted: ${summary.skips.batch} array-batch form, ${summary.skips.reference} callback passed by reference, ${summary.skips.mention} not a call, ${summary.skips.unread} unreadable.`,
         `${summary.problems.length} problem${summary.problems.length === 1 ? "" : "s"}.`,
       ].join("\n") + "\n",

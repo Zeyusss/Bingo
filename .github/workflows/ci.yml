@@ -524,18 +524,21 @@ jobs:
       - name: Money-screen refusals are written through the copy module
         run: node scripts/check-money-refusal-surface.js
 
-      # Two arms, because the defect has two shapes. A transaction callback's parameter annotated `any`
-      # switches the check off inside it, and a helper's parameter annotated `any` does the same one
-      # level down - the callbacks were typed before the helpers were, so a census covering only the
-      # callbacks reports a clean surface it has not read. Neither shape is a type error, which is why
+      # Three arms, because the defect has three shapes and two names. A transaction callback's
+      # parameter annotated `any` switches the check off inside it; a helper's parameter annotated
+      # `any` does the same one level down - the callbacks were typed before the helpers were, so a
+      # census covering only the callbacks reports a clean surface it has not read; and the same
+      # defect lives under the name `prisma`, which is how a second copy of one of these helpers sat
+      # in the tree while the walk read only `tx`. Neither shape is a type error, which is why
       # nothing else catches them: loosening an annotation back to `any` leaves the build, every gate
       # and every spec green. This is the pin: every `$transaction` callback parameter under apps/ and
       # packages/ carries a TransactionClient annotation or none at all, and no other `tx` is
       # annotated `any`. The walk masks comments, strings, templates and regexes before it reads
       # structure, and the skips it takes (the array-batch form, a callback passed by reference, an
       # argument list it could not read) are counted and printed rather than dropped. Its limits are
-      # stated in the script's header: it reads annotations rather than types, and it reads the name
-      # `tx`.
+      # stated in the script's header: it reads annotations rather than types, and it reads three
+      # names. The six deps fields it does not type yet are deferred by name in
+      # scripts/transaction-callback-deferrals.json, with a count each, so a new site there reds.
       - name: A transaction handle is typed, not any
         run: node scripts/check-transaction-callback-annotations.js
 

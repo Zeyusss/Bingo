@@ -38,7 +38,7 @@ jest.mock("@packages/libs/prisma", () => {
 });
 
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
-import { sweepExpiredCouponClaimsForBuyer } from "../../apps/order-service/src/utils/coupon-claim";
+import { sweepExpiredCouponClaimsForBuyerInTransaction } from "../../apps/order-service/src/utils/coupon-claim";
 import prismaClient from "@packages/libs/prisma";
 
 // The depth the mock's $transaction is at, and the spy on it: a write recorded at
@@ -410,18 +410,17 @@ it("hands an expired claim back inside a transaction this code opens, on the cou
   expect(giveBackDepth).toEqual([1]);
 });
 
-it("opens no transaction of its own when the caller says it is already in one", async () => {
-  // The claim path runs on the checkout's transaction and passes true. Opening a
-  // second one there is not allowed, so the sweep must not touch $transaction at
-  // all - and the writes it makes are already at the caller's depth.
+it("opens no transaction of its own when the caller hands it one", async () => {
+  // The claim path runs on the checkout's transaction, so it calls the variant that takes the
+  // handle rather than a boolean. Opening a second transaction there is not allowed, so the sweep
+  // must not touch $transaction at all - and the writes it makes are already at the caller's depth.
   findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
   const rows = claimRows([claim()]);
 
-  const swept = await sweepExpiredCouponClaimsForBuyer({
+  const swept = await sweepExpiredCouponClaimsForBuyerInTransaction({
     prisma: prismaClient,
     couponId: "d1",
     userId: "user-1",
-    inTransaction: true,
   });
 
   expect(swept).toBe(1);

@@ -1,4 +1,7 @@
 // Keeps products.reservedStock in step with the held reservation rows.
+import type { PrismaClient } from "@prisma/client";
+import { rawCursorBatch } from "./raw-cursor";
+import type { Prisma } from "@prisma/client";
 //
 // The counter and the rows can drift, and the drift is invisible until it bites:
 // a product's reservedStock can end up short of the units its held rows say are
@@ -101,7 +104,26 @@ const plural = (count: number, one: string, many: string): string =>
 // fix none of them. A failed lookup answers an empty set, and the caller reports
 // the ordinary miss: a product whose counter reads 0 and is really 0 is not a
 // problem to chase.
-const absentCounters = async (prisma: any, productIds: string[]): Promise<Set<string>> => {
+/**
+ * The `_id` of a raw `find` row, whichever shape Mongo answered with.
+ *
+ * The rows are `Prisma.JsonValue`, so `row?._id` was a property read on a union that under the
+ * `any` this function used to take was never checked. A row that is not an object has no id; a
+ * `$oid` is read as the string it carries; anything else is stringified the way the row arrived.
+ */
+const rawRowId = (row: Prisma.JsonValue): string | null => {
+  if (typeof row !== 'object' || row === null || Array.isArray(row)) return null;
+  const value = (row as Prisma.JsonObject)._id;
+  if (typeof value === 'string') return value;
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const oid = (value as Prisma.JsonObject).$oid;
+    if (typeof oid === 'string') return oid;
+  }
+  if (value === null || value === undefined) return null;
+  return String(value);
+};
+
+const absentCounters = async (prisma: PrismaClient, productIds: string[]): Promise<Set<string>> => {
   if (productIds.length === 0) return new Set();
   try {
     const res = await prisma.$runCommandRaw({
@@ -115,11 +137,10 @@ const absentCounters = async (prisma: any, productIds: string[]): Promise<Set<st
       // Asking for one batch the size of the set makes the single read exact.
       batchSize: productIds.length,
     });
-    const batch = res?.cursor?.firstBatch ?? res?.cursor?.nextBatch ?? [];
+    const batch = rawCursorBatch(res);
     const absent = new Set<string>();
     for (const row of batch) {
-      const value = row?._id;
-      const id = typeof value === 'string' ? value : (value?.$oid ?? (value == null ? null : String(value)));
+      const id = rawRowId(row);
       if (id) absent.add(id);
     }
     return absent;
@@ -156,7 +177,7 @@ export const reconcileReservedStock = async ({
   apply,
   maxFixes = MAX_STOCK_FIXES_PER_RUN,
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   logger: StockReconcileLogger;
   apply: boolean;
   /** Overrides the per-run ceiling. The scheduled job leaves it at the default. */

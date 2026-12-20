@@ -1,5 +1,6 @@
 import { unset } from "../mongo/unset";
 import { PUBLIC_REVIEW_WHERE } from "../reviews/moderation";
+import type { PrismaClient } from "@prisma/client";
 
 // A review only counts while the order behind it still stands.
 //
@@ -56,7 +57,7 @@ const average = (ratings: number[]): number =>
 // it. Two queries, no per-review lookups: the reviews, then the standing orders
 // of exactly those buyers.
 export const standingProductReviews = async (
-  prisma: any,
+  prisma: PrismaClient,
   productsId: string,
 ): Promise<Array<{ userId: string; rating: number }>> => {
   const reviews = await prisma.productReviews.findMany({
@@ -81,7 +82,7 @@ export const standingProductReviews = async (
 };
 
 export const standingShopReviews = async (
-  prisma: any,
+  prisma: PrismaClient,
   shopsId: string,
 ): Promise<Array<{ userId: string; rating: number }>> => {
   const reviews = await prisma.shopReviws.findMany({
@@ -101,7 +102,7 @@ export const standingShopReviews = async (
 };
 
 export const recalculateProductRating = async (
-  prisma: any,
+  prisma: PrismaClient,
   productsId: string,
 ): Promise<number> => {
   const counted = await standingProductReviews(prisma, productsId);
@@ -116,7 +117,7 @@ export const recalculateProductRating = async (
 };
 
 export const recalculateShopRating = async (
-  prisma: any,
+  prisma: PrismaClient,
   shopsId: string,
 ): Promise<number> => {
   const counted = await standingShopReviews(prisma, shopsId);
@@ -133,7 +134,7 @@ export const recalculateShopRating = async (
 // An order stopped standing (cancelled, refunded, disputed) or started standing
 // again (a won dispute): recompute the ratings its reviews feed.
 export const refreshRatingsForOrder = async (
-  prisma: any,
+  prisma: PrismaClient,
   orderId: string,
 ): Promise<void> => {
   const order = await prisma.orders.findUnique({
