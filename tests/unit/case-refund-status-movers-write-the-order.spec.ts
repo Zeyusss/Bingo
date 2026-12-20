@@ -427,9 +427,12 @@ const ALLOWED_WITHOUT_ORDER_WRITE: Array<{
     container: "settleManualRefund",
     ordinal: 2,
     signature: '"manual_settled"',
-    dominatedBy: 'fresh?.refundStatus === "refunded"',
+    // Widened with the provider-paid close: the arm now answers either an order that already reads
+    // refunded or a provider answer that says the money is already back, and both reach the same
+    // no-payout close.
+    dominatedBy: 'fresh?.refundStatus === "refunded" || providerSettledIds',
     reason:
-      "Already-settled close only: this branch is dominated by fresh?.refundStatus === \"refunded\" on the order read inside this same transaction (case-decision.ts:585-595,777), so the case update at :835 records manual_settled and its event without moving money or requiring an additional order-status write. The order-scoped platform COD debit at :793-803 selects the explanation after the gate; it is neither an alternate way in nor proof of which case or generation was paid. A real hand settle does atomically write its own COD debit plus refunded on the order (:997-1014,1069-1113), but that historical writer is not what makes this exception safe.",
+      "Already-settled close only: this branch is dominated by fresh?.refundStatus === \"refunded\" or by a provider answer that says the money is already back, both read inside this same transaction (case-decision.ts:585-595,777), so the case update at :835 records manual_settled and its event without moving money or requiring an additional order-status write. The order-scoped platform COD debit at :793-803 selects the explanation after the gate; it is neither an alternate way in nor proof of which case or generation was paid. A real hand settle does atomically write its own COD debit plus refunded on the order (:997-1014,1069-1113), but that historical writer is not what makes this exception safe.",
   },
   {
     file: "apps/order-service/src/controllers/order/cases.ts",

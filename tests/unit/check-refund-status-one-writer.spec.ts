@@ -169,7 +169,11 @@ describe("the refund-status check", () => {
     // it used to write no status at all, so it was not in this census, and it now names `pending`
     // in its data when it takes an owed-and-unread row into the machine. The number moves because
     // the write genuinely writes one, not because the rule was widened.
-    expect(declared).toBe(28);
+    //
+    // The twenty-ninth is the case route's provider-paid close: a status written beside the settled
+    // figure and the provider's refund ids, in one statement, so the order stops carrying a
+    // manual_pending token under money that is already back.
+    expect(declared).toBe(29);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
