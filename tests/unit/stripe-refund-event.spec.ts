@@ -1625,11 +1625,18 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
   });
 
   // The door's refusal, driven through the where rather than asserted from its shape: a
-  // pending order that already carries a refund decision does not match the close, so it
-  // is left where it is and its stock is not released here. The fake answers the way Mongo
-  // does - a row carrying a refund decision fails an arm that asks for none - so removing
-  // the arm from the door makes this case close the row and reds.
-  it("leaves a pending order alone when it already carries a refund decision", async () => {
+  // pending order that already carries a refund decision does not match the close, so it is
+  // left where it is. The fake answers the way Mongo does - a row carrying a refund decision
+  // fails an arm that asks for none - so removing the arm from the door makes this case close
+  // the row and reds.
+  //
+  // The stock, though, comes back (row 1461). The close is refused because the status write
+  // would sit beside a refund decision; the hold is not the status's to keep, and nothing else
+  // releases it - the abandonment sweep only closes orders still waiting for payment, so a row
+  // this door declines to close holds its units for ever and a seller's stock disappears with
+  // nothing saying why. The release is session-scoped and idempotent, so the sweep's later
+  // release of the same session finds nothing to give back.
+  it("leaves a pending order that carries a refund decision open, and gives its stock back", async () => {
     sessionStores("pi_1");
     const row = {
       id: "o1",
@@ -1656,13 +1663,27 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
       (c: any) => c[0]?.data?.status === "Cancelled" && c[0]?.where?.id === "o1",
     );
     expect(closed).toBe(true);
-    // The claim asked and lost: the row is not the one this event may close.
-    expect(releaseReservation).not.toHaveBeenCalled();
+    // The claim asked and lost: the arm that asks for no refund decision matched nothing, so the
+    // row kept its status. The count is what says so, not the presence of the call.
+    const claim = db.orders.updateMany.mock.calls.findIndex(
+      (c: any) => c[0]?.data?.status === "Cancelled" && c[0]?.where?.id === "o1",
+    );
+    expect(await db.orders.updateMany.mock.results[claim].value).toEqual({ count: 0 });
+    // And its stock is released anyway, because the session is dead and the hold is not the
+    // status's to keep.
+    expect(releaseReservation).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      items: [{ productId: "p1", quantity: 2 }],
+      reason: expect.stringContaining("canceled"),
+    });
   });
 
   it("releases nothing when a repeated delivery finds the orders already closed", async () => {
     sessionStores("pi_1");
-    db.orders.findMany.mockResolvedValue([{ id: "o1", items: [{ productId: "p1", quantity: 2 }] }]);
+    // A redelivery asks the same question the first delivery did, and the answer is the empty set:
+    // the query filters on `status: "pending_payment"`, so an order the first delivery closed is not
+    // in it. The first release already gave the session's hold back.
+    db.orders.findMany.mockResolvedValue([]);
     db.orders.updateMany.mockResolvedValue({ count: 0 });
 
     await run(intent, "payment_intent.canceled");
