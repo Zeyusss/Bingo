@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import os from "node:os";
 
 const ROOT = path.join(__dirname, "../..");
 const WORKFLOW = fs.readFileSync(path.join(ROOT, ".github/workflows/pr-verdict.yml"), "utf8");
@@ -69,5 +70,60 @@ describe("the verdict gate's base", () => {
     // The gate's own refusal, so a reader is sent to the base rather than to the verdict.
     expect(GATE).toContain("the base and the head are the same commit");
     expect(GATE).toContain("rebase merge");
+  });
+});
+
+// The body the gate reads is the current one. It used to be the event payload's snapshot, which a
+// re-run replays: #2344 was refused twice for naming its previous head's patch-id while the gate
+// computed the current one, and nothing in the workflow said the body was the stale input.
+describe("the body the gate reads", () => {
+  it("is read at check time, not out of the event payload", () => {
+    expect(WORKFLOW).toContain('gh pr view "$PR_NUMBER" --json body');
+    // The permission the live read needs; without it the API answers 403 and the step fails.
+    expect(WORKFLOW).toMatch(/^\s*pull-requests: read\s*$/m);
+    // The snapshot line survives only as a comment, so the way back is one line rather than a
+    // rewrite. A live line feeding PR_BODY would mean the payload is the source again.
+    const live = WORKFLOW.split("\n").filter(
+      (line) => /printf '%s' "\$PR_BODY"/.test(line) && !/^\s*#/.test(line),
+    );
+    expect(live).toEqual([]);
+  });
+
+  it("fails the step when the body cannot be read, rather than falling back to the snapshot", () => {
+    expect(WORKFLOW).toMatch(/if \[ ! -s \/tmp\/pr-body\.txt \]; then/);
+    expect(WORKFLOW).toContain("the pull request body came back empty");
+  });
+
+  it("refuses an empty body instead of reading it as no objection", () => {
+    // The one failure this fix could have introduced: a read that answers nothing reaching the gate
+    // as a body with no verdict line. The gate refuses it, and this proves that rather than
+    // assuming it - the empty body is the shape a broken live read produces.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-body-"));
+    try {
+      const body = path.join(dir, "body.txt");
+      const commits = path.join(dir, "commits.txt");
+      const sha = "0".repeat(40);
+      fs.writeFileSync(body, "");
+      fs.writeFileSync(commits, `${sha}\n`);
+      const run = spawnSync(
+        process.execPath,
+        [
+          path.join(ROOT, "scripts/pr-verdict-gate.mjs"),
+          "--body-file",
+          body,
+          "--head",
+          sha,
+          "--base",
+          sha,
+          "--commits-file",
+          commits,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(run.status).toBe(1);
+      expect(`${run.stdout}${run.stderr}`).toContain("no verdict line in the pull request body");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
