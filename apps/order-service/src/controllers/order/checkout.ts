@@ -5,6 +5,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import prisma from "@packages/libs/prisma";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb } from "../../utils/resolve-cart-pricing";
 import { releaseReservation } from "../../utils/stock-reservation";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
@@ -69,7 +70,12 @@ export const getOrderWhatsAppLink = async (
     const addressLine = snapshot
       ? [snapshot.name, snapshot.street, snapshot.city].filter(Boolean).join(", ")
       : "";
-    const payment = order.paymentMethod === "Cash on Delivery" ? "Cash on delivery" : "Paid by card";
+    // The shared test, not an equality on the stored label: an order an older build or a hand
+    // edit labelled `COD` or `Cash-on-Delivery` is cash, and the equality told that buyer's
+    // message it was "Paid by card" (row 2247). `CASH_ON_DELIVERY` is the one answer to this
+    // question in the tree (packages/utils/payment-method.ts:11) and the same test the provider
+    // path uses, so this cannot drift from it.
+    const payment = isCashOnDelivery(order.paymentMethod) ? "Cash on delivery" : "Paid by card";
 
     let phone: string | null | undefined;
     let text: string;
