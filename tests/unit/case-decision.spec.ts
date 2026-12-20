@@ -2670,6 +2670,51 @@ describe("a case whose refund the provider paid first", () => {
     reopenedAt: null,
   };
 
+  it("closes as the provider's refund on a card order, without asking the provider again", async () => {
+    // The settle route now reads the provider before it records a payout. On a row that already
+    // reads `refunded` the provider has paid, and this file's arm closes the case on that. A read
+    // placed above that arm would answer "a refund exists" and refuse the very close it exists to
+    // perform - and its sentence would send the person to the close it had just blocked.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...settledCase });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 80_00,
+      refundStatus: "refunded",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_provider_paid",
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: true, closedWithoutPayout: "provider_refund" });
+    // Not read at all: the row's own status already answered the question the read asks.
+    expect(mockStripeRefundList).not.toHaveBeenCalled();
+  });
+
+  it("reads the dispute before the provider on a disputed order that also has a refund", async () => {
+    // Both facts are true and they are not equal: the dispute is the cause and it has a next step
+    // the person can take (the bank decides, and a won dispute makes the refund payable again),
+    // while "the provider holds a refund" is the effect. The dispute sentence speaks first.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...settledCase, refundStatus: "manual_pending" });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 0,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_disputed_with_refund",
+      needsReconciliationAt: new Date(),
+      reconciliationKind: "dispute",
+      reconciliationReason: "charge.dispute.created",
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 0, refundStatus: "disputed" });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
+  });
+
   it("closes the case as settled by the provider instead of leaving it unsettleable", async () => {
     // The sequence this exists for. A case decides a hand refund and the provider
     // call errors after Stripe accepted it, so the order is manual_pending with the

@@ -613,13 +613,35 @@ export const settleManualRefund = async (input: {
   // recorded twice for one payout.
   const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
   if (!order) return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
+  // A chargeback outranks this payout. The dispute handler leaves a queued refund's
+  // status alone so a won dispute can resume it, which means this case can still read
+  // "manual_pending" while the payment is disputed - and once the bank has taken the
+  // money, a hand payout here pays the buyer twice and the seller's wallet once. The
+  // refusal names the dispute rather than guessing its outcome: won, the refund is
+  // owed again and this settles; lost, the bank already returned the money and no
+  // hand payout is owed on it.
+  // A lost dispute is not a refusal: the bank returned the buyer's money, so the
+  // refund did happen and the case can close on that. What it must not leave behind
+  // is the reservation, which claims money this order never paid out. The refusal is
+  // for the open dispute, where nobody knows yet.
+  const disputeBlock = handPayoutBlockedByDispute(order as any);
+  if (disputeBlock.blocked && !disputeBlock.lost) {
+    return { ok: false, code: 409, reason: "chargeback_dispute", message: disputeBlock.message };
+  }
   // The read the order route performs before a hand payout, for the same reason it performs it:
   // `manual_pending` says nothing about whether the provider already sent the money. Before the
   // reason survived this boundary, every such row was written with no reason at all, so the rows
   // already in the database cannot be reclassified - the only thing that can settle them safely is
   // asking the provider now. Read-only by construction: refundAtProvider has no repair path and
   // cannot send a refund, which is what makes it safe on the click that records a payout.
-  if (order.paymentIntentId) {
+  // It runs below the dispute arm, not above it, for two reasons that are both about which
+  // sentence a person should read first. A disputed order has a specific next step - the bank
+  // decides, and a won dispute makes the refund payable again on this path - and the generic
+  // "the provider holds a refund" would hide it. And an order that already reads `refunded` was
+  // closed by the provider: that arm below closes the case as `provider_refund`, so reading the
+  // provider first would refuse the very close it exists to perform.
+  const providerPaidThisRefund = String(order.refundStatus ?? "").trim() === "refunded";
+  if (order.paymentIntentId && !providerPaidThisRefund) {
     let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
     try {
       const { refundAtProvider } = require("./processRefund") as typeof import("./processRefund");
@@ -645,21 +667,6 @@ export const settleManualRefund = async (input: {
             : "The payment provider holds a refund for this order, so nothing was recorded as paid by hand. If it went back, close this case on that refund rather than paying it twice.",
       };
     }
-  }
-  // A chargeback outranks this payout. The dispute handler leaves a queued refund's
-  // status alone so a won dispute can resume it, which means this case can still read
-  // "manual_pending" while the payment is disputed - and once the bank has taken the
-  // money, a hand payout here pays the buyer twice and the seller's wallet once. The
-  // refusal names the dispute rather than guessing its outcome: won, the refund is
-  // owed again and this settles; lost, the bank already returned the money and no
-  // hand payout is owed on it.
-  // A lost dispute is not a refusal: the bank returned the buyer's money, so the
-  // refund did happen and the case can close on that. What it must not leave behind
-  // is the reservation, which claims money this order never paid out. The refusal is
-  // for the open dispute, where nobody knows yet.
-  const disputeBlock = handPayoutBlockedByDispute(order as any);
-  if (disputeBlock.blocked && !disputeBlock.lost) {
-    return { ok: false, code: 409, reason: "chargeback_dispute", message: disputeBlock.message };
   }
   let refusal: any = null;
   // Which arm closed the case without paying, so the screen can say what happened.
