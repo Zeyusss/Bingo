@@ -175,6 +175,34 @@ const SellerPayments = () => {
     data: wallet.data,
   });
   const walletIsStale = readStateIsStale({ data: wallet.data, fetchStatus: wallet.fetchStatus });
+  // What a case is holding, from the same wallet payload and therefore from the same subtraction:
+  // `heldMinorForShop` is the one place a hold is computed, and a second derivation here is how two
+  // screens start disagreeing about the same shop. A number or nothing, never a zero the payload did
+  // not send - `Number(null)` is 0 and finite, and "nothing is held" is a claim about a case.
+  const walletHeld = wallet.data?.heldMinor;
+  const heldMinor =
+    typeof walletHeld === "number" && Number.isFinite(walletHeld) ? walletHeld : undefined;
+  // The earnings badge above is a true sum, and it counts money a case has frozen: that money was
+  // earned, it is just not the seller's to withdraw while the case is open. The row this fixes is a
+  // seller reading "Your earnings" with a held order inside it and no word anywhere on the page
+  // saying so. The figure is not moved out of earnings - it was earned - so the hold is named beside
+  // it, with the one thing the seller needs to know about it.
+  //
+  // Printed when there is something to print, and also when the figure could not be read: silence
+  // on a failed wallet read would read as "nothing is held", which is the same false statement the
+  // available badge refuses to make. Zero is the only state that prints nothing, and it prints
+  // nothing because it is the only state where there is nothing to say.
+  const heldText =
+    heldMinor !== undefined
+      ? heldMinor > 0
+        ? `Held by a case: ${formatEgp(heldMinor / 100)}${walletIsStale ? " as of the last read" : ""} - counted in your earnings above, released when the case closes`
+        : null
+      : walletState === "reading"
+        ? "Held by a case: reading your wallet"
+        : walletState === "paused"
+          ? "Held by a case: not read yet"
+          : "Held by a case: could not be read just now";
+
   const availableText =
     availableMinor !== undefined
       ? `Available to withdraw: ${formatEgp(availableMinor / 100)}${walletIsStale ? " as of the last read" : ""}`
@@ -399,6 +427,19 @@ const SellerPayments = () => {
               Your earnings: {figureText(summary?.earningsAfterLossesTotal)}
             </span>
           </div>
+          {/* Beside the earnings badge, because it is a qualifier on that figure and not a figure
+              of its own: money a case is holding was earned, so it stays in the total above, and
+              what the seller needs is to know that part of it is not theirs to withdraw yet. Only
+              when there is something to say - a zero hold prints nothing, and a hold that could not
+              be read prints its state rather than a zero. */}
+          {heldText && (
+            <div
+              data-testid="held-pill"
+              className="bg-amber-50 min-w-0 max-w-full px-4 py-2 rounded-2xl border border-amber-200 shadow-sm"
+            >
+              <span className="text-sm text-amber-800 font-[Work Sans]">{heldText}</span>
+            </div>
+          )}
           {/* Revenue keeps its own badge rather than disappearing: it is the figure the
               per-row totals and the fee are computed against, and a seller comparing a
               row to the headline needs to see the step between them. The label says which
