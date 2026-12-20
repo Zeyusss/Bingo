@@ -509,7 +509,12 @@ describe("the close on a recorded chargeback loss (row 1298)", () => {
     // second press overwrites the first's record and the suite stays green, which is how a
     // compare-and-set gets deleted as a tidy-up.
     const closeWrite = state.writes[state.writes.length - 1];
-    expect(closeWrite.where.chargebackLossClosedAt).toBeNull();
+    // `unset`, not a bare null: a null filter matches nothing on Mongo for a row that has never
+    // carried the column, which is every row this close is for - the integration flow caught that
+    // on a fresh database. The claim is the two-arm OR the tree uses for every optional column.
+    expect(closeWrite.where.AND).toContainEqual({
+      OR: [{ chargebackLossClosedAt: null }, { chargebackLossClosedAt: { isSet: false } }],
+    });
   });
 
   it("claims nothing on the arms that are not a close", async () => {
@@ -528,6 +533,6 @@ describe("the close on a recorded chargeback loss (row 1298)", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     const payoutWrite = state.writes[state.writes.length - 1];
-    expect(payoutWrite.where).not.toHaveProperty("chargebackLossClosedAt");
+    expect(JSON.stringify(payoutWrite.where)).not.toContain("chargebackLossClosedAt");
   });
 });
