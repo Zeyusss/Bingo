@@ -1,6 +1,7 @@
 'use client';
 
 import { unreadCountOf } from "@packages/utils/notification-count";
+import { readRowsAsk } from "apps/user-ui/src/utils/notification-delete-ask";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatMoment } from "@packages/utils/date";
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -329,8 +330,30 @@ function ProfileContent() {
       totalNotifications: 0, 
       currentPage: 1, 
       totalPages: 0, 
-      unreadCount: 0 
+      unreadCount: 0,
+      readCount: 0
     };
+    // One number, read from the server, for the sentence and the button's guard. It is the server's
+    // count of this buyer's rows whose status is exactly "Read" - the predicate the delete uses,
+    // counted outside the list's filters - so the sentence cannot promise a number the delete does
+    // not take, and the guard cannot be about a different set from the one the click removes. The
+    // guard used to be `totalNotifications - unreadCount`, which is the filtered page's arithmetic:
+    // with a status filter on it described a set the delete never touches.
+    const readCount = meta.readCount ?? 0;
+
+    // The delete has no undo - the route is a deleteMany, not a soft delete - and it takes every
+    // read row on the account, so it is asked before it runs, and it says how many it will take and
+    // whose they are. The sentence and the button's disabled state come from one function, so they
+    // cannot drift apart; declining returns before the mutation, so no request is made at all -
+    // not a narrower one.
+    const ask = readRowsAsk(readCount);
+    const canDeleteAllRead = ask !== null;
+    const deleteAllRead = () => {
+      if (!ask) return;
+      if (!window.confirm(ask)) return;
+      deleteAllReadMutation.mutate();
+    };
+
 
     const filteredNotifications = notifications.filter((notification: any) => {
       const matchesSearch = searchQuery === "" || 
@@ -361,8 +384,8 @@ function ProfileContent() {
               {markAllAsReadMutation.isPending ? 'Marking...' : 'Mark All Read'}
             </button>
             <button
-              onClick={() => deleteAllReadMutation.mutate()}
-              disabled={deleteAllReadMutation.isPending || (meta.totalNotifications - meta.unreadCount) === 0}
+              onClick={deleteAllRead}
+              disabled={deleteAllReadMutation.isPending || !canDeleteAllRead}
               className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50"
             >
               {deleteAllReadMutation.isPending ? "Deleting..." : "Delete All Read"}

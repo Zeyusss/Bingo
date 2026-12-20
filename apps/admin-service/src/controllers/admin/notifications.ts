@@ -244,7 +244,7 @@ export const getUserNotifications = async (
       whereClause.status = status;
     }
 
-    const [notifications, totalNotifications, unreadCount] = await Promise.all([
+    const [notifications, totalNotifications, unreadCount, readCount] = await Promise.all([
       prisma.notifications.findMany({
         where: whereClause,
         orderBy: { createdAt: "desc" },
@@ -267,6 +267,21 @@ export const getUserNotifications = async (
           status: "Unread",
         },
       }),
+      // The rows "Delete All Read" takes, counted the way the delete takes them: this user's rows
+      // whose status is exactly "Read", and outside the list's own filters, because the button
+      // deletes the whole set rather than the page or the filter the buyer is looking at.
+      //
+      // Not `totalNotifications - unreadCount`. `totalNotifications` counts the filtered list, so
+      // with a status filter on it is not the delete's set at all; and `notifications.status` is a
+      // plain String with no enum, so a row holding "Seen" is neither Read nor Unread and the
+      // difference would promise a number the delete does not take. The buyer's confirmation states
+      // this figure, so the count and the delete have to be the same predicate.
+      prisma.notifications.count({
+        where: {
+          receiverId: req.user.id,
+          status: "Read",
+        },
+      }),
     ]);
 
     const totalPages = Math.ceil(totalNotifications / limit);
@@ -279,6 +294,7 @@ export const getUserNotifications = async (
         currentPage: page,
         totalPages,
         unreadCount,
+        readCount,
       },
     });
   } catch (error) {
