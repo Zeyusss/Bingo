@@ -55,18 +55,78 @@ const otpFromMail = async (to) => {
 };
 
 const results = [];
+
+// A failure block a reader can act on without the job log.
+//
+// The run that broke on 20 Dec carried one annotation, "Process completed with exit code 1", and the
+// log needs admin: the flow that died could not be named from outside. So each failure now emits a
+// `::error::` annotation - which is what the run page shows without the log - and appends the same
+// block to tests/ui/out/click-failures.txt, which the job already uploads as an artifact. The error's
+// own text carries Playwright's call log, which names the locator it was waiting on; the first line
+// alone (what this used to keep) throws that away.
+const failureBlock = ({ index, name, error, page, lastSaid, screenshot }) => {
+  const text = String(error?.message || error);
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const waiting = lines.find((line) => /waiting for|locator\(|getBy|selector/i.test(line)) ?? lines[0] ?? "(no error text)";
+  const said = lastSaid || "(the page logged nothing)";
+  return [
+    `flow ${index} "${name}" failed`,
+    `  step: ${lines[0] ?? "(no error text)"}`,
+    `  waiting on: ${waiting}`.slice(0, 500),
+    `  page said: ${said}`.slice(0, 500),
+    `  url: ${page.url()}`,
+    `  screenshot: ${screenshot}`,
+  ].join("\n");
+};
+
+// Reporting must not be the reason there is nothing to report on: a closed stdout throws EPIPE, and
+// a throw in here would reject the flow and take the remaining ones down with it.
+const say = (line) => {
+  try {
+    console.log(line);
+  } catch {
+    /* a reader with no stdout still has the artifact */
+  }
+};
+
+/**
+ * GitHub's workflow-command escaping, in the order the runner decodes it: the percent first,
+ * because a later `%0A` would otherwise be re-escaped into `%250A`. Without the CR rule a carriage
+ * return in an error message ends the annotation at that point and the rest falls back to the log.
+ */
+const escapeAnnotation = (text) =>
+  String(text).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+
 const flow = async (name, browser, fn) => {
+  const index = results.length + 1;
+  say(`--- flow ${index}: ${name}`);
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
+  // The last thing the page said: a console error or an uncaught exception, whichever came last.
+  // Kept on the flow so a failure block can quote it instead of describing the silence.
+  let lastSaid = null;
+  page.on("console", (m) => { if (m.type() === "error") lastSaid = `console: ${m.text().slice(0, 300)}`; });
+  page.on("pageerror", (e) => { lastSaid = `page error: ${String(e.message).slice(0, 300)}`; });
   try {
     await fn(page);
     results.push({ name, ok: true });
-    console.log(`PASS ${name}`);
+    say(`PASS ${name}`);
   } catch (e) {
     const why = String(e.message || e).split("\n")[0].slice(0, 300);
+    const screenshot = `${OUT}/click-fail-${name.replace(/\W+/g, "-")}.png`;
     results.push({ name, ok: false, why });
-    console.log(`FAIL ${name}: ${why} (url ${page.url()})`);
-    await page.screenshot({ path: `${OUT}/click-fail-${name.replace(/\W+/g, "-")}.png`, fullPage: true }).catch(() => {});
+    await page.screenshot({ path: screenshot, fullPage: true }).catch(() => {});
+    const block = failureBlock({ index, name, error: e, page, lastSaid, screenshot });
+    say(`FAIL ${name}: ${why} (url ${page.url()})`);
+    say(block);
+    // The annotation and the artifact, in their own guard: a closed stdout or a full disk here
+    // must not skip the flows that have not run yet.
+    try {
+      say(`::error::${escapeAnnotation(block)}`);
+      fs.appendFileSync(`${OUT}/click-failures.txt`, `${block}\n\n`);
+    } catch (reportingError) {
+      say(`(the failure block could not be reported: ${String(reportingError?.message || reportingError)})`);
+    }
   }
   await ctx.close();
 };
