@@ -603,9 +603,6 @@ export const settleManualRefund = async (input: {
     };
   }
   const amountMinor = orderCase.decisionAmountMinor ?? 0;
-  if (amountMinor <= 0) {
-    return { ok: false, code: 409, reason: "no_amount", message: "This decision refunded nothing." };
-  }
   // The key of the decision that created this obligation, not the case's current
   // generation: a case decided, reopened and then settled must write under the
   // decision's key, or a later legitimate settlement collides with it. The generation is
@@ -659,6 +656,19 @@ export const settleManualRefund = async (input: {
   // answers, which is pinned in payment-drift-holds-case.spec.ts so the order is a decision rather
   // than an accident of where the two reads live.
   const providerPaidThisRefund = String(order.refundStatus ?? "").trim() === "refunded";
+  // A decision that refunded nothing has no hand payout to record - but on an order the provider
+  // has already refunded there is still a close, and it is the arm below (:943) that performs it.
+  // The gate used to return here, before the transaction, so that arm was unreachable for exactly
+  // the rows it was written for: the panel offered "close without a hand payout", the route
+  // answered `no_amount`, and the case could never leave the queue.
+  //
+  // This read decides only whether to refuse, never to close. The close arm re-reads
+  // `fresh?.refundStatus` inside the transaction and that read stays the authority: a row that
+  // moved between here and the commit leaves the transaction's answer standing, which is the
+  // outcome we want and needs no extra handling.
+  if (amountMinor <= 0 && !providerPaidThisRefund) {
+    return { ok: false, code: 409, reason: "no_amount", message: "This decision refunded nothing." };
+  }
   if (order.paymentIntentId && !providerPaidThisRefund) {
     let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
     try {
@@ -1018,6 +1028,17 @@ export const settleManualRefund = async (input: {
             : "The payment provider had already paid this refund, so the case was closed as settled without a hand payout.",
         },
       });
+      return;
+    }
+    // A decision that refunded nothing reaches this transaction only because the order read as
+    // refunded above, and the close arm is the answer for it. If the row moved before this
+    // transaction opened, that arm is skipped and execution would fall through to the payout below
+    // with a zero amount: a `cod_settlement` row for nothing, and a case closed as paid by hand.
+    // The mover is not hypothetical - `case-refund-reinstated.ts:508` writes `manual_pending` on the
+    // chargeback-reinstated path, so an order can leave `refunded` between the two reads. The hoist
+    // above widens what may enter; this refuses what the transaction cannot pay.
+    if (amountMinor <= 0) {
+      refusal = { reason: "no_amount", message: "This decision refunded nothing." };
       return;
     }
     if (fresh?.refundUnattributedAt || paymentDrifted) {
