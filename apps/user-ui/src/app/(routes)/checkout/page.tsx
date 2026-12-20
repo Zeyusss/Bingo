@@ -471,12 +471,21 @@ Back to Cart
               </button>
             </p>
           )}
+          {/* The quieter of the two ways to finish. This button carried the same class string as Pay
+              Now - blue, white text, the same weight - so the page offered two primaries and the one
+              that takes the money on the spot was as loud as the one that takes it by card. Cash is
+              the second choice here: the heading above it says "Or cash on delivery" and this is the
+              site's own secondary treatment, the same one the follow buttons use
+              (bg-gray-100, gray-700 text, a gray-300 border, a darker fill on hover). The disabled
+              state keeps the shape and drops the contrast rather than turning blue. */}
           <button
             type="button"
             onClick={placeCashOnDeliveryOrder}
             disabled={placingOrder}
-            className={`w-full flex items-center justify-center gap-2 transition duration-200 py-2 rounded-lg font-semibold text-white ${
-              placingOrder ? "bg-blue-400 cursor-not-allowed" : "bg-blue-600 hover:bg-blue-700"
+            className={`w-full flex items-center justify-center gap-2 transition duration-200 py-2 rounded-lg font-semibold border ${
+              placingOrder
+                ? "border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed"
+                : "border-gray-300 bg-gray-100 text-gray-700 hover:bg-gray-200"
             }`}
           >
             {placingOrder ? "Placing order..." : "Pay cash on delivery"}
