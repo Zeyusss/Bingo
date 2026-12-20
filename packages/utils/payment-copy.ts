@@ -483,6 +483,19 @@ export const paymentFiguresOf = ({
   // and the fold otherwise - including the window where the column has not been written yet, where
   // the fold's committed figure is the only one there is and is printed until the column catches up.
   const settledBack = Math.max(settled, backInFull ? rowSettled : 0);
+  // The same row with no log at all. Its fold is absent, so the predicate above cannot see it, and
+  // the block printed `total - settled` under "Not confirmed back": a figure nobody recorded,
+  // labelled as though a refund of that size existed and was unconfirmed, while the money the row
+  // does record - the settled marker - went unprinted.
+  //
+  // The marker is evidence money was sent rather than a commitment: `settledMarkerFor` moves it by
+  // the amount a provider answer or a recorded payout says moved (order-refund-record.ts:457-500),
+  // and the commitment column beside it is `refundedMinor`. So the figure may be named as returned,
+  // and the difference between it and the order total is not a refund of anything.
+  const settledMarkerUnconfirmed =
+    !state &&
+    String(refundStatus ?? "") === "unverified" &&
+    rowSettled > 0;
 
   // The same predicate the sentence layer calls: the figure arbitrates where there is one, so
   // a status still saying the whole refund settled over a part cannot take the buyer's "Total
@@ -523,7 +536,8 @@ export const paymentFiguresOf = ({
         refundStatus === "manual" ||
         refundStatus === "manual_pending"));
   const owedHandMinor = owedByHand ? Math.max(0, committedMinor - rowSettled) : 0;
-  const relabel = Boolean(state && settledForLabel > 0) || cameBackInFull || owedHandMinor > 0;
+  const relabel =
+    Boolean(state && settledForLabel > 0) || cameBackInFull || owedHandMinor > 0 || settledMarkerUnconfirmed;
   if (relabel) {
     figures[0] = { label: PAYMENT_FIGURE_LABEL.orderTotal, value: formatEgp(totalMajor) };
     // The fold's figure when it has one, the row's owed amount when the fold records nothing - the
@@ -607,7 +621,7 @@ export const paymentFiguresOf = ({
       ? typeof chargebackLostMinor === "number" && chargebackLostMinor > 0
         ? Math.round(chargebackLostMinor)
         : null
-      : refundAmountUnknown || refundRemainderUnconfirmed || totalMinor === null
+      : refundAmountUnknown || refundRemainderUnconfirmed || settledMarkerUnconfirmed || totalMinor === null
         ? null
         : totalMinor - settledBack;
   // A case open on the order moves the part-refunded word from "Remaining" to "Still with the
