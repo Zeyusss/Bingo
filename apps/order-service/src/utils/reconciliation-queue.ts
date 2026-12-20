@@ -519,12 +519,25 @@ export const escalateReconciliation = async (
       capturedMismatchInstruction =
         "Check the captured figure against the orders before moving any money: the money here may be a sale that completed.";
     }
+    // Row 1905. This kind is queued when a reinstatement cleared the orders and the refund
+    // obligation behind them could not be re-opened, so the buyer's money has nothing left to
+    // send it back. The standing instruction - check the payment in Stripe and refund it - sends
+    // a person to refund at the provider, which is the one action that makes the record wrong:
+    // the obligation stays closed and nothing downstream knows the buyer was paid. The repair
+    // itself is only reachable from the webhook that queued this, so the notice says that rather
+    // than pointing at an action no screen can take.
+    const reopenMissedInstruction =
+      record.kind === "refund-obligation-reopen-missed"
+        ? "The refund obligation on these orders is still closed, so nothing will send the buyer their money back. " +
+          "No screen re-opens it yet, so this one needs engineering rather than a payment action. " +
+          "Refunding at the provider instead erases the record of what the buyer is owed."
+        : null;
     const message =
       `Payment ${record.intentId ?? "unknown"} ${situation} after ${hours}h. ` +
       `Why it is queued: ${record.kind}${record.reason ? ` (${record.reason})` : ""}. ` +
       `Checkout session ${record.sessionId ?? "unknown"}, order(s) ${record.orderIds.join(", ") || "none"}. ` +
       (capturedMismatchSentence ? `${capturedMismatchSentence} ` : "") +
-      `${capturedMismatchInstruction ?? "Check the payment in Stripe and refund it, or record why it stands."} ` +
+      `${capturedMismatchInstruction ?? reopenMissedInstruction ?? "Check the payment in Stripe and refund it, or record why it stands."} ` +
       `This notice repeats daily until the payment is settled.` +
       markerAheadSentence;
 
