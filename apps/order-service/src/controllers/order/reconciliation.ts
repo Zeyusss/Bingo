@@ -663,7 +663,8 @@ export const clearReconciliation = async (
         {
           status: "Paid",
           ...(order.paymentIntentId ? { paymentIntentId: order.paymentIntentId } : {}),
-          paymentMethod: order.paymentMethod ?? "Credit Card",
+          // Only what the order recorded; an unrecorded rail is not a card.
+          ...(order.paymentMethod ? { paymentMethod: order.paymentMethod } : {}),
           // Cleared in the same update that claims the order. Null, not absent:
           // claimableOrderWhere accepts both, and this keeps the order's own
           // record of what happened readable.
