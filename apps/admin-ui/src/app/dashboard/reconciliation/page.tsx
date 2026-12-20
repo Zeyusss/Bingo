@@ -37,6 +37,7 @@ import {
   lostChargebackCloseable,
 } from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
+import { useAdminStepUp, withStepUp } from "../../../utils/adminStepUp";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { CONFIRM_UNKNOWN_MESSAGE } from "../../../utils/write-outcome";
 
@@ -375,6 +376,10 @@ const orderDate = (stamp: string) => {
 };
 
 const ReconciliationQueuePage = () => {
+  // Clearing a stamp and closing a chargeback both move money, so the server refuses either
+  // without a code entered in the last fifteen minutes. This is the same prompt the withdrawals
+  // and refunds screens use, so the console asks for a code in one way rather than four.
+  const stepUp = useAdminStepUp();
   const [rows, setRows] = useState<ReconciliationQueueRow[]>([]);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -464,10 +469,12 @@ const ReconciliationQueuePage = () => {
     setNotice("");
     let recorded = false;
     try {
-      const res = await axiosInstance.post(
-        `/order/api/admin-clear-reconciliation/${row.id}`,
-        { reason: reason.trim() },
-        { requestOptions: { quiet: true } }
+      const res = await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(
+          `/order/api/admin-clear-reconciliation/${row.id}`,
+          { reason: reason.trim() },
+          { requestOptions: { quiet: true } }
+        )
       );
       setNotice(
         res.data?.message ||
@@ -566,10 +573,12 @@ const ReconciliationQueuePage = () => {
     setClearError("");
     setNotice("");
     try {
-      const res = await axiosInstance.post(
-        `/order/api/admin-close-lost-chargeback/${row.id}`,
-        { amountMinor, reason },
-        { requestOptions: { quiet: true } }
+      const res = await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(
+          `/order/api/admin-close-lost-chargeback/${row.id}`,
+          { amountMinor, reason },
+          { requestOptions: { quiet: true } }
+        )
       );
       // The route's own words, because on a row whose refund was still pending they are
       // the only record the operator sees of the refund this action cancelled. The

@@ -20,6 +20,7 @@
 // disabled with the reason, not hidden.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useAdminStepUp, withStepUp } from "../../../utils/adminStepUp";
 import { formatEgp } from "@packages/utils/currency";
 import {
   WORK_ITEM_DECISIONS,
@@ -432,6 +433,9 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
 };
 
 const ReconciliationWorkPage: React.FC = () => {
+  // A decision here completes an order or cancels one, so it needs a code inside the window;
+  // the same prompt the other money screens use.
+  const stepUp = useAdminStepUp();
   const [items, setItems] = useState<WorkItemRow[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -490,10 +494,12 @@ const ReconciliationWorkPage: React.FC = () => {
     setBusyId(id);
     setError(null);
     try {
-      await axiosInstance.post(
-        `/order/api/admin-reconciliation-work-items/${id}/decide`,
-        { decision, note },
-        { withCredentials: true },
+      await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(
+          `/order/api/admin-reconciliation-work-items/${id}/decide`,
+          { decision, note },
+          { withCredentials: true },
+        )
       );
       await load(page);
     } catch (decideError: any) {
