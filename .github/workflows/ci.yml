@@ -59,6 +59,15 @@ jobs:
   # a gate that reads nothing has not established that anything is clean. The push that creates
   # master is the one that lands in the empty case, so it goes red rather than report ok.
   #
+  # Two exit codes, and they say different things. 1 is "checked, and the commits failed" - the
+  # refusal, with the commit, the field and the command that fixes it. 2 is "could not check": a
+  # range that cannot be resolved or is empty, an event that names no pull, origin not answering
+  # refs/pull/<n>/head, or a base ref that cannot be fetched. Both fail the job, so neither is a
+  # way past the gate; the code is there so a reader of the run can tell a refusal from a gate
+  # that never looked. When git is what failed, the step prints git's own error text under its
+  # message before exiting 2, so the run says which of those it was rather than only
+  # "Command failed".
+  #
   # Not a step inside `main`: that job reaches a step only after npm ci, prisma generate, a
   # redis install, the unit suite and lint, so a head that fails any of those never gets here
   # and its identity status is unknown rather than clean - the argument that moved `typecheck`

@@ -112,6 +112,31 @@ function gitWithInput(args, input) {
   return execFileSync("git", args, { encoding: "utf8", input }).trim();
 }
 
+// git's own words about a failure, not the wrapper's.
+//
+// execFileSync throws an Error whose `message` is "Command failed: git <args>" followed by git's
+// stderr, and whose `stderr` is that stderr on its own. Reading `message` and keeping its first
+// line therefore printed the command and dropped what git said - and on a fetch that is the whole
+// answer: "fatal: could not read from remote repository" is the line that tells a reader whether
+// the ref is missing, the network is down or the credential expired. A gate that says only
+// "Command failed: git fetch" sends its reader to the step to find out what this file already knew.
+function gitFailure(error) {
+  const stderr = String((error && error.stderr) || "").trim();
+  const text = stderr || String((error && error.message) || error);
+  return text
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+// The same text on lines of its own, under the sentence that says what could not be read. Inline,
+// a multi-line failure ran into the rest of the message and read as the gate's own opinion rather
+// than as git's report.
+function printFailure(detail, write = console.error) {
+  for (const line of String(detail).split("\n")) write(`  ${line}`);
+}
+
 // The ref this push moved, out of the event payload. Empty when there is no payload to read,
 // which is the ordinary state of a run on a box rather than on a runner.
 function pushTarget() {
@@ -193,7 +218,7 @@ function pullsThatExist(numbers) {
     }
     return { found };
   } catch (error) {
-    return { error: String((error && error.message) || error).split("\n")[0].trim() };
+    return { error: "cannot read the pull refs from origin", detail: gitFailure(error) };
   }
 }
 
@@ -250,7 +275,7 @@ function containsByPatchId(sha, head) {
     }
     return { contains: patchIdOfDiff(base, head) === landed };
   } catch (error) {
-    return { error: String((error && (error.stderr || error.message)) || error).split("\n")[0].trim() };
+    return { error: "the gate could not compare this commit with the pull's own diff", detail: gitFailure(error) };
   }
 }
 
@@ -266,7 +291,7 @@ function pullsThatContain(numbers, commits) {
       });
       heads.set(number, git(["rev-parse", "--verify", `${local}^{commit}`]));
     } catch (error) {
-      return { error: `refs/pull/${number}/head could not be fetched: ${String((error && error.message) || error).split("\n")[0].trim()}` };
+      return { error: `refs/pull/${number}/head could not be fetched`, detail: gitFailure(error) };
     }
   }
   const outside = new Map();
@@ -289,7 +314,8 @@ function pullsThatContain(numbers, commits) {
           const rewritten = containsByPatchId(commit.sha, head);
           if (rewritten.error) {
             return {
-              error: `the gate could not compare ${commit.sha.slice(0, 8)} with pull #${number}'s own diff: ${rewritten.error}`,
+              error: `the gate could not compare ${commit.sha.slice(0, 8)} with pull #${number}'s own diff`,
+              detail: rewritten.detail || rewritten.error,
             };
           }
           if (rewritten.contains) continue;
@@ -297,9 +323,9 @@ function pullsThatContain(numbers, commits) {
           list.push(number);
           outside.set(commit.sha, list);
         } else {
-          const reason = String((error && (error.stderr || error.message)) || error).split("\n")[0].trim();
           return {
-            error: `the gate could not read whether ${commit.sha.slice(0, 8)} is in pull #${number}: ${reason}`,
+            error: `the gate could not read whether ${commit.sha.slice(0, 8)} is in pull #${number}`,
+            detail: gitFailure(error),
           };
         }
       }
@@ -381,7 +407,7 @@ function refresh(ref) {
     });
     return null;
   } catch (error) {
-    return String((error && error.message) || error).split("\n")[0].trim();
+    return gitFailure(error);
   }
 }
 
@@ -417,15 +443,17 @@ if (baseRef) {
   const after = shaOf(baseRef);
   if (!after) {
     console.error(
-      `check-commit-identity: ${baseRef} cannot be resolved${failure ? ` and could not be fetched (${failure})` : ""}, so the range ${range} would measure nothing. Fetch the base, pass an explicit range, or pass --no-fetch if the ref exists but the network does not.`,
+      `check-commit-identity: ${baseRef} cannot be resolved${failure ? " and could not be fetched" : ""}, so the range ${range} would measure nothing. Fetch the base, pass an explicit range, or pass --no-fetch if the ref exists but the network does not.`,
     );
+    if (failure) printFailure(`git said: ${failure}`);
     process.exit(2);
   }
   const where = `${after.slice(0, 8)} (${describeRef(baseRef, after)})`;
   if (failure) {
     console.log(
-      `check-commit-identity: could not fetch ${baseRef} (${failure}); counting against ${baseRef} at ${where}, which may be stale - the count is only as good as that commit`,
+      `check-commit-identity: could not fetch ${baseRef}; counting against ${baseRef} at ${where}, which may be stale - the count is only as good as that commit`,
     );
+    printFailure(`git said: ${failure}`, console.log);
   } else if (noFetch) {
     console.log(`check-commit-identity: counting against ${baseRef} at ${where}, as it stands - not fetched (--no-fetch)`);
   } else if (before && before !== after) {
@@ -457,7 +485,10 @@ try {
     { encoding: "utf8" },
   );
 } catch (error) {
-  console.error(`check-commit-identity: cannot read the range ${range}: ${error.message.trim()}`);
+  console.error(
+    `check-commit-identity: cannot read the range ${range}, so this run measured nothing. It exits 2 rather than reporting a clean range.`,
+  );
+  printFailure(gitFailure(error));
   process.exit(2);
 }
 
@@ -580,11 +611,12 @@ if (referenced.length > 0) {
   const existence = pullsThatExist(referenced);
   if (existence.error) {
     console.error(
-      `check-commit-identity: cannot read the pull refs from origin (${existence.error}), so it cannot tell ` +
+      `check-commit-identity: ${existence.error}, so it cannot tell ` +
         `whether ${referenced.map((n) => `#${n}`).join(", ")} name pulls that exist. A gate that could not check ` +
         "is not a gate that passed: it exits 2. Run it where origin is reachable and carries refs/pull/<n>/head " +
         "(git ls-remote origin refs/pull/<n>/head), or pass --pull <n> for the pull this range belongs to.",
     );
+    printFailure(`origin said: ${existence.detail || existence.error}`);
     process.exit(2);
   }
   existing = existence.found;
@@ -601,6 +633,7 @@ if (!expected && existing && existing.size > 0) {
       `check-commit-identity: ${membership.error}, so it cannot tell membership from a number that merely ` +
         "exists. A gate that could not check is not a gate that passed: it exits 2.",
     );
+    if (membership.detail) printFailure(`git said: ${membership.detail}`);
     process.exit(2);
   }
   containing = membership.outside;
