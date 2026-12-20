@@ -42,6 +42,19 @@
 //   a prefix of the cut's patch-id              exit 1  - a patch-id is compared whole, never by
 //                                                         prefix
 //
+//   two lines by one reviewer, head and patch-id    exit 1  - one review is one signature however
+//     under --require-signatures 2                           many lines it is written on: the count
+//                                                            is of distinct NAMES, which is what the
+//                                                            old dedupe let through by keying on the
+//                                                            (reviewer, sha) pair
+//   the same two lines under two names              exit 0  - and the success line names both
+//   a stale tree with no patch-id                   exit 1  - the asymmetry does not move: a head or
+//                                                            a tree is forgiven only when a patch-id
+//                                                            on the line matches the cut
+//   one line carrying a patch-id and range fields   exit 0  - several fields on one line, any order;
+//                                                            base, merge-base and range are context
+//   a line naming only a base                       exit 1  - refused by name rather than counted
+//                                                            as silence
 // The patch-id cases drive a real repository. A patch-id is git's own arithmetic over a diff, so a
 // fixture of invented shas can prove an exit code and nothing about the number; these build a base,
 // a cut, a moved base and a replay, and hand the gate the shas git itself reports.
@@ -65,13 +78,14 @@ const HEAD = "3333333333333333333333333333333333333333";
 // what a reviewer quoting a tree is naming.
 const HEAD_TREE = "5555555555555555555555555555555555555555";
 
-const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEAD_TREE, base, cwd = work }) => {
+const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEAD_TREE, base, requireSignatures, cwd = work }) => {
   const bodyFile = join(work, "body.txt");
   const commitsFile = join(work, "commits.txt");
   writeFileSync(bodyFile, body);
   writeFileSync(commitsFile, commits.join("\n"));
   const argv = [gate, "--body-file", bodyFile, "--head", head, "--commits-file", commitsFile, "--head-tree", headTree];
   if (base) argv.push("--base", base);
+  if (requireSignatures) argv.push("--require-signatures", String(requireSignatures));
   try {
     const stdout = execFileSync(process.execPath, argv, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     return { status: 0, output: stdout };
@@ -380,6 +394,73 @@ try {
     baseIsHead.status === 1 && /same commit/.test(baseIsHead.output) && /rebase merge/.test(baseIsHead.output),
     `exit ${baseIsHead.status}: ${baseIsHead.output.trim().slice(0, 400)}`
   );
+  // The hole this cut closes. A lane writes `head <H>` on one line and `patch-id <P>` on the next,
+  // which is what every lane actually writes; the two shas differ, so a dedupe on (reviewer, sha)
+  // counted one reviewer twice and `--require-signatures 2` passed on a single review. The count
+  // has to be of distinct NAMES, which is the most a body-only gate can mean.
+  const oneReviewerTwoLines = run({
+    body: "## Review\nReviewed-by: reviewer-a, head " + CUT_HEAD + "\nReviewed-by: reviewer-a, patch-id " + CUT_PATCH_ID + "\n",
+    base: CUT_BASE,
+    head: CUT_HEAD,
+    headTree: CUT_TREE,
+    commits: [CUT_BASE, CUT_HEAD],
+    requireSignatures: 2,
+    cwd: repo,
+  });
+  check(
+    "two lines by one reviewer do not count as two signatures",
+    oneReviewerTwoLines.status === 1 && /fewer signatures/.test(oneReviewerTwoLines.output) && /1 distinct reviewer/.test(oneReviewerTwoLines.output),
+    `exit ${oneReviewerTwoLines.status}: ${oneReviewerTwoLines.output.trim().slice(0, 400)}`
+  );
+
+  const twoReviewers = run({
+    body: "## Review\nReviewed-by: reviewer-a, head " + CUT_HEAD + "\nReviewed-by: reviewer-b, patch-id " + CUT_PATCH_ID + "\n",
+    base: CUT_BASE,
+    head: CUT_HEAD,
+    headTree: CUT_TREE,
+    commits: [CUT_BASE, CUT_HEAD],
+    requireSignatures: 2,
+    cwd: repo,
+  });
+  check(
+    "two lines by two reviewers do count as two signatures, and the success line names both",
+    twoReviewers.status === 0 && /reviewer-a, reviewer-b/.test(twoReviewers.output) && /2 distinct reviewer/.test(twoReviewers.output),
+    `exit ${twoReviewers.status}: ${twoReviewers.output.trim().slice(0, 400)}`
+  );
+
+  // The asymmetry, stated as a case: a stale tree is forgiven only when a patch-id on the line
+  // matches the cut. With no patch-id named, a stale tree still refuses - that is the behaviour
+  // before this change and it does not move.
+  const staleTreeNoPatchId = run({ body: "## Review\nReviewed-by: reviewer-a, tree " + MIDDLE + "\n" });
+  check(
+    "a stale tree with no patch-id still refuses",
+    staleTreeNoPatchId.status === 1 && /not the head being merged/.test(staleTreeNoPatchId.output),
+    `exit ${staleTreeNoPatchId.status}: ${staleTreeNoPatchId.output.trim().slice(0, 300)}`
+  );
+
+  // The widening: several fields on one line, in any order, with the range fields accepted and
+  // ignored - and a line that names only a range refused by name rather than counted as nothing.
+  const manyFields = run({
+    body: "## Review\nReviewed-by: reviewer-a, patch-id " + CUT_PATCH_ID + ", base " + CUT_BASE + ", range " + CUT_BASE + ".." + CUT_HEAD + "\n",
+    base: CUT_BASE,
+    head: CUT_HEAD,
+    headTree: CUT_TREE,
+    commits: [CUT_BASE, CUT_HEAD],
+    cwd: repo,
+  });
+  check(
+    "one line carrying a patch-id and range fields passes on the patch-id",
+    manyFields.status === 0 && /patch-id/.test(manyFields.output),
+    `exit ${manyFields.status}: ${manyFields.output.trim().slice(0, 300)}`
+  );
+
+  const rangeOnly = run({ body: "## Review\nReviewed-by: reviewer-a, base " + CUT_BASE + "\n", base: CUT_BASE, head: CUT_HEAD, headTree: CUT_TREE, commits: [CUT_BASE, CUT_HEAD] });
+  check(
+    "a line naming only a base is refused by name",
+    rangeOnly.status === 1 && /names only a base or a range/.test(rangeOnly.output),
+    `exit ${rangeOnly.status}: ${rangeOnly.output.trim().slice(0, 300)}`
+  );
+
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
