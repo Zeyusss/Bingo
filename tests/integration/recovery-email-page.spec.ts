@@ -49,6 +49,10 @@ afterAll(async () => {
   await db.orders.deleteMany({ where: { shopId } });
   await db.products.deleteMany({ where: { id: { in: productIds } } });
   await db.users.deleteMany({ where: { id: { in: buyerIds } } });
+  // The client this file opened is closed before the next file builds its own: Jest resets the
+  // module registry per file, so an un-disconnected client is a pool that outlives its spec and
+  // shows up as a timeout somewhere else.
+  await db.$disconnect();
 });
 
 it("gets past a page of unavailable orders, then mails a restocked order only after the retry window", async () => {
