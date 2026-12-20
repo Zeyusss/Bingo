@@ -81,7 +81,15 @@ export const liveVerifiedSellerIs = {
 // own keys stay at the top level. An existing AND (array or single object) is
 // kept. An undefined where is fine; Prisma rejects an undefined element in an
 // AND array, so none is ever put there.
-export const withNotDeleted = (where?: Record<string, any>) => {
+// The return type is spelled out rather than inferred. `where ?? {}` makes the union
+// `Record<string, any> | {}`, so the rest element widens to `{}` and the return is inferred as
+// `{ AND: any[] }` with no index signature: every caller reading a property off the result - the
+// shop readers, the product readers, and a spec pinning a where - is a type error for a key that
+// is really there. This drops that collapse and makes the function honest about the object it
+// returns. A generic `Omit<T, "AND"> & { AND: any[] }` would keep typos erroring, which is better
+// typing and a bigger change than this commit; a wide annotation that is honest about the object
+// beats a precise one that needs a redesign to land.
+export const withNotDeleted = (where?: Record<string, any>): Record<string, any> => {
   const { AND, ...rest } = where ?? {};
   const existing = AND === undefined ? [] : Array.isArray(AND) ? AND : [AND];
   return { ...rest, AND: [notDeletedOptional, ...existing] };
