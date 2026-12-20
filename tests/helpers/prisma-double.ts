@@ -461,6 +461,23 @@ export const prismaDouble = (
             );
           }
         }
+        // A field the row never carried is absent, not null, and the client answers almost
+        // nothing about it: measured against a fresh order carrying no refundStatus, `{ notIn: [...] }`
+        // and `{ not: x }` matched 0 rows (packages/libs/mongo/unset.ts records the same), and
+        // only `{ isSet: false }` matched. A double that let a comparison match an absent field
+        // would make the unset() arm redundant in every case that asserts one - the case would
+        // pass with the arm deleted, which is the regression the arm exists to catch.
+        // Absence is a fact about the row, not about the value: reading a missing key and a key
+        // holding `undefined` give the same answer, so the value cannot tell them apart and only
+        // `in` can. A field the row never carried answers `{ isSet: false }` and nothing else -
+        // measured on a fresh order carrying no refundStatus, `{ notIn: [...] }` and `{ not: x }`
+        // both matched 0 rows (packages/libs/mongo/unset.ts records the rule). A double that let a
+        // comparison match an absent field would make the unset() arm redundant in every case that
+        // asserts one: the case would pass with the arm deleted.
+        if (!(field in row)) {
+          if (c.isSet === false) continue;
+          return false;
+        }
         const folded = c.mode === "insensitive" && typeof value === "string";
         const hay = folded ? value.toLowerCase() : value;
         const needleOf = (one: unknown) => (folded && typeof one === "string" ? one.toLowerCase() : one);
@@ -473,7 +490,18 @@ export const prismaDouble = (
         if ("in" in c && !c.in.includes(value)) return false;
         if ("notIn" in c && c.notIn.includes(value)) return false;
         if ("isSet" in c) {
-          const set = value !== null && value !== undefined;
+          // A field stored as an explicit null IS set on Mongo: the column is there and its value
+          // is null, which is what `{ isSet: true }` asks about. The repo's own clauses depend on
+          // it - seller-ledger-repair-filters.ts and case-sweep.job.ts both write
+          // `{ isSet: true, not: null }` and say why: `isSet` alone matches the null rows too, and
+          // a sweep that read them as reminded would skip the order it exists to remind. Reading
+          // the value instead of the row's keys made those two filters the same filter here, so no
+          // case could pin the difference.
+          //
+          // A key holding `undefined` reads as PRESENT here. That is the one place this double
+          // answers a state the database cannot store - Prisma refuses to write undefined - so a
+          // fixture that seeds one is asserting this helper rather than Mongo. Pinned below.
+          const set = field in row;
           if (c.isSet !== set) return false;
         }
         if ("equals" in c && value !== c.equals) return false;
