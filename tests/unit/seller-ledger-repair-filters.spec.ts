@@ -57,9 +57,12 @@ describe("the card arm's selection", () => {
 
 describe("the cash arm's selection", () => {
   it("keeps the remittance test and gains only the settle skip", () => {
+    // `not: null` joined the remittance test with the row this case belongs to: a field
+    // stored as an explicit null is not a remittance, and `isSet` alone selects it. The
+    // assertion stays an exact object so any further widening of this arm reds here.
     expect(sellerLedgerCashEarningWhere(NOW)).toEqual({
       isDeleted: false,
-      cashRemittedAt: { isSet: true },
+      cashRemittedAt: { isSet: true, not: null },
       updatedAt: { lte: new Date("2026-12-08T11:30:00.000Z") },
     });
   });
