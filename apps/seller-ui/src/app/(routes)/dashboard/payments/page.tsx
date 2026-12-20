@@ -460,6 +460,18 @@ const SellerPayments = () => {
               </span>
             </div>
           )}
+          {/* Its own line, because it is its own fact: the bank took this money, the
+              seller never refunded it, and a decided chargeback loss used to sit inside
+              the Refunds figure above - telling a seller they had paid out money they
+              never paid out, while the open ones were already listed separately
+              (row 1366). Printed only when there is an amount, like the line above. */}
+          {((summary?.lossesTotal || 0) > 0) && (
+            <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+              <span className="text-sm text-gray-700 font-[Work Sans]">
+                Chargeback losses: {formatEgp(summary?.lossesTotal ?? 0)}
+              </span>
+            </div>
+          )}
           {/* Beside the net figure, never inside it: a chargeback has taken
               nothing yet, and a refund nobody has sent is not money returned
               (row 840). Each only when there is an amount to name. */}

@@ -51,6 +51,20 @@ export type WalletReading =
  * reports isLoading false with no data while the connection is down. Both are a statement about
  * the request, and a dash is what this currency module uses for a figure that is not there.
  */
+// The two causes of the gap between sales and revenue, named apart (row 1366). A decided
+// chargeback loss is not a refund: the bank took that money and the seller never sent it back, so
+// printing it inside "Refunds" told a seller they had paid out money they had not. Each is named
+// only when it is non-zero, and the sentence reads the same when only one of them applies.
+const refundsAndLosses = (stats: { refundsTotal?: number; lossesTotal?: number }) => {
+  const refunds = stats?.refundsTotal ?? 0;
+  const losses = stats?.lossesTotal ?? 0;
+  if (losses > 0 && refunds > 0) {
+    return `${formatEgp(refunds)} in refunds and ${formatEgp(losses)} in chargeback losses`;
+  }
+  if (losses > 0) return `${formatEgp(losses)} in chargeback losses`;
+  return `${formatEgp(refunds)} in refunds`;
+};
+
 const figureOrMissing = (value: unknown): string =>
   typeof value === "number" && Number.isFinite(value) ? formatEgp(value) : MISSING_AMOUNT;
 
@@ -149,10 +163,13 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       description:
         (stats?.earningsTotal || 0) < 0
           ? stats?.refundsTotal
-            ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; refunds and chargebacks of ${formatEgp(stats.refundsTotal)} came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
+            // "refunds and chargebacks" over a figure that is refunds only is the same lie in
+            // the other direction (row 1366): the chargeback loss has its own figure now, and it
+            // is named beside the refunds rather than inside them.
+            ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; ${refundsAndLosses(stats)} came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
             : `All time. Sales ${figureOrMissing(stats?.salesTotal)}; the platform fee and recorded chargebacks came out of more than this shop earned here, so the figure is below zero; revenue before fees ${figureOrMissing(stats?.totalRevenue)}.`
           : stats?.refundsTotal
-            ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees: ${figureOrMissing(stats?.totalRevenue)} of revenue; the platform fee comes off that as well.`
+            ? `All time. Sales ${figureOrMissing(stats?.salesTotal)}; net of ${refundsAndLosses(stats)} in refunds, before fees: ${figureOrMissing(stats?.totalRevenue)} of revenue; the platform fee comes off that as well.`
             : `All time. Sales ${figureOrMissing(stats?.salesTotal)}; revenue before fees: ${figureOrMissing(stats?.totalRevenue)}; the platform fee and any recorded chargebacks come off that.`,
       // Each statement appears only when it is true of this shop, because a warning every
       // seller sees about a thing that never happened to them is how a real one becomes
