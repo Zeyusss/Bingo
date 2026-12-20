@@ -437,6 +437,25 @@ describe("the fee is the one recorded on the order, not the current rate", () =>
   // legacy row, or a write that failed and was logged. It stays unknown: the row
   // says so, its revenue still counts, and it stays out of the fee and earning
   // totals rather than crediting the shop the platform's cut.
+  it("names what the rows it left out are worth, not only how many there are", async () => {
+    // One order with a recorded fee and one without. The earnings figure counts the first and
+    // not the second - that is deliberate, the second's earning is unknown - so the response
+    // carries the second's order value beside the count. A count with no figure is a number a
+    // seller cannot reconcile against anything on the screen.
+    const rows = [
+      { ...pageOrder("priced", 1000) },
+      { ...pageOrder("unpriced", 2500), platformFeeMinor: 0 },
+    ];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.summary.unrecordedFeePayments).toBe(1);
+    expect(res.body.summary.unrecordedFeeTotal).toBe(2500);
+    // The figure the totals carry is the priced order's alone.
+    expect(res.body.summary.sellerEarnings).toBe(900);
+  });
+
   it("still reports an unmarked zero as not recorded", async () => {
     const rows = [{ ...pageOrder("legacy", 1000), platformFeeMinor: 0 }];
     db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));

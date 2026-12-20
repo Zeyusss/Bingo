@@ -487,7 +487,7 @@ const SellerPayments = () => {
           {summary?.unrecordedFeePayments > 0 && (
             <div className="bg-amber-50 shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-amber-200 shadow-sm">
               <span className="text-sm text-amber-800 font-[Work Sans]">
-                {summary?.unrecordedFeePayments} {summary?.unrecordedFeePayments === 1 ? "order" : "orders"} left out: no recorded fee
+                {formatEgp(summary?.unrecordedFeeTotal ?? 0)} of order value across {summary?.unrecordedFeePayments} {summary?.unrecordedFeePayments === 1 ? "order" : "orders"} left out: no recorded fee
               </span>
             </div>
           )}
