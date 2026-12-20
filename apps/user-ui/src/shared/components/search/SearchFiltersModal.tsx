@@ -6,6 +6,7 @@ import axiosInstance from '../../../utils/axiosInstance';
 import { formatEgp } from "@packages/utils/currency";
 import { LAYER } from "@packages/utils/layers";
 import { useEscapeToClose } from "apps/user-ui/src/hooks/useEscapeToClose";
+import { DEFAULT_SEARCH_FILTERS } from "../../../utils/search-params";
 
 interface FilterOption {
   name: string;
@@ -260,14 +261,11 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   };
 
   const clearAllFilters = () => {
-    onFiltersChange({
-      categories: '',
-      minPrice: '',
-      maxPrice: '',
-      tags: [],
-      inStock: true,
-      sortBy: 'relevance'
-    });
+    // The object the sheet opens on, not a second literal of it. This used to rebuild the shape by
+    // hand and had already lost `brand`, so Clear All left it undefined where the sheet opens with
+    // "" - harmless only because nothing read the difference, and the next key added to the filters
+    // would have gone missing the same way.
+    onFiltersChange({ ...DEFAULT_SEARCH_FILTERS });
   };
 
   if (!isOpen) return null;
