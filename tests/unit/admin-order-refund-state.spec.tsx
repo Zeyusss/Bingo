@@ -41,6 +41,12 @@ afterEach(cleanup);
 const order = (extra: any = {}) => ({
   id: "o1",
   status: "Paid",
+  // The fold the detail payload always carries, and the word the status row prints: the column is
+  // no longer what that row reads (a page that prints it can say Paid on an order the list prints
+  // as Cancelled). A fixture without these prints Unknown, which is the row's answer when the fold
+  // could not be read - not what these cases are about.
+  state: { status: "Paid" },
+  stateKnown: true,
   deliveryStatus: "Ordered",
   total: 500,
   discountAmount: 0,
