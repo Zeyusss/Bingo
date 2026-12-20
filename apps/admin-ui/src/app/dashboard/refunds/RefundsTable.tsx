@@ -13,7 +13,7 @@ import {
   reasonStatesTheHandNote,
   refundReason,
   settleActionLabel,
-  waitedFor,
+  lastAttemptLine,
   type RefundQueueRow,
 } from "../../../utils/refund-queue";
 
@@ -258,13 +258,13 @@ const RefundsTable = ({
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">Nothing left to refund</div>
               )}
               <div className="text-xs text-gray-500 whitespace-normal lg:whitespace-nowrap">
-                {/* The row's own creation is the floor: an attempt dated before the order is a
-                    default, not an attempt, and printing its distance read "2538 days ago" on a
-                    row nothing had tried. */}
-                last attempt {waitedFor(row.refundLastAttemptAt, row.createdAt)}
-                {typeof row.refundAttempts === "number" && row.refundAttempts > 0
-                  ? ` \u00b7 ${row.refundAttempts} ${row.refundAttempts === 1 ? "attempt" : "attempts"}`
-                  : ""}
+                {/* The whole line, from one reader: the stamp's distance and the count beside it are
+                    two facts about the same thing, and the row printed them apart - "not attempted
+                    yet" next to "4 attempts", under a sentence saying the retries stopped after
+                    four. `lastAttemptLine` reads both (row 957). The order's own creation is still
+                    the floor inside `waitedFor`: an attempt dated before the order is a default, not
+                    an attempt. */}
+                {lastAttemptLine(row)}
               </div>
               {row.settleKind === "close_chargeback_loss" && onSettle ? (
                 // Row 1298. This row is not payable by hand and never will be - the bank returned

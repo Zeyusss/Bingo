@@ -484,6 +484,31 @@ export const settleNeedsReference = (row: RefundQueueRow): boolean =>
   (refundOutstanding(row) ?? 0) > 0;
 
 /**
+ * The row's whole attempt line: the stamp's distance and the count beside it, read together.
+ *
+ * Row 957: the label was the stamp alone. `waitedFor` answers "not attempted yet" for an absent,
+ * unparseable or pre-order stamp, and the count was appended after it - so a row read "not attempted
+ * yet · 4 attempts" directly under a sentence saying the retries stopped "after 4 attempts". Two
+ * facts, one line, contradicting each other.
+ *
+ * The count is the fact that survives a missing stamp: it is written by the attempts themselves,
+ * while the stamp is one column that can be absent on a row written by an older build. So where the
+ * count says attempts happened and the stamp cannot date one, the line says exactly that instead of
+ * claiming nothing was tried.
+ */
+export function lastAttemptLine(
+  row: Pick<RefundQueueRow, "refundLastAttemptAt" | "createdAt" | "refundAttempts">,
+): string {
+  const count = typeof row.refundAttempts === "number" && row.refundAttempts > 0 ? row.refundAttempts : 0;
+  const countWords = count > 0 ? `${count} ${count === 1 ? "attempt" : "attempts"}` : "";
+  const when = waitedFor(row.refundLastAttemptAt, row.createdAt);
+  if (when === "not attempted yet" && count > 0) {
+    return `${countWords} recorded, no attempt time on record`;
+  }
+  return count > 0 ? `last attempt ${when} \u00b7 ${countWords}` : `last attempt ${when}`;
+}
+
+/**
  * "3 days ago", "just now": how long the money has been waiting.
  *
  * `notBefore` is the order's own creation, and it is the floor an attempt cannot be under: a
