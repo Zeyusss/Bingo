@@ -68,10 +68,14 @@ it("refuses without a sentence, because a declaration with no words is a click",
   expect(updateMany).not.toHaveBeenCalled();
 });
 
+// The two cases below are about a status code, not about length: their fixtures carry a note long
+// enough to clear any plausible rule, so a change to `PAYOUT_NOTE_MIN_CHARS` fails the case that is
+// about the rule rather than these two. A note just over the current minimum would red here on a
+// length change and read as a broken 409.
 it("answers 409 rather than a false success when the row moved first", async () => {
   updateMany.mockResolvedValue({ count: 0 });
   const r = res();
-  await declarePayoutNotRecorded(req({ note: "Checked the bank statement" }), r);
+  await declarePayoutNotRecorded(req({ note: "Checked the bank statement and the provider's payout list, both empty" }), r);
 
   expect(r.status).toHaveBeenCalledWith(409);
   expect(r.json.mock.calls[0][0].message).toContain("not waiting on an unrecorded payout any more");
@@ -80,7 +84,7 @@ it("answers 409 rather than a false success when the row moved first", async () 
 it("404s on a case that does not exist", async () => {
   findUnique.mockResolvedValue(null);
   const r = res();
-  await declarePayoutNotRecorded(req({ note: "Checked the bank statement" }), r);
+  await declarePayoutNotRecorded(req({ note: "Checked the bank statement and the provider's payout list, both empty" }), r);
 
   expect(r.status).toHaveBeenCalledWith(404);
   expect(updateMany).not.toHaveBeenCalled();
