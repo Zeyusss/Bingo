@@ -127,7 +127,9 @@ jest.mock("@packages/libs/notify/admins", () => ({
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
+  // `get` is here because the claim refusal reads the key back to tell a decision in flight from
+  // one that finished; a double without it throws inside that read rather than answering.
+  default: { set: jest.fn(), get: jest.fn(async () => null), del: jest.fn(), eval: jest.fn() },
 }));
 
 jest.mock("../../apps/order-service/src/utils/payment-provider", () => {
@@ -4685,4 +4687,36 @@ describe("a hand payout that covers part of the decision", () => {
     // And the seller's reversal was handed this payment's id, not the decision's.
     expect(reversalIds()).toEqual(["case-settled:case-1:0:instapay-2"]);
   });
+});
+
+
+// r2278. The decided marker and the claim lease share one key, so a case reopened inside the
+// marker's 24 hours met a key that was not a claim and was told a decision was in progress. The
+// refusal reads the value now and says which of the two it found.
+describe("a case whose claim key is already held", () => {
+  const takeTheClaim = () => {
+    // The lease is a SET NX: a null answer is the claim being held by someone else.
+    redis.set.mockResolvedValue(null);
+  };
+
+  it("says a finished decision is a finished decision, not one in progress", async () => {
+    takeTheClaim();
+    redis.get.mockResolvedValue("decided");
+    // The state this refusal exists for, stated on the fixture rather than left to the default: a
+    // case that was reopened, so `decidedAt` is already null and the marker is the only thing
+    // refusing. With `decidedAt` set, `decideCase` short-circuits on the row before the claim and
+    // never consults the marker - which is why a case that does not say which it is controls nothing.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: null,
+      reopenedAt: new Date("2026-12-09T07:00:00.000Z"),
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "recently_decided" });
+    expect(String((result as any).message)).toContain("was decided recently");
+    expect(String((result as any).message)).not.toContain("being processed");
+  });
+
 });
