@@ -82,7 +82,7 @@ import {
   refundStatusPromotion,
   sameNumberAsRead,
 } from "../../apps/order-service/src/utils/order-refund-record";
-import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { countsAsSale, netSaleOrderWhere, REFUND_DECIDED_STATES, saleOrderWhere } from "@packages/utils/order-status";
 import {
   sellerLedgerCardEarningWhere,
   sellerLedgerCashEarningWhere,
@@ -97,6 +97,9 @@ import {
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
 } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
+import { refundStateAllowsCancelWhere } from "@packages/utils/cancel-refusal";
+import { buildSellerPaymentsWhere } from "../../apps/order-service/src/controllers/order/seller-payments";
+import { unfinishedWithdrawalsWhere } from "@packages/utils/seller-payout-destinations";
 import { LEDGER_DIRECTION, RESERVATION_REFUND_STATES, SELLER_ENTRY } from "@packages/utils/seller-ledger";
 import fs from "node:fs";
 import path from "node:path";
@@ -107,6 +110,11 @@ import {
   chargebackWinClearWhere,
 } from "@packages/utils/reconciliation-chargeback";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import {
+  chargebackLossOrphanFigureWhere,
+  chargebackLossRepairWhere,
+  disputeStampSweepWhere,
+} from "../../apps/order-service/src/utils/dispute-stamp-sweep";
 import {
   sellerMessagedCaseWhere,
   sellerMessagedClaimWhere,
@@ -1348,5 +1356,256 @@ describe("the seller-ledger repair selections, on the rows they turn on", () => 
     // carry no direction, the balance already reads them as a credit, and this arm must not
     // report them. That is why it has no unset() arm - so the case has to hold the two apart.
     expect(await idsFrom(db, "ledger_entries", sellerLedgerUnknownDirectionWhere())).toEqual(["unknown"]);
+  });
+});
+
+const WITHDRAWAL_FIELDS = modelFields("withdrawal_requests");
+
+// The selections behind the sale figures and the two doors that decide whether money moves: a
+// cancel, and an edit to the destination a payout is going to. Each is a population question, so
+// each case asserts rows rather than a clause.
+describe("the sale and withdrawal selections, on the rows they turn on", () => {
+  const ORDER = (id: string, extra: Record<string, any> = {}) => ({ id, ...extra });
+
+  it("counts a paid order that is not deleted, and counts the same rows in memory", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("paid", { status: "Paid", isDeleted: false }),
+        ORDER("paid-deleted", { status: "Paid", isDeleted: true }),
+        // A row written before the column existed: `isDeleted: false` cannot match it, which is
+        // the measurement packages/libs/mongo/unset.ts records for a required Boolean.
+        ORDER("paid-absent-flag", { status: "Paid" }),
+        ORDER("pending", { status: "Pending", isDeleted: false }),
+      ],
+    });
+
+    expect(await idsWhere(db, saleOrderWhere())).toEqual(["paid"]);
+    // The exception is at the call site, not in a second spelling of the predicate.
+    expect(await idsWhere(db, saleOrderWhere({ includeDeleted: true }))).toEqual([
+      "paid",
+      "paid-absent-flag",
+      "paid-deleted",
+    ]);
+    // The in-memory twin answers for the same population: the row the filter cannot see is not a
+    // sale to it either, so a count and a money figure built from the same rows agree.
+    expect(countsAsSale({ status: "Paid", isDeleted: false })).toBe(true);
+    expect(countsAsSale({ status: "Paid", isDeleted: true })).toBe(false);
+    expect(countsAsSale({ status: "Paid" })).toBe(false);
+    expect(countsAsSale({ status: "Pending", isDeleted: false })).toBe(false);
+  });
+
+  it("asks the same question of the money figures as of the counts", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("paid", { status: "Paid", isDeleted: false }),
+        ORDER("paid-deleted", { status: "Paid", isDeleted: true }),
+        ORDER("refunded-but-paid", { status: "Paid", isDeleted: false, refundStatus: "refunded" }),
+      ],
+    });
+
+    // Two names on purpose, so a money question can move without moving a count. Today they are
+    // the same filter, and this is the case that would red if one of them changed alone.
+    expect(netSaleOrderWhere()).toEqual(saleOrderWhere());
+    expect(await idsWhere(db, netSaleOrderWhere())).toEqual(["paid", "refunded-but-paid"]);
+    expect(await idsWhere(db, netSaleOrderWhere({ includeDeleted: true }))).toEqual([
+      "paid",
+      "paid-deleted",
+      "refunded-but-paid",
+    ]);
+  });
+
+  it("lets a cancel through on a refund that produced no money, and not on one that may have", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("absent"),
+        ORDER("null", { refundStatus: null }),
+        ORDER("failed", { refundStatus: "failed" }),
+        ORDER("refunded", { refundStatus: "refunded" }),
+        ORDER("pending", { refundStatus: "pending" }),
+        ORDER("manual", { refundStatus: "manual" }),
+        ORDER("unverified", { refundStatus: "unverified" }),
+      ],
+    });
+
+    // `failed` is the state the door and the write disagreed about; an unclassified state is left
+    // out on purpose, so it refuses here exactly as the predicate refuses it.
+    expect(await idsWhere(db, refundStateAllowsCancelWhere())).toEqual(["absent", "failed", "null"]);
+  });
+
+  it("freezes a destination on every withdrawal that is not finished, classified or not", async () => {
+    const db = prismaDouble({ withdrawal_requests: WITHDRAWAL_FIELDS }, {
+      withdrawal_requests: [
+        { id: "pending", methodId: "m1", status: "pending" },
+        { id: "approved", methodId: "m1", status: "approved" },
+        { id: "unclassified", methodId: "m1", status: "reversed" },
+        { id: "paid", methodId: "m1", status: "paid" },
+        { id: "declined", methodId: "m1", status: "declined" },
+        { id: "cancelled", methodId: "m1", status: "cancelled" },
+        { id: "failed", methodId: "m1", status: "failed" },
+        { id: "other-method", methodId: "m2", status: "pending" },
+      ],
+    });
+
+    // The unclassified row is the point: reading only the two states that mean "open" to a person
+    // left exactly the rows this freeze exists to protect outside the query.
+    expect(await idsFrom(db, "withdrawal_requests", unfinishedWithdrawalsWhere("m1"))).toEqual([
+      "approved",
+      "pending",
+      "unclassified",
+    ]);
+  });
+});
+
+// The three selections the dispute-stamp sweep and its repair pass run on. Each is a population
+// the sweep acts on, so the cases assert rows: a refund waiting for a person, a stamped order, and
+// the row a win leaves behind when it dies between pulling an id and recomputing the figure.
+describe("the dispute-stamp selections, on the rows they turn on", () => {
+  const ORDER = (id: string, extra: Record<string, any> = {}) => ({
+    id,
+    isDeleted: false,
+    paymentIntentId: "pi_1",
+    ...extra,
+  });
+  const LOST_AT = new Date("2026-12-01T00:00:00Z");
+
+  it("stamps a refund waiting for a person that carries neither a stamp nor a loss", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("manual", { refundStatus: "manual" }),
+        ORDER("manual-pending", { refundStatus: "manual_pending" }),
+        ORDER("pending", { refundStatus: "pending" }),
+        ORDER("unverified", { refundStatus: "unverified" }),
+        // Already stamped, already lost, or not a refund in the path: none of these is this
+        // sweep's to stamp, and each is one of the arms that says so.
+        ORDER("stamped", { refundStatus: "manual", needsReconciliationAt: LOST_AT }),
+        ORDER("lost", { refundStatus: "manual", chargebackLostAt: LOST_AT }),
+        ORDER("refunded", { refundStatus: "refunded" }),
+        ORDER("no-intent", { refundStatus: "manual", paymentIntentId: null }),
+        ORDER("deleted", { refundStatus: "manual", isDeleted: true }),
+      ],
+    });
+
+    expect(await idsWhere(db, disputeStampSweepWhere())).toEqual([
+      "manual",
+      "manual-pending",
+      "pending",
+      "unverified",
+    ]);
+  });
+
+  it("repairs a stamped order that names at least one dispute, and no other", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("names-one", { chargebackLossIds: ["d-1"], needsReconciliationAt: LOST_AT }),
+        // A list filter on an absent field matches neither isEmpty: true nor false, which is the
+        // measurement the clause's comment records; the empty list is the other half.
+        ORDER("names-none", { chargebackLossIds: [], needsReconciliationAt: LOST_AT }),
+        ORDER("no-list", { needsReconciliationAt: LOST_AT }),
+        ORDER("not-stamped", { chargebackLossIds: ["d-1"] }),
+        ORDER("stamped-null", { chargebackLossIds: ["d-1"], needsReconciliationAt: null }),
+      ],
+    });
+
+    expect(await idsWhere(db, chargebackLossRepairWhere())).toEqual(["names-one"]);
+  });
+
+  it("finds the orphan figure a win leaves, and leaves a legacy loss that names its dispute", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("orphan", { chargebackLostAt: LOST_AT, chargebackLossIds: [], chargebackDisputeId: null }),
+        ORDER("orphan-absent-id", { chargebackLostAt: LOST_AT, chargebackLossIds: [] }),
+        // A legacy loss is a figure, no id list and the dispute in the scalar column: the same
+        // shape otherwise, and its loss must stand rather than be repaired as an orphan.
+        ORDER("legacy", { chargebackLostAt: LOST_AT, chargebackLossIds: [], chargebackDisputeId: "d-legacy" }),
+        ORDER("named", { chargebackLostAt: LOST_AT, chargebackLossIds: ["d-1"] }),
+        ORDER("no-figure", { chargebackLossIds: [], chargebackDisputeId: null }),
+      ],
+    });
+
+    expect(await idsWhere(db, chargebackLossOrphanFigureWhere())).toEqual(["orphan", "orphan-absent-id"]);
+  });
+});
+
+// The seller payments list and the total beside it are built from one clause, and the whole point
+// of that clause is that it cannot be widened: the comment above it says a filter that reaches a
+// pending order turns a record into a promise. So the case asserts the rows, under every filter
+// the route accepts, rather than the shape of the clause.
+describe("the seller payments selection, on the rows it turns on", () => {
+  const ORDER = (id: string, extra: Record<string, any> = {}) => ({
+    id,
+    shopId: "s1",
+    isDeleted: false,
+    status: "Paid",
+    deliveryStatus: "Delivered",
+    createdAt: new Date("2026-12-10T12:00:00Z"),
+    // The search filter asks the buyer's name through the relation, so every row carries one: a
+    // row with no related row is a filter the double refuses to answer rather than answer wrong.
+    user: { name: "Someone Else" },
+    ...extra,
+  });
+  const rows = () => [
+    ORDER("paid-delivered"),
+    ORDER("paid-shipped", { deliveryStatus: "Shipped" }),
+    ORDER("paid-old", { createdAt: new Date("2026-11-01T12:00:00Z") }),
+    ORDER("paid-deleted", { isDeleted: true }),
+    ORDER("pending", { status: "Pending" }),
+    ORDER("other-shop", { shopId: "s2" }),
+    ORDER("paid-named", { user: { name: "Nour Hassan" } }),
+  ];
+  const selected = async (query: Record<string, any>) => {
+    const built = buildSellerPaymentsWhere(query, "s1");
+    if ("error" in built) throw new Error(`unexpected error: ${built.error}`);
+    return idsWhere(prismaDouble({ orders: ORDER_FIELDS }, { orders: rows() }), built.where);
+  };
+
+  it("keeps a pending order, a deleted one and another shop out however the filters are set", async () => {
+    for (const query of [
+      {},
+      { deliveryStatus: "Shipped" },
+      { dateFrom: "2026-12-01", dateTo: "2026-12-31" },
+      { search: "paid" },
+      { search: "Nour" },
+    ]) {
+      const found = await selected(query);
+      expect({ query, leaks: found.filter((id) => ["pending", "paid-deleted", "other-shop"].includes(id)) }).toEqual({
+        query,
+        leaks: [],
+      });
+    }
+  });
+
+  it("narrows on delivery status and on the date range, and never widens", async () => {
+    expect(await selected({})).toEqual(["paid-delivered", "paid-named", "paid-old", "paid-shipped"]);
+    expect(await selected({ deliveryStatus: "Shipped" })).toEqual(["paid-shipped"]);
+    expect(await selected({ dateFrom: "2026-12-01" })).toEqual(["paid-delivered", "paid-named", "paid-shipped"]);
+    expect(await selected({ dateTo: "2026-12-05" })).toEqual(["paid-old"]);
+  });
+
+  it("searches an order id and a buyer's name, and refuses a filter it cannot apply", async () => {
+    // The id arm matches a hex ObjectId, whole or by a prefix of at least the minimum length, and
+    // the name arm goes through the relation - so the fixture carries both shapes.
+    const searchRows = [
+      ORDER("65f1c2a4b3d4e5f60718293b", { user: { name: "Nour Hassan" } }),
+      ORDER("65f1c2a4ffffffffffffffff", { user: { name: "Other Buyer" } }),
+      ORDER("paid-other", { user: { name: "Nour Hassan" } }),
+    ];
+    const found = async (query: Record<string, any>) => {
+      const built = buildSellerPaymentsWhere(query, "s1");
+      if ("error" in built) throw new Error(`unexpected error: ${built.error}`);
+      return idsWhere(prismaDouble({ orders: ORDER_FIELDS }, { orders: searchRows }), built.where);
+    };
+
+    expect(await found({ search: "65f1c2a4" })).toEqual([
+      "65f1c2a4b3d4e5f60718293b",
+      "65f1c2a4ffffffffffffffff",
+    ]);
+    expect(await found({ search: "Nour" })).toEqual(["65f1c2a4b3d4e5f60718293b", "paid-other"]);
+
+    // A delivery status the enum does not carry is an error rather than a filter silently dropped:
+    // a dropped filter widens the list and the total together.
+    const unknown = buildSellerPaymentsWhere({ deliveryStatus: "teleported" }, "s1");
+    expect("error" in unknown && unknown.error).toContain("Unknown deliveryStatus");
+    expect(buildSellerPaymentsWhere({ dateFrom: "not-a-date" }, "s1")).toEqual({ error: "Invalid dateFrom value" });
+    expect(buildSellerPaymentsWhere({ dateTo: "not-a-date" }, "s1")).toEqual({ error: "Invalid dateTo value" });
   });
 });
