@@ -369,7 +369,10 @@ const page = () => {
   const payerNamed = ledgerNamesAPayer(handPayoutRecorded);
   const cashRefundLine =
     order && isCashOnDelivery(order.paymentMethod) && (caseRefundStatus !== "manual_settled" || payerNamed)
-      ? caseCashRefundLineFor(caseRefundStatus)
+      // The figure the case records as still owed, so the sentence follows the money rather than the
+      // status (row 974). `undefined` when the payload does not carry it, which keeps the
+      // status-only sentence this page printed before.
+      ? caseCashRefundLineFor(caseRefundStatus, orderCase?.refundOwedMinor)
       : null;
   // The window the order page reads, read the same way here. Both windows fold to `refund_pending`,
   // and the one where a person owes the money is `manual_pending` on the row or on the case - so a

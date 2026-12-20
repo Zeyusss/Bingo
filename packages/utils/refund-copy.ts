@@ -610,14 +610,44 @@ export const caseCashRefundLine: Record<CaseRefundState, string> = {
 // The line for a case row's own refund status, or null for a row that has none (or one this build
 // does not know). Unknown values answer null rather than guessing a state, the same way
 // refundStatusOf does for the order.
-export const caseCashRefundLineFor = (state: string | null | undefined): string | null =>
-  state === "manual_pending" ||
-  state === "manual_settled" ||
-  state === "refunded" ||
-  state === "failed" ||
-  state === "unverified"
-    ? caseCashRefundLine[state]
-    : null;
+export const caseCashRefundLineFor = (
+  state: string | null | undefined,
+  owedMinor?: number | null,
+): string | null => {
+  const base =
+    state === "manual_pending" ||
+    state === "manual_settled" ||
+    state === "refunded" ||
+    state === "failed" ||
+    state === "unverified"
+      ? caseCashRefundLine[state]
+      : null;
+  if (base === null) return null;
+  // Row 974: the sentence followed the status and not the money. A `failed` row told the buyer "you
+  // will still be refunded" while the order recorded nothing still owed, and on a row that did owe a
+  // figure it named no amount - so the promise was made about a state rather than about money.
+  //
+  // The figure decides, where the page has one. No figure (an older payload) keeps the sentence it
+  // has always printed, because a sentence naming an amount this page cannot read would be worse
+  // than one that names none.
+  const owed =
+    typeof owedMinor === "number" && Number.isFinite(owedMinor) ? owedMinor : null;
+  if (owed === null) return base;
+  // Only the two states that promise money are rewritten. A settled refund is money the buyer
+  // already has, and the figure does not change that sentence - "nothing is still owed" under a paid
+  // line would read as a correction of it.
+  if (state === "manual_pending" || state === "failed") {
+    if (owed <= 0) return CASE_CASH_NOTHING_OWED;
+    return `You will still be refunded ${formatEgp(owed / 100)}; our team has been told and will review it. We will arrange the refund with you.`;
+  }
+  return base;
+};
+
+// What a cash case says when the order records nothing still owed. It states the figure's fact and
+// promises nothing: the state may still read `failed`, and "you will still be refunded" over a row
+// that owes nothing is a promise to send money twice.
+export const CASE_CASH_NOTHING_OWED =
+  "Nothing is still owed on this refund, so there is no refund left to send.";
 
 // A cash order's own refundStatus, which is not a case state and cannot go through the map above.
 //
