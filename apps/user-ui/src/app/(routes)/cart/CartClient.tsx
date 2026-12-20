@@ -849,7 +849,7 @@ const CartPage = ({ cashEnabled }: { cashEnabled: boolean }) => {
           </div>
         )}
       </div>
-      <Footer cashEnabled={cashEnabled} /> 
+      <Footer /> 
     </div>
   );
 };

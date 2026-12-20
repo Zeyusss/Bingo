@@ -176,8 +176,12 @@ describe("the policy pages promise nothing the product does not do", () => {
     expect(byFile.get("seller-policy/page.tsx")).toMatch(/recoup the amount from your balance/i);
     expect(byFile.get("seller-policy/page.tsx")).toMatch(/does not run a seller protection programme/i);
     expect(byFile.get("cases/page.tsx")).toMatch(/taken off the seller/i);
-    // The buyer page keeps the true half of the credit sentence.
-    expect(byFile.get("buyer-policy/page.tsx")).toMatch(/go back to your original form of payment/i);
+    // The buyer page keeps the true half of the credit sentence. Read from the client file the
+    // route split into (row 325): the subject is what the page states to a buyer, not which file
+    // holds the default export, and this map already carries every file under the tree.
+    expect(byFile.get("buyer-policy/BuyerPolicyClient.tsx")).toMatch(
+      /go back to your original form of payment/i,
+    );
   });
 });
 

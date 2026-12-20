@@ -6,6 +6,8 @@ import "slick-carousel/slick/slick-theme.css";
 import SideCartWrapper from "../shared/components/cart/SideCartWrapper";
 import LoginPromptWrapper from "../shared/components/auth/LoginPromptWrapper";
 import PersonalizationModal from "../shared/components/modals/PersonalizationModal";
+import { cashOnDeliveryEnabled } from "@packages/utils/payment-method";
+import { CashFlagProvider } from "../shared/components/homepage/cash-flag-context";
 export const metadata = {
   title: "Bingo",
   description: "Bingo",
@@ -28,11 +30,16 @@ export default function RootLayout({
           backgroundSize: "auto", 
         }}>
         <AppProviders>
+          {/* Row 325: the deploy's cash switch, read once here because this is the only server
+              component every route passes through. A page cannot forget it - there is nothing on
+              a page to forget. */}
+          <CashFlagProvider value={cashOnDeliveryEnabled(process.env.ENABLE_COD)}>
           <Header />
           {children}
           <SideCartWrapper />
           <LoginPromptWrapper />
           <PersonalizationModal />
+          </CashFlagProvider>
         </AppProviders>
         </body>
     </html>
