@@ -192,4 +192,28 @@ describe("the headline carries the code of the sentence it renders", () => {
     expect(view.sentence).toBe("");
     expect(view.key).toBeUndefined();
   });
+
+  it("borrows the status view's key on a partly-refunded order whose total is not positive", () => {
+    // The arm at packages/utils/order-headline.ts:214 is reachable only when the total is not
+    // positive, because on an ordinary total the code leaves at the branch above (:205) with the
+    // partial line already chosen. A fully discounted order is that shape and a 100% coupon makes
+    // it real, so the case is written on purpose rather than arriving as a side effect of another
+    // state: total 0, nothing refunded, and a fold that says partly_refunded.
+    const order = {
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      total: 0,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+      state: { ...paidState, headline: "placed", moneyState: "partly_refunded" },
+    };
+
+    const view = orderHeadlineForScreen(order.state as never, order as never, {}, {});
+
+    const statusView = orderStatusView(order.state as never, { totalMajor: order.total });
+    expect(statusView.key).toBe("paid_in_progress");
+    expect(view.key).toBe("paid_in_progress");
+    // The sentence is the status view's, not the refund reader's line: this arm borrows both.
+    expect(view.sentence).toBe(statusView.sentence);
+  });
 });
