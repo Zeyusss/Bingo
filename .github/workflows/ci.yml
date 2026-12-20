@@ -494,6 +494,15 @@ jobs:
       - name: Withdrawal reads share the freeze builder
         run: node scripts/check-withdrawal-freeze-read.js
 
+      # A notification title is a dedupe key: five alerts decide whether to write a notice by
+      # asking whether a row with the same title was written inside a window, so a title carrying
+      # a count resets that window every time the thing being reported changes size. The reader is
+      # scripts/check-notification-title.js; a dynamic title that is safe says what makes its
+      # window in the script's allow-list, and the first entry is the receipt reminder's, whose
+      # window is a Redis claim rather than its subject.
+      - name: A notification title does not carry a value that moves
+        run: node scripts/check-notification-title.js
+
       # `expect(el.className).toContain("x")` is a substring test on a space-separated list, so it
       # passes on any class that starts with x: toContain("group") stayed green on an element
       # carrying only group-focus-visible:ring-2, with the focus ring gone (row 1859). This refuses
