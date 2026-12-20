@@ -109,6 +109,23 @@ const orderCases = {
   aggregateRaw: jest.fn(async ({ pipeline }: any) => {
     const [match, , limit, project] = pipeline ?? [];
     const m = match?.$match;
+    // The reopen's payout read: every case on one order, whichever type its orderId holds, with no
+    // limit and no projection (packages/utils/order-case-rows.ts). Answered as a whole-row read so
+    // a case carrying a plain-string orderId is found, which is the defect that reader fixes.
+    if (m && !limit && !project) {
+      const inList = Array.isArray(m.orderId?.$in) ? m.orderId.$in : null;
+      if (!inList) throw new Error(`order_cases.aggregateRaw: orderId is not the both-types match: ${JSON.stringify(pipeline)}`);
+      const wants = inList.map((value: any) =>
+        value && typeof value === "object" && "$oid" in value ? String(value.$oid) : String(value),
+      );
+      return store.cases
+        .filter((row: any) => {
+          const value = row.orderId;
+          const plain = value && typeof value === "object" && "$oid" in value ? String(value.$oid) : String(value);
+          return wants.includes(plain);
+        })
+        .map((row: any) => ({ ...row, _id: { $oid: row.id } }));
+    }
     if (!m || typeof limit?.$limit !== "number" || JSON.stringify(project?.$project) !== JSON.stringify({ _id: 1 })) {
       throw new Error(`order_cases.aggregateRaw: not the waiting read: ${JSON.stringify(pipeline)}`);
     }

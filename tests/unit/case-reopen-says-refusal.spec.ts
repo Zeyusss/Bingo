@@ -9,7 +9,15 @@ const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
+    // The reopen guard reads the order's cases through the both-types pipeline now, so the
+    // double answers that read: no stamped case on this order, which is what these cases need.
+    order_cases: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      aggregateRaw: jest.fn(async () => []),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
@@ -66,10 +74,10 @@ const withdrawal = { orderId: null, entryType: "withdrawal_paid", direction: "de
  * payout (row 2337), the read asks by order id. These cases are about the other arms, so the
  * guard's question answers "none" and the read keeps the row it was given.
  */
+// The guard's own read is the both-types pipeline, and it answers "no stamped case" above; this
+// one is the case read, which asks by order id and keeps the row it was given.
 const caseReadReturns = (row: any) =>
-  prisma.order_cases.findFirst.mockImplementation(async (args: any) =>
-    args?.where?.handPayoutOverdueAt ? null : row,
-  );
+  prisma.order_cases.findFirst.mockImplementation(async () => row);
 
 const arrange = (order: any, ledger: any[]) => {
   caseReadReturns({ ...decidedCase });

@@ -30,7 +30,7 @@ import {
   DECIDED_CASE_STATUSES,
 } from "../../utils/case-rules";
 import { findOrderCaseId, findOrderCasesWithStatus, helpRequestRefusal, orderReturnWindowDays } from "../../utils/order-support";
-import { countOrderCasesWhere, readWaitingCaseIds } from "../../utils/order-case-rows";
+import { countOrderCasesWhere, readOrderCases, readWaitingCaseIds } from "../../utils/order-case-rows";
 export { orderReturnWindowDays } from "../../utils/order-support";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
@@ -2003,15 +2003,16 @@ export const reopenRefusalOf = async (
   // nothing to do with the stuck case is refused until the stuck case is answered. That is
   // the same conservative direction the legacy arms above already take, and it is bounded
   // because both exits are on the row the admin is already looking at.
-  const unrecordedPayout = await client.order_cases.findFirst({
-    where: {
-      orderId: orderCase.orderId,
-      handPayoutOverdueAt: { isSet: true, not: null },
-    },
-    // The decision's amount, so the sentence can name the money in question. A column already on
-    // the row, not a new field: what it must not do is restate the settle's arithmetic.
-    select: { id: true, decisionAmountMinor: true },
-  });
+  // Read by the order id this case row carries, whichever type it holds. The typed filter this
+  // replaces asked the column a question it cannot answer consistently: a row in hand may carry a
+  // plain string (the shape six live rows had), and a typed `where` on a string either throws as
+  // malformed or misses - and a miss here does not block the reopen, which is the permissive
+  // direction. `readOrderCases` matches both types and takes the client, so the read stays inside
+  // the transaction this decision is made in.
+  const unrecordedPayout =
+    (await readOrderCases(client, String(orderCase.orderId))).find(
+      (row) => row.handPayoutOverdueAt !== null && row.handPayoutOverdueAt !== undefined,
+    ) ?? null;
   if (unrecordedPayout) {
     return {
       // "not fully recorded", not "no payout has been recorded": the mark covers two states and

@@ -78,8 +78,32 @@ beforeEach(() => {
   ledgerWrite.readShopLedger.mockResolvedValue([earning]);
 });
 
-const clientWith = (stamped: any) => ({
-  order_cases: { findFirst: jest.fn(async () => stamped) },
+// The order's cases, as the store holds them. A row's `orderId` may be an ObjectId or a plain
+// string - the shape six live rows had - and the read this spec is about has to find both.
+const clientWith = (rows: any[]) => ({
+  order_cases: {
+    // The payout read goes through `readOrderCases` (packages/utils/order-case-rows.ts), which asks
+    // the raw pipeline for every case on the order whichever type its `orderId` holds. The double
+    // answers that pipeline against the rows it was given and nothing else: a fake that returned
+    // its fixture regardless of the match would let the string-row case below pass on a read that
+    // never looked, which is the failure this cut is about.
+    aggregateRaw: jest.fn(async ({ pipeline }: any) => {
+      const arms = pipeline?.[0]?.$match?.orderId?.$in;
+      if (!Array.isArray(arms)) {
+        throw new Error(`order_cases.aggregateRaw: not the both-types read: ${JSON.stringify(pipeline)}`);
+      }
+      const wants = arms.map((value: any) =>
+        value && typeof value === "object" && "$oid" in value ? String(value.$oid) : String(value),
+      );
+      return rows
+        .filter((row: any) => {
+          const value = row.orderId;
+          const plain = value && typeof value === "object" && "$oid" in value ? String(value.$oid) : String(value);
+          return wants.includes(plain);
+        })
+        .map((row: any) => ({ ...row, _id: { $oid: row.id } }));
+    }),
+  },
   orders: { findUnique: jest.fn(async () => ({ ...cleanOrder })) },
   withdrawal_requests: { findMany: jest.fn(async () => []) },
   ledger_entries: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
@@ -87,7 +111,7 @@ const clientWith = (stamped: any) => ({
 
 describe("reopening an order that carries a decided payout nobody recorded", () => {
   it("refuses, and names the case that has to be answered first", async () => {
-    const client = clientWith({ id: "case-2" });
+    const client = clientWith([{ id: "case-2", orderId: ORDER_ID, handPayoutOverdueAt: NOW }]);
     const refusal = await reopenRefusalOf(client as any, decidedCase, NOW);
 
     expect(refusal?.code).toBe("CASE_PAYOUT_UNRECORDED");
@@ -106,7 +130,9 @@ describe("reopening an order that carries a decided payout nobody recorded", () 
     // first, by CASE_MONEY_OUT - which is why the false sentence lived in the queue badge and not
     // here. Driving the refusal rather than reading the write is the point: the write says the mark
     // survived, the refusal says what the operator is told.
-    const client = clientWith({ id: "case-3", decisionAmountMinor: 300_00 });
+    const client = clientWith([
+      { id: "case-3", orderId: ORDER_ID, handPayoutOverdueAt: NOW, decisionAmountMinor: 300_00 },
+    ]);
     const partPaidOrder = {
       ...cleanOrder,
       // 100.00 of the 300.00 decision has moved; the rest is owed.
@@ -128,24 +154,44 @@ describe("reopening an order that carries a decided payout nobody recorded", () 
     expect(sentence).not.toContain("no payout has been recorded");
   });
 
-  it("asks for the mark as a set field, not as a value that might be absent", async () => {
-    const client = clientWith(null);
+  it("finds the mark on a case whose orderId is a plain string", async () => {
+    // The defect this read was cut for. The case row is real, the order is real, and the only
+    // unusual thing is that the row's `orderId` is a plain string rather than an ObjectId - the
+    // shape six live rows had. A typed `where: { orderId }` answers "no case" about that row, and a
+    // miss here does not block the reopen: the permissive direction, on the one arm that exists to
+    // stop a payout nobody recorded being reopened over.
+    const client = clientWith([
+      { id: "case-2", orderId: "not-an-object-id-but-a-case", handPayoutOverdueAt: NOW },
+    ]);
+    const stringRowCase = { ...decidedCase, orderId: "not-an-object-id-but-a-case" };
+
+    const refusal = await reopenRefusalOf(client as any, stringRowCase as any, NOW);
+
+    expect(refusal?.code).toBe("CASE_PAYOUT_UNRECORDED");
+    expect(refusal?.detail).toContain("case-2");
+  });
+
+  it("reads the order's cases by both types, whichever the column holds", async () => {
+    // The property the case above depends on, asserted on the read itself: a future reader that
+    // goes back to a typed filter fails here as well as on the row shape above.
+    const client = clientWith([]);
     await reopenRefusalOf(client as any, decidedCase, NOW);
 
-    // `not: null` alone matches nothing on Mongo for a field that was never written, so an
-    // arm built on it would pass every test here and refuse nobody in production.
-    expect(client.order_cases.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          orderId: ORDER_ID,
-          handPayoutOverdueAt: { isSet: true, not: null },
-        }),
-      }),
-    );
+    const pipeline = client.order_cases.aggregateRaw.mock.calls[0][0].pipeline;
+    expect(pipeline[0].$match.orderId.$in).toEqual([
+      { $oid: String(decidedCase.orderId) },
+      String(decidedCase.orderId),
+    ]);
   });
 
   it("does not refuse a case nobody has stamped", async () => {
-    const refusal = await reopenRefusalOf(clientWith(null) as any, decidedCase, NOW);
+    // The order has a case, and nobody stamped it: the mark is what this arm reads, so the row is
+    // found and the refusal does not fire.
+    const refusal = await reopenRefusalOf(
+      clientWith([{ id: "case-4", orderId: ORDER_ID }]) as any,
+      decidedCase,
+      NOW,
+    );
     expect(refusal).toBeNull();
   });
 
