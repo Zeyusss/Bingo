@@ -68,9 +68,15 @@ const clientFor = (refundStatus: string) => {
       // the match it is given rather than every row the shop holds.
       aggregateRaw: async ({ pipeline }: any = {}) => {
         const states = pipeline?.[0]?.$match?.refundStatus?.$in;
-        return orders
-          .filter((row) => (Array.isArray(states) ? states.includes(row.refundStatus) : true))
-          .map((row) => ({ _id: { $oid: String(row.id) } }));
+        const matched = orders.filter((row) => (Array.isArray(states) ? states.includes(row.refundStatus) : true));
+        // Two raw reads now: the ids, and the orders themselves through `orderLedgerProjection()` -
+        // which is what keeps a plain-string `_id` in the set, because a typed read casts every id
+        // to an ObjectId and drops those rows. A double that answers only the id pipeline hands the
+        // projection a row with no fields and the hold prices at zero, which reads as a pass.
+        if ((pipeline ?? []).some((stage: any) => stage?.$project)) {
+          return matched.map((row) => ({ _id: { $oid: String(row.id) }, ...row }));
+        }
+        return matched.map((row) => ({ _id: { $oid: String(row.id) } }));
       },
       findMany: async ({ where }: any) => {
         const ids = where?.id?.in;
@@ -155,7 +161,14 @@ describe("the hold, when the shop's rows hold the other id form", () => {
       orders: {
         // The order ids now come from the raw pipeline, which is the whole point of this case: the
         // typed read below it is handed those ids rather than the shop column.
-        aggregateRaw: async () => [{ _id: { $oid: ORDER } }],
+        //
+        // Both raw reads are answered: the ids, and the orders themselves through
+        // `orderLedgerProjection()`. Answering only the ids leaves the projection a row with no
+        // fields, and the hold prices at zero on the one case that exists to prove it does not.
+        aggregateRaw: async ({ pipeline }: any = {}) =>
+          (pipeline ?? []).some((stage: any) => stage?.$project)
+            ? [{ _id: { $oid: ORDER }, ...order("pending") }]
+            : [{ _id: { $oid: ORDER } }],
         findMany: async () => [order("pending")],
       },
       ledger_entries: {
