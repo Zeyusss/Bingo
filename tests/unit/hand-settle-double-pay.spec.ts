@@ -13,6 +13,10 @@
 //   refundSettledMinor the money that actually went back. Zero on a row whose refund
 //                      never left, so alone it prices a real debt at nothing.
 // `refundStillOwedMinor` is the one definition both the queue and the payout use.
+import {
+  HAND_PAYOUT_REFERENCE_MAX,
+  HAND_PAYOUT_REFERENCE_REQUIRED,
+} from "@packages/utils/hand-payout-reference";
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
@@ -393,10 +397,13 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
     expect(JSON.stringify((deps as any).logger.error.mock.calls)).not.toContain("$runCommandRaw");
   });
 
-  it("takes a settlement that landed after the row was queued off the cap", async () => {
-    // The row as the queue writes it: the whole order owed, nothing back yet.
-    // Then a 100 partial settles at the provider and the marker rises - and nothing
-    // touches the cap, which is the fact the old arithmetic missed.
+  it("takes a settlement that landed after a legacy row was queued off the cap", async () => {
+    // A legacy shape, not the writer's output (row 1337). The queue records a cap net of what has
+    // already gone back, so a row written today carries the 200 it still owed, not the whole 300.
+    // This row is the older one: the cap was written at the whole order, and then a 100 partial
+    // settled at the provider and the marker rose - and nothing touched the cap, which is the fact
+    // the old arithmetic missed. Kept as a case because those rows exist in the table and this is
+    // the only fixture that prices one.
     const queuedRow = {
       id: ORDER_ID,
       refundStatus: "manual",
@@ -1432,4 +1439,85 @@ describe("a row whose chargeback loss is already recorded (row 1298)", () => {
       .find((data: any) => data?.amountMinor !== undefined);
     expect(payout?.amountMinor).toBe(10000);
   });
+});
+
+describe("row 1529: a hand payout is recorded with the reference the transfer carries", () => {
+  // The reference is the only thing on the record that ties the ledger row to the transfer that left
+  // through a bank, a wallet or a counter. The rule and its sentence live in
+  // packages/utils/hand-payout-reference.ts, one definition for both doors that record a hand payout:
+  // this route and the case route. The arm is the one that pays somebody - a row whose owed figure is
+  // positive - and the loss-close arm above it needs no reference because it sends nothing.
+  const owedRow = {
+    id: ORDER_ID,
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundOwedMinor: 30000,
+    refundSettledMinor: 0,
+    refundAttempts: 1,
+    total: 300,
+    refundedMinor: 30000,
+    userId: "buyer-1",
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_1",
+  };
+
+  const settleWithBody = async (body: Record<string, any>) => {
+    const res = makeRes();
+    const next = jest.fn();
+    await settleManualOrderRefund(
+      { params: { orderId: ORDER_ID }, user: { id: "admin-1" }, body } as any,
+      res,
+      next,
+    );
+    (res as any).next = next;
+    return res;
+  };
+
+  it("refuses a payout with no reference, before anything is written", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...owedRow });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settleWithBody({});
+
+    expect(res.status).toHaveBeenCalledWith(HAND_PAYOUT_REFERENCE_REQUIRED.code);
+    const payload = res.json.mock.calls[0][0];
+    // The reason and the sentence are the package's, so a reader of the refusal and a reader of the
+    // code cannot be told two different things.
+    // sendApiError puts the caller's details under `details`, so the reason a client can switch on is
+    // there rather than at the top level.
+    expect(payload.details.reason).toBe(HAND_PAYOUT_REFERENCE_REQUIRED.reason);
+    expect(String(payload.message)).toBe(HAND_PAYOUT_REFERENCE_REQUIRED.message);
+    // The half of the sentence that exists because the person reading it has usually already sent the
+    // money: an instruction to record the settlement reads, to someone holding a transfer they just
+    // made, as "the send failed".
+    expect(String(payload.message)).toContain("do not send it again");
+    // Nothing written: no claim on the row, no ledger row, no notice.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("records the reference the transfer carries, cut at the package's 200 characters", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...owedRow });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settleWithBody({ reference: "v".repeat(250) });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const entry = db.ledger_entries.create.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .find((data: any) => data?.reference !== undefined);
+    // Cut, not refused: a reference long enough to hold a bank line's own text is kept to the length
+    // the column and the readers agree on, and the first 200 characters are the ones that identify the
+    // transfer.
+    expect(entry?.reference).toBe("v".repeat(200));
+    // The cap is the package's number, not one this route keeps. A second literal here is how the two
+    // doors that record a hand payout would drift.
+    expect(HAND_PAYOUT_REFERENCE_MAX).toBe(200);
+  });
+
+  // What this pair deliberately does not pin: whether the cap counts padding or the trimmed text. A
+  // reference of 250 characters wrapped in spaces is stored as its first 200 trimmed characters today,
+  // and a case here would freeze which of the two the cap measures - an implementation detail the row
+  // is not about, and one that a later change to the trim (a reference with an internal newline, say)
+  // would red for no reason. The rule's own spec covers the trim where it belongs.
 });
