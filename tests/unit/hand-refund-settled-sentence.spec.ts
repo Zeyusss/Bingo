@@ -102,6 +102,17 @@ it("keeps the order service's hand-payout messages rail-free as well", () => {
   }
 });
 
+it("says a cash refund has to be sent, not that it has been settled", () => {
+  // The dispute resolving is what makes a cash refund owed, not what pays it: at that moment the
+  // cash is with the seller and nobody has sent it back. The arm said "is settled by hand", which
+  // tells the buyer money has already moved, and the owed arm two arms below was rewritten to stop
+  // saying exactly that.
+  expect(disputeRefundClause.cash("buyer")).toContain("has to be sent by hand");
+  expect(disputeRefundClause.cash("buyer")).not.toContain("is settled by hand");
+  // One sentence for both voices: there is no half of this clause that depends on who is reading.
+  expect(disputeRefundClause.cash("buyer")).toBe(disputeRefundClause.cash("seller"));
+});
+
 it("keeps the dispute notice's hand clause rail-free in both voices", () => {
   // The third notification that describes a hand payout: the dispute decision is read by the buyer
   // and the seller, so the clause has two voices. Both may say who pays; neither may name a rail or

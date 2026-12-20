@@ -645,7 +645,7 @@ describe("a cash order written in another form", () => {
     expect(mockProcessRefund).not.toHaveBeenCalled();
     expect(refundRecordWrites()).toHaveLength(0);
     const message = db.notifications.create.mock.calls[0][0].data.message as string;
-    expect(message).toContain("cash refund is settled by hand");
+    expect(message).toContain("cash refund has to be sent by hand");
   });
 });
 

@@ -435,7 +435,11 @@ const appearsOnStatement = (voice: RefundVoice): string =>
 // A total map over the states, as before: a new state fails the build here rather
 // than reaching a buyer with no words. Each entry takes the voice it is written in.
 export const disputeRefundClause: Record<DisputeRefundState, (voice: RefundVoice) => string> = {
-  cash: () => " and the cash refund is settled by hand",
+  // The dispute resolving is what makes a cash refund owed, not what pays it: at that moment the
+  // cash is with the seller and nobody has sent it back yet. This arm said "is settled by hand",
+  // which tells the buyer money has already moved - the same claim the owed arm below was
+  // rewritten to stop making.
+  cash: () => " and the cash refund has to be sent by hand",
   unrecorded: () =>
     " and the refund has not been recorded on the order yet, so a person has to check it and record it",
   refunded: (voice) => ` and the payment was refunded; it ${appearsOnStatement(voice)}`,
