@@ -111,7 +111,6 @@ export async function resolveCouponFromDb(
       const swept = await sweepExpiredCouponClaimsForCoupon({
         prisma,
         couponId: discount.id,
-        inTransaction: false,
       });
       if (swept > 0) {
         held = await countHeldCouponClaims({
@@ -160,7 +159,6 @@ export async function resolveCouponFromDb(
         prisma,
         couponId: discount.id,
         userId,
-        inTransaction: false,
       });
       if (swept > 0) {
         mine = await countHeldCouponUses({

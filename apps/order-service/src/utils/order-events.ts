@@ -49,6 +49,7 @@ import type {
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { unset } from "@packages/libs/mongo/unset";
 import { readOrderLog } from "./order-log-rows";
+import type { PrismaClient } from "@prisma/client";
 
 export type OrderEventInput = {
   orderId: string;
@@ -763,7 +764,7 @@ export const recordOrderEventIn = async (
 };
 
 export const withOrderEvent = async (
-  prisma: any,
+  prisma: Pick<PrismaClient, "$transaction">,
   event: OrderEventInput,
   projection: OrderProjectionWrite,
 ): Promise<RecordOrderEventResult> => {

@@ -1,0 +1,35 @@
+{
+  "$comment": "The six `prisma: any` sites this census does not type, each a field on an injected deps object. Typing them means the narrowest structural type per module - a Pick<PrismaClient, ...> over the delegates the module actually uses - which is a design decision per module and is filed as its own row. A file listed here must carry exactly `count` sites: one more is a new site and reds, one fewer means the deferral is stale and reds. Keyed by file rather than line because a line drifts and the field is `prisma` in all six.",
+  "deferred": [
+    {
+      "file": "apps/order-service/src/utils/order-expiry-escalation.ts",
+      "count": 1,
+      "deps": "EscalationDeps"
+    },
+    {
+      "file": "apps/order-service/src/utils/settle-pending-refund.ts",
+      "count": 1,
+      "deps": "SettleRefundDeps"
+    },
+    {
+      "file": "apps/order-service/src/jobs/order-notifications.job.ts",
+      "count": 1,
+      "deps": "NotifyDeps"
+    },
+    {
+      "file": "apps/order-service/src/utils/order-expiry-decision.ts",
+      "count": 1,
+      "deps": "ExpiryDecisionDeps"
+    },
+    {
+      "file": "apps/product-service/src/jobs/product-cron.job.ts",
+      "count": 1,
+      "deps": "ProductCleanupDeps"
+    },
+    {
+      "file": "apps/seller-service/src/jobs/shop-deletion.job.ts",
+      "count": 1,
+      "deps": "ShopDeletionDeps"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 // Keeps discount_codes.usedCount in step with the redemption rows.
+import type { PrismaClient } from "@prisma/client";
 //
 // The two can drift. The undo of a cancellation has three paths where it cannot
 // give a use back to the counter but must still restore the redemption row: the
@@ -80,7 +81,7 @@ export const MAX_PLAUSIBLE_ROWS = 100000;
 // The one raw read left, and only on a missed write: Prisma cannot filter on an
 // absent field, so this is how coupon-data.ts asks the same question. A failed
 // lookup answers false, and the caller logs the ordinary miss.
-const counterIsAbsent = async (prisma: any, couponId: string): Promise<boolean> => {
+const counterIsAbsent = async (prisma: PrismaClient, couponId: string): Promise<boolean> => {
   try {
     const res = await prisma.$runCommandRaw({
       count: 'discount_codes',
@@ -106,7 +107,7 @@ const counterIsAbsent = async (prisma: any, couponId: string): Promise<boolean> 
  * must not stop the rest of the slice from being repaired.
  */
 const seedAbsentCounter = async (
-  prisma: any,
+  prisma: PrismaClient,
   couponId: string,
   rows: number,
 ): Promise<boolean> => {
@@ -171,7 +172,7 @@ export const reconcileCouponUsage = async ({
   apply,
   maxFixes = MAX_FIXES_PER_RUN,
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   logger: ReconcileLogger;
   apply: boolean;
   /** Overrides the per-run ceiling. The scheduled job leaves it at the default. */

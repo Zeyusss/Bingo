@@ -52,6 +52,7 @@ import {
   PROVIDER_UNREACHABLE_AT_EXPIRY,
 } from '../utils/order-expiry-escalation';
 import { recordOrderEventIn, withOrderEvent } from "../utils/order-events";
+import type { PrismaClient } from "@prisma/client";
 
 const logger = createLogger('order-service');
 
@@ -127,7 +128,7 @@ const CHALLENGE_GRACE_MS = 15 * 60 * 1000;
 // Claims the transition and undoes what the checkout held. Exported with its
 // dependencies injected so the batch behaviour is testable without a database.
 export type AbandonOrderDeps = {
-  prisma: Pick<typeof prisma, 'orders'>;
+  prisma: Pick<typeof prisma, 'orders' | '$transaction'>;
   stripe: Pick<typeof stripe, 'paymentIntents'>;
   releaseReservation: typeof releaseReservation;
   // Optional so the existing batch tests keep their shape: without it the real
@@ -1599,7 +1600,7 @@ export const runCouponUsageReconcile = async ({
   reconcile = reconcileCouponUsage,
   alert,
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   logger: any;
   reconcile?: typeof reconcileCouponUsage;
   alert?: (message: string) => Promise<void>;
@@ -1657,7 +1658,7 @@ export const runReservedStockReconcile = async ({
   reconcile = reconcileReservedStock,
   alert,
 }: {
-  prisma: any;
+  prisma: PrismaClient;
   logger: any;
   reconcile?: typeof reconcileReservedStock;
   alert?: (message: string) => Promise<void>;
