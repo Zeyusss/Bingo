@@ -606,13 +606,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/seller-not-deleted-absent.spec.ts",
-      "line": 55,
-      "code": "TS2339",
-      "message": "Property 'id' does not exist on type '{ AND: any[]; }'.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/seller-orders-status-column.spec.tsx",
       "line": 15,
       "code": "TS6133",
