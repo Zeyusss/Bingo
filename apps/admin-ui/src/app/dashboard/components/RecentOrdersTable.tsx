@@ -22,6 +22,10 @@ import { Button } from "./ui/Button";
 import { formatDay } from "@packages/utils/date";
 import { orderReferenceOf } from "@packages/utils/order-number";
 
+/** What the chip prints: the server's fold, or `Unknown` when it did not travel. */
+const orderStatusLabel = (order: { statusLabel?: string | null }): string =>
+  order.statusLabel && String(order.statusLabel).trim() ? String(order.statusLabel) : "Unknown";
+
 const RecentOrdersTable: React.FC = () => {
   const { data, isLoading, error, refetch } = useRecentOrders();
 
@@ -173,8 +177,14 @@ const RecentOrdersTable: React.FC = () => {
                       {formatEgp(order.total)}
                     </td>
                     <td className="py-3 px-4">
-                      <Badge variant={getStatusVariant(order.status)}>
-                        {order.status}
+                      {/* The fold, not the column: this badge printed `order.status`, so an
+                          order whose column was behind read one way here and another way on the
+                          orders list a click away. `statusLabel` is the server's one-word form of
+                          the fold, and it is `Unknown` when the fold cannot answer - never the
+                          column, because a fallback would hide the defect in the rows that are
+                          already broken. */}
+                      <Badge variant={getStatusVariant(orderStatusLabel(order))}>
+                        {orderStatusLabel(order)}
                       </Badge>
                     </td>
                     <td className="py-3 px-4 text-sm text-gray-600">
@@ -219,8 +229,8 @@ const RecentOrdersTable: React.FC = () => {
                     <span className="text-sm font-medium text-gray-900">
                       {orderReferenceOf(order)}
                     </span>
-                    <Badge variant={getStatusVariant(order.status)} size="sm">
-                      {order.status}
+                    <Badge variant={getStatusVariant(orderStatusLabel(order))} size="sm">
+                      {orderStatusLabel(order)}
                     </Badge>
                   </div>
                   <span className="text-sm font-medium text-gray-900">
