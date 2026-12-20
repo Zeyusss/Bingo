@@ -257,6 +257,59 @@ describe("what the bank takes", () => {
   it("writes nothing for an order that is not disputed", () => {
     expect(chargebackEntryFor(order())).toBeNull();
   });
+
+  it("writes nothing when the loss a person recorded is zero, because the bank took nothing", () => {
+    // The roll-up recomputes `chargebackLostMinor` from the dispute's own ledger rows and
+    // stamps `chargebackLostAt` on every run, so a recompute after a win writes this exact
+    // shape: a marker, and a loss of zero. The gate used to open on the marker and the amount
+    // fell through to the whole earning, because the cap only applies when the loss is above
+    // zero - so a dispute the bank decided in the seller's favour debited them their share.
+    const entry = chargebackEntryFor(
+      order({
+        refundStatus: null,
+        chargebackLostAt: new Date("2026-12-08T10:00:00Z"),
+        chargebackLostMinor: 0,
+      }),
+    );
+    expect(entry).toBeNull();
+  });
+
+  it("still debits a real loss, priced exactly as it was before the gate changed", () => {
+    // The control for the case above: a recorded loss above zero still opens the gate, and the
+    // debit is still capped by the loss rather than priced from it - 45000 earned, 25000 lost,
+    // 25000 debited.
+    const entry = chargebackEntryFor(
+      order({
+        refundStatus: null,
+        chargebackLostAt: new Date("2026-12-08T10:00:00Z"),
+        chargebackLostMinor: 25000,
+      }),
+    );
+    expect(entry).not.toBeNull();
+    expect(entry!.amountMinor).toBe(25000);
+    expect(entry!.idempotencyKey).toBe(`order:${order().id}:chargeback`);
+  });
+
+  it("keeps the reading it had when no loss figure was recorded at all", () => {
+    // `null` is "not recorded", not "zero": the marker alone still opens the gate and the
+    // earning is the debit. This case exists so the fix above cannot be widened into silence
+    // on a row whose loss nobody has written yet.
+    const entry = chargebackEntryFor(
+      order({
+        refundStatus: null,
+        chargebackLostAt: new Date("2026-12-08T10:00:00Z"),
+        chargebackLostMinor: null,
+      }),
+    );
+    expect(entry).not.toBeNull();
+    expect(entry!.amountMinor).toBe(45000);
+  });
+
+  it("still debits the earning on a disputed order with no loss recorded", () => {
+    const entry = chargebackEntryFor(order({ refundStatus: "disputed", chargebackLostMinor: null }));
+    expect(entry).not.toBeNull();
+    expect(entry!.amountMinor).toBe(45000);
+  });
 });
 
 describe("releaseAtOf", () => {

@@ -358,6 +358,17 @@ export const chargebackEntryFor = (order: OrderForLedger): PlannedEntry | null =
   // handler did mark writes one row either way, not two.
   const lostMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
   if (order.refundStatus !== "disputed" && !order.chargebackLostAt && lostMinor <= 0) return null;
+  // A recorded loss of zero is a person's answer that the bank took nothing, and it closes
+  // this gate rather than opening it. The marker alone is not a loss: `chargeback-loss-rollup`
+  // recomputes `chargebackLostMinor` from the dispute's own ledger rows and stamps
+  // `chargebackLostAt` on every run, so a recompute after a win - every row a credit, the sum
+  // zero - writes exactly the shape that used to open the gate here. What followed was the
+  // whole credited earning debited off a dispute the bank decided in the seller's favour,
+  // because the amount only caps by the loss when `lostMinor > 0`. `null` still means "not
+  // recorded" and keeps the reading it had: the marker opens the gate and the earning is the
+  // debit.
+  const lossRecorded = order.chargebackLostMinor !== null && order.chargebackLostMinor !== undefined;
+  if (lossRecorded && lostMinor === 0) return null;
   // Only money the wallet credited may be taken back out of it. A destination
   // charge paid the seller's own connected account at capture and never entered
   // this wallet; the bank took that money from the seller directly, and debiting
