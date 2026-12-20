@@ -126,7 +126,12 @@ it("refuses a retired code that has no expiry and no cap", async () => {
   // carrying deactivatedAt, with nothing else wrong with it, must not price a new cart.
   findUnique.mockResolvedValue(code({ deactivatedAt: new Date() }));
 
-  await expect(resolveCouponFromDb("SAVE10", [line()])).rejects.toThrow("Coupon code isn't valid!");
+  // Row 2136: the refusal says the code is no longer available, not that the buyer typed
+  // it wrong. The two reasons a code can fail are different facts, and only one of them
+  // is the buyer's mistake.
+  await expect(resolveCouponFromDb("SAVE10", [line()])).rejects.toThrow(
+    "This coupon code is no longer available."
+  );
 });
 
 it("still prices a live row, so the retired check is not the whole route", async () => {
