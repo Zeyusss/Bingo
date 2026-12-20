@@ -38,6 +38,7 @@ import {
   RESERVATION_MINUTES,
 } from "../../apps/order-service/src/utils/stock-reservation";
 import { ValidationError } from "@packages/error-handler";
+import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 const db = prisma as any;
 
@@ -82,7 +83,7 @@ const matchesWhere = (where: any, doc: any): boolean => {
 };
 
 // A transaction handle that talks to the same mocked collections.
-const tx = () => ({
+const tx = () => asTransactionClient({
   products: db.products,
   // The give-back and the absence check both run on the transaction handle: the
   // driver attaches the session, so the raw write rolls back with the claim.
@@ -918,7 +919,7 @@ describe("releaseReservation when the counter cannot cover the row", () => {
 });
 
 describe("moving a replaced session's holds", () => {
-  const tx = () => ({
+  const tx = () => asTransactionClient({
     stock_reservations: {
       findMany: jest.fn(async () => [{ id: "row-1", quantity: 2 }]),
       updateMany: jest.fn(async () => ({ count: 1 })),

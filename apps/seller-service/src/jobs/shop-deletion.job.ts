@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import prisma from "@packages/libs/prisma";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
@@ -41,7 +42,7 @@ export const runShopDeletion = async (
                     // One transaction per shop: a crash between these writes
                     // must not leave a blocked seller with a live shop (or a
                     // deleted shop whose products still show up for buyers).
-                    await db.$transaction(async (tx: any) => {
+                    await db.$transaction(async (tx: Prisma.TransactionClient) => {
                         await tx.sellers.update({
                             where: { id: shop.sellerId },
                             data: {

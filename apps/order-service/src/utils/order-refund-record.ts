@@ -150,7 +150,7 @@ export const logMovementClaim = (input: {
  * The caller calls it inside the transaction that moved the row, and after that move.
  */
 export const appendRefundSettledIn = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   input: {
     orderId: string;
     /** The settled marker before this write. The log sum IS this marker, so the increment is its. */
@@ -553,7 +553,7 @@ export const settledMarkerFor = (input: {
  * counted. The last one is why an absent list is never treated as "all refunds".
  */
 export const lowerSettledMarkerForFailedRefund = async (input: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   orderId: string;
   refundId: string;
   amountMinor: number;
@@ -759,7 +759,15 @@ const atLeastMoved = (candidateMinor: number, movedMinor: number): number =>
 export const reservationDelta = (input: {
   amountMinor: number;
   recordedMinor: number;
-  movedMinor: number;
+  /**
+   * The settled marker the row carried when this ran. Null and absent are a population rather
+   * than an edge - an order whose refund never settled carries nothing - and the body already
+   * prices them as nothing moved, which is what the `?? 0` below says. The signature said
+   * `number` until the transaction handle was typed; `recordRefundedMinor` passes
+   * `fresh?.refundSettledMinor ?? null` on every call, so the parameter was always nullable and
+   * the annotation was the thing that was wrong.
+   */
+  movedMinor: number | null | undefined;
   /**
    * The settled figure the row recorded when this decision took its base. Money that settled
    * after it arrived toward this commitment; money that settled before it is prior money the
@@ -874,7 +882,7 @@ export type RefundedMinorOutcome =
     };
 
 export const recordRefundedMinor = async (input: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   orderId: string;
   amountMinor: number;
   orderTotalMinor: number;
@@ -1062,7 +1070,7 @@ export const recordRefundedMinor = async (input: {
  * is what makes it idempotent.
  */
 export const releaseRefundedMinor = async (input: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   orderId: string;
   amountMinor: number;
 }): Promise<
@@ -1224,7 +1232,7 @@ const BENIGN_RAISE_MISSES: Record<RefundRaiseMiss, boolean> = {
 export const isBenignRaiseMiss = (reason: RefundRaiseMiss): boolean => BENIGN_RAISE_MISSES[reason];
 
 export const raiseRefundedMinorToTotal = async (input: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   orderId: string;
   totalMinor: number;
   /** Extra conditions that must still hold, such as the status the caller read. */
@@ -1604,7 +1612,7 @@ export const withRefundedMinor = async <T>(input: {
    * two concurrent clears then both add and both write their event.
    */
   precondition?: (tx: Prisma.TransactionClient) => Promise<{ reason: string; message: string } | null>;
-  write: (tx: any, refundedTotal: number) => Promise<T>;
+  write: (tx: Prisma.TransactionClient, refundedTotal: number) => Promise<T>;
 }): Promise<
   | { ok: true; result: T; refundedTotal: number; overTotal: boolean }
   | { ok: false; reason: string; message?: string; alreadyRefunded: number; remaining: number }

@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 // Test-only shape of the handle a Prisma interactive transaction callback receives.
 //
 // Production tells a transaction handle from a root client by reading
@@ -33,3 +35,24 @@ export const transactionView = <T extends object>(root: T): T =>
       return Reflect.get(target, key, receiver);
     },
   });
+
+/**
+ * Stand a fixture in for the client a production signature now demands.
+ *
+ * This is a cast, and it says so: the object handed in is a partial client - the delegates and
+ * methods one spec needed - and `Prisma.TransactionClient` is the full shape the production code
+ * was typed against when the transaction handles stopped being `any`. The cast asserts the fixture
+ * satisfies that shape. It is the single place that assertion is made, so a fixture that lacks a
+ * delegate the code under test actually uses fails at runtime, on the property read, rather than at
+ * the compiler - and that is the trade being taken deliberately: the compiler now checks the
+ * production call sites, and the fixtures pay for it here instead of each of them growing a cast of
+ * its own.
+ *
+ * The destination is not this function. `Pick<Prisma.TransactionClient, ...>` on each helper - the
+ * delegates it really uses - would let the fixtures satisfy the type as they are, and that is a
+ * design change per helper, filed on its own. Until then this is the honest interim, and
+ * `tests/unit/transaction-client-fixture.spec.ts` pins the trade: a fixture missing a delegate the
+ * code reads fails at the read.
+ */
+export const asTransactionClient = <T extends object>(tx: T): T & Prisma.TransactionClient =>
+  tx as T & Prisma.TransactionClient;

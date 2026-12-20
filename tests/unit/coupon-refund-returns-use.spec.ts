@@ -17,6 +17,7 @@ import {
   couponUseComesBackOnRefund,
   releaseOrderRedemptions,
 } from "../../apps/order-service/src/utils/coupon-claim";
+import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 const logger = (globalThis as any).__couponRefundLogger;
 
@@ -76,7 +77,7 @@ const makeTx = ({
       }),
     },
   };
-  return tx;
+  return asTransactionClient(tx);
 };
 
 const row = (id: string, over: Partial<Row> = {}): Row => ({

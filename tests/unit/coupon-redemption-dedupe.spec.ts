@@ -6,7 +6,7 @@
 // while duplicate rows exist, and those are never deleted or merged to make a build. So
 // nothing here may depend on duplicates being gone, and these cases assert the refusal as
 // the reads produce it.
-import { transactionView } from "../helpers/interactive-transaction-fixture";
+import { transactionView, asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
@@ -135,7 +135,7 @@ describe("the identity of a coupon redemption", () => {
 
     await expect(
       redemptionAlreadyRecorded({
-        tx,
+        tx: asTransactionClient(tx),
         couponId: "code-1",
         userId: "buyer-1",
         dedupeKey: "o:order-1|u:buyer-1|c:code-1",
@@ -156,7 +156,7 @@ describe("the identity of a coupon redemption", () => {
     tx.coupon_redemptions.findFirst.mockResolvedValue(null);
     await expect(
       redemptionAlreadyRecorded({
-        tx,
+        tx: asTransactionClient(tx),
         couponId: "code-1",
         userId: "buyer-1",
         dedupeKey: "s:session-1|u:buyer-1|c:code-1",

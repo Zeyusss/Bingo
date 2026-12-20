@@ -22,7 +22,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
-import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+import { asTransactionHandle, asTransactionClient } from "../helpers/interactive-transaction-fixture";
 import { cancelOrderClaim, cancelSafetyArms } from "../../apps/order-service/src/utils/order-cancel";
 import { unset } from "../../packages/libs/mongo/unset";
 import {
@@ -70,7 +70,7 @@ const failedRow = {
 
 const claimWith = async (row: Record<string, any>) => {
   const calls: any[] = [];
-  const tx = asTransactionHandle({
+  const tx = asTransactionClient(asTransactionHandle({
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ [String(row.id)]: 1 }),
     order_events: {
       findMany: jest.fn(async () => []),
@@ -86,7 +86,7 @@ const claimWith = async (row: Record<string, any>) => {
     },
     order_cases: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn().mockResolvedValue([]) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
-  });
+  }));
   const result = await cancelOrderClaim(tx, row as any, [], { unitsAlreadyReturned: true } as any);
   return { result, where: calls[0]?.where, data: calls[0]?.data };
 };

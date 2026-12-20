@@ -304,8 +304,8 @@
       "kind": "guard",
       "step": "Name the failing cases",
       "why": "Wired into both workflows that run a suite: e2e.yml's two capture steps, and ci.yml's unit step, whose capture this reads when that step fails. The register's guard kind is the one that names a ci.yml step and it has one now, but the step is the wire rather than a gate - it changes no exit status, decides nothing, and the step that failed stays failed with or without it. Each call is gated on its own step's outcome, so a passing log is never read as a failure.",
-      "covers": "Three output shapes, each pinned by a fixture: jest's FAIL <spec path> line with one ● <case> block per failing case, deduplicated across the list jest prints again in its closing summary; the flows runner's FAIL <name>: <why> line; and the identity gate's header with one indented block per refused commit, which names the commit, its subject and the fields that are wrong, and treats a header with no commit under it as the finding rather than as a step that failed for no reason. In the workflow each call is gated on its own step's outcome, so a passing log is never read as a failure. In the script, a header is a ● line indented exactly two spaces - deeper is inside a captured console block, where a logged line beginning with ● is text a test printed - only the bare ● Console header is skipped, a summary that reports no failure is not annotated, and a log that names no case is a warning when its summary says the suite passed and an error only when it does not. It prints at most 25 cases and says how many it left.",
-      "doesNotCover": "Whether GitHub renders the annotations, which only a real run shows. It does not read a log the runner has already prefixed with its own timestamps, so it is for the step's own capture rather than for a downloaded run log. It names cases and changes nothing: it cannot make a failing case pass, and a case that dies without printing a FAIL or ● line - a crash before jest starts, a killed process - reaches it as \"named no failing case\" and needs a person to read the log."
+      "covers": "Three output shapes, each pinned by a fixture: jest's FAIL <spec path> line with one \u25cf <case> block per failing case, deduplicated across the list jest prints again in its closing summary; the flows runner's FAIL <name>: <why> line; and the identity gate's header with one indented block per refused commit, which names the commit, its subject and the fields that are wrong, and treats a header with no commit under it as the finding rather than as a step that failed for no reason. In the workflow each call is gated on its own step's outcome, so a passing log is never read as a failure. In the script, a header is a \u25cf line indented exactly two spaces - deeper is inside a captured console block, where a logged line beginning with \u25cf is text a test printed - only the bare \u25cf Console header is skipped, a summary that reports no failure is not annotated, and a log that names no case is a warning when its summary says the suite passed and an error only when it does not. It prints at most 25 cases and says how many it left.",
+      "doesNotCover": "Whether GitHub renders the annotations, which only a real run shows. It does not read a log the runner has already prefixed with its own timestamps, so it is for the step's own capture rather than for a downloaded run log. It names cases and changes nothing: it cannot make a failing case pass, and a case that dies without printing a FAIL or \u25cf line - a crash before jest starts, a killed process - reaches it as \"named no failing case\" and needs a person to read the log."
     },
     "jest-syntactic-transform.js": {
       "kind": "library",
@@ -421,7 +421,7 @@
       "kind": "tool",
       "why": "Replays a cut onto a base and builds the landing commit, or refuses and stops. On 2026-12-15 a replay was built by hand in a worktree that still held the previous landing's staged tree, the patch failed to apply with exit 128, and a commit was built anyway - an empty commit with the same tree as its parent. The verdict gate caught it. A procedure that lives in someone's hands is one edit away from repeating that, so the reset, the clean assertion, the apply and the commit now live here, where a failed git call throws and ends the run instead of being walked past.",
       "covers": "Reset --hard to the given base, clean -fd, and a check that the worktree really is clean that prints what it found and exits non-zero if it is not. The patch is applied with --index --3way, and a non-zero apply throws before any commit exists. The patch is copied into a temporary directory before anything touches the worktree, so what is applied is the bytes the caller handed over; a patch or message file that lives inside the worktree is refused by name, because the clean -fd would delete it between the existence check and the apply; and a missing message is refused before the worktree is reset rather than after the apply. The commit is built only from the index the apply produced, with author and committer both Zeyad  Ali, and the script prints the tree, the parent and the patch-id of the diff it just built so the caller can compare that id against the signed one before pushing.",
-      "doesNotCover": "It does not push, open or update a pull request, or run any gate. It does not choose a base - the caller names one - and it does not decide whether a patch-id is the right one: it prints it and says to compare. It cannot help a patch that needs a manual fix; a conflict throws and stops the run, which is the intended behaviour rather than a gap. Because it cleans untracked files at the base, anything untracked in the worktree is deleted except the patch and message it was handed, which it refuses to run on rather than delete, and the script has to be committed before it is run - an uncommitted copy of the script itself deletes itself. It cannot tell a caller’s other untracked work from a stale one: a draft spec or a note left in the worktree is removed by the clean and the script does not name it."
+      "doesNotCover": "It does not push, open or update a pull request, or run any gate. It does not choose a base - the caller names one - and it does not decide whether a patch-id is the right one: it prints it and says to compare. It cannot help a patch that needs a manual fix; a conflict throws and stops the run, which is the intended behaviour rather than a gap. Because it cleans untracked files at the base, anything untracked in the worktree is deleted except the patch and message it was handed, which it refuses to run on rather than delete, and the script has to be committed before it is run - an uncommitted copy of the script itself deletes itself. It cannot tell a caller\u2019s other untracked work from a stale one: a draft spec or a note left in the worktree is removed by the clean and the script does not name it."
     },
     "check-attribution-names.js": {
       "kind": "guard",
@@ -470,65 +470,65 @@
       "doesNotCover": "The other half of the same defect: a page that states a figure or a sentence from a read that has not answered without an empty arm - the `isLoading ? 'reading' : 'could not be read'` shape, which has no length comparison to find. It cannot see whether an arm that does ask the predicate asks it correctly: it reads for the module's name in the file, so a page that imports it and then guards on isLoading anyway passes. And it keys an exemption to the line, not to the semantics: a line that keeps its text while the arm it guards changes meaning is still exempt. The 23 unconverted exemptions are the sweep in todo-01MA2FZX8DPXQGAV8196GE0AW1 and are printed by path on every run, so the number the guard does not cover is never a silent one."
     },
     "order-events-replay.ts": {
-          "kind": "tool",
-          "why": "Read-only replay check: does every order's log still say what its columns say? The rule lives in apps/order-service/src/utils/order-events-replay.ts so the nightly job and this script cannot drift into two implementations, and the job records what it finds where a person sees it while this prints it for whoever asks about a row. It needs a live database, so it cannot be a ci.yml step."
+      "kind": "tool",
+      "why": "Read-only replay check: does every order's log still say what its columns say? The rule lives in apps/order-service/src/utils/order-events-replay.ts so the nightly job and this script cannot drift into two implementations, and the job records what it finds where a person sees it while this prints it for whoever asks about a row. It needs a live database, so it cannot be a ci.yml step."
     },
     "preview-coupon-redemption-collapse.ts": {
-          "kind": "manual",
-          "why": "What a boot would collapse, before a deploy runs one. The boot's coupon_redemptions collapse is the only thing in this repo that removes redemption rows, and a deploy is a bad place to find out what it would remove. It asks the same function the boot asks and writes nothing, so it is safe against a database that matters - and it needs that database, so it is a person's step rather than a ci.yml one.",
-          "documented": "DEPLOY.md"
+      "kind": "manual",
+      "why": "What a boot would collapse, before a deploy runs one. The boot's coupon_redemptions collapse is the only thing in this repo that removes redemption rows, and a deploy is a bad place to find out what it would remove. It asks the same function the boot asks and writes nothing, so it is safe against a database that matters - and it needs that database, so it is a person's step rather than a ci.yml one.",
+      "documented": "DEPLOY.md"
     },
     "repair-orphaned-platform-fees.ts": {
-          "kind": "tool",
-          "why": "One-time repair: record the platform's fee on card orders whose charge went through and whose fee never landed, so a shop's earning stops being left out of the figure the buyer's intent already carries. It writes a money column, so it is run by hand against one database with its own dry run, and it is not a ci.yml step."
+      "kind": "tool",
+      "why": "One-time repair: record the platform's fee on card orders whose charge went through and whose fee never landed, so a shop's earning stops being left out of the figure the buyer's intent already carries. It writes a money column, so it is run by hand against one database with its own dry run, and it is not a ci.yml step."
     },
     "backfill-chargeback-opens.ts": {
-          "kind": "tool",
-          "why": "One-time backfill: record a dispute's opening on the order log for the disputes that are on the row and nowhere on the log. The plan lives in scripts/lib/chargeback-open-backfill.ts so a spec can drive it; this owns the argv, the client and the exit code. One-off against a live database, so it is not a ci.yml step."
+      "kind": "tool",
+      "why": "One-time backfill: record a dispute's opening on the order log for the disputes that are on the row and nowhere on the log. The plan lives in scripts/lib/chargeback-open-backfill.ts so a spec can drive it; this owns the argv, the client and the exit code. One-off against a live database, so it is not a ci.yml step."
     },
     "lib/case-photo-sweep.js": {
-          "kind": "library",
-          "why": "Which case photos a sweep may delete, and why each one is on the list. Imported by the sweep and by tests/unit/case-photo-sweep.spec.ts, which requires it by relative path; it is not runnable alone."
+      "kind": "library",
+      "why": "Which case photos a sweep may delete, and why each one is on the list. Imported by the sweep and by tests/unit/case-photo-sweep.spec.ts, which requires it by relative path; it is not runnable alone."
     },
     "lib/chargeback-open-backfill.ts": {
-          "kind": "library",
-          "why": "The plan for recording a dispute's opening on the order log, and the only place that decides which rows need one. Imported by scripts/backfill-chargeback-opens.ts and by tests/unit/chargeback-open-backfill.spec.ts."
+      "kind": "library",
+      "why": "The plan for recording a dispute's opening on the order log, and the only place that decides which rows need one. Imported by scripts/backfill-chargeback-opens.ts and by tests/unit/chargeback-open-backfill.spec.ts."
     },
     "lib/create-admin.js": {
-          "kind": "library",
-          "why": "The first admin on an empty database, written the way the product writes one. Imported by scripts/create-admin.mjs and required by tests/unit/create-admin-script.spec.ts, so the spec drives the same body the script runs."
+      "kind": "library",
+      "why": "The first admin on an empty database, written the way the product writes one. Imported by scripts/create-admin.mjs and required by tests/unit/create-admin-script.spec.ts, so the spec drives the same body the script runs."
     },
     "lib/db-name.mjs": {
-          "kind": "library",
-          "why": "The database a script is about to write to, by name and never by URL, because the URL carries the password and the point of printing this is a look before --apply. Imported by the backfill runners."
+      "kind": "library",
+      "why": "The database a script is about to write to, by name and never by URL, because the URL carries the password and the point of printing this is a look before --apply. Imported by the backfill runners."
     },
     "lib/image-dedupe-plan.js": {
-          "kind": "library",
-          "why": "Plans the merge of image rows that share one file_id, so a unique index on images.file_id can be added. Pure: no database and no writes, which is what lets a spec drive every conflict shape."
+      "kind": "library",
+      "why": "Plans the merge of image rows that share one file_id, so a unique index on images.file_id can be added. Pure: no database and no writes, which is what lets a spec drive every conflict shape."
     },
     "lib/ledger-precheck-decision.js": {
-          "kind": "library",
-          "why": "The decision behind the ledger idempotency pre-check, kept out of the runner so a spec can call it: the runner does the reading and this says what the reading means."
+      "kind": "library",
+      "why": "The decision behind the ledger idempotency pre-check, kept out of the runner so a spec can call it: the runner does the reading and this says what the reading means."
     },
     "lib/notification-bodies.js": {
-          "kind": "library",
-          "why": "What a notification body says about an order, and where the order it names comes from. One reader for three callers - the read list, the register of bodies that are not fixed yet, and the scan - so the three cannot disagree about one sentence."
+      "kind": "library",
+      "why": "What a notification body says about an order, and where the order it names comes from. One reader for three callers - the read list, the register of bodies that are not fixed yet, and the scan - so the three cannot disagree about one sentence."
     },
     "lib/order-number-backfill.js": {
-          "kind": "library",
-          "why": "The body of scripts/backfill-order-numbers.mjs, kept out of the runner so a spec can drive it against a fake client. The runner owns the argv, the client and the exit code; this owns what the readings mean and what gets written."
+      "kind": "library",
+      "why": "The body of scripts/backfill-order-numbers.mjs, kept out of the runner so a spec can drive it against a fake client. The runner owns the argv, the client and the exit code; this owns what the readings mean and what gets written."
     },
     "lib/reset-admin-2fa.js": {
-          "kind": "library",
-          "why": "What resetting an admin's second factor means and which rows it clears. Imported by scripts/reset-admin-2fa.mjs, which is the shell around it - Prisma and a terminal - and by tests/unit/reset-admin-2fa-script.spec.ts; it is not runnable alone."
+      "kind": "library",
+      "why": "What resetting an admin's second factor means and which rows it clears. Imported by scripts/reset-admin-2fa.mjs, which is the shell around it - Prisma and a terminal - and by tests/unit/reset-admin-2fa-script.spec.ts; it is not runnable alone."
     },
     "lib/strip-comments.js": {
-          "kind": "library",
-          "why": "Source with comments blanked out and strings left alone. Two checkers need it: the route-guard check and the CSRF-caller check both prove a call exists rather than a mention, and a comment that names a check is exactly the thing that would fool them."
+      "kind": "library",
+      "why": "Source with comments blanked out and strings left alone. Two checkers need it: the route-guard check and the CSRF-caller check both prove a call exists rather than a mention, and a comment that names a check is exactly the thing that would fool them."
     },
     "lib/unread-input-fields.js": {
-          "kind": "library",
-          "why": "The rule behind scripts/check-unread-input-fields.js: a money-path input field can be declared, populated by every call site and read by nothing, and the compiler cannot see it. Kept here so the spec can drive the declaration forms."
+      "kind": "library",
+      "why": "The rule behind scripts/check-unread-input-fields.js: a money-path input field can be declared, populated by every call site and read by nothing, and the compiler cannot see it. Kept here so the spec can drive the declaration forms."
     },
     "check-optional-column-filters.mjs": {
       "kind": "guard",
@@ -545,6 +545,13 @@
       "kind": "tool",
       "documented": "docs/WORKFLOW.md",
       "why": "The hook body npm ci installs. It runs scripts/typecheck-changed-specs.js before a push, blocks on exit 1 and lets the push through on exit 2, because a hook that blocks on an environment - no origin/master, no node_modules, a prisma generate that could not reach its engine - is one people learn to bypass with --no-verify, and a bypassed hook catches nothing."
+    },
+    "check-transaction-callback-annotations.js": {
+      "kind": "guard",
+      "step": "A transaction handle is typed, not any",
+      "why": "The transaction callbacks in the order service were annotated `any` until #2338 typed them, and that change was pinned by nothing: loosening one back to `any` leaves the build, every gate and every spec green, because an `any` parameter is the absence of a type error rather than one. The withdrawal spec beside that change pins the decision's union, not the annotation. Without this step the only thing between the tree and the `any` again is a reviewer reading a diff.",
+      "covers": "Every .ts, .tsx, .mts and .cts file under apps/ and packages/ (specs and .d.ts excluded), on two arms. The first is every `$transaction` call: a callback parameter annotated `any` is a finding, because it opts every write in the callback out of checking, and so is a parameter annotated as anything the walk cannot prove is a transaction client. The second is every other `tx` annotated `any` - a helper's parameter, an input object's field, a callback a caller supplies - because the callbacks were typed first and the helpers they hand the handle to were not, so a money write inside `bumpWalletLock(tx: any, ...)` was checked against nothing while the callback that called it read as typed. A parameter annotated with a TransactionClient type passes, and an unannotated callback parameter passes because Prisma's overload types it - the count of those is printed, since that is the surface this rule does not cover. Comments, strings, template literals and regex literals are masked before the structure is read, and there is a case per construct: an apostrophe in a comment cannot swallow a callback, and a `tx: any` quoted in prose is not a site. Skips are counted and printed: the array-batch form, a callback passed by reference, a mention that is not a call, and an argument list the walk could not read, which is a finding rather than a skip. Every finding names file:line, the handle and the annotation it should carry. Exit 1 on any finding, 2 when the walk reads no call sites at all.",
+      "doesNotCover": "Annotations are read, not types: a callback on a receiver that is itself `any` (`db.$transaction(async (tx) => ...)` where `db: any`) gets an `any` parameter with no annotation, and this walk counts it as contextual and passes it - which is why the contextual count is printed. It does not follow a callback passed by name to the function that declares its parameter, and it does not read .d.ts files. It says nothing about what a typed body does with the handle: a checked parameter with a cast inside it is invisible here, and that is the count guard's and review's question."
     }
   },
   "pinnedChecks": {

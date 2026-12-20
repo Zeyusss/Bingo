@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import prisma from "@packages/libs/prisma";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
@@ -140,7 +141,7 @@ export const purgeDoomedProducts = async (
     }
     for (let attempt = 1; ; attempt += 1) {
         try {
-            return await db.$transaction(async (tx: any) => {
+            return await db.$transaction(async (tx: Prisma.TransactionClient) => {
                 const rows: Array<{ productId: string; state?: string | null }> =
                     await tx.stock_reservations.findMany({
                         where: { productId: { in: stillDoomed } },

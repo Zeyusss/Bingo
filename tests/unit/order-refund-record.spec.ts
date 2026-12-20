@@ -12,6 +12,7 @@ import {
   settledMinorOf,
   settledRefundRecord,
 } from "../../apps/order-service/src/utils/order-refund-record";
+import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 describe("orderTotalMinor", () => {
   it.each([
@@ -59,7 +60,7 @@ describe("refundRecord", () => {
 });
 
 describe("releaseRefundedMinor", () => {
-  const txWith = (recorded: number, written = 1, settled: number | null = null) => ({
+  const txWith = (recorded: number, written = 1, settled: number | null = null) => asTransactionClient({
     orders: {
       // Row 2035: the release reads the status as well, because the clause it writes is built
       // from it. A reservation sits in a holding state, so that is the state these cases use.
@@ -117,7 +118,7 @@ describe("releaseRefundedMinor", () => {
     // second release finds less than it was asked to take and reports that instead
     // of pushing the order's total below zero or off the books.
     const tx = txWith(50_00);
-    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 80_00 });
+    const result = await releaseRefundedMinor({ tx: asTransactionClient(tx), orderId: "order-1", amountMinor: 80_00 });
     // The figure the order carried travels with the refusal: it is the only evidence of what the
     // row actually holds, and the caller's sentence is read by a person deciding whether there is
     // a hold to chase. Without it the caller can only say "nothing to release", which cannot be
@@ -131,7 +132,7 @@ describe("releaseRefundedMinor", () => {
     // a person deciding whether there is a hold to chase: "records 0" sends them looking for money
     // that is not on an order that is not there either.
     const tx = { orders: { findUnique: jest.fn(async () => null), updateMany: jest.fn() } };
-    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 80_00 });
+    const result = await releaseRefundedMinor({ tx: asTransactionClient(tx), orderId: "order-1", amountMinor: 80_00 });
     expect(result).toEqual({ ok: false, reason: "order_missing" });
     expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { NotFoundError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
@@ -68,7 +69,7 @@ export const addUserAddress = async (
     // One transaction: clearing the old default and writing the new one are two
     // statements, and a failure between them would leave the account with no
     // default at all.
-    const newAddress = await prisma.$transaction(async (tx: any) => {
+    const newAddress = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       if (makeDefault && count > 0) {
         // Keyed on the user, not on `isDefault: true`: a row whose value is
         // absent cannot be matched by a filter on true, and the schema default
@@ -158,7 +159,7 @@ export const editUserAddress = async (
     // One transaction: clearing the old default and writing the new one are two
     // statements, and a failure between them would leave the account with no
     // default at all.
-    const updated = await prisma.$transaction(async (tx: any) => {
+    const updated = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       if (clearsTheOldDefault) {
         // Keyed on the user for the same reason as the create above: an absent
         // value cannot be matched by a filter on true.

@@ -110,7 +110,7 @@ export const reservationHoldingStatusClause = (readStatus: unknown): { in: strin
 export const notYetReleasedWhere = () => unset("releasedMinor");
 
 export const releaseOrderMoneyIfLastCaseClosed = async (input: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   orderId: string;
   caseId: string;
   now: Date;
