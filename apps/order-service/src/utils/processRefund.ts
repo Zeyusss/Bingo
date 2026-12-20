@@ -9,7 +9,13 @@ const logger = createLogger("order-service");
 
 // Pinned: an SDK bump must not migrate the API under every call site
 // unreviewed. See packages/libs/stripe/api-version.ts.
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, stripeClientOptions());
+// Constructed on first use, not at import. The SDK refuses an absent key when it
+// is constructed, and four specs that import this module through orders.ts never
+// talk to Stripe at all - a module-level client turned every one of them into an
+// import-time failure ("Neither apiKey nor config.authenticator provided").
+let stripeClient: Stripe | undefined;
+const stripe = (): Stripe =>
+  (stripeClient ??= new Stripe(process.env.STRIPE_SECRET_KEY!, stripeClientOptions()));
 
 // What a provider error means for the money this module is trying to send.
 //
@@ -74,7 +80,7 @@ const refundBody = async (
   order: { id?: string; paymentIntentId: string },
   amount?: number,
 ) => {
-  const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
+  const intent = await stripe().paymentIntents.retrieve(order.paymentIntentId);
   const transferred = Boolean(intent.transfer_data?.destination);
   const tookFee = typeof intent.application_fee_amount === "number" && intent.application_fee_amount > 0;
   return {
@@ -432,7 +438,7 @@ export const processRefund = async (
   // had settled when it was made. It is NOT the order's total on every caller - the four that pass
   // no options (`total: 0`, the whole-intent arms, the cancel and dispute sends) name no amount, so
   // their fallback is the promise of the whole payment, which is what they send.
-  const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
+  const refund = await stripe().refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
     idempotencyKey:
       options.idempotencyKey ||
       // The arms that send no amount refund the whole payment, so the key says that rather than
@@ -585,7 +591,7 @@ export const refundAlreadyIssued = async (
   }
   let refunds;
   try {
-    refunds = await stripe.refunds.list({
+    refunds = await stripe().refunds.list({
       payment_intent: order.paymentIntentId,
       // One page big enough to hold every refund on a shared intent: a
       // smaller page hid this order's refund behind the others'.
@@ -784,7 +790,7 @@ export const refundReadingAtProvider = async (order: {
 
   let refunds;
   try {
-    refunds = await stripe.refunds.list({
+    refunds = await stripe().refunds.list({
       payment_intent: order.paymentIntentId,
       // The same page size the recovery check uses: a smaller one hid this
       // order's refund behind the others' on a shared intent.
@@ -964,7 +970,7 @@ export const disputeStateAtProvider = async (disputeId: string): Promise<Dispute
   const id = String(disputeId ?? "").trim();
   if (!id) return "unreadable";
   try {
-    const dispute = await stripe.disputes.retrieve(id);
+    const dispute = await stripe().disputes.retrieve(id);
     const status = String((dispute as any)?.status ?? "");
     if (status === "lost") return "lost";
     if (status === "won" || status === "warning_closed" || status === "prevented") return "won";
