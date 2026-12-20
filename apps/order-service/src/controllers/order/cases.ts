@@ -65,7 +65,7 @@ import {
   announceHelpAnswer,
   helpAnswerLine,
 } from "../../utils/help-request-answer";
-import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+import { clearDecidedMarker, decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
@@ -2326,6 +2326,10 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       // noticed. If the freeze throws now, the reopen rolls back with it and the
       // case stays the decided case the admin read.
       await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now, tx });
+      // Last, and inside the transaction: a reopen that rolls back must not take the breadcrumb its
+      // own decision left. The marker refuses a decided case that has since been reopened, so
+      // reopening is exactly the moment it stops being true.
+      await clearDecidedMarker(orderCase.id);
     });
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {

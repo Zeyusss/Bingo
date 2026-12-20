@@ -55,6 +55,9 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: double.root };
 });
 jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
+  // The reopen clears the marker its own decision left, so every factory that stubs this module
+  // needs the member or the call is `undefined` at runtime and the suite passes for the wrong reason.
+  clearDecidedMarker: jest.fn(async () => {}),
   decideCase: jest.fn(),
   settleManualRefund: jest.fn(),
   setFundsFrozen: jest.fn(async () => {}),

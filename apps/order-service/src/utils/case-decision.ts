@@ -113,6 +113,34 @@ const DECIDED_MARKER_SECONDS = 86_400;
  */
 const DECIDED_MARKER = "decided";
 
+/**
+ * Clear the decided marker a finished decision leaves, so a reopened case is decidable now.
+ *
+ * The marker is a breadcrumb, not the guard - `decideCase` refuses a decided case on the row's own
+ * `decidedAt` before it ever takes the claim - but it is consulted on exactly the path a reopen
+ * creates (`decidedAt` null, marker standing) and it refuses that path for the rest of its day. So
+ * reopening clears it.
+ *
+ * Compare-and-delete on the value, never a bare DEL: the same key family carries a live claim for
+ * CLAIM_TTL_SECONDS, and clearing one of those would let two decisions run on one case - worse than
+ * the wait this removes. A failure is logged and swallowed: the case is reopened, and a marker that
+ * outlives it costs one wait rather than a broken reopen.
+ */
+export const clearDecidedMarker = async (caseId: string): Promise<void> => {
+  try {
+    await redis.eval(
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+      1,
+      claimKey(caseId),
+      DECIDED_MARKER,
+    );
+  } catch (error: any) {
+    logger.error(
+      `Case ${caseId} was reopened but its decided marker could not be cleared: ${error?.message || error}. Nothing needs repairing: the case row is the fact, and a second decision waits for the marker to expire.`,
+    );
+  }
+};
+
 
 /**
  * The buyer hears what their own case decided.

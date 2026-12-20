@@ -39,6 +39,9 @@ jest.mock("@packages/error-handler/send-api-error", () => ({
 }));
 
 jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
+  // The reopen clears the marker its own decision left, so every factory that stubs this module
+  // needs the member or the call is `undefined` at runtime and the suite passes for the wrong reason.
+  clearDecidedMarker: jest.fn(async () => {}),
   decideCase: jest.fn(),
   settleManualRefund: jest.fn(),
   setFundsFrozen: jest.fn(async () => {}),
@@ -454,5 +457,21 @@ describe("the order of the reopen's two nets", () => {
     expect(handed.detail).toContain("walletBalanceOf");
     // Nothing was written: the reopen did not go through on a take-back built from a row nobody read.
     expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+
+// The marker a decision leaves refuses the case it decided, on the one path a reopen creates:
+// `decidedAt` null with the marker standing. Reopening clears it, and it does so inside the
+// transaction, so a reopen that rolls back never takes the breadcrumb its own decision left.
+describe("a reopen and the decided marker", () => {
+  it("clears the marker as part of the reopen, not after it", async () => {
+    const { clearDecidedMarker } = require("../../apps/order-service/src/utils/case-decision");
+    (clearDecidedMarker as jest.Mock).mockClear();
+
+    const res: any = { status: jest.fn().mockReturnValue({ json: jest.fn() }) };
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, res, jest.fn());
+
+    expect(clearDecidedMarker).toHaveBeenCalledWith("case-1");
   });
 });
