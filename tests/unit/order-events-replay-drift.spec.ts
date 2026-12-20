@@ -379,6 +379,10 @@ describe("the settled refund figure", () => {
     // that says money settled over a log that never named it, which is a real gap and still reports.
     // Without the left arm, every pending decision reads as a log-silent row forever.
     const pending = await findProjectionDrift(db([row({ stateVersion: 3 })], PAID_AND_SHIPPED));
+    // `compared` first, because the absence below is only a test if the run looked at the row: a
+    // detector that skipped every order reports no findings for the pending row and for the never-
+    // logged one, and the second assertion is what tells those two runs apart.
+    expect(pending.compared).toBe(1);
     expect(pending.findings).toHaveLength(0);
 
     const neverLogged = await findProjectionDrift(
