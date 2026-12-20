@@ -572,7 +572,7 @@ export const settleManualRefund = async (input: {
         code: 409,
         reason: "case_refund_unverified",
         message:
-          "The last refund attempt could not be confirmed by the provider, so there is nothing here to settle as paid. Decide the case again. Nothing was written.",
+          "The last refund attempt could not be confirmed by the provider, so there is nothing here to settle as paid. Reopen the case and decide it again - deciding a decided case changes nothing. Nothing was written.",
       };
     }
     if (!["manual_settled", "refunded", "failed"].includes(current)) {
@@ -613,6 +613,39 @@ export const settleManualRefund = async (input: {
   // recorded twice for one payout.
   const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
   if (!order) return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
+  // The read the order route performs before a hand payout, for the same reason it performs it:
+  // `manual_pending` says nothing about whether the provider already sent the money. Before the
+  // reason survived this boundary, every such row was written with no reason at all, so the rows
+  // already in the database cannot be reclassified - the only thing that can settle them safely is
+  // asking the provider now. Read-only by construction: refundAtProvider has no repair path and
+  // cannot send a refund, which is what makes it safe on the click that records a payout.
+  if (order.paymentIntentId) {
+    let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
+    try {
+      const { refundAtProvider } = require("./processRefund") as typeof import("./processRefund");
+      const reading = await refundAtProvider({
+        id: order.id,
+        paymentMethod: order.paymentMethod ?? null,
+        paymentIntentId: order.paymentIntentId,
+        total: order.total ?? 0,
+      });
+      providerState = reading.state;
+    } catch {
+      // Unknown is not "none": nothing is recorded on a guess.
+      providerState = "unknown";
+    }
+    if (providerState !== "none") {
+      return {
+        ok: false,
+        code: 409,
+        reason: "provider_refund_unsettled",
+        message:
+          providerState === "unknown"
+            ? "The payment provider could not be read, so nothing was written: a hand payout here could pay a buyer the provider has already refunded. Check the provider, then try again."
+            : "The payment provider holds a refund for this order, so nothing was recorded as paid by hand. If it went back, close this case on that refund rather than paying it twice.",
+      };
+    }
+  }
   // A chargeback outranks this payout. The dispute handler leaves a queued refund's
   // status alone so a won dispute can resume it, which means this case can still read
   // "manual_pending" while the payment is disputed - and once the bank has taken the

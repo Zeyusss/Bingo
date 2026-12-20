@@ -1226,8 +1226,8 @@ export default function CaseRefundPanel({
           <p className="text-sm text-amber-300 mb-4" role="status">
             Nobody could read this refund at the payment provider, so nothing here is settled as
             paid, and nothing is paid by hand from this screen. Check the provider first: if a
-            refund is already there, paying it by hand pays the buyer twice. If it is not, decide
-            the case again and it will be recorded as owed.
+            refund is already there, paying it by hand pays the buyer twice. If it is not, reopen
+            the case and decide it again - deciding a decided case changes nothing.
           </p>
         ) : closedWithoutMoney ? (
           <p className="text-sm text-gray-400 mb-4">

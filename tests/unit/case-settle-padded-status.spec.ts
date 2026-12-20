@@ -150,6 +150,13 @@ const settlementDebits = () =>
 const caseWrites = () =>
   db.__tx.order_cases.update.mock.calls.map(([args]: any[]) => args?.data).filter(Boolean);
 
+// The settle route reads the provider before it records a payout, the way the order route does.
+// It is mocked here so a case can answer it, and it defaults to "no refund at the provider".
+const mockRefundAtProvider = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  refundAtProvider: (...args: any[]) => mockRefundAtProvider(...args),
+}));
+
 beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
@@ -167,6 +174,7 @@ beforeEach(() => {
   db.__tx.case_events.create.mockResolvedValue({});
   db.__tx.ledger_entries.create.mockResolvedValue({});
   db.ledger_entries.findFirst.mockResolvedValue(null);
+  mockRefundAtProvider.mockResolvedValue({ state: "none", refundIds: [] });
 });
 
 describe("a hand payout on a case whose stored status carries padding", () => {
@@ -201,13 +209,49 @@ describe("a hand payout on a case whose stored status carries padding", () => {
     expect(result.ok).toBe(false);
     expect((result as any).reason).toBe("case_refund_unverified");
     expect((result as any).message).toBe(
-      "The last refund attempt could not be confirmed by the provider, so there is nothing here to settle as paid. Decide the case again. Nothing was written.",
+      "The last refund attempt could not be confirmed by the provider, so there is nothing here to settle as paid. Reopen the case and decide it again - deciding a decided case changes nothing. Nothing was written.",
     );
     // The sentence a value the system writes must not get, and the claim nobody can make here.
     expect((result as any).message).not.toMatch(/not one this screen knows/i);
     expect((result as any).message).not.toMatch(/failed/i);
     expect(settlementDebits()).toHaveLength(0);
     expect(caseWrites()).toHaveLength(0);
+  });
+
+  it("refuses a hand payout on an old row the provider has already refunded", async () => {
+    // A row stored before the reason survived the boundary: manual_pending, no refundError, and
+    // nothing on it saying which answer produced it. The provider is the only thing that can
+    // settle the question, and it says a refund exists - so recording a hand payout here pays the
+    // buyer twice.
+    const legacyOrder = { ...orderWithReservation, paymentIntentId: "pi_legacy", paymentMethod: "Credit Card" };
+    db.orders.findUnique.mockResolvedValue({ ...legacyOrder });
+    readOrderAs(legacyOrder);
+    mockRefundAtProvider.mockResolvedValue({ state: "succeeded", refundIds: ["re_legacy"] });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    expect((result as any).reason).toBe("provider_refund_unsettled");
+    expect((result as any).message).toMatch(/holds a refund for this order/);
+    expect(settlementDebits()).toHaveLength(0);
+    expect(caseWrites()).toHaveLength(0);
+  });
+
+  it("still settles an old row the provider answers no refund for", async () => {
+    // The other side: the read is not a block on the ordinary payout. A card order whose provider
+    // says nothing went back settles exactly as it did before the read existed.
+    const legacyOrder = { ...orderWithReservation, paymentIntentId: "pi_legacy", paymentMethod: "Credit Card" };
+    db.orders.findUnique.mockResolvedValue({ ...legacyOrder });
+    readOrderAs(legacyOrder);
+    mockRefundAtProvider.mockResolvedValue({ state: "none", refundIds: [] });
+    // A card order carries a payment intent, so the transaction asks the drift table whether the
+    // payment moved under it. This double had no card order before, so it had no such table.
+    (db.__tx as any).payment_drifts = { findUnique: jest.fn(async () => null) };
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(settlementDebits()).toHaveLength(1);
   });
 
   it("still refuses a status it genuinely does not know, padded or not", async () => {
