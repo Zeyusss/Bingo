@@ -268,7 +268,7 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
    It has to run against the deployment's own database - the one holding real rows - because a scan of an empty or local collection answers 0 and says nothing about the data the index would be built over. No connection string lives in this repository: whoever holds the deployment's `DATABASE_URL` runs it, the same way the checks above are run.
 
-   The index itself is not in the schema yet. This step is what has to pass before one is added, and the cut that adds it is its own change: a unique index on this collection is the first thing in the database that refuses a duplicate `seq`, so it goes in on a scan that came back 0 rather than beside it.
+   The index is declared in the schema now: `@@unique([orderId, seq])` on `order_events`, replacing the plain `@@index` on the same pair, because a unique index answers every lookup that one did and two indexes on one key is a second thing to keep true. It is the first thing in the database that refuses a duplicate `seq`, so the scan above is what has to come back 0 before the push that builds it - `prisma db push` builds it on deploy, and a build over a log that already holds a duplicate stops the deploy rather than being skipped.
 
 
 ## 2a. Backfill legacy defaults

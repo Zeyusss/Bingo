@@ -2215,7 +2215,17 @@ model order_events {
   // is derived from these by deriveOrderState.
   data           Json?
 
-  @@index([orderId, seq])
+  // The pair is the log's identity, not a lookup: `seq` is derived from the order's version in the
+  // same transaction that writes it, and a second row at the same number makes every reader that
+  // folds `orderBy seq desc take 1` pick between two facts. Unique rather than plain, and instead
+  // of it - a unique index answers the same lookups, and two indexes on one key is a second thing
+  // to keep true.
+  //
+  // It builds on deploy (`prisma db push`), and a unique index over data that already breaks it
+  // stops the deploy. `scripts/order-event-seq-duplicates.js` is the gate that runs before the push
+  // (DEPLOY.md, step 6); its exit 2 means the scan could not read the database, which is not the
+  // same answer as clean.
+  @@unique([orderId, seq])
   @@index([orderId, at])
   @@index([kind, at])
 }
