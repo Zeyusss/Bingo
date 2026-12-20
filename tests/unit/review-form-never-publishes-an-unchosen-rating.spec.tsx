@@ -76,6 +76,29 @@ it("submits nothing at all from an untouched form", async () => {
   expect(postMock).not.toHaveBeenCalled();
 });
 
+it("carries no rating across a cancel when a star WAS chosen", () => {
+  // The cancel case above never picks a star, so the state it checks is already null and the reset
+  // has nothing to do - it catches "reset to 5" but not "no reset at all". This is the sequence
+  // where the reset changes an outcome: choose a star, cancel, reopen, and the form must come back
+  // with nothing chosen rather than the rating the buyer abandoned.
+  openForm();
+  const starButtons = Array.from(document.querySelectorAll("button")).filter((b) => b.querySelector("svg"));
+  fireEvent.click(starButtons[2]);
+  fireEvent.change(screen.getByPlaceholderText("Write your review..."), {
+    target: { value: "chosen, then cancelled" },
+  });
+  expect(submitButton().disabled).toBe(false);
+
+  fireEvent.click(screen.getByText("Cancel"));
+  fireEvent.click(screen.getByText("Write a Review"));
+
+  const filled = Array.from(document.querySelectorAll("svg")).filter(
+    (svg) => svg.getAttribute("fill") === "#fbbf24",
+  );
+  expect(filled).toHaveLength(0);
+  expect(submitButton().disabled).toBe(true);
+});
+
 it("stays disabled with text but no rating", () => {
   openForm();
   fireEvent.change(screen.getByPlaceholderText("Write your review..."), {
