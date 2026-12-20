@@ -146,7 +146,7 @@ describe("the sentence under the status line", () => {
     expect(view.sentence).toBe("You pay when it arrives.");
   });
 
-  it("V3e a partly refunded order does not say the payment has not gone through", () => {
+  it("V3e a partly refunded order says what came back, not that the shop is preparing it", () => {
     // Money went in and part of it came back. The arm above used to select the paid
     // sentence on `moneyState === "paid"` alone, so this order fell to the unpaid
     // sentence: "We will start on this order when the payment goes through." over a
@@ -160,16 +160,14 @@ describe("the sentence under the status line", () => {
       ])
     );
     expect(view.label).toBe("Order placed");
-    expect(view.sentence).toBe(
-      "The shop has your payment and is getting the order ready."
-    );
+    expect(view.sentence).toBe("Part of this order's payment has been refunded.");
   });
 
-  it("V3f a refund in flight reads as the paid sentence, for now", () => {
-    // Pinned as the answer this cut gives, not as the right words: `disputed` and
-    // `refund_pending` get their own copy with the problems copy. What this case
-    // forbids is the older answer, which told a buyer whose money had gone in that
-    // the payment had not.
+  it("V3f a refund in flight says the refund, not that the shop is getting the order ready", () => {
+    // Row 2266: this case used to pin the paid sentence as "the answer this cut gives,
+    // not as the right words". The words are here now - a buyer whose refund is being
+    // arranged is no longer told the shop is getting their order ready. `disputed`
+    // never reaches this arm: the moneyOutcome arms answer it first.
     const view = orderStatusView(
       fold([
         ev(1, "order_placed"),
@@ -179,8 +177,27 @@ describe("the sentence under the status line", () => {
     );
     expect(view.label).toBe("Order placed");
     expect(view.sentence).toBe(
-      "The shop has your payment and is getting the order ready."
+      "Your refund is being arranged, so the shop is not getting this order ready."
     );
+  });
+
+  it("V3g a refund our team holds says the money is not back, and never that it was paid", () => {
+    // `refund_manual` is set from `refund_failed` and nothing else, so the sentence this cut
+    // replaces - "Your refund was paid to you by our team" - told a buyer their money had
+    // arrived on a provider refund that had failed. The second assertion is the one that
+    // matters: it holds the vocabulary rather than the wording, so a rewrite that keeps the
+    // meaning passes and a rewrite that restores the claim fails.
+    const view = orderStatusView(
+      fold([
+        ev(1, "order_placed"),
+        ev(2, "payment_settled"),
+        ev(3, "refund_committed"),
+        ev(4, "refund_failed"),
+      ])
+    );
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toContain("not back yet");
+    expect(view.sentence).not.toContain("paid to you");
   });
 
   it("V4 placed after a problem was closed without cancelling says so", () => {
