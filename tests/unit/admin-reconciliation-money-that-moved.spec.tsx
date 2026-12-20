@@ -20,6 +20,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
+import { recordRefusalForQueue } from "../../apps/order-service/src/utils/reconciliation-money";
 
 const http = axiosInstance as any;
 
@@ -44,7 +45,13 @@ needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
 
 const renderRows = async (orders: any[]) => {
   http.get.mockResolvedValue({
-    data: { success: true, orders, total: orders.length, totalPages: 1 },
+    // The server sends the refusal with each row (row 2233), computed by its own function.
+    data: {
+      success: true,
+      orders: orders.map((order) => ({ ...order, recordRefusal: recordRefusalForQueue(order) })),
+      total: orders.length,
+      totalPages: 1,
+    },
   });
   render(<ReconciliationQueuePage />);
   // The row itself, not the footer: the footer's count is drawn from the same response, but a
@@ -79,11 +86,15 @@ it("names the condition the route reads on the disputed arm, not the dispute its
   // saying "shows no refund" was false on a partial refund or a refund with no total to price.
   // What is true in every state is the one condition: the provider has not confirmed it all back.
   await renderRows([row({ status: "disputed", refundStatus: "disputed" })]);
-  expect(
-    screen.getByText(
-      "The buyer's bank has this payment under a dispute, so a close is refused while the payment provider has not confirmed the money came back in full. Recording an amount here would not change that.",
-    ),
-  ).toBeTruthy();
+  // The server's sentence now, with the condition appended for the queue's context: at the clear
+  // the provider has already been asked, so the record's own words are complete; on the queue it
+  // has not, and the route switches on the provider reading first (row 2233).
+  const sentence = screen
+    .getAllByTestId("action-detail")
+    .map((node) => node.textContent ?? "")
+    .join(" ");
+  expect(sentence).toMatch(/under a bank dispute/i);
+  expect(sentence).toMatch(/only when the payment provider confirms the whole order came back/i);
 });
 
 it("says the same on a part commitment, instead of saying the money came back in part", async () => {

@@ -63,6 +63,7 @@ import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reaso
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { refundWordInsteadOfPaid } from "@packages/utils/refund-status";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
+import { recordRefusalForQueue } from "../../utils/reconciliation-money";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { paidSessionSettled } from "../../utils/paid-session-ack";
 import { hasRefundOnRecord } from "../../utils/refund-on-record";
@@ -2876,7 +2877,16 @@ export const createOrder = async (
                   : watchedByTheJob
                     ? why
                     : `${why} A person has to confirm it at the payment provider before this order is settled.`,
-              ...(owesNothingYet
+              // A figure is written only when the provider's list was read. `refundedMinor`
+              // on this row is exactly what that list would have corrected, and when the list
+              // could not be read it is the one figure this handler knows to be unverified:
+              // pricing a cap from it puts a definite amount owed in front of a person who is
+              // about to send money, derived from the read that failed. The reader above
+              // refuses to guess and logs "rather than guessing" - this write would have been
+              // the guess. A queued row with no owed figure is a shape the queue already
+              // carries (the cancel path queues one), so the note above and the settle route's
+              // own provider read answer the absence.
+              ...(owesNothingYet && refundsNow !== null
                 ? {
                     // Priced by this route from the row, not chosen by a person, and written
                     // beside the figure so a cap and its provenance are one statement.
@@ -6814,6 +6824,14 @@ export const getReconciliationQueue = async (
           // the server's own predicate counts it (hasRefundOnRecord, refund-on-record.ts:26-38).
           // Without the column the queue read such a row as untouched and offered the close.
           refundOwedMinor: true,
+          // The figures the record-level refusal reads to price what is still owed
+          // (owedAgainstRecordedCapMinor: a legacy row carries the whole total in the column above
+          // beside a settled marker) and to tell a dispute the bank decided from one it is still
+          // deciding. Without them the queue's refusal would differ from the clear's on exactly the
+          // rows row 2233 was filed about.
+          refundSettledBaseMinor: true,
+          chargebackLostAt: true,
+          chargebackLostMinor: true,
           needsReconciliationAt: true,
           reconciliationReason: true,
           reconciliationKind: true,
@@ -6850,9 +6868,16 @@ export const getReconciliationQueue = async (
       );
     }
 
+    // The refusal the screen prints, decided here rather than recomposed there: one computation of
+    // one fact, so the queue and the clear cannot disagree about the same row (row 2233).
+    const withRefusals = renderable.map((order: any) => ({
+      ...order,
+      recordRefusal: recordRefusalForQueue(order),
+    }));
+
     res.status(200).json({
       success: true,
-      orders: renderable,
+      orders: withRefusals,
       // Both numbers, because they answer different questions: `total` is how many orders are
       // stamped and waiting, `skipped` is how many of this page could not be shown. A screen that
       // prints only the first would look complete.

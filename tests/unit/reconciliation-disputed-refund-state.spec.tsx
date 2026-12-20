@@ -31,6 +31,7 @@ import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
+import { recordRefusalForQueue } from "../../apps/order-service/src/utils/reconciliation-money";
 
 const http = axiosInstance as any;
 
@@ -52,11 +53,13 @@ needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
   ...over,
 });
 
+// The server sends the refusal with each row (row 2233); the fixture goes through the server's own
+// function so the sentence under test is the one production sends.
 const respondWith = (orders: any[], total = orders.length) =>
   http.get.mockResolvedValue({
     data: {
       success: true,
-      orders,
+      orders: orders.map((order) => ({ ...order, recordRefusal: recordRefusalForQueue(order) })),
       total,
       totalPages: Math.max(1, Math.ceil(total / 20)),
     },
@@ -98,7 +101,12 @@ describe("an order the bank is taking the money back on", () => {
     render(<ReconciliationQueuePage />);
 
     const label = await waitFor(() => screen.getByText("Refund on record"));
-    expect(label.parentElement?.textContent ?? "").toMatch(/amount is not recorded/i);
+    // The server's sentence names the state the row is in and the condition the route reads, and
+    // it does not send the operator to record an amount that would change nothing (row 2233).
+    const why = label.parentElement?.textContent ?? "";
+    expect(why).toMatch(/manual_pending/);
+    expect(why).toMatch(/only when the payment provider confirms the whole order came back/i);
+    expect(why).not.toMatch(/amount is not recorded/i);
   });
 
   it("still offers to complete an order with no refund on it at all", async () => {
