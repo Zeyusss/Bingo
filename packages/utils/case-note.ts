@@ -23,3 +23,26 @@ export const CASE_NOTE_TOO_SHORT =
 /** The same fact, for the case-open route: the request already on file is too thin. */
 export const CASE_NOTE_TOO_SHORT_TO_OPEN =
   `The message on this request is shorter than ${CASE_NOTE_MIN_CHARS} characters, so it does not say what went wrong, and a case cannot open from it. Message the seller again and say what happened.`;
+
+/**
+ * How much the "no payout was recorded" declaration has to say.
+ *
+ * The route's refusal has always asked for "a sentence", and the check behind it asked for three
+ * characters - the same three the client used to enable the button. So "ok." recorded a declaration
+ * on a row whose own label asks what was checked and why, and the next person opening that case read
+ * a declaration with nothing in it.
+ *
+ * The same twenty the note above uses, for the same reason: it is roughly three words in Arabic and
+ * four in English, which is enough to name where a person looked and what they found ("no payout on
+ * Stripe" is 19, "Stripe shows no payout" is 23), and short enough that an honest one-line answer is
+ * not refused for being brief. One number for both ends: the panel counts against it and the route
+ * refuses under it, so the sentence the product prints and the check it enforces are one claim.
+ */
+export const PAYOUT_NOTE_MIN_CHARS = 20;
+
+/** The route's refusal, and the sentence the panel's help text carries. */
+export const PAYOUT_NOTE_TOO_SHORT =
+  `Say in a sentence why no payout was recorded, in at least ${PAYOUT_NOTE_MIN_CHARS} characters, so the next person can see what was checked. Nothing was declared.`;
+
+export const payoutNoteIsASentence = (note: string | null | undefined): boolean =>
+  typeof note === "string" && note.trim().length >= PAYOUT_NOTE_MIN_CHARS;
