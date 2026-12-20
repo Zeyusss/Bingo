@@ -75,18 +75,36 @@ describe("the guards the refund sweep applies", () => {
     );
   });
 
-  it("asks the sweep with exactly those three guards and no fourth", () => {
-    // The whole where block, not one line of it: a guard added as a sibling condition
-    // beside the AND array changes rows the sweep skips and would leave the page behind,
-    // and a substring check on the AND line would not see it.
+  it("asks the sweep with exactly these four guards and no fifth", () => {
+    // The whole selector, not one line of it: a guard added as a sibling condition beside
+    // the AND array changes rows the sweep skips and would leave the page behind, and a
+    // substring check on the AND line would not see it.
+    //
+    // The four, and why each is here rather than in the queue: notAwaitingReconciliation
+    // is the dispute stamp - the bank is already pulling that money back; noCaseHoldsTheMoney
+    // is a case holding the money, which is the only path allowed to refund it;
+    // chargebackLossAbsentWhere is a loss the bank has already recorded, so a refund sent now
+    // pays the buyer twice; and handPayoutUndeclaredWhere (row 1442) is a person's declaration
+    // that the refund left by hand and was never recorded here - the same double pay from the
+    // other direction. The sweep sends unattended, so a row carrying any of them is a row a
+    // person has to look at before money moves again.
+    //
+    // Written out rather than compared against the helper the job calls: an assertion built
+    // from the code it checks cannot fail, and this one is the only record of what the four
+    // are. A fifth guard, or a fifth's absence, reds here.
     expect(jobCode).toContain(
       [
-        "      where: {",
-        "        status: 'Cancelled',",
-        "        refundStatus: { in: ['pending', 'unverified'] },",
-        "        updatedAt: { lt: checkAfter },",
-        "        AND: [notAwaitingReconciliation(), noCaseHoldsTheMoney(), chargebackLossAbsentWhere()],",
-        "      },",
+        "export const pendingRefundSweepWhere = (checkAfter: Date) => ({",
+        "  status: 'Cancelled',",
+        "  refundStatus: { in: ['pending', 'unverified'] },",
+        "  updatedAt: { lt: checkAfter },",
+        "  AND: [",
+        "    notAwaitingReconciliation(),",
+        "    noCaseHoldsTheMoney(),",
+        "    chargebackLossAbsentWhere(),",
+        "    handPayoutUndeclaredWhere(),",
+        "  ],",
+        "});",
       ].join("\n"),
     );
   });

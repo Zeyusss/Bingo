@@ -19,6 +19,7 @@ export {
   getAdminOrders,
   getRefundsNeedingAttention,
   getReconciliationQueue,
+  declareHandPayoutUnrecorded,
   settleManualOrderRefund,
   REFUND_QUEUE_LISTED_STATUSES,
   REFUND_QUEUE_STATUSES,

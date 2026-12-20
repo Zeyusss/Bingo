@@ -327,6 +327,42 @@ const SWEEP_PAGE = 50;
 // order that never carried a stamp has it absent, not null.
 const notAwaitingReconciliation = () => unset('needsReconciliationAt');
 
+/**
+ * An order a person has declared was paid by hand, outside this system (row 1442).
+ *
+ * The case lane keeps the same fact on `order_cases` for a decided case. A cancelled
+ * order has no case to keep it on, so the fact lives on the order and this is the one
+ * read of it that decides whether money may move.
+ *
+ * Absent and null both mean "never declared": a row written before the column existed
+ * carries neither, and must not be read as declared.
+ */
+const handPayoutUndeclaredWhere = () => ({
+  OR: [
+    { handPayoutUnrecordedDeclaredAt: null },
+    { handPayoutUnrecordedDeclaredAt: { isSet: false } },
+  ],
+});
+
+/**
+ * The rows the unattended refund sweep may act on (row 1442 and its neighbours).
+ *
+ * Exported so a case can assert the population rather than re-deriving it: these
+ * clauses are the whole of what stands between the sweep and a second payment, and a
+ * selector a test cannot read is a selector nobody checks.
+ */
+export const pendingRefundSweepWhere = (checkAfter: Date) => ({
+  status: 'Cancelled',
+  refundStatus: { in: ['pending', 'unverified'] },
+  updatedAt: { lt: checkAfter },
+  AND: [
+    notAwaitingReconciliation(),
+    noCaseHoldsTheMoney(),
+    chargebackLossAbsentWhere(),
+    handPayoutUndeclaredWhere(),
+  ],
+});
+
 const sweepPage = async (
   where: Record<string, any>,
   select: Record<string, any>,
@@ -1143,36 +1179,7 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
     const checkAfter = new Date(Date.now() - REFUND_CHECK_DELAY_MS);
 
     const pendingRefunds = await prisma.orders.findMany({
-      where: {
-        status: 'Cancelled',
-        // "unverified" is in the list on purpose: a provider nobody could read is a
-        // question to ask again, not a row to hand to a person. The two states the
-        // sweep must not act on the same way are told apart inside settlePendingRefund,
-        // which is where the provider is actually asked.
-        refundStatus: { in: ['pending', 'unverified'] },
-        updatedAt: { lt: checkAfter },
-        // A stamped order is one a person has to look at before it moves, and a
-        // dispute stamps every order of its payment (orders.ts:1199-1231). Paying
-        // a disputed refund unattended is the one thing that must not happen:
-        // the bank is already pulling that money back.
-        //
-        // A case that holds the money is the only path allowed to refund it.
-        // A cancelled order cannot normally also have a case open - the case
-        // route refuses a cancelled order and the cancel route refuses a frozen
-        // one - but this job refunds unattended, so it skips a held order
-        // instead of trusting the invariant.
-        //
-        // Both of these are OR clauses of their own - unset() returns one - so
-        // they go in an AND array. Spread side by side at the top level the
-        // second replaced the first, and the sweep kept paying stamped orders.
-        //
-        // The loss clause is here for the same reason as the stamp and it is not the
-        // same question: the stamp says a dispute has to be looked at, and the loss says
-        // the bank has already taken the money back. A refund queued after the close - by
-        // a cancellation - carries no stamp, so only this clause keeps the sweep from
-        // sending the buyer a payment they already have.
-        AND: [notAwaitingReconciliation(), noCaseHoldsTheMoney(), chargebackLossAbsentWhere()],
-      },
+      where: pendingRefundSweepWhere(checkAfter),
       // One projection, shared with the CLI: the amount a person still owes is the
       // cap less the money that has gone back, so a field dropped here prices the
       // row as though nothing had ever been refunded.

@@ -93,6 +93,9 @@ interface Order {
   shop?: { id?: string | null; name?: string | null } | null;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
+  // Row 1442: set when a person recorded that this order's refund was paid by hand and never
+  // recorded here. The sweep skips an order that carries it, and the control below disables.
+  handPayoutUnrecordedDeclaredAt?: string | null;
   // The refund state of the case on this order, from the admin detail read. The case is
   // where a refund recorded through it lives: a decision writes no order status
   // (case-decision.ts:936), so this is the only field that can say a case reads refunded
@@ -308,6 +311,9 @@ const Page = () => {
   const paid = order?.status === 'Paid' && !moneyCameBack && !refundOnRecord && !refundCaseWord;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
+  // The declaration below is a money record, so it waits on a code like every other one on
+  // this page, and the button stays disabled while it is in flight.
+  const [declaring, setDeclaring] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const router = useRouter();
@@ -328,6 +334,27 @@ const Page = () => {
     }
   };
 
+
+  // Row 1442: the unattended refund sweep pays a cancelled order whose refund a person
+  // already paid by hand, because nothing on the order says the hand payout happened. This is
+  // the only way to say it, and it is here rather than on the refunds queue because the
+  // operator learns it here, on the cancelled order they are looking at.
+  const handleDeclareHandPayout = async () => {
+    setDeclaring(true);
+    try {
+      await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(`/order/api/admin-declare-hand-payout/${order?.id}`, {})
+      );
+      await fetchOrder();
+      setToast({ message: "Recorded: the sweep will not pay this order again.", type: "success" });
+    } catch (err: any) {
+      // The route's own sentence, not a generic one: it refuses an order that has nothing
+      // pending, and an operator needs to read why rather than guess.
+      setToast({ message: err?.response?.data?.message || "Failed to record the declaration.", type: "error" });
+    } finally {
+      setDeclaring(false);
+    }
+  };
 
   const handleStatusChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newStatus = e.target.value;
@@ -452,9 +479,32 @@ const Page = () => {
                 // to a cancelled order and no route reopens one. It carries no
                 // "Update Delivery Status" heading either, for the same reason
                 // (row 1431).
-                <span data-testid="status-cancelled" className='text-sm text-gray-300'>
-                  Nothing on this screen can put it back.
-                </span>
+                <div className='flex flex-col gap-3'>
+                  <span data-testid="status-cancelled" className='text-sm text-gray-300'>
+                    Nothing on this screen can put it back.
+                  </span>
+                  {/* The one fact an operator can add to a cancelled order, and the only
+                      place they can add it (row 1442). It records that the refund was paid
+                      by hand and never recorded here, which is what keeps the unattended
+                      sweep from paying the buyer a second time. */}
+                  <button
+                    type="button"
+                    data-testid="declare-hand-payout"
+                    onClick={handleDeclareHandPayout}
+                    disabled={declaring || Boolean(order.handPayoutUnrecordedDeclaredAt)}
+                    className='self-start text-sm font-semibold text-white bg-orange-600 hover:bg-orange-700 disabled:bg-gray-700 disabled:text-gray-400 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-orange-400'
+                  >
+                    {declaring
+                      ? "Recording..."
+                      : order.handPayoutUnrecordedDeclaredAt
+                        ? "Hand payout already declared"
+                        : "Declare the refund was paid by hand"}
+                  </button>
+                  <span className='text-xs text-gray-400'>
+                    Use this when the buyer was refunded outside this system. It stops the
+                    automatic sweep from paying them again; it does not pay anyone.
+                  </span>
+                </div>
               ) : (
               <>
               <label htmlFor="status-select" className='text-sm font-semibold text-gray-300'>
