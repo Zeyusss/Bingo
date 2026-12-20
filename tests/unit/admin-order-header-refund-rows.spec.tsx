@@ -40,6 +40,10 @@ afterEach(() => {
 const order = (extra: any = {}) => ({
   id: "o1",
   status: "Paid",
+  // The fold the detail payload always carries. The status row prints this, not the column: a page
+  // that printed the column could say Paid on an order the admin list printed as Cancelled.
+  state: { status: "Paid" },
+  stateKnown: true,
   deliveryStatus: "Ordered",
   // The total differs from the refund so an assertion on "80.00 EGP" cannot pass on the
   // order's own total line instead of the refund row.
@@ -76,11 +80,12 @@ it("names both refund facts when the order carries a status and the money", asyn
   expect(screen.getByText("80.00 EGP committed, nothing settled")).toBeTruthy();
 });
 
-it("prints the order's stored status under a label that is not a payment claim", async () => {
-  // The card called this row "Payment Status" and printed `order.status`, which is the
-  // order's one status column: a refund does not move it, so a refunded order said Paid
-  // under a payment label while its Refund row said the money went back. The label now
-  // names the field it reads; the money is the Refund row's job.
+it("prints the order's status under a label that is not a payment claim", async () => {
+  // The card called this row "Payment Status" and printed `order.status`, the column: a refund does
+  // not move it, so a refunded order said Paid under a payment label while its Refund row said the
+  // money went back. The label now names the field it reads, and that field is the fold - the row
+  // prints `state.status`, so it cannot disagree with the admin list about the same order. The
+  // money is the Refund row's job.
   await renderHeader(order({ refundStatus: "refunded", refundedMinor: 8000 }));
   expect(screen.getByText("Order status:")).toBeTruthy();
   expect(screen.getByText("Paid")).toBeTruthy();

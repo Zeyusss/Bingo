@@ -50,6 +50,17 @@ interface Order {
   deliveryStatus: string;
   status: string;
   /**
+   * What state this order is in, derived from its own history, and whether that fold could be read
+   * at all. `state` is null for an order with no rows in the log yet, which is a different fact
+   * from a state this build does not recognise - `stateKnown` says which one the screen has.
+   *
+   * The status line reads `state.status`, not the column beside it. The column is what a writer
+   * last stored; the fold is what the order's own log says, and the admin orders list and the admin
+   * order detail are supposed to print the same word for the same order.
+   */
+  state?: { status?: string | null } | null;
+  stateKnown?: boolean;
+  /**
    * The receipt reminder, for the admin only: a delivered cash order that nobody confirmed
    * is the row an operator looks at when a buyer says they were never asked. The pair
    * distinguishes "reminded, no answer" from "the send failed, so nobody was reached" -
@@ -361,6 +372,12 @@ const Page = () => {
   // A cancelled order cannot move: the route refuses it whichever field carries
   // the word. Nothing here offers a way back - reviving a cancelled delivery is
   // an operator decision that does not exist yet (row 1419).
+  // The word this page prints for the order's status, and the only place it comes from: the fold
+  // when it could be read, and "Unknown" when it could not. Not `order.status` as a fallback - the
+  // column is what the disagreement is about, so printing it here would hide the rows this reads
+  // differently from the list.
+  const foldedStatus =
+    order.stateKnown && order.state?.status ? String(order.state.status) : "Unknown";
   const isCancelled =
     order.status === "Cancelled" || deliveryProgress.kind === "cancelled";
   // A stored value outside the vocabulary. The route can still take such an
@@ -509,19 +526,19 @@ const Page = () => {
                 </div>
               )}
               <div className="flex items-start gap-2">
-                {/* The label follows the field it reads. `order.status` is the order's one
-                    status column: the delivery ladder's steps and the payment words
-                    (Paid, Cancelled) live in it, and a refund does not move it - a
-                    refunded order still reads Paid there, which the card's own comment
-                    below says. Called "Payment Status" it read as a claim about the
-                    money, so a refunded order said Paid under it. The money is the
-                    Refund row's job, below, and this row says what the stored order
-                    status is. */}
+                {/* The label follows the field it reads, and that field is the fold. It used to be
+                    `order.status`, the column a writer last stored - so this page could print Paid
+                    on an order the admin orders list printed as Cancelled, two files apart, from
+                    the same database. The fold is derived from the order's own log and is what the
+                    list and the buyer's page already print.
+                    When the fold cannot be read the row says Unknown rather than falling back to
+                    the column: a fallback would print the stored value on exactly the rows that
+                    are already wrong, and hide the disagreement instead of showing it. */}
                 <span className='font-semibold text-gray-300'>Order status:</span>
                 {/* Green is the page's verdict on the money, so it follows the
                     same predicate as the label below: a refunded order still
                     reads Paid in the database and must not wear green. */}
-                <span className={`font-bold ${paid ? 'text-green-500' : 'text-yellow-400'}`}>{order.status}</span>
+                <span className={`font-bold ${paid ? 'text-green-500' : 'text-yellow-400'}`}>{foldedStatus}</span>
               </div>
               <div className="flex items-start gap-2">
                 {/* The line holds the order's total, so that is what it is called
