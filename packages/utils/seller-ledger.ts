@@ -25,6 +25,7 @@
 // What an order is worth is not decided here. `orderMoneyOf` already answers that
 // - net revenue after refunds, less the fee the order recorded - and this file
 // converts that answer to piastres so a float cannot round a wallet.
+import { formatDay } from "./date";
 import { orderMoneyOf } from "./order-money";
 import { isCashOnDelivery } from "./payment-method";
 
@@ -269,7 +270,7 @@ export const earningEntryFor = (
       ? `Order ${order.id} earned nothing after its coupon, so this is the platform fee it still owes`
       : cash
         ? `Cash remitted for order ${order.id}`
-        : `Order ${order.id} delivered, released ${availableAt.toISOString().slice(0, 10)}`,
+        : `Order ${order.id} delivered, released ${formatDay(availableAt)}`,
     idempotencyKey: earningKeyOf(order.id),
   };
 };

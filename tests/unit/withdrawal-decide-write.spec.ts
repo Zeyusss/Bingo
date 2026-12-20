@@ -567,6 +567,22 @@ describe("one transfer is one request", () => {
     expect(String(state.row.status)).toBe("approved");
   });
 
+  it("names the day the rail paid in the marketplace's zone, not the UTC day", async () => {
+    // 00:30 in Cairo on 10 December is 22:30 UTC on 9 December, and the sentence an admin reads to
+    // decide which request the rail actually paid named the wrong day for every payment recorded
+    // after local midnight - the two hours between midnight and the offset.
+    const justAfterMidnight = { id: "wd_other", payoutAt: new Date("2026-12-09T22:30:00.000Z") };
+    const { client } = fakeClient(approvedRow(), { rival: justAfterMidnight });
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(false);
+    const message = String((outcome as any).message);
+    expect(message).toContain("paid 10 Dec 2026");
+    expect(message).not.toContain("2026-12-09");
+  });
+
   it("still pays when the reference belongs to no other request", async () => {
     const { client, state } = fakeClient(approvedRow());
     const outcome = await decideWithdrawalById(

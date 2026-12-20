@@ -8,6 +8,7 @@
 // never counts, and a debit with no paid row is money taken twice on the next attempt.
 import prisma from "@packages/libs/prisma";
 import { formatEgp } from "@packages/utils/currency";
+import { formatDay } from "@packages/utils/date";
 import {
   LEDGER_DIRECTION,
   SELLER_ENTRY,
@@ -88,7 +89,7 @@ export const withdrawalLedgerKey = (id: string): string => `withdrawal:${id}`;
 const referenceTakenMessage = (reference: string, rival: Record<string, any> | null): string => {
   const paidAt = rival?.payoutAt ? new Date(rival.payoutAt) : null;
   const when =
-    paidAt && !Number.isNaN(paidAt.getTime()) ? `, paid ${paidAt.toISOString().slice(0, 10)}` : "";
+    paidAt && !Number.isNaN(paidAt.getTime()) ? `, paid ${formatDay(paidAt)}` : "";
   return (
     `The rail's reference ${reference} is already recorded on request ${String(rival?.id ?? "")}${when}. ` +
     "Nothing was recorded here and no debit was taken. One transfer pays one request: if the rail " +
