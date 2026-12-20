@@ -59,6 +59,8 @@ import { PAYMENT_LINE, paymentFiguresOf, paymentLineOf } from "../../packages/ut
 import { refundViewOf } from "../../apps/user-ui/src/shared/refund-status";
 
 const CREATED_AT = "2026-12-01T10:00:00Z";
+// How the buyer paid: the block prints it on every state now (row B), so it leads the list.
+const METHOD_LINE = "Payment method Credit Card";
 
 /**
  * A placed, paid order whose log holds `payment_settled` alone: the fold the buyer's route
@@ -131,7 +133,7 @@ it("does not tell a buyer they paid money that came back in full", async () => {
   await screen.findByTestId("status-block");
 
   const money = paragraphs("money-block");
-  expect(money).toEqual([
+  expect(money).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 500 EGP",
     `Refund: ${refundLineFor("refunded", "card", { moneyBack: true })}`,
@@ -152,7 +154,7 @@ it("leaves a part that came back to the partial sentence that already owns it", 
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([
+  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
     "Total Paid 500 EGP",
     `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
     partialRefundNote,
@@ -172,7 +174,9 @@ it("keeps Total Paid when the status and the settled figure disagree about a par
   await screen.findByTestId("status-block");
 
   const money = paragraphs("money-block");
-  expect(money[0]).toBe("Total Paid 500 EGP");
+  // The first line is the method now (row B); the figure this case is about follows it.
+  expect(money).toContain("Total Paid 500 EGP");
+  expect(money[0]).toBe(METHOD_LINE);
   expect(money).not.toContain("Refunded 150 EGP");
   expect(money).not.toContain("Order total 500 EGP");
 });
@@ -213,7 +217,7 @@ it("still says Total Paid while the refund has not come back", async () => {
   // No outstanding figure here: that label is chosen from the fold's money state, and this
   // row's fold says `paid`. What this case pins is the claim itself, which stays while the
   // money has not moved.
-  expect(paragraphs("money-block")).toEqual([
+  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
     "Total Paid 500 EGP",
     `Refund: ${refundLineFor("pending")}`,
     DATE_LINE,
@@ -226,7 +230,7 @@ it("leaves a paid order with no refund alone", async () => {
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual(["Total Paid 500 EGP", DATE_LINE]);
+  expect(paragraphs("money-block")).toEqual([METHOD_LINE, "Total Paid 500 EGP", DATE_LINE]);
 });
 
 // The two callers of `settledReachesTotal` still differ either side of it, deliberately: the
@@ -273,7 +277,7 @@ it("says whole when the status does, even with no settled figure sent", async ()
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([
+  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     // The third sentence: the column says the refund was issued, and no figure sizes it, so the
     // page says exactly that and points the buyer at their own bank. Not the completion sentence,
@@ -301,7 +305,7 @@ it("says whole when the log recorded the refund and the row lags behind it", asy
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([
+  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 500 EGP",
     DATE_LINE,
@@ -319,7 +323,7 @@ it("says a part came back when the status says refunded over a settled figure sh
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([
+  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
     "Total Paid 500 EGP",
     `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
     partialRefundNote,
@@ -338,7 +342,7 @@ describe("a partial that came back by hand carries no statement window", () => {
     render(<OrderPage />);
     await screen.findByTestId("status-block");
 
-    expect(paragraphs("money-block")).toEqual([
+    expect(paragraphs("money-block")).toEqual([METHOD_LINE,
       "Total Paid 500 EGP",
       `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
       DATE_LINE,
@@ -351,7 +355,7 @@ describe("a partial that came back by hand carries no statement window", () => {
     render(<OrderPage />);
     await screen.findByTestId("status-block");
 
-    expect(paragraphs("money-block")).toEqual([
+    expect(paragraphs("money-block")).toEqual([METHOD_LINE,
       "Total Paid 500 EGP",
       `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
       DATE_LINE,

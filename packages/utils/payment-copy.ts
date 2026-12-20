@@ -16,6 +16,7 @@ import { formatEgp, toMinorUnits } from "./currency";
 import type { DerivedOrderState } from "./order-state";
 import type { BuyerCaseState } from "./order-support";
 import { CASE_STATUSES } from "./case-status";
+import { isCashOnDelivery } from "./payment-method";
 import { settledReachesTotal } from "./refund-copy";
 
 /**
@@ -122,6 +123,28 @@ export const paymentLineKeyOf = (
   state: Parameters<typeof paymentLineEntryOf>[0],
   opts: Parameters<typeof paymentLineEntryOf>[1],
 ): string | null => paymentLineEntryOf(state, opts)?.key ?? null;
+
+/**
+ * How the buyer paid, in the words the money block prints on both of its branches.
+ *
+ * One owner because the block draws this line from two branches - the state branch, which has the
+ * order's log and prints the money sentence, and the no-state branch, which prints the status pair.
+ * They had drifted: the method line existed only in the second, so on every order the page serves
+ * with a log the buyer was never told how they paid, and a refunded order - where the money sentence
+ * is silent because there is nothing left for it to say - is simply where the absence became the
+ * only thing on the line (row B). The row was filed as a suppression defect because that is the
+ * state it was seen in; the suppression was never the cause.
+ *
+ * Cash keeps its own word. "Cash on Delivery" is what the buyer met at checkout, and a row whose
+ * method reads `cash` must not print the raw token beside it. What the buyer still has to hand over
+ * is a different fact and lives on the cash line, not here.
+ */
+export const PAYMENT_METHOD_LABEL = "Payment method";
+
+export const paymentMethodWordOf = (paymentMethod: string | null | undefined): string | null => {
+  if (!paymentMethod) return null;
+  return isCashOnDelivery(paymentMethod) ? "Cash on Delivery" : paymentMethod;
+};
 
 /**
  * The sentence and its identity, from one place: the two cannot disagree because the branch that
