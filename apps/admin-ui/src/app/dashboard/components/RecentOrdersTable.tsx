@@ -21,6 +21,10 @@ import Link from "next/link";
 import { Button } from "./ui/Button";
 import { formatDay } from "@packages/utils/date";
 import { orderReferenceOf } from "@packages/utils/order-number";
+// The colour of the word, decided once from the modules that own the vocabulary: the chip prints
+// the fold's word now, and the fold can say "Refund issued" or "Delivered", which the five-word
+// switch below used to colour as though nobody had thought about them.
+import { statusVariantOf } from "@packages/utils/order-status-variant";
 
 /** What the chip prints: the server's fold, or `Unknown` when it did not travel. */
 const orderStatusLabel = (order: { statusLabel?: string | null }): string =>
@@ -91,21 +95,6 @@ const RecentOrdersTable: React.FC = () => {
   }
 
   const orders = data?.orders || [];
-
-  const getStatusVariant = (status: string) => {
-    switch (status.toLowerCase()) {
-      case "paid":
-      case "completed":
-        return "success";
-      case "pending":
-        return "warning";
-      case "cancelled":
-      case "failed":
-        return "error";
-      default:
-        return "default";
-    }
-  };
 
   return (
     <Card className="h-full hover:shadow-lg transition-shadow duration-200">
@@ -183,7 +172,7 @@ const RecentOrdersTable: React.FC = () => {
                           the fold, and it is `Unknown` when the fold cannot answer - never the
                           column, because a fallback would hide the defect in the rows that are
                           already broken. */}
-                      <Badge variant={getStatusVariant(orderStatusLabel(order))}>
+                      <Badge variant={statusVariantOf(orderStatusLabel(order))}>
                         {orderStatusLabel(order)}
                       </Badge>
                     </td>
@@ -229,7 +218,7 @@ const RecentOrdersTable: React.FC = () => {
                     <span className="text-sm font-medium text-gray-900">
                       {orderReferenceOf(order)}
                     </span>
-                    <Badge variant={getStatusVariant(orderStatusLabel(order))} size="sm">
+                    <Badge variant={statusVariantOf(orderStatusLabel(order))} size="sm">
                       {orderStatusLabel(order)}
                     </Badge>
                   </div>
