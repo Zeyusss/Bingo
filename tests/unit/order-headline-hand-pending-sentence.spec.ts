@@ -199,6 +199,12 @@ describe("the headline carries the code of the sentence it renders", () => {
     // partial line already chosen. A fully discounted order is that shape and a 100% coupon makes
     // it real, so the case is written on purpose rather than arriving as a side effect of another
     // state: total 0, nothing refunded, and a fold that says partly_refunded.
+    //
+    // And this case is why row 2266's map is guarded on the refunded figure rather than on the
+    // state alone: `partly_refunded` with nothing refunded would otherwise print "Part of this
+    // order's payment has been refunded" to a buyer who has had no money back - the defect the
+    // cut removes, inverted. Expecting `refund_in_progress` here would have enshrined that false
+    // sentence in a case. The state itself is wrong on this shape, which is a separate row.
     const order = {
       status: "Paid",
       paymentMethod: "Credit Card",

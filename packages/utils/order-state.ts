@@ -317,6 +317,34 @@ export const MONEY_FACT_STATE_LIST = [
 export type MoneyFactState = (typeof MONEY_FACT_STATE_LIST)[number];
 
 /**
+ * What the stage line says on a placed order whose money is not the shop's any more.
+ *
+ * One entry per money fact state, keyed on the same tuple the union is built from, so a
+ * state added there is a missing entry here rather than a state that quietly takes the paid
+ * sentence (row 2266). `disputed` has no entry because the moneyOutcome arms answer it
+ * before this map is read; it is listed as absent on purpose rather than given a sentence
+ * this arm would never reach.
+ */
+export const REFUND_STATE_SENTENCE: Partial<Record<MoneyFactState, string>> = {
+  refund_pending:
+    "Your refund is being arranged, so the shop is not getting this order ready.",
+  refund_unverified:
+    "A refund for this order was sent and we could not confirm it, so the shop is not getting it ready.",
+  refund_manual:
+    "Your refund is not back yet, and our team has it. The shop is not getting this order ready.",
+  refunded: "This order's payment has been refunded, so the shop is not getting it ready.",
+  partly_refunded: "Part of this order's payment has been refunded.",
+};
+
+/**
+ * The refund states whose sentence claims money has already come back, and so is printed only when
+ * the refunded figure is above zero. The in-flight states are deliberately not here: "Your refund is
+ * being arranged" claims a refund started, which is true of a row that has not received the money
+ * yet, and requiring the figure would silence the sentence for exactly the buyers it is for.
+ */
+const REFUND_SENTENCE_NEEDS_MONEY = new Set<MoneyFactState>(["partly_refunded", "refunded"]);
+
+/**
  * The money states whose own sentence IS the failure sentence, `refundLineFor("failed")`.
  *
  * Empty today, and it is an allow-list rather than a check against MONEY_FACT_STATE_LIST
@@ -1539,15 +1567,34 @@ export const orderStatusView = (
         sentence =
           "Your bank has taken this payment back through a chargeback, so the shop does not have your money.";
         sentenceStatesChargeback = true;
+      } else if (
+        // A sentence that says money has come back is printed only when money has actually come
+        // back. The state alone is not enough: a zero-total order with nothing refunded is
+        // classified `partly_refunded` by the fold (a state bug, filed as its own row), and
+        // printing "Part of this order's payment has been refunded" to a buyer who has had nothing
+        // back is the same defect this change removes, inverted. The in-flight states are exempt:
+        // "Your refund is being arranged" claims a refund started, not money returned, and it is
+        // true of a row whose refund has not landed yet.
+        (REFUND_SENTENCE_NEEDS_MONEY.has(state.moneyState as MoneyFactState)
+          ? Math.max(0, Math.round(Number(state.refundedMinor || 0))) > 0
+          : true) && REFUND_STATE_SENTENCE[state.moneyState as MoneyFactState]
+      ) {
+        buyerUpdate = true;
+        // A refund state is not "the shop has your payment and is getting the order ready":
+        // that sentence is about a payment the shop holds for an order it is preparing, and on
+        // every state here the money is going back or has gone back (row 2266). This arm used
+        // to carry the paid sentence for all of them, on the argument that it was "at least
+        // true about the past" - which it is not, once the refund has been promised: a buyer
+        // waiting on cash read that the shop had their money and was preparing their order.
+        // `disputed` never reaches here: the moneyOutcome arms above answer it.
+        // The sentence each state gets says only what the state says, and the code is its own
+        // so the payment block's line is not suppressed by a stage line about a different fact.
+        key = "refund_in_progress";
+        sentence = REFUND_STATE_SENTENCE[state.moneyState as MoneyFactState] as string;
       } else if (state.moneyState !== "unpaid") {
         buyerUpdate = true;
-        // Any money state but unpaid, not only paid. A partly refunded order reached
-        // the arm below and was told "We will start on this order when the payment
-        // goes through" over money that had gone in and partly come back - a sentence
-        // about the future that the past had already contradicted. The paid sentence
-        // is at least true about the past, and it is the honest answer until these
-        // states get words of their own: `disputed` and `refund_pending` print it
-        // today, and their own copy belongs with the problems copy, not here.
+        // The states left are `paid` and the no-fact case: the shop does hold this payment
+        // and is getting the order ready.
         // The same sentence the payment block can print for a paid order, so it carries the same
         // code: the page suppresses one of the two by comparing codes, not copy.
         key = "paid_in_progress";
