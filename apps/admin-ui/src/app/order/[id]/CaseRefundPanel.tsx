@@ -1504,10 +1504,19 @@ export default function CaseRefundPanel({
         {/* The case's own log. The route has always returned it and nothing drew it, so
             an admin was told to "read what passed between the buyer and the seller" by a
             notice, and handed a screen that showed neither. */}
-        {events.length > 0 && (
-          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
-            <h3 className="text-sm font-semibold text-gray-200 mb-2">What has happened on this case</h3>
-            <ol className="space-y-2">
+        <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+          <h3 className="text-sm font-semibold text-gray-200 mb-2">What has happened on this case</h3>
+          {events.length === 0 ? (
+            // Row 1311's remaining half: an empty stream used to render nothing at all, so a case
+            // with no events and a case whose log this build cannot draw looked the same - an
+            // absence of a section. It says which it is instead. The read that fills this comes from
+            // the case route with the case itself, so "no events on record" is a fact about the
+            // case, not about a request that failed: a failed read never reaches this panel.
+            <p className="text-sm text-gray-400" data-testid="case-log-empty">
+              This case has no events on record. Nothing has been logged on it yet.
+            </p>
+          ) : (
+          <ol className="space-y-2">
               {events.map((event, index) => {
                 const closeReason = event.kind === "refund_settled"
                   ? event.reasonCode === "provider_refund"
@@ -1538,8 +1547,8 @@ export default function CaseRefundPanel({
                 );
               })}
             </ol>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Row 1302: the closes that pay nobody. Offered only while the case is still
             open - a decided case has its own control, reopen, and offering a second
