@@ -18,10 +18,20 @@
 // them wrong, and nothing in the code says which.
 //
 // So the question this asks is not "does a read look right" but "is the column one type".
-// Exit 0 means every row in every one of these columns is an ObjectId. Exit 1 lists the rows
-// that are not, by collection and by column, so a person can decide whether they are scratch
+// Exit 0 means every row in the seven reference columns is an ObjectId, and that every row whose own
+// `_id` is not one is recorded in scripts/objectid-unaddressable.baseline.json. Exit 1 lists the
+// rows that are not, by collection and by column, so a person can decide whether they are scratch
 // data to delete or a write path nobody knows about. It reads only.
+//
+// The two `_id` columns are acceptance-bearing and the other seven are not, because they are not
+// the same kind of fact. A string `userId`, `shopId`, `helpRequestId` or `orderId` is convertible
+// and must be a plain red. A string `_id` cannot be repaired by an update at all - the row cannot
+// be addressed as an ObjectId, so the repair is delete, reinsert and rewrite every row that refers
+// to it - and one such row is kept on purpose so this guard has a real instance to red against.
+// That row is accepted in the baseline the migration already uses, keyed by row id and one
+// directionally: more than recorded is a finding named by id, fewer is printed and not failed.
 import { PrismaClient } from "@prisma/client";
+import { DEFAULT_BASELINE, readBaseline, verdict, verdictLines } from "./objectid-unaddressable-baseline.mjs";
 
 const prisma = new PrismaClient();
 
@@ -42,6 +52,18 @@ const COLUMNS = [
   { collection: "orders", column: "_id", label: "orderNumber" },
   { collection: "order_cases", column: "_id", label: "status" },
 ];
+
+/**
+ * Whether a column is accepted by row id against the baseline rather than failed on sight.
+ *
+ * A named function because this is a decision about the table, not a property of a string: the case
+ * that pins it reads the whole table through `--columns` and compares the two lists, so a widening -
+ * `endsWith("Id")`, a hand-written list, `true` - changes the answer it prints and reds there. A
+ * predicate the case can only see as a substring can be widened past it: `column === "_id" ||
+ * column.endsWith("Id")` contains the substring the old case looked for and softens all seven
+ * reference columns, whose rows `idRows` never returns and `verdict` therefore passes with zero.
+ */
+export const isAcceptanceBearing = (column) => column === "_id";
 
 /** How many offending rows to name before the count is left to speak for the rest. */
 const SAMPLE = 10;
@@ -69,6 +91,40 @@ const offending = async (collection, column, label) => {
 };
 
 /**
+ * Every row whose own `_id` is not an ObjectId, in the shape the acceptance baseline compares.
+ *
+ * Not the SAMPLE-limited listing: acceptance is per row id, so a baseline decision cannot be made
+ * from the first ten rows of a collection. It is capped at 1000 rows per collection instead, which
+ * is a bound on a pathological database rather than a reading - the one this file was written
+ * against holds a single unaddressable row. A database past that cap is not silently accepted: the
+ * rows beyond it are simply not compared, so the cap is the reason a run could miss one, and the
+ * fix at that scale is a person looking, not a larger number here.
+ */
+const idRows = async (collection, label) => {
+  const answer = await prisma.$runCommandRaw({
+    aggregate: collection,
+    pipeline: [
+      { $match: { _id: { $not: { $type: "objectId" } } } },
+      { $project: { _id: 1, [label]: 1 } },
+      { $limit: 1000 },
+    ],
+    cursor: {},
+  });
+  // A reply without a batch is a read that did not happen, and an empty list here means "every row
+  // is addressable" - the pass this whole arm exists to withhold. It throws rather than returning
+  // nothing, so a broken read is a failure beside the column, not a clean database.
+  const batch = answer?.cursor?.firstBatch;
+  if (answer?.ok !== 1 || !Array.isArray(batch)) {
+    throw new Error("the aggregate answered without a batch of rows");
+  }
+  return batch.map((row) => ({
+    rowId: readable(row._id),
+    label: readable(row[label]),
+    collection,
+  }));
+};
+
+/**
  * The value as a person reads it.
  *
  * A raw command answers with Extended JSON, so an ObjectId arrives as `{ $oid: hex }` and a
@@ -87,6 +143,16 @@ const readable = (value) => {
 };
 
 const main = async () => {
+  // The routing, printed as the table it is, with no database: which columns are acceptance-bearing
+  // and which are not. This is what the unit case compares, so the decision is pinned as an answer
+  // over nine entries rather than as three strings in the source.
+  if (process.argv.includes("--columns")) {
+    console.log(
+      JSON.stringify(COLUMNS.map((entry) => ({ ...entry, acceptanceBearing: isAcceptanceBearing(entry.column) }))),
+    );
+    return 0;
+  }
+
   let failed = 0;
 
   for (const { collection, column, label } of COLUMNS) {
@@ -103,7 +169,8 @@ const main = async () => {
       continue;
     }
 
-    failed += 1;
+    const acceptanceBearing = isAcceptanceBearing(column);
+    if (!acceptanceBearing) failed += 1;
     const described = wrong.map((entry) => `${entry.n} ${readable(entry._id)}`).join(", ");
     console.error(`${collection}.${column}: ${total} rows, and ${described} - a read that filters on this column misses every row that is not an objectId, and answers cleanly while doing it.`);
     // The counts above are the finding; the rows are the detail. A read that fails here used to throw
@@ -120,13 +187,28 @@ const main = async () => {
     }
     const wrongTotal = wrong.reduce((sum, entry) => sum + Number(entry.n ?? 0), 0);
     if (wrongTotal > SAMPLE) console.error(`  ... and ${wrongTotal - SAMPLE} more.`);
+    if (acceptanceBearing) {
+      // One entry per row id, compared one directionally against the same file the migration uses:
+      // a row that is recorded is accepted and says so, a row that is not is a finding named by id.
+      // A read or a baseline that fails here is counted as a finding rather than thrown out of the
+      // loop, because the count above already measured this column and exit 2 would deny it.
+      try {
+        const outcome = verdict({ rows: await idRows(collection, label), baseline: readBaseline() });
+        for (const line of verdictLines(outcome, DEFAULT_BASELINE)) console.error(`  ${line}`);
+        if (outcome.code === 2) failed += 1;
+      } catch (error) {
+        const reason = String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error);
+        console.error(`  the rows could not be compared with ${DEFAULT_BASELINE} (${reason.slice(0, 200)}); read them by hand with this filter: ${column}`);
+        failed += 1;
+      }
+    }
   }
 
   if (failed === 0) {
-    console.log("Every column in this table holds ObjectIds, so no read that filters on one is missing a row.");
+    console.log(`Every column in this table holds ObjectIds, apart from the rows recorded in ${DEFAULT_BASELINE}, so no read that filters on one is missing a row.`);
     return 0;
   }
-  console.error(`${failed} of ${COLUMNS.length} columns hold rows that are not ObjectIds. Each row is either scratch data to delete or a write path this app does not have.`);
+  console.error(`${failed} of ${COLUMNS.length} columns hold rows that are not ObjectIds and are not accepted in ${DEFAULT_BASELINE}. Each row is either scratch data to delete or a write path this app does not have.`);
   return 1;
 };
 
