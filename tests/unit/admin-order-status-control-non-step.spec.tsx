@@ -146,7 +146,10 @@ describe("the admin order page's delivery control", () => {
     put.mockResolvedValue({ data: { success: true } });
     get.mockResolvedValue({ data: { order: order("Ordered") } });
     const select = document.getElementById("status-select") as HTMLSelectElement;
+    // The change is a question now: the recovery is sent by the confirm, not by the select.
     fireEvent.change(select, { target: { value: "Ordered" } });
+    expect(put).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByTestId("status-confirm-yes"));
     await screen.findByText("Status updated successfully!");
     expect(put).toHaveBeenCalledWith("/order/api/admin-update-status/order-1", {
       deliveryStatus: "Ordered",

@@ -379,8 +379,28 @@ const Page = () => {
     }
   };
 
-  const handleStatusChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
+  // The step the operator has asked for but not confirmed. A select commits on change, and on
+  // this control the next step can be Delivered - which writes `deliveredAt` and starts the
+  // seller's release clock in the same request - so a wheel over a focused select used to move a
+  // delivery and start paying a seller for goods that had not arrived. The change now asks first
+  // and the PUT is sent by the confirm, not by the select.
+  const [pendingStatus, setPendingStatus] = useState<string | null>(null);
+
+  const handleStatusChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newStatus = e.target.value;
+    if (!newStatus || newStatus === order?.deliveryStatus) return;
+    setPendingStatus(newStatus);
+  };
+
+  const cancelStatusChange = () => {
+    setPendingStatus(null);
+    // The select is showing the step nobody agreed to, so it goes back to the one the order is
+    // on. A controlled value would do this too, but the page keeps the element in a ref and
+    // writes its value on the refusal path already, so this is the same hand-off.
+    if (statusSelect.current) statusSelect.current.value = order?.deliveryStatus ?? '';
+  };
+
+  const commitStatusChange = async (newStatus: string) => {
     setUpdating(true);
     try {
       await withStepUp(stepUp.ensure, () =>
@@ -399,6 +419,7 @@ const Page = () => {
       if (statusSelect.current) statusSelect.current.value = order?.deliveryStatus ?? '';
     } finally {
       setUpdating(false);
+      setPendingStatus(null);
     }
   };
 
@@ -671,6 +692,38 @@ const Page = () => {
                   </option>
                 ))}
               </select>
+              {pendingStatus !== null && (
+                <div
+                  data-testid="status-confirm"
+                  className='flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3 rounded-md border border-amber-700/60 bg-amber-950/30 px-3 py-2'
+                >
+                  <span className='text-sm text-amber-200'>
+                    Move this order to {pendingStatus}?
+                    {pendingStatus === "Delivered" &&
+                      " That writes the delivery time, starts the seller's release clock and ends the buyer's window to report a problem. It cannot be undone from this screen."}
+                  </span>
+                  <div className='flex gap-2'>
+                    <button
+                      type="button"
+                      data-testid="status-confirm-yes"
+                      onClick={() => commitStatusChange(pendingStatus)}
+                      disabled={updating}
+                      className='rounded-md bg-amber-600 px-3 py-1 text-sm font-semibold text-gray-950 hover:bg-amber-500 disabled:opacity-60'
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="status-confirm-no"
+                      onClick={cancelStatusChange}
+                      disabled={updating}
+                      className='rounded-md border border-gray-600 px-3 py-1 text-sm text-gray-200 hover:border-gray-400 disabled:opacity-60'
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
               </>
               )}
               {unknownStatus !== null && (
