@@ -130,9 +130,11 @@ it("offers the button on the same paid row when the log has not ended", async ()
   expect(button()).toBeTruthy();
 });
 
-// Every state the refund vocabulary can put on a row. Each one is a status the route refuses
-// on, so each one is a button that would come back 409.
-it.each(REFUND_STATES)("hides the button on a row whose refund status is %s", async (status) => {
+// Every state the refund vocabulary can put on a row, except the one that produced no money.
+// Each one here is a status the route refuses on, so each one is a button that would come back
+// 409. `failed` is the exception and has its own case below (row 1462): the provider answered no,
+// or nothing was ever sent, so nothing moved and the cancel is the route that sends what is owed.
+it.each(REFUND_STATES.filter((status) => status !== "failed"))("hides the button on a row whose refund status is %s", async (status) => {
   // The predicate the route uses, asserted here so this case is about the shared rule rather
   // than about one screen's opinion of it.
   expect(refundStateRefusesCancel(status)).toBe(true);
@@ -146,6 +148,19 @@ it.each(REFUND_STATES)("hides the button on a row whose refund status is %s", as
   // rewording of the block. The subject of the case, the hidden button, is unchanged.
   await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
   expect(button()).toBeNull();
+});
+
+it("offers the button on a row whose last refund attempt failed", async () => {
+  // Row 1462. `failed` is the record of an attempt that produced no money - the provider said no,
+  // or nothing was ever sent - and the cancellation's own write replaces the state with "pending"
+  // and queues the refund that attempt left owing. Refusing it left a paid order the operator could
+  // not close while the buyer waited, so the button is offered and the route accepts it.
+  expect(refundStateRefusesCancel("failed")).toBe(false);
+
+  route(row({ refundStatus: "failed" }));
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+  expect(button()).toBeTruthy();
 });
 
 // The two shapes where money has already gone back and no status records it. Both are live:

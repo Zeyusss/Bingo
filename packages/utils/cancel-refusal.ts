@@ -10,9 +10,49 @@
 // So the card asks this question instead of naming kinds, and the route asks the same one. A
 // refund state that is set means the claim the cancel takes would overwrite it: the claim sets
 // refundStatus to "pending", a refund is issued, and on a dispute the bank takes the money back
-// too. That is why any non-null status refuses, not a list of the ones that look dangerous.
-export const refundStateRefusesCancel = (refundStatus: string | null | undefined): boolean =>
-  refundStatus != null;
+// too. That is why a state that could still move money, or one that already did, refuses - and
+// not a list of the ones that look dangerous.
+//
+// "failed" is the one state that is neither (row 1462). The refund paths write it when the
+// provider answered no, or when nothing was ever sent: an attempt that produced no money. A paid
+// order whose last attempt failed could not be cancelled at all - the door refused it as though a
+// refund were in the refund path, and the claim's own arm (`unset("refundStatus")`) matched only
+// an absent field, so the operator holding a row the buyer was waiting on had no way to close it.
+// The cancellation's own write replaces the state with "pending" and queues the refund this door
+// then performs, which is exactly what a failed attempt leaves owing.
+//
+// The list is of the states that produced nothing, not of the ones that refuse: a state nobody
+// has written yet refuses until someone says it is safe, which is the direction this question has
+// to fail in.
+export const REFUND_STATES_THAT_PRODUCED_NO_MONEY: ReadonlySet<string> = new Set(["failed"]);
+
+export const refundStateRefusesCancel = (refundStatus: string | null | undefined): boolean => {
+  // Absent is the only thing that passes without a word said. A stored empty string is a status
+  // nobody wrote and refuses: `Boolean(refundStatus)` answers false there, and the route would
+  // then cancel an order that carries a stored status and refund over it (the case in
+  // buyer-cancel-gate.spec.tsx pins this).
+  if (refundStatus === null || refundStatus === undefined) return false;
+  const state = String(refundStatus).trim().toLowerCase();
+  return !REFUND_STATES_THAT_PRODUCED_NO_MONEY.has(state);
+};
+
+/**
+ * The same rule as a filter, for the claim that cancels the order.
+ *
+ * The cancellation's shared arms asked `unset("refundStatus")`, which matches null and absent
+ * only - so the door above and the write below disagreed about a `failed` row the moment the door
+ * started admitting one, and the claim would have refused it with nothing said. One rule, two
+ * readers, including the reader that writes.
+ *
+ * An unknown state is left out of the OR on purpose: it refuses here as it refuses above.
+ */
+export const refundStateAllowsCancelWhere = () => ({
+  OR: [
+    { refundStatus: null },
+    { refundStatus: { isSet: false } },
+    ...[...REFUND_STATES_THAT_PRODUCED_NO_MONEY].map((state) => ({ refundStatus: state })),
+  ],
+});
 
 /**
  * Whether money has already gone back on this order, in the columns or in its own log.
