@@ -1,7 +1,6 @@
 // The queue's table, as a plain component so it can be rendered and read
 // without a browser: the page fetches, this draws.
 
-import React from "react";
 import Link from "next/link";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "../../../utils/format-currency";

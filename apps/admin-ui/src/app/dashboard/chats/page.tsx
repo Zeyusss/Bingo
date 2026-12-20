@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { clampPage } from "@packages/utils/list-page";
 import { messageBody, UNSHOWABLE } from "@packages/utils/message-content";

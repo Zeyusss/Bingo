@@ -19,7 +19,7 @@
 // first. Re-sorting one page in the browser would make page 2 disagree with page 1,
 // so the row shows both times instead and the header says which order this is.
 
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { orderReferenceOf } from "@packages/utils/order-number";

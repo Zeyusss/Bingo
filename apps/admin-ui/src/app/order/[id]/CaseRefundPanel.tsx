@@ -1,5 +1,5 @@
 'use client'
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Image from "next/image";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
