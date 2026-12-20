@@ -815,10 +815,19 @@ export const settlePendingRefund = async (
         orderId: order.id,
         kind: 'refund_unverified',
         actorType: 'system',
-        // The transition, named so a second one is a different key: the stateVersion is monotonic
-        // per event, so a row that somehow left "unverified" and came back would append a second
-        // event instead of colliding with the first and being silently dropped as a duplicate.
-        discriminator: `pending-to-unverified:${order.stateVersion ?? 0}`,
+        // The transition, named so a second one is a different key: the version is monotonic per
+        // event, so a row that somehow left "unverified" and came back would append a second event
+        // instead of colliding with the first and being silently dropped as a duplicate.
+        //
+        // The number comes from the row the writer reads inside this write, through `position`, and
+        // not from the sweep's own `order`. An earlier version built the key by hand out of
+        // `order.stateVersion` and was corrected against a measurement: the sweep reads a row, then
+        // spends a provider call, and writes afterwards, so the number it remembers is one the row
+        // may already have left. The key then named a version the row was never at - a log recording
+        // a transition from a position that does not exist - and it is also the key a pass at the
+        // row's real version would need, so one of the two is dropped as a duplicate.
+        discriminator: "pending-to-unverified",
+        position: "rowVersion",
         at: new Date(now),
         data: { amountMinor: owedMinor },
       },

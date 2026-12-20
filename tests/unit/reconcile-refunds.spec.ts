@@ -1283,11 +1283,33 @@ describe("an unverified refund", () => {
         orderId: "order-1",
         kind: "refund_unverified",
         actorType: "system",
-        idempotencyKey: "refund_unverified:order-1:pending-to-unverified:7",
+        // The key names the version the writer read inside the write (`makeDeps` answers
+        // `stateVersion: 2`), not the 7 the sweep's own `order` carries: the number in this key is
+        // the row's position, and the sweep's is a memory that a provider call can outlive.
+        idempotencyKey: "refund_unverified:order-1:pending-to-unverified:v2",
       }),
     );
     // The write must not be a "manual" one: that is the state a person settles from.
     expect(statusWrites(deps).some((w: any) => w.data.refundStatus === "manual")).toBe(false);
+  });
+
+  it("names the row's version, not the one the sweep read, so a stale read cannot key a position the row never had", async () => {
+    // The sweep reads the row, spends a provider call, and writes afterwards, so the number it
+    // remembers is one the row may have left. Two sweeps that read different versions of the same
+    // row and write to the same row must build the same key: the key is the position the fact lands
+    // at. Built from the caller's read instead, the second sweep writes a second event for one
+    // transition - or, on the row's real version, collides with a key that describes a position the
+    // row was never at.
+    const keyFrom = async (readVersion: number) => {
+      const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+      await settlePendingRefund(makeOrder({ stateVersion: readVersion }), deps);
+      const created = (deps.prisma.order_events.create as jest.Mock).mock.calls[0]?.[0]?.data;
+      return created?.idempotencyKey;
+    };
+
+    // `makeDeps` answers the writer's own read with `stateVersion: 2` in both runs.
+    expect(await keyFrom(3)).toBe("refund_unverified:order-1:pending-to-unverified:v2");
+    expect(await keyFrom(7)).toBe("refund_unverified:order-1:pending-to-unverified:v2");
   });
 
   it("carries an operator sentence that names the action and never instructs a payment", async () => {
@@ -1589,7 +1611,7 @@ describe("the unverified transition commits as one unit", () => {
     await expect(
       recordOrderEventIn(
         handle,
-        { orderId: "order-1", kind: "refund_unverified", actorType: "system", discriminator: "pending-to-unverified:7" },
+        { orderId: "order-1", kind: "refund_unverified", actorType: "system", discriminator: "pending-to-unverified" },
         { where: { id: "order-1" }, data: {} },
       ),
     ).rejects.toThrow(/neither a Prisma client nor an interactive transaction/);
