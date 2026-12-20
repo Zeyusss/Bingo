@@ -9,7 +9,7 @@
 // `$ifNull`, and the typed update no longer writes `stateVersion` at all. A change that put the
 // increment back would leave every unit suite green if only the outcome were asserted, because a
 // double's `updateMany` never computes anything - which is how the null write survived this long.
-import { advanceVersion, recordOrderEvent } from "../../apps/order-service/src/utils/order-events";
+import { advanceVersion, recordOrderEvent, recordOrderEventOnly } from "../../apps/order-service/src/utils/order-events";
 import { rawCommandDouble } from "../helpers/raw-command";
 
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
@@ -126,5 +126,48 @@ describe("the number the version write reports back", () => {
     const { db } = fakeDb({ raw });
 
     await expect(advanceVersion(db, orderId, 7)).resolves.toBe(7);
+  });
+});
+
+describe("the transaction the write belongs to", () => {
+  // The guard is at the call site because of what happens when it is not: on a root client the claim
+  // `updateMany` commits - the columns, the projection and `lastEventAt` - and only then does the
+  // version write refuse, so the event row is never appended and the order is ahead of its log with
+  // nothing saying why. These cases pin that a refusal writes NOTHING, which is the whole difference
+  // between a refusal and a half-write, and the first of them reds on `updateMany` if the guard goes.
+  const rootDb = () => {
+    const orders = {
+      findUnique: jest.fn(async () => ({ stateVersion: 1, stateProjection: null, lastEventAt: null })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    };
+    const orderEvents = {
+      findUnique: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    };
+    return { db: { orders, order_events: orderEvents } as any, orders, orderEvents };
+  };
+
+  it("refuses a root client before the claim, so the row does not move without its event", async () => {
+    const { db, orders, orderEvents } = rootDb();
+
+    // The message names this writer, so a case cannot pass on the version write's refusal instead.
+    await expect(recordOrderEvent(db, event, projection)).rejects.toThrow(/recordOrderEvent was called with a client that is not an interactive transaction/);
+
+    // The claim is the write that would have committed on its own. It is never made.
+    expect(orders.updateMany).not.toHaveBeenCalled();
+    expect(orderEvents.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a root client in the writer that appends without claiming", async () => {
+    const { db, orderEvents } = rootDb();
+
+    // Named, not just "not an interactive transaction": without this guard the refusal that arrives
+    // is advanceVersion's, and an assertion on the outcome alone would pass on the wrong one.
+    await expect(recordOrderEventOnly(db, event)).rejects.toThrow(/recordOrderEventOnly was called with a client that is not an interactive transaction/);
+
+    // Its append runs before the version move, so without the guard the event row lands and the
+    // version refuses - the mirror of the case above, on the other writer.
+    expect(orderEvents.create).not.toHaveBeenCalled();
   });
 });

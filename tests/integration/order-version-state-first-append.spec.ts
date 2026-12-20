@@ -10,8 +10,12 @@
 // These cases are the two entries into that state, because they arrive by different routes and a
 // fixture built from a row the schema allows would only ever show one of them: an absent field (a row
 // written before the column existed) and an explicit BSON null (a row the old increment left behind).
-// Each is run twice - straight through the writer, and inside the transaction the call sites use -
-// because the incident was in the transactional path.
+// The transactional pair is the shape every call site takes, and it is the half that proves the
+// version move: a row with no version comes out of the write holding one. The direct pair asks the
+// same question from the other side, and it now asserts a refusal BEFORE anything is written -
+// the writer's guard runs at its call site, ahead of the claim, so a root client cannot commit the
+// column the caller asked for and then fail the version. Until that guard moved, this file pinned
+// the opposite: the claim landed and only the version write refused.
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import { PrismaClient } from "@prisma/client";
 import { recordOrderEvent, withOrderEvent } from "../../apps/order-service/src/utils/order-events";
@@ -48,13 +52,11 @@ const row = async (id: string) => {
   return answer?.cursor?.firstBatch?.[0] ?? null;
 };
 
-// The writer now refuses a handle that is not an interactive transaction, so the straight-through
-// pair this file used to run asserts the refusal instead. It is the same question asked from the
-// other side: the incident was a version that moved on a client whose event committed separately,
-// and what the code does about that now is decline to move the version at all. The transactional
-// pair below is the positive half, and it is the half the call sites actually take.
+// The writer refuses a handle that is not an interactive transaction, and it refuses it at the call
+// site - before the claim. So the straight-through pair asserts a refusal with nothing written:
+// not the column, not the projection, not the timestamp, not the event row.
 for (const shape of ["absent", "null"] as const) {
-  it(`a direct append on a row whose stateVersion is ${shape} is refused, and the row keeps no version`, async () => {
+  it(`a direct append on a row whose stateVersion is ${shape} is refused before anything is written`, async () => {
     const id = shape === "absent" ? "0123456789abcdef01234a01" : "0123456789abcdef01234a02";
     await seed(id, shape);
     const before = await row(id);
@@ -66,18 +68,15 @@ for (const shape of ["absent", "null"] as const) {
         { orderId: id, kind: "packed", actorType: "seller", discriminator: `probe-${id}`, at: new Date("2026-12-15T10:00:00Z") } as any,
         { where: { id }, data: { deliveryStatus: "Packed" } },
       ),
-    ).rejects.toThrow(/not an interactive transaction/);
+    ).rejects.toThrow(/recordOrderEvent was called with a client that is not an interactive transaction/);
     const after = await row(id);
-    // The version did not move and no event was appended. The column write the caller asked for did
-    // land, and that is the point rather than an accident: this call had no transaction to roll it
-    // back, which is exactly the state the refusal exists to stop being the normal case.
+    // Nothing was written. The guard runs before the claim, so the column the caller asked for did
+    // not land either - the half-write this case used to pin as the behaviour, and the reason the
+    // guard moved. A refusal that still commits the claim is the defect, not a smaller version of it.
     expect(after.stateVersion ?? null).toBeNull();
-    // The third of the damage, and the one a person would see: the writer claims the column at
-    // order-events.ts:444 and only then calls advanceVersion at :486, so on a root client the status
-    // the caller asked for is committed before the refusal arrives. Pinned here because the comment
-    // above states it and a refusal moved earlier in the writer would make the sentence false with
-    // nothing red.
-    expect(after.deliveryStatus).toBe("Packed");
+    expect(after.deliveryStatus ?? null).toBeNull();
+    expect(after.stateProjection ?? null).toBeNull();
+    expect(after.lastEventAt ?? null).toBeNull();
     const events: any = await raw({ find: "order_events", filter: { orderId: id }, limit: 5 });
     expect((events?.cursor?.firstBatch ?? []).length).toBe(0);
   });
