@@ -116,3 +116,29 @@ it("counts the sentence after trimming, so padding around a short note does not 
   expect(r.status).toHaveBeenCalledWith(400);
   expect(updateMany).not.toHaveBeenCalled();
 });
+
+// The boundary, not the neighbourhood. Every case above tests a short note against a long one, and
+// all of them stay green if the number moves: they say "three is too few" and "twenty-three is
+// enough", which is true at 30 as well. These two pin the value itself - nineteen characters is
+// refused and twenty is accepted - so raising the constant to 30 reds here rather than quietly
+// tightening the rule on people, and the cut that does it has to say so in its own body.
+it("refuses a nineteen-character note, one character under the rule", async () => {
+  const note = "no payout at Stripe"; // nineteen: one under
+  expect(note.length).toBe(19);
+  const r = res();
+  await declarePayoutNotRecorded(req({ note }), r);
+
+  expect(r.status).toHaveBeenCalledWith(400);
+  expect(r.json.mock.calls[0][0].message).toBe(PAYOUT_NOTE_TOO_SHORT);
+  expect(updateMany).not.toHaveBeenCalled();
+});
+
+it("accepts the same note with one more character", async () => {
+  const note = "no payout at Stripe."; // twenty: exactly the rule
+  expect(note.length).toBe(20);
+  const r = res();
+  await declarePayoutNotRecorded(req({ note }), r);
+
+  expect(r.status).toHaveBeenCalledWith(200);
+  expect(updateMany.mock.calls[0][0].data.handPayoutUnrecordedNote).toBe(note);
+});
