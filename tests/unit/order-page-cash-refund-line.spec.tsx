@@ -416,3 +416,47 @@ it("keeps the failure caveat on an order whose payload carries a state", async (
   // And the failure under it, exactly once.
   expect(screen.queryAllByText(/did not go through/)).toHaveLength(1);
 });
+
+// The headline's code, and why the page needs it. On every order the service answered, the headline
+// arrived with its sentence and no code, so the block's comparison against it was "not comparable"
+// and the page printed both statements - the same fact twice, one copy without the figure.
+//
+// This is the pair that pins the instrument: the payload carries the headline's code, and the
+// sentence it duplicates stands down. Remove `key` from the payload below and both print again,
+// which is the pre-cut page.
+it("stands the headline's cash sentence down when the payload carries its code", async () => {
+  route(
+    {
+      ...cashOrder,
+      status: "Pending",
+      state: {
+        status: "Pending",
+        deliveryStatus: "Processing",
+        moneyState: "unpaid",
+        headline: "placed",
+        paymentTerms: "cod",
+        problemOpen: false,
+        problemResolved: false,
+        caseOpen: false,
+        refundedMinor: 0,
+        unknownKinds: [],
+      },
+      orderHeadline: {
+        label: "Order placed",
+        sentence: "You pay when it arrives.",
+        buyerUpdate: true,
+        key: "cash_instruction",
+      },
+    },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByTestId("money-block")).toBeTruthy());
+  // The block's own copy, which carries the figure.
+  expect(screen.getByText(/You'll pay 500 EGP in cash on delivery\./)).toBeTruthy();
+  // One voice for one fact: the block's copy carries the figure, so the headline's copy - the same
+  // fact without it - is suppressed by the comparison the code makes possible.
+  expect(screen.queryByText("You pay when it arrives.")).toBeNull();
+});
