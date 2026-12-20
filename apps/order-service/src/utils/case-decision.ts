@@ -3123,6 +3123,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               amountMinor: check.amountMinor,
               orderTotalMinor: orderTotalMinorOf(order.total),
               moneyMoved: true,
+              // The marker's question, asked the same way the arm above asks it. `moneySettled`
+              // absent follows `moneyMoved`, so leaving it out here made the retry count a pending
+              // refund as settled money - the figure every hand payout is priced against - on the
+              // one path that had not been told the two questions apart. The fallback is what made
+              // the omission silent: it reads correctly on every caller that passes the flag and
+              // wrongly on the one that forgets.
+              moneySettled: moneySettledByStatus(refundStatus),
               // The same identity as the arm above: this is the retry of the same decision, and a
               // retry that recorded the money without its id would leave the failure arm unable to
               // find it.
