@@ -67,11 +67,16 @@ export async function resolveCouponFromDb(
   // route keeps the row when orders still name it, which is what makes a retired row
   // reachable at checkout at all; without this guard that row still priced a new cart,
   // while the seller's list hid it and the eight-code cap stopped counting it - the
-  // shop reading one code lighter while the code still worked. The same sentence the
-  // expiry arm speaks, because to a buyer the two are the same fact: the code is not
-  // one they can use.
+  // shop reading one code lighter while the code still worked.
+  //
+  // Not the not-found sentence (row 2136). "Coupon code isn't valid!" is true of a code
+  // that never existed and false of one the seller withdrew: the first is the buyer's
+  // typing, the second is not their mistake at all, and telling them they got it wrong
+  // points them at re-typing rather than at asking the shop. This sentence says what is
+  // true on both readings - the code is not one they can use now - and says nothing about
+  // who retired it, so it cannot read as an accusation.
   if (discount.deactivatedAt != null) {
-    throw new ValidationError("Coupon code isn't valid!");
+    throw new ValidationError("This coupon code is no longer available.");
   }
 
   if (discount.expiresAt && discount.expiresAt.getTime() <= Date.now()) {
