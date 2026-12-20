@@ -102,6 +102,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
+      # Pinned, because nothing here set it and the job inherited whatever the runner image had.
+      # `RangeError: Incorrect locale information provided` is what Intl throws when it resolves a
+      # default locale it cannot parse, and the admin UI asks for the default on purpose -
+      # `new Intl.DateTimeFormat(undefined, ...)` and bare `toLocaleString()` format for whoever is
+      # looking, which is right in a real browser and cannot be right if the runner has no locale.
+      # Fourteen ui-flows failures between 17:55Z and 20:13Z on 2026-12-20, interleaved with
+      # successes on master and on pull request heads - the same job, the same kind of tree - is what
+      # ruled out the diff and a single image change, and left the environment. This is the fix for
+      # the environment; the UI code stays as it is, and a hard-coded locale there would trade a CI
+      # flake for a product that formats money in the wrong convention for its users.
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
       DATABASE_URL: mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true
       REDIS_DATABASE_URL: redis://localhost:6379
       SMTP_HOST: localhost
@@ -341,6 +353,15 @@ jobs:
             }
             console.log("the browser Playwright expects is on disk");
           '
+
+      # The locale the job actually has, printed before the flows run. The failure this step was
+      # added for had no assertion of ours in its log - the browser threw on locale before a case
+      # ran - so the next one of that shape shows the locale in the log instead of needing a hunt
+      # through the run's environment.
+      - name: Say which locale this runner has
+        run: |
+          echo "LANG=${LANG:-<unset>} LC_ALL=${LC_ALL:-<unset>} LANGUAGE=${LANGUAGE:-<unset>}"
+          node -e 'console.log("node default locale:", Intl.DateTimeFormat().resolvedOptions().locale)'
 
       - name: Run browser click flows (fails the job when a flow breaks)
         run: node tests/ui/click-flows.mjs
