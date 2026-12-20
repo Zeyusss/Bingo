@@ -644,7 +644,7 @@ describe("whether withdrawals are open", () => {
     expect(WITHDRAWALS_OPEN).toBe(false);
     expect(withdrawalAvailabilityRefusal()).toBe(WITHDRAWALS_CLOSED_REASON);
     expect(WITHDRAWALS_CLOSED_REASON).toBe(
-      "Withdrawals aren't open yet. The wallet shows the balance we've recorded so far. That amount may change as refunds and bank disputes are posted. No withdrawal was requested and no money was held for this request.",
+      "Withdrawals aren't open yet. The wallet shows the balance we've recorded so far. No withdrawal was requested and no money was held for this request.",
     );
     expect(withdrawalAvailabilityRefusal(true)).toBeNull();
   });

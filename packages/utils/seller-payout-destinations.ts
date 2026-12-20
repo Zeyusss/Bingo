@@ -509,17 +509,22 @@ export const currencyRefusal = (type: unknown, currency: unknown): string | null
 /**
  * Whether a seller can request a withdrawal at all.
  *
- * False until the wallet's debits are written when a refund settles or a chargeback
- * opens: every figure the wallet reports is an upper bound today, so a withdrawable
- * amount built on it would offer money that may already be gone, and a pending
- * withdrawal row is a promise that the money is being held. One constant, read by the
- * wallet read and by the withdrawal request, so the two cannot disagree about whether
- * withdrawals exist.
+ * False, and it is closed on the owner's decision rather than on a defect in the wallet.
+ * The reason this comment used to give was that the debits were not written when a refund
+ * settles or a chargeback opens, so every figure the wallet reported was an upper bound.
+ * That is no longer true, and it was already false when it was written: the settled-in-full
+ * webhook arm and the pending-refund sweep both call `syncSellerLedgerInTransaction` inside
+ * the transaction that moves the status, and a dispute opening writes the ledger at
+ * `chargeback-order-writes.ts:449`. Row 1856 records the correction.
+ *
+ * What stays true is the shape: one constant, read by the wallet read and by the withdrawal
+ * request, so the two cannot disagree about whether withdrawals exist. Opening it is a code
+ * change and a deploy, which is why it is the owner's call and not a cut.
  */
 export const WITHDRAWALS_OPEN = false;
 
 export const WITHDRAWALS_CLOSED_REASON =
-  "Withdrawals aren't open yet. The wallet shows the balance we've recorded so far. That amount may change as refunds and bank disputes are posted. No withdrawal was requested and no money was held for this request.";
+  "Withdrawals aren't open yet. The wallet shows the balance we've recorded so far. No withdrawal was requested and no money was held for this request.";
 
 export const withdrawalAvailabilityRefusal = (
   open: boolean = WITHDRAWALS_OPEN,
