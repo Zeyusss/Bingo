@@ -225,7 +225,12 @@ describe("the local gate and CI run the same steps", () => {
     // run. It goes through a guard script, because npm ci runs before the source
     // exists in Dockerfile.service and a bare `prisma generate` fails the install
     // there - the guard is pinned in postinstall-prisma.spec.ts.
-    expect(pkg.scripts.postinstall).toBe("node scripts/postinstall.js");
+    // The pre-push spec check installs from the same postinstall, because npm runs it once
+    // per install and a hook that is only documented is a hook nobody has. Exact equality
+    // is kept so the next thing appended here has to be named rather than slipped in.
+    expect(pkg.scripts.postinstall).toBe(
+      "node scripts/postinstall.js && node scripts/install-pre-push.mjs",
+    );
     expect(read("scripts/postinstall.js")).toContain('"generate"');
   });
 
