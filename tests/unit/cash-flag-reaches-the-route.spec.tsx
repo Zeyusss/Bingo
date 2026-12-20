@@ -10,6 +10,8 @@
 // is replaced by a stub that prints the prop it was handed, and the page is rendered twice - once
 // with ENABLE_COD=false and once with it unset. A wrapper that forgets the prop, or passes a
 // literal, fails here rather than shipping a cash button on a deploy that refuses cash.
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -65,6 +67,23 @@ describe("the deploy's cash switch reaches the route", () => {
     // and a screen that read it the other way would hide a method checkout takes.
     expect(renderWith(undefined, Page)).toContain(`${name}:true`);
     expect(renderWith("true", Page)).toContain(`${name}:true`);
+  });
+
+  it("gates the checkout page's cash block on the flag, not only the prop it is handed", () => {
+    // The wiring above proves the prop arrives. This pins the other half the row names: that the
+    // checkout page's own cash button is behind it, so a deploy with cash off renders no button to
+    // press. A source assertion rather than a render, and labelled as one: CheckoutClient needs a
+    // session id, a cart and three network reads before it draws anything, so a render case here
+    // would be a harness proving the harness. The assertion still reds on the change that matters -
+    // drop `cashEnabled &&` from the condition and the cash block renders on every deploy.
+    const source = fs.readFileSync(
+      path.join(__dirname, "../../apps/user-ui/src/app/(routes)/checkout/CheckoutClient.tsx"),
+      "utf8",
+    );
+    expect(source).toMatch(/\{!checkoutClosed && cashEnabled && \(/);
+    // And the button it guards is the cash one, by its handler rather than by its label.
+    const block = source.slice(source.indexOf("{!checkoutClosed && cashEnabled && ("));
+    expect(block.slice(0, 1200)).toContain("placeCashOnDeliveryOrder");
   });
 
   it("is the route that reads the switch, not the body", () => {
