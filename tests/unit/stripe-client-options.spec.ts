@@ -77,12 +77,43 @@ it("still uses the real API with NODE_ENV unset and no host", () => {
 // one fails the check rather than quietly widening the window.
 const root = join(__dirname, "../..");
 const read = (file: string) => readFileSync(join(root, file), "utf8");
-// Counts the literal `await stripe.` in a slice. A provider call made inside a
-// Promise.all, or hidden behind a helper that returns a promise, is invisible to
-// this, so the counts below are a floor on the calls a path makes rather than a
-// proof of all of them: keep provider calls awaited directly here and the count
-// stays honest.
-const awaitedStripeCalls = (src: string) => (src.match(/await stripe\./g) ?? []).length;
+// Counts an awaited provider call in a slice, in either spelling the tree uses:
+// `await stripe.` where the client is a module-level constant, and
+// `await stripe().` where it is built on first use, which is what
+// processRefund does now so that importing it cannot fail without a key. Both
+// spellings count the same, so the bound below is unchanged by which one a call
+// site uses. A provider call made inside a Promise.all, or hidden behind a
+// helper that returns a promise, is invisible to this, so the counts below are a
+// floor on the calls a path makes rather than a proof of all of them: keep
+// provider calls awaited directly here and the count stays honest.
+const awaitedStripeCalls = (src: string) => (src.match(/await stripe(?:\(\))?\./g) ?? []).length;
+
+// The bound is only worth having if the counter can be broken. These three fix
+// that the accessor spelling is counted, that the bare spelling still is, and
+// that one more call of either kind moves the count - so the expectations below
+// cannot pass by the counter having stopped matching anything.
+it("counts a provider call in either spelling, and one more call moves the count", () => {
+  expect(awaitedStripeCalls("await stripe.refunds.create(x);")).toBe(1);
+  expect(awaitedStripeCalls("await stripe().refunds.create(x);")).toBe(1);
+  expect(awaitedStripeCalls("await stripe().refunds.create(x); await stripe.refunds.list();")).toBe(2);
+  expect(awaitedStripeCalls("await stripe().refunds.create(x); await stripe().refunds.list();")).toBe(2);
+});
+
+// A keyless process is the case the deferred construction exists for: the SDK
+// refuses an absent key at construction, so a module-level client turns every
+// import of orders.ts into a failure - which is exactly what CI measured on four
+// suites that never talk to Stripe. The client is therefore built on first use,
+// and this fixes both halves: construction without a key really does throw, and
+// processRefund no longer constructs one at import.
+it("builds the provider client on first use, because construction without a key throws", () => {
+  const Stripe = require("stripe");
+  expect(() => new Stripe(undefined as unknown as string, stripeClientOptions())).toThrow(
+    /apiKey|authenticator/i
+  );
+  const src = read("apps/order-service/src/utils/processRefund.ts");
+  expect(src).not.toMatch(/\nconst stripe = new Stripe\(/);
+  expect(src).toMatch(/const stripe = \(\): Stripe =>/);
+});
 
 it("bounds the provider calls each path actually makes inside the window it must fit", () => {
   delete process.env.STRIPE_API_HOST;
