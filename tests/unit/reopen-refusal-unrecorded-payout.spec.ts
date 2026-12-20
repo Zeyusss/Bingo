@@ -10,6 +10,8 @@
 // What is tested here is the arm and the sentence it answers with. The declaration route and
 // the panel control are the exits that keep the refusal from being a dead end; the route is
 // covered in `declare-payout-not-recorded.spec.ts`.
+const { orderCasesAggregateDouble } = require("../helpers/order-cases-double");
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { findFirst: jest.fn(async () => null), update: jest.fn(), updateMany: jest.fn() },
@@ -87,22 +89,12 @@ const clientWith = (rows: any[]) => ({
     // answers that pipeline against the rows it was given and nothing else: a fake that returned
     // its fixture regardless of the match would let the string-row case below pass on a read that
     // never looked, which is the failure this cut is about.
-    aggregateRaw: jest.fn(async ({ pipeline }: any) => {
-      const arms = pipeline?.[0]?.$match?.orderId?.$in;
-      if (!Array.isArray(arms)) {
-        throw new Error(`order_cases.aggregateRaw: not the both-types read: ${JSON.stringify(pipeline)}`);
-      }
-      const wants = arms.map((value: any) =>
-        value && typeof value === "object" && "$oid" in value ? String(value.$oid) : String(value),
-      );
-      return rows
-        .filter((row: any) => {
-          const value = row.orderId;
-          const plain = value && typeof value === "object" && "$oid" in value ? String(value.$oid) : String(value);
-          return wants.includes(plain);
-        })
-        .map((row: any) => ({ ...row, _id: { $oid: row.id } }));
-    }),
+    // One shared double, so the next change to the read is one edit rather than three
+    // (tests/helpers/order-cases-double.ts). It answers `readOrderCases`'s both-types pipeline
+    // against the rows it was given and nothing else: a fake that returned its fixture regardless
+    // of the match would let the string-row case below pass on a read that never looked, which is
+    // the failure this cut is about.
+    aggregateRaw: orderCasesAggregateDouble(rows),
   },
   orders: { findUnique: jest.fn(async () => ({ ...cleanOrder })) },
   withdrawal_requests: { findMany: jest.fn(async () => []) },
