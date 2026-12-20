@@ -264,6 +264,27 @@ jobs:
           set -o pipefail
           npm run test:integration -- --runInBand 2>&1 | tee /tmp/ci-logs/integration.log
 
+      # The only execution that proves the backfill spec's cleanup works. Its afterAll would not
+      # fail if it were removed: in one run every assertion passes either way, because the count it
+      # protects ("plan: 2 to write") is taken against the whole collection, and those rows are the
+      # ones the run seeded. A second run in the same database is what tells a cleaned database from
+      # a dirty one - with the cleanup gone, the second run plans 4 and the spec reds. So the second
+      # run is not redundant, and deleting it removes the only test of that half.
+      #
+      # Its own database rather than the one the suite above shares: this spec counts rows in the
+      # whole collection, so any other spec seeding orders into the same database breaks it
+      # whatever the cleanup does. The spec's own assertions are the check; this step only runs it
+      # twice and lets them speak.
+      - name: The backfill spec twice in one database
+        env:
+          MONGO_TEST_URL: mongodb://localhost:27017/bingo_backfill_twice_test?replicaSet=rs0&directConnection=true
+        run: |
+          set -euo pipefail
+          for run in 1 2; do
+            echo "--- backfill spec, run $run of 2"
+            npm run test:integration -- --runInBand tests/integration/chargeback-open-backfill-apply.spec.ts
+          done
+
       - name: Build services
         run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
 
