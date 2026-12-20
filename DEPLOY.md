@@ -236,11 +236,19 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
    Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean.
 
+   A row whose own `_id` is not an ObjectId is the one shape the schema cannot take back: nothing can address that
+   row by one, so the repair is delete, reinsert and rewrite every row that refers to it. Those two columns are
+   therefore accepted by row id rather than failed on sight - the guard compares them against
+   `scripts/objectid-unaddressable.baseline.json`, the same file the migration reads, and exits 1 only for a row
+   that is not recorded there. A recorded row this database has never seen is printed and does not fail. The seven
+   reference columns are not affected by that: a string in one of them is still a plain failure.
+
    After any hand-seed or restore, run it before the next deploy - that is the moment a row arrives that no writer in this app produced.
 
    When it does name rows, `migrate-string-objectids.mjs` makes them agree with the schema: it reports first, converts on `--apply` with each original value recorded in `objectid_migration_backups`, puts them back on `--revert`, and leaves alone any row whose referenced document does not exist - a dangling string made well-typed is worse than one that is obviously wrong. It also leaves alone a row whose own `_id` is not an ObjectId, since nothing can address that row by one, and it exits 2 when such a row is not listed in `scripts/objectid-unaddressable.baseline.json` - the file that records the rows a person has read and accepted, so a new instance of the shape fails the run and the accepted one does not. `scripts/objectid-unaddressable-baseline.mjs` is that comparison on its own, which is how it is tested without a database.
 
-   It covers `order_events.orderId`, `order_cases.orderId`, `orders.userId` and `orders.shopId`. Each offending row is printed with the value a person recognises it by - an order id stored as a plain string prints as the string, such as `orderId ORD-1113` - so a reader can tell scratch data to delete from a write path this app does not have. It reads only, and it takes its connection from `DATABASE_URL` in the environment like the other checks here.
+   It covers `order_events.orderId`, `order_cases.orderId`, `orders.userId`, `orders.shopId`, `order_cases.userId`,
+   `order_cases.shopId`, `order_cases.helpRequestId`, `orders._id` and `order_cases._id`. Each offending row is printed with the value a person recognises it by - an order id stored as a plain string prints as the string, such as `orderId ORD-1113` - so a reader can tell scratch data to delete from a write path this app does not have. It reads only, and it takes its connection from `DATABASE_URL` in the environment like the other checks here.
 
 11. Email addresses, which are identifiers and are now read and written in one normalised form (`packages/utils/email.ts`: trimmed and lowercased). Every login lookup normalises before it queries, so a row stored with a capital or a trailing space is an account the lookup stops finding - which is why this check comes before that change reaches a database, not after. It reads only:
 
