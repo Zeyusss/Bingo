@@ -437,6 +437,9 @@ describe("clearing an unattributed refund", () => {
     expect(settled[0].data).toMatchObject({
       amountMinor: 30_00,
       caseId: "case-1",
+      // Null because this drift row names no refund - the shape every row stamped before the column
+      // existed has. The cases below carry the id when the row names one, and the log then says the
+      // same thing the movement does.
       refundKey: null,
     });
     // The case's own identity for this attribution, so it cannot collide with a decision's, a
@@ -623,10 +626,23 @@ describe("clearing an unattributed refund", () => {
     const markerWrite = tx.orders.updateMany.mock.calls
       .map((c: any[]) => c[0])
       .find((args: any) => args?.data?.refundSettledMinor);
-    expect(markerWrite.data.refundSettledMovements.push[0].refundId).toBe("re_1");
+    const movement = markerWrite.data.refundSettledMovements.push[0];
+    expect(movement.refundId).toBe("re_1");
     // The drift key still goes to its own list, and the provider id is still not in the settled ids:
     // this route counts an episode, and the id rides the movement that names the money.
     expect(markerWrite.data.refundSettledIds).toBeUndefined();
+    // The order's own log says the same thing the movement does. It wrote a null here whatever the
+    // row named, under a comment claiming the route never names a refund - so the log and the marker
+    // disagreed about which refund an attribution was, and the next reader was told the identity did
+    // not exist on this path.
+    // The log and the movement name the SAME refund. They are two records of one attribution, and a
+    // case that asserts each in isolation is how they came to disagree: the movement carried the id
+    // while the event wrote a null under a comment saying this route never names a refund.
+    const settledEvent = tx.order_events.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data?.kind === "refund_settled");
+    expect(settledEvent).toHaveLength(1);
+    expect(settledEvent[0].data.refundKey).toBe(movement.refundId);
   });
 
   it("leaves the movement id-less when the payment row names two refunds it cannot tell apart", async () => {
@@ -660,7 +676,14 @@ describe("clearing an unattributed refund", () => {
     const markerWrite = tx.orders.updateMany.mock.calls
       .map((c: any[]) => c[0])
       .find((args: any) => args?.data?.refundSettledMinor);
-    expect(markerWrite.data.refundSettledMovements.push[0].refundId).toBeNull();
+    const movement = markerWrite.data.refundSettledMovements.push[0];
+    expect(movement.refundId).toBeNull();
+    // And the log names none either, for the same reason and by the same comparison: two refunds are
+    // not one identity, so neither record picks one.
+    const settledEvent = tx.order_events.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data?.kind === "refund_settled");
+    expect(settledEvent[0].data.refundKey).toBe(movement.refundId);
   });
 
   it("names the second refund on a payment whose first one this order already counts", async () => {
