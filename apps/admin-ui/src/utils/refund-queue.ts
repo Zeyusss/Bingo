@@ -77,6 +77,11 @@ export interface RefundQueueRow {
     | "confirm_provider_first"
     | "confirm_provider_only"
     | "close_chargeback_loss"
+    // A figure a person typed on a row with no status. Its own kind because the job is its own:
+    // nothing was attempted at the provider for this figure and no case owns it - someone read the
+    // row and priced what it still owes - so the row must not borrow either of the two sentences
+    // that say a provider refund was or was not attempted.
+    | "settle_person_priced"
     | null;
   /**
    * The figure the bank took, on the one row whose only job left is to record it (row 1298).
@@ -206,7 +211,9 @@ export const settleConfirmText = (
  * person to work out which they are doing from the note underneath.
  */
 export const settleActionLabel = (kind?: RefundQueueRow["settleKind"]): string =>
-  kind === "pay_by_hand"
+  kind === "settle_person_priced"
+    ? "Record the hand payout"
+    : kind === "pay_by_hand"
     ? "Record a hand payout"
     : kind === "confirm_provider_first"
       ? "Confirm, then record it"
@@ -385,6 +392,13 @@ export function refundReason(order: RefundQueueRow): string {
     // Cash on delivery: no provider refund was ever attempted, so this row must not
     // borrow the words of one that was refused. What it says is what happened.
     return "This order was paid cash on delivery, so no provider refund was attempted. Refund the buyer by hand, then record it here.";
+  }
+  if (order.settleKind === "settle_person_priced") {
+    // The figure is on the row and the amount cell prints it. What the cell cannot say is who put
+    // it there: a number the code computed from the order and a number a person typed are the same
+    // digits, and only one of them is a claim about what the buyer is owed rather than an
+    // arithmetic over what the order says.
+    return "A person recorded this amount as what the order still owes, so it is a figure someone entered rather than one the payment provider reports. Pay it by hand, then record the reference here.";
   }
   if (order.settleKind === "confirm_provider_first") {
     // Two writers park a row here and neither knows what the provider did: a refund
