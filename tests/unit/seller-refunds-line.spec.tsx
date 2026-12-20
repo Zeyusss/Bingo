@@ -111,7 +111,8 @@ describe("the revenue card names the refunds", () => {
     // sentence for a weaker one, which is what this case exists to catch.
     expect(visibleText(html)).toContain("Your earnings");
     expect(visibleText(html)).toContain("1,000.00 EGP");
-    expect(visibleText(html)).toContain("net of 400.00 EGP in refunds and chargebacks, before fees");
+    // Refunds only: this fixture carries no chargeback loss (row 1366).
+    expect(visibleText(html)).toContain("net of 400.00 EGP in refunds, before fees");
   });
 
   it("claims no amount when nothing came back, and keeps the gross figure off the headline", () => {

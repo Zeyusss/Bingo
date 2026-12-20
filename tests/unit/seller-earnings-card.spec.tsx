@@ -98,7 +98,9 @@ it("says the figure is below zero when refunds and losses came out of more than 
   render(<MetricsOverview wallet={WALLET} />);
 
   expect(text()).toContain("below zero");
-  expect(text()).toContain("refunds and chargebacks of 400.00 EGP");
+  // The sentence names refunds over a refunds figure now (row 1366); the chargeback deduction
+  // is named by its own row on this card, which the case below asserts.
+  expect(text()).toContain("400.00 EGP in refunds came out of more than this shop earned here");
 });
 
 it("names no refunds on a figure that is below zero without any", () => {

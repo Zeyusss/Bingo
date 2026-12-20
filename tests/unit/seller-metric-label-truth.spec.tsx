@@ -111,7 +111,9 @@ describe("the earnings card names the figure it leads with, and the one it does 
 
     expect(text).toContain("Sales 2,700.00 EGP");
     expect(text).toContain("before fees: 2,300.00 EGP of revenue");
-    expect(text).toContain("net of 400.00 EGP in refunds and chargebacks, before fees");
+    // The sentence names refunds over a refunds figure now (row 1366), and this fixture
+    // carries no chargeback loss, so nothing else is named.
+    expect(text).toContain("net of 400.00 EGP in refunds, before fees");
   });
 
   it("explains a figure below zero instead of printing it bare", () => {
@@ -160,7 +162,10 @@ describe("the deduction is not called refunds when part of it is a chargeback lo
     const result: any = await fetchShopStats("seller-1");
 
     expect(result.totalRevenue).toBe(1550);
-    expect(result.refundsTotal).toBe(300);
+    // 200.00 went back to buyers; the other 100.00 is a decided chargeback loss and is its own
+    // figure now (row 1366). The old 300.00 was gross minus revenue, which counted both as refunds.
+    expect(result.refundsTotal).toBe(200);
+    expect(result.lossesTotal).toBe(100);
 
     const text = render(result);
 
@@ -168,9 +173,9 @@ describe("the deduction is not called refunds when part of it is a chargeback lo
     // says the fee and the recorded chargebacks were deducted from it, which is true of a
     // deduction that is 200.00 refunded and 100.00 taken by a bank.
     expect(text).toContain("before fees: 1,550.00 EGP of revenue");
-    // 300.00 is gross minus revenue on this fixture: 200.00 refunded and 100.00 taken by a
-    // bank, and the sentence names the whole deduction rather than calling it all refunds.
-    expect(text).toContain("net of 300.00 EGP in refunds and chargebacks, before fees");
+    // The two causes are named apart with their own amounts: 200.00 refunded and 100.00 taken by
+    // a bank, and the sentence says which is which rather than calling the whole deduction refunds.
+    expect(text).toContain("net of 200.00 EGP in refunds and 100.00 EGP in chargeback losses, before fees");
     expect(text).not.toContain("net of 300.00 EGP refunds");
   });
 });
