@@ -51,7 +51,17 @@ export type RefundSentenceParts = Readonly<{ body: string; clause: string }>;
  * Where each whole-order sentence puts its window. The clause always begins at one of these
  * separators, and it is always the last one before the window.
  */
-const WAITING_CLAUSE_STARTS = [", which can take", ", and it can take", "; it can take", ", it can take"] as const;
+const WAITING_CLAUSE_STARTS = [
+  ", which can take",
+  ", and it can take",
+  "; it can take",
+  ", it can take",
+  // The part-refund note names its subject, so the window is its own clause with no comma before
+  // it: "The 200.00 EGP that has been refunded can take ...". Without this start the split finds no
+  // separator, returns the whole sentence as clause with an empty body, and the buyer's row loses
+  // the sentence it was supposed to bound.
+  " can take",
+] as const;
 
 /**
  * The sentence in its two parts, or null when it names no window.
