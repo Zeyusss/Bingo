@@ -61,17 +61,24 @@ describe("typecheck-changed-specs", () => {
     // the reason the spec's own type-check cannot be trusted - and the line has to say so.
     const elsewhere = BASELINE.errors.find((entry: BaselineEntry) => entry.file === UNTOUCHED);
     const errors = parse(line(elsewhere.file, elsewhere.code, elsewhere.message));
-    const { added, scoped, outside } = verdict({ changed: [CHANGED], errors, baseline: BASELINE });
+    const { added, scoped, outside, outsideErrors } = verdict({ changed: [CHANGED], errors, baseline: BASELINE });
     expect(added).toEqual([]);
     expect(outside).toBe(1);
+    // The errors themselves ride the verdict, not only their number: the line below prints them.
+    expect(outsideErrors.map((entry: BaselineEntry) => entry.file)).toEqual([elsewhere.file]);
 
-    const printed = verdictLine({ changedCount: 1, scopedCount: scoped.length, outside });
+    const printed = verdictLine({ changedCount: 1, scopedCount: scoped.length, outside, outsideErrors });
     expect(printed).not.toContain("clean");
     expect(printed).toContain("no error in a changed file");
-    expect(printed).toContain("1 error(s) in file(s) the changed specs import were not compared");
+    expect(printed).toContain("1 error(s) in files this change did not touch");
+    // And the file is NAMED, with the code, so the reader can tell its own work from the narrowed
+    // config's debt without opening anything. A count with no file is what made three lanes spend a
+    // round on a line none of them caused.
+    expect(printed).toContain(`NOT IN THIS CHANGE  ${elsewhere.file}(12)`);
 
     // And a run with nothing outside still says clean, so the word keeps its meaning.
     expect(verdictLine({ changedCount: 1, scopedCount: 0, outside: 0 })).toContain("clean:");
+    expect(verdictLine({ changedCount: 1, scopedCount: 0, outside: 0 })).not.toContain("NOT IN THIS CHANGE");
   });
 
   it("drops an error in a file the branch did not change, and counts it", () => {

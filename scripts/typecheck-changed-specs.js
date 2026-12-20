@@ -175,7 +175,11 @@ const verdict = ({ changed, errors, baseline }) => {
   const inScope = new Set(changed);
   const scoped = errors.filter((error) => inScope.has(error.file));
   const { added } = compare(scoped, baseline);
-  return { added, scoped, outside: errors.length - scoped.length };
+  // The errors themselves, not only how many there are. A lane that reads a count it cannot
+  // attribute has to spend a round finding out whether the file was its own, which is the cost this
+  // line exists to remove: three lanes did that on one line of one file.
+  const outsideErrors = errors.filter((error) => !inScope.has(error.file));
+  return { added, scoped, outside: outsideErrors.length, outsideErrors };
 };
 
 const loadBaseline = () => {
@@ -195,12 +199,32 @@ const loadBaseline = () => {
 // because failing on that debt would block every pull request. What it may not do is call itself
 // clean: a run whose only errors were in an imported file read as a pass, and that is how a cut
 // carrying a real TS2339 in the page its spec imports was signed.
-const verdictLine = ({ changedCount, scopedCount, outside }) => {
+/**
+ * What the run says, in the words a lane needs to act on without asking anything.
+ *
+ * The out-of-scope errors are printed, one per line, each labelled with the one fact that decides
+ * whether the lane has to do something: this file is not in the change. A count alone ("2 error(s)
+ * in file(s) the changed specs import were not compared") says a number without saying which file,
+ * so the reader cannot tell its own work from the narrowed config's debt - and the honest response
+ * to that is to go and find out, which is the round this is meant to save.
+ *
+ * The label is deliberately a sentence rather than a token: it reads as "not yours" to a person and
+ * carries no meaning a machine parses, so nothing downstream can start depending on it.
+ */
+const verdictLine = ({ changedCount, scopedCount, outside, outsideErrors = [] }) => {
   const compared = scopedCount === 0
     ? "no error in a changed file"
     : `${scopedCount} error(s) in changed file(s), every one recorded by the baseline`;
   if (outside > 0) {
-    return `${compared}; ${outside} error(s) in file(s) the changed specs import were not compared`;
+    const lines = [
+      `${compared}; ${outside} error(s) in files this change did not touch, which are not counted and not this change's to fix:`,
+      ...outsideErrors.map(
+        // `file(line)` and not a column: the parser reads the line and the code, and a column it
+        // never captured would print as `undefined` in the one line a person reads.
+        (error) => `  NOT IN THIS CHANGE  ${error.file}(${error.line})  ${error.code} ${error.message}`,
+      ),
+    ];
+    return lines.join("\n");
   }
   return `clean: ${changedCount} spec file(s), ${scopedCount === 0 ? "no error reported" : `${scopedCount} error(s) reported, every one recorded by the baseline`}`;
 };
@@ -240,13 +264,13 @@ const main = () => {
     throw new CannotRun("the compiler reported errors (exit 2) and printed no error line, so there is nothing to compare. Run it alone, with --max-old-space-size=2048.");
   }
 
-  const { added, scoped, outside } = verdict({ changed, errors, baseline: loadBaseline() });
+  const { added, scoped, outside, outsideErrors } = verdict({ changed, errors, baseline: loadBaseline() });
 
   // Errors in files the changed specs import are counted, never compared - the same stance the
   // whole-tree check takes about files outside the spec scopes. The verdict line carries the count
   // so the number is visible rather than silently dropped, and so the run cannot read as a pass.
   if (added.length === 0) {
-    console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside }));
+    console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside, outsideErrors }));
     return 0;
   }
   for (const entry of added) {
