@@ -520,12 +520,12 @@ const Page = () => {
             {(order.deliveryConfirmReminderSentAt || order.deliveryConfirmReminderAttemptedAt) && (
               // One line, and only when there is something to say. The sent stamp is the
               // reminder that reached the buyer; the attempt without it is a send that failed,
-              // which is the row where the order still auto-confirms at day seven on the
-              // attempt - so an operator reading it knows the buyer was never asked.
+              // which is the row that now waits instead of auto-confirming at day seven - so an
+              // operator reading it knows the buyer was never asked and the order needs a person.
               <p className="mb-6 text-sm text-gray-300" data-testid="receipt-reminder-state">
                 {order.deliveryConfirmReminderSentAt
                   ? `Receipt reminder sent ${formatMoment(order.deliveryConfirmReminderSentAt)}.`
-                  : `Receipt reminder attempted ${formatMoment(order.deliveryConfirmReminderAttemptedAt!)} and the send failed, so the buyer was not reached. The order still auto-confirms on the attempt.`}
+                  : `Receipt reminder attempted ${formatMoment(order.deliveryConfirmReminderAttemptedAt!)} and the send failed, so the buyer was not reached. The order does not auto-confirm until a reminder reaches them, so it waits for a person.`}
               </p>
             )}
             <div className="flex flex-col sm:flex-row items-center gap-4">

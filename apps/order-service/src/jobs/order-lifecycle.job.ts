@@ -1005,9 +1005,10 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
     let confirmed = 0;
     let reminded = 0;
     let failed = 0;
-    // Orders confirmed with an attempt on record and no reminder ever sent: the figure this
-    // row exists to make answerable, because it is the class a buyer is reached on only by a
-    // failed attempt.
+    // Orders confirmed with an attempt on record and no reminder ever sent. The confirm arm
+    // requires the sent stamp, so this can only be non-zero if that gate stops reading it -
+    // it is the tripwire for exactly the regression this cut closed, and it rides the run's
+    // details where the admin cron page shows it.
     let confirmedUnasked = 0;
     for (const order of candidates) {
       const step = receiptConfirmStep(order, now);
@@ -1064,10 +1065,10 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
           } catch (notifyError) {
             // The send failed. The reminder stamp is still not written, so the next run
             // sends it again - but the attempt is recorded, because otherwise the only
-            // record of "we tried to ask" is a log line, and an order whose send fails for a
-            // reason specific to its row would wait forever for a buyer nobody reached.
-            // The attempt is what lets the day-7 confirm proceed; it is not a claim that the
-            // buyer was told.
+            // record of "we tried to ask" is a log line. The attempt is a record and not a
+            // gate: an order whose send keeps failing does not auto-confirm, because a failed
+            // send is not an asking (receipt-confirm-step.ts), so it waits with this row
+            // visible on the admin's page and the run recorded Failed.
             await prisma.orders.updateMany({
               where: { id: order.id, AND: [unset('deliveryConfirmReminderAttemptedAt')] },
               data: { deliveryConfirmReminderAttemptedAt: new Date() },

@@ -8,7 +8,7 @@
 //
 // What the pair distinguishes is the point: a sent stamp with no answer is a buyer who was
 // asked and did not reply; an attempt with no stamp is a send that failed, which is the row
-// where the order still auto-confirms on the attempt and the buyer was never reached.
+// that now waits rather than auto-confirming, and the buyer was never reached.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,

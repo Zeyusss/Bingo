@@ -1,10 +1,13 @@
 // What the receipt sweep does with a delivered order, one decision at a time.
 //
-// The case that matters is the fourth one: an order past the auto-confirm window whose
-// reminder was sent and whose attempt column is null. That is every order reminded before
-// the column existed, so it is the common case rather than an edge, and it is the case that
-// breaks the moment someone simplifies the gate to "attempt not null". Its mutation is the
-// one to keep: the simplified gate must red exactly it.
+// Two cases carry the behaviour. The first is the one this cut changed: an order past the
+// window whose only send FAILED. The attempt column is written by the failing send, so the
+// earlier gate read it as "we asked them" and confirmed a buyer nobody reached; the gate is
+// now the sent stamp, and this case is what reds if anything reads the attempt again.
+//
+// The other is the legacy common case: an order past the window whose reminder was sent and
+// whose attempt column is null - every order reminded before the column existed. It must
+// still confirm, so the gate cannot be simplified to "sent stamp and attempt".
 import {
   RECEIPT_AUTO_CONFIRM_AFTER_MS,
   RECEIPT_REMINDER_AFTER_MS,
@@ -16,15 +19,34 @@ const NOW = new Date("2026-12-12T10:00:00Z").getTime();
 const deliveredDaysAgo = (days: number) => new Date(NOW - days * DAY);
 
 describe("receiptConfirmStep", () => {
-  it("confirms a row past the window that recorded an attempt, even with no reminder sent", () => {
-    // The fix's whole point: the attempt is enough, so an order whose reminder could not be
-    // delivered is not stuck forever waiting for a buyer who was never reached.
+  it("does not confirm a row whose only send failed, and asks it again", () => {
+    // The attempt column is written by a send that failed, so it says the opposite of "the
+    // buyer was asked". Reading it as an asking confirmed a buyer nobody reached and closed
+    // their delivery-dispute route on it. This row now waits, and the reminder arm asks again
+    // on every run - a transient failure recovers by itself.
     expect(
       receiptConfirmStep(
         { deliveredAt: deliveredDaysAgo(8), deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(3) },
         NOW,
       ),
-    ).toBe("confirm");
+    ).toBe("remind");
+  });
+
+  it("does not confirm a failed send even when the cash is recorded and the window has passed", () => {
+    // The money case: cash recorded is the other half of the confirm gate, and a recorded
+    // remittance is exactly when a seller's earning exists and the release clock would start.
+    // An unasked buyer is still not a reason to start it.
+    expect(
+      receiptConfirmStep(
+        {
+          deliveredAt: deliveredDaysAgo(9),
+          deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(4),
+          paymentMethod: "Cash on Delivery",
+          cashRemittedAt: deliveredDaysAgo(2),
+        },
+        NOW,
+      ),
+    ).toBe("remind");
   });
 
   it("confirms a row past the window that was reminded, even with no attempt recorded", () => {
@@ -142,11 +164,12 @@ describe("receiptConfirmStep", () => {
     ).toBe("remind");
   });
 
-  it("confirms the same cash order once its cash is recorded", () => {
+  it("confirms the same cash order once its cash is recorded and the buyer was asked", () => {
     expect(
       receiptConfirmStep(
         {
           deliveredAt: deliveredDaysAgo(8),
+          deliveryConfirmReminderSentAt: deliveredDaysAgo(6),
           deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(6),
           paymentMethod: "Cash on Delivery",
           cashRemittedAt: deliveredDaysAgo(2),
@@ -156,11 +179,12 @@ describe("receiptConfirmStep", () => {
     ).toBe("confirm");
   });
 
-  it("leaves a card order alone: it has no cash to record and confirms on the attempt", () => {
+  it("leaves a card order alone: it has no cash to record and confirms once the buyer was asked", () => {
     expect(
       receiptConfirmStep(
         {
           deliveredAt: deliveredDaysAgo(8),
+          deliveryConfirmReminderSentAt: deliveredDaysAgo(6),
           deliveryConfirmReminderAttemptedAt: deliveredDaysAgo(6),
           paymentMethod: "Card payment (Stripe)",
         },
