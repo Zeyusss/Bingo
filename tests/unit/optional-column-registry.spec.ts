@@ -12,13 +12,13 @@
 // the set I was looking at" - and the number read as the other one. This spec asks the tree.
 //
 // What it does: enumerates the builders the tree exports, enumerates the names the spec mentions
-// outside its imports and comments, and fails on a builder that is in neither the spec nor the
-// debt list below. It is a set comparison on purpose. A per-builder case count would need an
+// in code - not in an import, a comment or a string literal, so a title cannot stand in for a
+// case - and fails on a builder that is in neither the spec nor the debt list below. It is a set comparison on purpose. A per-builder case count would need an
 // exemption for every shape that is not a row assertion, and an exemption list is how a gate stops
 // being a gate.
 const fs = require("node:fs");
 const path = require("node:path");
-const { stripComments } = require("../../scripts/lib/strip-comments");
+const { stripComments, stripCommentsAndStrings } = require("../../scripts/lib/strip-comments");
 
 const ROOT = path.join(__dirname, "../..");
 const SOURCE_ROOTS = ["apps", "packages", "scripts"];
@@ -79,14 +79,16 @@ const buildersIn = (text: string) => {
   return { consts, functions };
 };
 
-// The builder names a spec mentions, outside its imports and its comments.
+// The builder names a spec mentions in code: not in an import, not in a comment, not in a string.
 //
-// Both exclusions are load-bearing and both have a case below: a name that appears only in an
-// import is a builder the spec imported and never asserted, and a name in a comment is prose. This
-// file is comment-dense enough that the second is the likelier mistake.
+// All three exclusions are load-bearing and each has a case below. A name that appears only in an
+// import is a builder the spec imported and never asserted; a name in a comment is prose; and a
+// name inside a string is usually a test title - `describe("topShopWhere ...")` names the builder,
+// asserts nothing, and is cheaper to write than a case. A title is a string literal, so the
+// strings are blanked before the names are read.
 const namedIn = (text: string): Set<string> => {
-  const clean = stripComments(text).replace(/^[ \t]*import[\s\S]*?from\s+["'][^"']+["'];?/gm, "");
-  return new Set([...clean.matchAll(/\b(\w+Where)\b/g)].map((match) => match[1]));
+  const withoutImports = stripComments(text).replace(/^[ \t]*import[\s\S]*?from\s+["'][^"']+["'];?/gm, "");
+  return new Set([...stripCommentsAndStrings(withoutImports).matchAll(/\b(\w+Where)\b/g)].map((match) => match[1]));
 };
 
 const tree = () => {
@@ -114,6 +116,20 @@ describe("the optional-column builder registry", () => {
     expect(invisible).toEqual([]);
     // A floor, so an enumeration that read nothing cannot pass by finding nothing.
     expect(consts.size).toBeGreaterThanOrEqual(60);
+  });
+
+  it("does not count a builder named in a test title", () => {
+    // The cheapest way to claim coverage is a string: a title that names the builder and asserts
+    // nothing. It is not a case, and a gate that counted it would be reporting the shape it exists
+    // to catch - a name in the file rather than a fact about the builder.
+    const titled = namedIn('describe("topShopWhere is covered", () => { it("runs", () => {}); });');
+    expect(titled.has("topShopWhere")).toBe(false);
+
+    // And the same name in code is counted, so the exclusion cannot be "nothing is covered".
+    const used = namedIn(
+      'describe("the strip", () => { it("pins it", () => { expect(topShopWhere(["s1"]).id).toEqual({ in: ["s1"] }); }); });',
+    );
+    expect(used.has("topShopWhere")).toBe(true);
   });
 
   it("fails a builder that is neither covered nor on the debt list", () => {
