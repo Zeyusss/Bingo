@@ -3118,9 +3118,18 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
                 // A case is what this money was attributed to, and the case stream records the same
                 // attribution in the same transaction.
                 caseId: orderCase.id,
-                // This route names no provider refund, and the field is identity kept for a
-                // reconciliation that does not read it today.
-                refundKey: null,
+                // The provider's own name for the money this event records: the same value the
+                // movement above carries, so the order's log and the marker cannot disagree about
+                // which refund an attribution was.
+                //
+                // This field carries one kind of value and only one - the provider's refund id when a
+                // single refund carries this money, and null when none does or when the row cannot say
+                // which. `attributedRefundId` is null on a tie for exactly that reason: two refunds are
+                // not one identity, and the sibling writers of this event shape
+                // (`order-refund-record.ts`, `settle-pending-refund.ts`) write the same expression,
+                // `ids.length === 1 ? ids[0] : null`. A null here whatever the row named is what made
+                // the clear the one path where an amount-keyed fallback could be reintroduced.
+                refundKey: attributedRefundId,
               },
             },
             {
