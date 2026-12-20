@@ -260,6 +260,40 @@ describe("the two things the buyer can still meet at the claim", () => {
   });
 });
 
+describe("the reversal that lands between the read and the claim", () => {
+  it("refuses the confirmation and stamps nothing when the column moved under it", async () => {
+    // The gate reads the row's column ("Delivered") and accepts. Before the claim runs, a seller
+    // steps the delivery back - the reversal path guards and moves `deliveryStatus` itself
+    // (`orders.ts:5561`), and on a row whose version is null the column pin is the only thing left
+    // between that reversal and a confirmation. The store double applies the where the way the
+    // database does, so this is the claim refusing a row that really moved rather than a stub saying
+    // no. Drive: pin the step the gate accepted instead of the column, or drop the pin, and this
+    // case goes green on a row that was reversed.
+    double.setRows("orders", [order({ status: "Confirmed", deliveryStatus: "Delivered" })]);
+
+    const runTransaction = db.$transaction;
+    jest.spyOn(db, "$transaction").mockImplementation(async (fn: any) =>
+      runTransaction(async (tx: any) => {
+        (double.rows.orders[0] as any).deliveryStatus = "Shipped";
+        return fn(tx);
+      }),
+    );
+
+    const res = makeRes();
+    const next = jest.fn();
+    await confirmDeliveryReceived(
+      { params: { orderId: ORDER_ID }, user: { id: "buyer-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect((double.rows.orders[0] as any).deliveryConfirmedAt).toBeUndefined();
+    expect((double.rows.orders[0] as any).status).toBe("Confirmed");
+  });
+});
+
 // A store that answers the way the database does, which is the only way a case can see this class of
 // bug: a mocked `updateMany` returns whatever the test tells it, so a where that matches nothing
 // still "succeeds". This one is deliberately small and it implements the two semantics that matter -
