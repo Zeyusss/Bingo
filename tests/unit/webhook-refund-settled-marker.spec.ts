@@ -379,6 +379,41 @@ describe("a provider refund on an order that already carries the money", () => {
     expect(priceOf(rows.o1, 50000)).toEqual({ kind: "owed", owedMinor: 20000 });
   });
 
+  it("counts the whole refund as moved when the row already carried part of it, so the rest is not paid again", async () => {
+    // A 300.00 order that already carries 150.00 of committed money, of which 50.00 has settled, and
+    // the provider now refunds the whole 300.00. The plan raises the figure by the gap - 150.00 - and
+    // taking that gap as the money that moved leaves the marker at 200.00 against the 300.00 that left
+    // the payment. The hand payout is priced from the marker, so the 100.00 the marker never saw is
+    // offered again: a second payment of real money, on the arm where the row already carried part of
+    // the refund.
+    const { rows } = orderRows([
+      // Not a status a case owns, because this is the arm that moves the figure: the handler keeps
+      // off rows another writer closes.
+      decisionRow({
+        refundedMinor: 15000,
+        refundOwedMinor: 15000,
+        refundStatus: null,
+        refundSettledMinor: 5000,
+        refundSettledBaseMinor: 0,
+      }),
+      siblingRow(),
+    ]);
+
+    await run(partialCharge(30000, [settledRefund("re_1", 30000, "o1")]));
+
+    // The marker is the figure the hand payout is priced from, and this is the assertion that fails
+    // on the old behaviour: it read 20000 there, because the write took the allocation's added
+    // figure (15000) as the money that moved and raised 5000 by it.
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    // And the figure the event commits, which the same write carries.
+    expect(rows.o1.refundedMinor).toBe(30000);
+    // No price assertion here, deliberately. `caseHandRefundPrice` on the row this handler leaves
+    // answers `unprovable` at both heads - the write stamps the settle at the moment it runs and
+    // records no base, so it takes the no-base arm - and a fixture that recorded a base would be
+    // asserting the pricing function's arms rather than this write. Measured on three shapes
+    // (marker 0, marker 5000, base 0): all three read `unprovable` before and after the fix.
+  });
+
   it("writes nothing when the same refund is delivered again", async () => {
     // A second event carrying the same refund list is the ordinary shape of a Stripe
     // retry, and the marker is a running total: counting the same money twice would

@@ -2999,14 +2999,23 @@ export const createOrder = async (
           planned.allocations
             .map((allocation) => ({
               allocation,
-              movedMinor:
-                allocation.addedMinor > 0
-                  ? allocation.addedMinor
-                  : Math.max(
-                      0,
-                      placedByNamedRefundsMinor(allocation, refundAmountById) -
-                        Math.max(0, Math.round(Number(markerById.get(allocation.orderId) ?? 0)))
-                    ),
+              // The money that moved, from the provider's own figure for this order less what the
+              // marker already counted. One formula for both arms.
+              //
+              // This used to take `allocation.addedMinor` whenever it was above zero, and that arm
+              // under-counted by construction: `addedMinor` is the target less what the row already
+              // carried, so a row holding 150 of a 300 order that takes the provider's 300 raises the
+              // marker by 150 while 300 left the payment. The hand payout is priced from that marker
+              // (`caseHandRefundPrice`), so the 150 the marker never saw was offered again - a second
+              // payment of real money, on the arm where the row already carried part of the refund.
+              // Measured on this handler: row at 150, provider refund 300, marker ended at 150 and the
+              // price answered owed 150 over money that had already gone back. The adding arm is the
+              // one that needed the other arm's arithmetic, not an exception to it.
+              movedMinor: Math.max(
+                0,
+                placedByNamedRefundsMinor(allocation, refundAmountById) -
+                  Math.max(0, Math.round(Number(markerById.get(allocation.orderId) ?? 0)))
+              ),
             }))
             .filter((entry) => entry.movedMinor > 0);
         let toWrite = plan ? plannedWrites(plan) : [];

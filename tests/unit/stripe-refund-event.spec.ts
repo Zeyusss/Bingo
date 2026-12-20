@@ -528,12 +528,15 @@ describe("charge.refunded", () => {
     // The allocation site is the one that runs on the ordinary charge.refunded path, and its arm is the
     // one a person needs: the count is proceeding while two entries could be this refund.
     claimLog.length = 0;
-    db.orders.findMany.mockResolvedValue([{ ...order, status: "Paid", refundedMinor: 0, refundSettledMinor: 1000 }]);
+    // The marker starts where the committed figure is: a row whose marker already covers this refund
+    // has nothing left to count, and the write is filtered out before any claim is asked - so the
+    // fixture that reaches this arm is one where the money is genuinely new to the marker.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Paid", refundedMinor: 0, refundSettledMinor: 0 }]);
     db.orders.findUnique.mockResolvedValue({
       stateVersion: 1,
       refundStatus: null,
       refundedMinor: 0,
-      refundSettledMinor: 1000,
+      refundSettledMinor: 0,
       refundSettledIds: [],
       refundFailedIds: [],
       refundSettledMovements: [
