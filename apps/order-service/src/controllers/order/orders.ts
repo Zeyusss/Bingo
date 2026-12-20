@@ -122,6 +122,10 @@ import {
 } from "../../utils/refund-allocation";
 import type { RefundIssuedAnswer } from "../../utils/processRefund";
 import {
+  REFUND_PROVIDER_REFUSED_NOTE,
+  REFUND_PROVIDER_UNREAD_NOTE,
+} from "../../utils/processRefund";
+import {
   buyerRefundCopy,
   handPayoutRecordedCopy,
   type BuyerRefundState,
@@ -7125,6 +7129,10 @@ export const getRefundsNeedingAttention = async (
           // The drift stamp: money moved that this order cannot account for, so the row is here to
           // be checked at the provider rather than paid from here.
           refundUnattributedAt: true,
+          // Whether the provider answered and refused. Not read here until now, so the payload
+          // could not have carried it however the row was mapped: a refused row reached the queue
+          // with nothing saying the provider had already been asked.
+          refundProviderRefusedAt: true,
           // Whether a chargeback stands between this row and a hand payout. The
           // screen cannot answer it: a queued refund keeps its status while the
           // payment is disputed, on purpose.
@@ -7213,12 +7221,29 @@ export const getRefundsNeedingAttention = async (
           Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS &&
           Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0))) > 0 &&
           !(order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt;
-        // Money moved that this order cannot account for. Read once, because the row has to
-        // answer two questions with it: whether it may be settled from here, and what it says.
-        const needsProviderCheck = Boolean(
+        // Three facts, one field, because the row has to say one thing about all of them: nobody
+        // may send money on this row before the provider has been read. Money moved that the
+        // record cannot place (the drift stamp); the provider answered and refused; and the
+        // provider could not be read at all. Only the first was ever read here, so a refused or
+        // unread row reached the person who sends the money with no warning on it.
+        const driftUnattributed = Boolean(
           (order as { refundUnattributedAt?: unknown }).refundUnattributedAt,
         );
-        const canAct = !disputeBlock.blocked && !needsProviderCheck &&
+        const providerRefused = Boolean(
+          (order as { refundProviderRefusedAt?: unknown }).refundProviderRefusedAt,
+        );
+        // "unverified" is the state a refund nobody could read is parked in, and it is a status
+        // rather than a stamp - so it is the second arm's whole mark, and the reason this needs no
+        // new column.
+        const providerUnread = String(order.refundStatus ?? "") === "unverified";
+        const needsProviderCheck = driftUnattributed || providerRefused || providerUnread;
+        // The gate is the drift mark alone, on purpose. `canAct` decides whether a button appears,
+        // and the only control that resolves a refused row is the settle one - so gating it here
+        // would take the button away and leave the row with nothing to press, because the
+        // confirm-provider control is gated on `canAct` too. The warning goes on the row; taking
+        // the action away needs a route that reads the provider before it pays, and
+        // `settleManualOrderRefund` does that read for "unverified" rows only.
+        const canAct = !disputeBlock.blocked && !driftUnattributed &&
           (order.refundStatus === "manual" ||
             (order.refundStatus === "pending" &&
               Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS) ||
@@ -7296,7 +7321,22 @@ export const getRefundsNeedingAttention = async (
         // The words come from here, not from the screen: both case routes already refuse this mark
         // with this sentence (case-decision.ts:448, :928, :1622), and a queue that composed its own
         // would give one state two vocabularies. The same shape as handPayoutBlocked above.
-        providerCheckNote: needsProviderCheck ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : null,
+        // Both sentences when both facts hold, action first and state second. They answer different
+        // questions - what to do before sending anything, and what is wrong with the row - and on a
+        // row that is drift-marked AND provider-refused the second is the reason to look harder, so
+        // picking one would drop a warning on the row that has most to answer for. One string
+        // rather than a list: the screen prints it as the row's reason, and a list would change the
+        // payload shape for a field that has one reader.
+        providerCheckNote: [
+          providerRefused
+            ? REFUND_PROVIDER_REFUSED_NOTE
+            : providerUnread
+              ? REFUND_PROVIDER_UNREAD_NOTE
+              : null,
+          driftUnattributed ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : null,
+        ]
+          .filter(Boolean)
+          .join(" ") || null,
         // Whether this order has any history on record, which the row cannot tell from anything else
         // it carries. An order created through the app always writes order_placed, so a row with no
         // events at all did not come through the app - a seed, a hand insert or a restored dump. The
