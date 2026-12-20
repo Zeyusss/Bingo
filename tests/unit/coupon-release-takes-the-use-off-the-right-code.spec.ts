@@ -17,6 +17,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 
 import "@packages/libs/logs/structured-logger";
 import { releaseOrderRedemptions } from "../../apps/order-service/src/utils/coupon-claim";
+import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 const logger = (globalThis as any).__releaseByIdLogger;
 
@@ -68,7 +69,7 @@ const makeTx = ({ rows = [] as Row[], codes = [] as Code[] } = {}) => {
     // its own warning; this fake answers as a real one would so the case is about the code row.
     coupon_user_usage: { updateMany: jest.fn(async () => ({ count: 1 })) },
   };
-  return tx;
+  return asTransactionClient(tx);
 };
 
 const row = (over: Partial<Row> = {}): Row => ({

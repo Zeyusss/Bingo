@@ -1,4 +1,5 @@
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import type { Prisma } from "@prisma/client";
 // One document per shop, written only so that two money movements on the same shop cannot
 // both commit from the same snapshot.
 //
@@ -55,7 +56,7 @@ export const sleep = (ms: number): Promise<void> =>
  * a create that lost a duplicate key would abort the transaction server-side even though the
  * client caught it, which is how the first cut of this lock refused every repeat payout.
  */
-export const bumpWalletLock = async (tx: any, shopId: string): Promise<void> => {
+export const bumpWalletLock = async (tx: Prisma.TransactionClient, shopId: string): Promise<void> => {
   // Upsert, not update: the row may not exist yet on a shop's first movement, and a create
   // that loses to a duplicate key aborts the transaction even if the client catches it - so
   // the first movement and the millionth take the same path, and the write is the same write.

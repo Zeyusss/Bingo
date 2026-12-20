@@ -32,6 +32,7 @@ import { refundStateAllowsCancelWhere } from "@packages/utils/cancel-refusal";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "./payment-method";
 import { orderTotalMinor, sameNumberAsRead } from "./order-refund-record";
 import { giveBackCouponUse } from "./coupon-claim";
+import type { Prisma } from "@prisma/client";
 
 const logger = createLogger("order-service");
 
@@ -347,7 +348,7 @@ export type CancelClaimOptions = {
 };
 
 export const cancelOrderClaim = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   order: CancelableOrder,
   items: { productId: string; quantity: number }[],
   options: CancelClaimOptions,

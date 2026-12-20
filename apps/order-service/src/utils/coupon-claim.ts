@@ -452,7 +452,7 @@ export const releaseOrderRedemptions = async ({
   userId,
   couponCode,
 }: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   orderId: string;
   userId?: string | null;
   couponCode?: string | null;

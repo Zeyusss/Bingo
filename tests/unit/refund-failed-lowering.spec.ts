@@ -26,6 +26,7 @@ import {
   settledMarkerFor,
   settledRefundRecord,
 } from "../../apps/order-service/src/utils/order-refund-record";
+import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 const SCHEMA = {
   orders: [
@@ -440,7 +441,7 @@ describe("a rewrite computed from a stale list", () => {
 
     const staleTx = { orders: { ...tx.orders, findUnique: async () => staleRead } };
     const stale = await lowerSettledMarkerForFailedRefund({
-      tx: staleTx,
+      tx: asTransactionClient(staleTx),
       orderId: state.row.id,
       refundId: "re_a",
       amountMinor: 10_000,
@@ -494,7 +495,7 @@ describe("an append that would land with a stale figure", () => {
       },
     };
 
-    const raised = await raiseRefundedMinorToTotal({ tx: racy, orderId: state.row.id, totalMinor: 30_000 });
+    const raised = await raiseRefundedMinorToTotal({ tx: asTransactionClient(racy), orderId: state.row.id, totalMinor: 30_000 });
 
     expect(raised).toEqual({ ok: false, reason: "conflict" });
     expect(state.row.refundSettledMinor).toBe(25_000);

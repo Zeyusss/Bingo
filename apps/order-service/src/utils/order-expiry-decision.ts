@@ -625,7 +625,7 @@ const refused = (
  * Returns null when the row was recorded, or the refusal to hand back.
  */
 const recordRow = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   input: ApplyExpiryDecisionInput,
 ): Promise<ExpiryDecisionResult | null> => {
   const row = await tx.reconciliation_work_items.findUnique({
@@ -792,7 +792,7 @@ const releaseReservationBeforeCancel = async (
  * nothing twice.
  */
 const syncRefundReversalIfRecorded = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   orderId: string,
   landing: string | undefined,
 ): Promise<void> => {
@@ -822,7 +822,7 @@ const syncRefundReversalIfRecorded = async (
  * exists: a second run with the same input must find its own event, not write another.
  */
 const appendRefundSettledForLanding = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   fresh: any,
   landing: string,
   data: any,
@@ -842,7 +842,7 @@ const appendRefundSettledForLanding = async (
 };
 
 const decideInTransaction = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   input: ApplyExpiryDecisionInput,
 ): Promise<ExpiryDecisionResult> => {
   const fresh = await readOrder(tx, input.orderId);
@@ -906,7 +906,7 @@ const decideInTransaction = async (
  * too, which is what makes the retry idempotent instead of answering "the order moved".
  */
 const recordCompletion = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   input: ApplyExpiryDecisionInput,
 ): Promise<ExpiryDecisionResult> => {
   const fresh = await readOrder(tx, input.orderId);
@@ -952,7 +952,7 @@ const HOLD_REDUE_MS = 24 * 60 * 60 * 1000;
  * and the decision stay unset - a hold is a look, not an answer - and `createdAt` keeps the row's
  * age.
  */
-const holdRow = async (tx: any, input: ApplyExpiryDecisionInput): Promise<ExpiryDecisionResult> => {
+const holdRow = async (tx: Prisma.TransactionClient, input: ApplyExpiryDecisionInput): Promise<ExpiryDecisionResult> => {
   const held = await tx.reconciliation_work_items.updateMany({
     where: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId, AND: [unset("decidedAt")] },
     data: {

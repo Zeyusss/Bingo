@@ -5535,7 +5535,7 @@ export const reverseDeliveryStep = async (
     // common document the two commit independently and the seller is paid money this reversal
     // took out of the balance. Taken first inside the transaction, so a payout that bumps after
     // us conflicts with us rather than committing beside us.
-    const claimed = await runWithWriteConflictRetry(async () => prisma.$transaction(async (tx: any) => {
+    const claimed = await runWithWriteConflictRetry(async () => prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await bumpWalletLock(tx, String(order.shopId));
       const claim = await recordOrderEvent(
         tx,

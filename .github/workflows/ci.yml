@@ -524,6 +524,22 @@ jobs:
       - name: Money-screen refusals are written through the copy module
         run: node scripts/check-money-refusal-surface.js
 
+      # Two arms, because the defect has two shapes. A transaction callback's parameter annotated `any`
+      # switches the check off inside it; a helper's parameter annotated `any` does the same one level
+      # down, and the callbacks were typed before the helpers were. A census covering only the
+      # callbacks reports a clean surface it has not read. A transaction callback's parameter is annotated `Prisma.TransactionClient` until #2338 typed
+      # fifteen of them in the order service, and that change was pinned by nothing: loosening one
+      # back to `any` left the build, every gate and every spec green, because an `any` parameter is
+      # the absence of a type error rather than one. The spec beside the change pins the decision's
+      # union, not the annotation. This is the pin: every `$transaction` callback under apps/ and
+      # packages/ carries a TransactionClient annotation or none at all, the walk masks comments and
+      # strings before it reads structure, and the skips it takes (the array-batch form, a callback
+      # passed by reference, an argument list it could not read) are counted and printed rather than
+      # dropped. The one blind spot is stated in the script's header: it reads annotations, not
+      # types, so a callback on a receiver that is itself `any` passes with no annotation.
+      - name: A transaction handle is typed, not any
+        run: node scripts/check-transaction-callback-annotations.js
+
       # The currency is decided in one module: formatEgp and formatEgpCompact end their string with
       # it, so `${formatEgp(total)} EGP` prints it twice and `formatEgp(total) + " LE"` prints two
       # currencies on one amount. Neither throws and no case fails, which is why the surface is

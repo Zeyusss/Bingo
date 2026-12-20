@@ -15,6 +15,7 @@
  * The key is derived, never generated. Two writers that mean the same use have to compute
  * the same string, or the column only records that somebody wrote a row.
  */
+import type { Prisma } from "@prisma/client";
 export const redemptionDedupeKey = (input: {
   couponId: string;
   userId: string;
@@ -42,7 +43,7 @@ export const redemptionDedupeKey = (input: {
  * allowance were already moved for this use, and the caller must take neither again.
  */
 export const redemptionAlreadyRecorded = async (input: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   couponId: string;
   userId: string;
   dedupeKey: string;

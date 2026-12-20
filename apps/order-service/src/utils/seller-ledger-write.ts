@@ -48,6 +48,7 @@ import {
   type PlannedEntry,
 } from "@packages/utils/seller-ledger";
 import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "./seller-ledger-malformed";
+import type { Prisma } from "@prisma/client";
 
 /**
  * The columns the planner reads. `orderMoneyOf` answers null for a card order
@@ -1048,7 +1049,7 @@ export const syncSellerLedgerForOrder = async (
  */
 export const syncSellerLedgerInTransaction = async (
   orderId: string,
-  tx: any,
+  tx: Prisma.TransactionClient,
   options: { refundEventId?: string; refundSettled?: boolean; refundSettledFromMarker?: boolean } = {},
 ): Promise<SyncResult> => syncSellerLedgerForOrder(orderId, { ...options, barrier: true }, tx);
 

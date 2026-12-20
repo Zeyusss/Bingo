@@ -1,4 +1,4 @@
-import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+import { asTransactionHandle, asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 // The event key names a fact at a position, not a transition from a state.
 //
@@ -39,7 +39,7 @@ const liveTx = (row: any) => {
     if (live) live.stateVersion = next;
     return { value: { stateVersion: next }, ok: 1 };
   };
-  const tx = asTransactionHandle({
+  const tx = asTransactionClient(asTransactionHandle({
     // The cancel claim asks the order's decided cases and the ledger whether one still stands
     // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
     order_cases: { aggregateRaw: jest.fn(async () => []), findMany: async () => [] },
@@ -73,7 +73,7 @@ const liveTx = (row: any) => {
     coupon_redemptions: { findMany: async () => [], deleteMany: async () => ({ count: 1 }) },
     coupon_user_usage: { updateMany: async () => ({ count: 1 }) },
     discount_codes: { updateMany: async () => ({ count: 1 }) },
-  });
+  }));
   return { tx, events, row };
 };
 

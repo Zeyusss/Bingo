@@ -15,6 +15,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import { recordRefundedMinor, releaseRefundedMinor, reservationDelta } from "../../apps/order-service/src/utils/order-refund-record";
+import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 const row = (extra: Record<string, unknown> = {}) => ({
   refundedMinor: 0,
@@ -32,7 +33,7 @@ const txOf = (stored: Record<string, unknown>) => {
   const written: any[] = [];
   return {
     written,
-    tx: {
+    tx: asTransactionClient({
       orders: {
         findUnique: async () => stored,
         updateMany: async (args: any) => {
@@ -40,7 +41,7 @@ const txOf = (stored: Record<string, unknown>) => {
           return { count: 1 };
         },
       },
-    },
+    }),
   };
 };
 

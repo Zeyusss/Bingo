@@ -10,7 +10,7 @@
 import { caseStanding } from "../../apps/order-service/src/utils/case-rules";
 import { drainRefundObligation } from "../../apps/order-service/src/utils/refund-obligations";
 
-import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+import { asTransactionHandle, asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 type Row = Record<string, any>;
 
@@ -51,7 +51,7 @@ it("closes only the order no case holds, and leaves the obligation for the other
   const caseRows: Record<string, boolean> = { o1: true, o2: true };
   const closed: string[] = [];
 
-  const tx = asTransactionHandle({
+  const tx = asTransactionClient(asTransactionHandle({
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
@@ -98,9 +98,9 @@ it("closes only the order no case holds, and leaves the obligation for the other
         return { count: 1 };
       }),
     },
-  });
+  }));
 
-  const first = await drainRefundObligation(tx, { orderId: "o1", caseId: "case-1", outcome: "no_refund" });
+  const first = await drainRefundObligation(tx, { orderId: "o1", caseId: "case-1" });
 
   // The order no case holds is closed and queued; the deciding order and the one
   // case-2 owns are not.
@@ -128,7 +128,7 @@ it("closes only the order no case holds, and leaves the obligation for the other
   // row was still held when this decision arrived: had the first drain settled it,
   // this decision would have found a finished row and o2's session would have been
   // left with a held order nothing recorded.
-  const second = await drainRefundObligation(tx, { orderId: "o2", caseId: "case-2", outcome: "no_refund" });
+  const second = await drainRefundObligation(tx, { orderId: "o2", caseId: "case-2" });
 
   expect(closed).toEqual(["o3"]);
   expect(second.outcome).toBe("nothing_owed");
@@ -146,7 +146,7 @@ it("closes an order whose only case was closed without a decision (row 726)", as
     { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
   ];
   const closed: string[] = [];
-  const tx = asTransactionHandle({
+  const tx = asTransactionClient(asTransactionHandle({
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
@@ -184,7 +184,7 @@ it("closes an order whose only case was closed without a decision (row 726)", as
       findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
-  });
+  }));
   await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
 
   // The order is closed *and queued for its refund*. The id alone would be satisfied by the
@@ -210,7 +210,7 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
     { id: "o1", sessionId: "sess-1", status: "pending_payment", openCaseId: null },
   ];
   const closed: string[] = [];
-  const tx = asTransactionHandle({
+  const tx = asTransactionClient(asTransactionHandle({
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
@@ -247,7 +247,7 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
       findUnique: jest.fn(async () => ({ id: "ob-1", sessionId: "sess-1", status: "held", drainOutcome: null })),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
-  });
+  }));
 
   const result = await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-8" });
 
@@ -311,7 +311,7 @@ it("holds a session whose only case is in a status nobody has classified (row 72
   ];
   const closed: string[] = [];
   const stamps: any[] = [];
-  const tx = asTransactionHandle({
+  const tx = asTransactionClient(asTransactionHandle({
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
@@ -352,7 +352,7 @@ it("holds a session whose only case is in a status nobody has classified (row 72
         return { count: 1 };
       }),
     },
-  });
+  }));
 
   const result = await drainRefundObligation(tx as any, { orderId: "o0", caseId: "case-9" });
 

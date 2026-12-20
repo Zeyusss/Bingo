@@ -25,6 +25,7 @@ jest.mock("@packages/libs/prisma", () => {
 import { netRevenueOf } from "@packages/utils/order-status";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { committedRefundDelta, recordRefundedMinor } from "../../apps/order-service/src/utils/order-refund-record";
+import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 const TOTAL_MINOR = 100_000;
 
@@ -65,7 +66,7 @@ const txWith = (row: Record<string, any>) => {
       }),
     },
   };
-  return { state, tx };
+  return { state, tx: asTransactionClient(tx) };
 };
 
 const decidedRow = (over: Record<string, any> = {}) => ({

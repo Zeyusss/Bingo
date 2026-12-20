@@ -469,7 +469,7 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
  * request, and linking it to the newest request was only ever a convenience.
  */
 const handCaseBackAfterAnswer = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   input: { orderId: string; shopId: string; sellerId: string; answer: string; now: Date },
 ) => {
   // One bounded read, in the transaction this decision is made in: both id columns matched in
@@ -2893,7 +2893,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         settledBaseMinor = Math.max(0, Math.round(Number((fresh as any)?.refundSettledMinor ?? 0)));
         return null;
       },
-      write: async (tx: any, refundedTotal: number) => {
+      write: async (tx: Prisma.TransactionClient, refundedTotal: number) => {
         const event = await tx.case_events.create({
           data: {
             caseId: orderCase.id,

@@ -32,6 +32,7 @@
 import { caseStanding, noCaseHoldsTheMoney } from "./case-rules";
 import { REFUND_DECIDED_STATES } from "./reconciliation-money";
 import { recordOrderEventIn } from "./order-events";
+import type { Prisma } from "@prisma/client";
 
 // Row 1133. "unrecognised_status" is not a drain and not a hold: the obligation records a
 // status nobody has classified, so nothing may be read from it. It is separate from "held"
@@ -357,7 +358,7 @@ export const drainRefundObligationBySession = async (
 };
 
 export const drainRefundObligation = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   input: {
     orderId: string;
     caseId: string;
