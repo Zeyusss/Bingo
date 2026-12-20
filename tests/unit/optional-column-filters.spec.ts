@@ -1253,18 +1253,18 @@ describe("the seller-ledger repair selections, on the rows they turn on", () => 
         ORDER("remitted-old", { cashRemittedAt: remitted }),
         ORDER("remitted-just-now", { cashRemittedAt: remitted, updatedAt: new Date(NOW.getTime() - 5 * 60 * 1000) }),
         ORDER("never-remitted"),
+        // A stored null is not a remittance: `isSet: true` alone would match this row and credit
+        // the seller for money nobody recorded as collected.
+        ORDER("cleared-remittance", { cashRemittedAt: null }),
         ORDER("deleted", { cashRemittedAt: remitted, isDeleted: true }),
       ],
     });
 
     // The settle window is the point: an order touched inside it may be sitting between the
     // writer's two writes, and a sweep that arrives there reports a repair it did not make.
-    //
-    // A row whose cashRemittedAt is an explicit null is deliberately not in this fixture: the
-    // clause asks `{ isSet: true }` alone, which on Mongo matches a stored null too, so such a row
-    // would be credited as a remitted earning. No writer stores null there today, so nothing is
-    // selected that should not be - but a case asserting the population would have to assert that
-    // shape, and a case written to match it is worse than no case. It is a finding, not a fixture.
+    // The row whose remittance was stored as an explicit null is in the fixture and out of the
+    // population: `{ isSet: true }` alone would match it, which is the shape that credits a seller
+    // for money nobody recorded as collected.
     expect(await idsWhere(db, sellerLedgerCashEarningWhere(NOW))).toEqual(["remitted-old"]);
   });
 

@@ -123,7 +123,10 @@ export const cardEarningWindowStart = (
  */
 export const sellerLedgerCashEarningWhere = (now: Date = new Date()) => ({
   isDeleted: false,
-  cashRemittedAt: { isSet: true },
+  // Both halves, because `isSet` alone matches a stored null on this client: a row whose
+  // remittance was cleared rather than written is not money the seller was paid, and the two
+  // clauses below in this file already write it this way.
+  cashRemittedAt: { isSet: true, not: null },
   updatedAt: { lte: repairSettleCutoff(now) },
 });
 
