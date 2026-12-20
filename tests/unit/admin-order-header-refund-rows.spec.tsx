@@ -52,6 +52,12 @@ const order = (extra: any = {}) => ({
   createdAt: "2026-12-11T10:00:00Z",
   items: [],
   ...extra,
+  // The headline the detail payload carries and the status row prints, derived from the fixture's
+  // own refund state the way the payload derives it from the order: a refunded order's headline is
+  // the refund word, because a refund never moves the status column the row used to print.
+  orderHeadline: extra.orderHeadline ?? {
+    label: extra.refundStatus ? refundLabelFor(extra.refundStatus as any) : "Paid",
+  },
 });
 
 // The page reads the order, then the case for it. The case read answers 404 here: this
@@ -85,10 +91,16 @@ it("prints the order's status under a label that is not a payment claim", async 
   // not move it, so a refunded order said Paid under a payment label while its Refund row said the
   // money went back. The label now names the field it reads, and that field is the fold - the row
   // prints `state.status`, so it cannot disagree with the admin list about the same order. The
-  // money is the Refund row's job.
+  // money is the Refund row's job. Since the vocabulary cut the row prints the headline's label
+// rather than the raw status, so a refunded order reads its refund word here too.
   await renderHeader(order({ refundStatus: "refunded", refundedMinor: 8000 }));
   expect(screen.getByText("Order status:")).toBeTruthy();
-  expect(screen.getByText("Paid")).toBeTruthy();
+  // The row printed the fold's raw status when this case was written, and a refund never moves
+  // that status: it said Paid here while the Refund row said the money went back. The row now
+  // prints the headline's label, which is the refund word for this order - the same word the
+  // dashboard badge and the buyer's pages print. Asserted as that word rather than as "not Paid",
+  // because refusing the old value would pass on any other value that turned up.
+  expect(screen.getByText("Order status:").parentElement?.textContent ?? "").toContain("Refund issued");
   expect(screen.queryByText("Payment Status:")).toBeNull();
 });
 

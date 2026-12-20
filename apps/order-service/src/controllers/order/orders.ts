@@ -4979,9 +4979,14 @@ export const getOrderDetails = async (
         // which one the screen is looking at.
         state,
         stateKnown: Boolean(state),
-        ...(audience === "buyer"
-          ? { orderSupport, orderHeadline: readHeadlineForOrder(order, state, refundCase, Boolean(refundLedgerRow), { cancelledBy, cancelledRefunded, cancelledCause }) }
-          : {}),
+        // Every audience, not only the buyer: the label is the word the other screens print for
+        // this order - the buyer's list, the buyer's page, the seller's dashboard badge and the
+        // admin dashboard's recent orders - and the admin's own page printed the stored column
+        // instead, so one order could read two ways two files apart. The admin page cannot derive
+        // this word from `state`: the label carries the refund and delivery vocabulary, which the
+        // raw fold status does not.
+        orderHeadline: readHeadlineForOrder(order, state, refundCase, Boolean(refundLedgerRow), { cancelledBy, cancelledRefunded, cancelledCause }),
+        ...(audience === "buyer" ? { orderSupport } : {}),
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field
         // stays out of the other two audiences' payloads rather than widening them.
