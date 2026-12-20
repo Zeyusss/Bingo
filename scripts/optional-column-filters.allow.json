@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "file": "apps/order-service/src/controllers/order/reconciliation.ts",
+      "field": "needsReconciliationAt",
+      "fnHash": "4d3411e048adbbfe",
+      "reason": "The loss claim's compare-and-set, where the same transaction writes every column of the row above this clause, so needsReconciliationAt is present on that row - possibly as an explicit null - and matching an explicit null is the intent. It would be wrong if a row could reach this claim without the close having written that column: the claim would then match nothing and the loss would go unrecorded. Reviewing that means reading the close's write, not this line."
+    }
+  ]
+}
