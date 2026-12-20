@@ -3,8 +3,17 @@
 // ("Clothing & Fashion"). Anything that filters by category has to speak both,
 // or a category filter silently matches nothing.
 //
-// This is the single list. The API used to keep its own copy in the search
-// filters handler and the UIs kept a third.
+// This is the single list. The API used to keep its own copy in the search filters handler, the UIs
+// kept a third, and the shops filter kept a fourth until it was pointed here - each of them agreeing
+// with this one on the day it was written, which is the condition that lets two lists drift without
+// anyone noticing.
+//
+// `shops-filter-category-list.spec.tsx` is what holds that, and this is the whole of what it pins: it
+// fails if either deleted path comes back, and it counts the labels a second copy would have to
+// repeat - `label: "<text>"`, double quotes, in a `.ts` or `.tsx` file under `apps/` or `packages/`.
+// It does not see a single-quoted label, a bare array of strings with no `label:` keys, a `.js` file,
+// or anything under `scripts/`. Naming those edges here rather than leaving them to be discovered is
+// the difference between a sentence that describes an instrument and one that overclaims for it.
 
 export type CategoryOption = { value: string; label: string };
 

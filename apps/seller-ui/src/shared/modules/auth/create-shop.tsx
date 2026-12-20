@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { shopCategories } from 'apps/seller-ui/src/utils/categories';
+import { CATEGORY_OPTIONS } from "@packages/libs/validation/categories";
 import axios, { AxiosError } from 'axios';
 import { withCsrfRetry } from '@packages/libs/auth/csrf-client';
 import React from 'react';
@@ -176,11 +176,11 @@ const CreateShop = ({
               <Select
                 {...field}
                 isMulti
-                options={shopCategories}
+                options={CATEGORY_OPTIONS}
                 classNamePrefix="react-select"
                 placeholder="Select one or more categories"
                 onChange={(selected) => field.onChange(selected.map((opt:any) => opt.value))}
-                value={shopCategories.filter(opt => field.value?.includes(opt.value))}
+                value={CATEGORY_OPTIONS.filter(opt => field.value?.includes(opt.value))}
                 styles={{
                   control: (base, state) => ({
                     ...base,

@@ -1,5 +1,6 @@
 "use client";
 
+import type { CategoryOption } from "@packages/libs/validation/categories";
 import React, { useEffect, useRef } from 'react';
 import { X, Search, MapPin, Star } from 'lucide-react';
 import { useEscapeToClose } from '../../../hooks/useEscapeToClose';
@@ -14,7 +15,7 @@ interface ShopFilterSidebarProps {
   toggleCategory: (category: string) => void;
   selectedCountries: string[];
   toggleCountry: (country: string) => void;
-  categories: any[];
+  categories: CategoryOption[];
   countries: string[];
   minRating: number;
   setMinRating: (value: number) => void;

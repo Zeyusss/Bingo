@@ -1,6 +1,6 @@
 "use client";
 
-import { categories } from "apps/user-ui/src/configs/categories";
+import { CATEGORY_OPTIONS } from "@packages/libs/validation/categories";
 import ShopCard from "apps/user-ui/src/shared/components/cards/shop-card";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import Link from "next/link";
@@ -172,7 +172,7 @@ const PageContent = () => {
             toggleCategory={toggleCategory}
             selectedCountries={selectedCountries}
             toggleCountry={toggleCountry}
-            categories={categories}
+            categories={CATEGORY_OPTIONS}
             countries={countries}
             minRating={minRating}
             setMinRating={setMinRating}
