@@ -372,6 +372,22 @@ describe("the settled refund figure", () => {
     expect(result.findings[0]).toMatchObject({ kind: "refundSettledMinor", column: "40000", derived: "15000" });
   });
 
+  it("tells a pending refund the marker never counted from money the log never recorded", async () => {
+    // The distinction this change has to leave behind, in one place. Left: the row a decision on a
+    // provider refund leaves - the provider accepted it and has not paid it out, so no settled
+    // marker and no `refund_settled` event, and nothing for the replay to report. Right: a marker
+    // that says money settled over a log that never named it, which is a real gap and still reports.
+    // Without the left arm, every pending decision reads as a log-silent row forever.
+    const pending = await findProjectionDrift(db([row({ stateVersion: 3 })], PAID_AND_SHIPPED));
+    expect(pending.findings).toHaveLength(0);
+
+    const neverLogged = await findProjectionDrift(
+      db([row({ refundSettledMinor: 25000, stateVersion: 3 })], PAID_AND_SHIPPED),
+    );
+    expect(neverLogged.findings).toHaveLength(1);
+    expect(neverLogged.findings[0]).toMatchObject({ orderId: ORDER, kind: "log-silent", column: "25000" });
+  });
+
   it("reports a row whose column was never written and whose log named the money", async () => {
     // The shape this check exists for: the log says money went back and the column says
     // nothing. Nothing pinned it, so a guard on the null column would have left every case

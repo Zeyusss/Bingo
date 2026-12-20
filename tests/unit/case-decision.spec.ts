@@ -207,7 +207,8 @@ const { resolveProvider } = require("../../apps/order-service/src/utils/payment-
 const { completeOrders } = require("../../apps/order-service/src/controllers/order/shared");
 const {
   decideCase,
-  moneyMovedByRefundStatus,
+  moneySettledByStatus,
+  refundCommittedByStatus,
   setFundsFrozen,
   settleManualRefund,
 } = require("../../apps/order-service/src/utils/case-decision");
@@ -490,7 +491,8 @@ describe("a provider that could not be read leaves the decision unpayable by han
     // hand payout is exactly what must not happen on a row in that state. It refuses an
     // unverified case with its own sentence, so the state is the guard rather than a note.
     expect(result).toMatchObject({ ok: true, refundStatus: "unverified" });
-    expect(moneyMovedByRefundStatus("unverified")).toBe(false);
+    expect(refundCommittedByStatus("unverified")).toBe(false);
+    expect(moneySettledByStatus("unverified")).toBe(false);
     expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
       where: expect.objectContaining({ id: "case-1" }),
       data: expect.objectContaining({
@@ -499,6 +501,39 @@ describe("a provider that could not be read leaves the decision unpayable by han
       }),
     });
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("leaves the settled marker where it was when the provider accepted the refund but has not paid it out", async () => {
+    // The provider's own "pending": it has taken the refund and has not sent the money. The order
+    // is owed it, so the committed figure rises and the ledger row is written - but the settled
+    // marker is the figure every hand payout is priced against, and counting unconfirmed money
+    // there prices a payout as covered for money the buyer never received. The replay reads that
+    // marker against the log, and no lane appends a `refund_settled` event on this arm, so the two
+    // agree now instead of the log being reported as silent for every pending decision.
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: stripeWebhookOrderPaymentMethod(),
+      paymentIntentId: "pi_case_pending",
+    });
+    mockStripeRefundList.mockResolvedValueOnce({ data: [] });
+    mockStripeRefundCreate.mockResolvedValueOnce({ id: "re_pending_fixture", status: "pending" });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true, refundStatus: "pending" });
+    const orderWrites = prisma.__tx.orders.updateMany.mock.calls.map(([args]: any[]) => args);
+    const raised = orderWrites.find((args: any) => args?.data && "refundedMinor" in args.data);
+    // The committed figure moves: the order is owed this money, and the cap reads it.
+    expect(raised).toBeDefined();
+    // The marker does not. This is the assertion that fails on the old behaviour, where the marker
+    // rode the same flag the cap does.
+    expect(raised.data.refundSettledMinor).toBeUndefined();
+    // And the ledger row is still written: the refund exists and the platform owes it, which is
+    // the question the ledger asks - unchanged by this cut.
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
   });
 
   it("tells the buyer nothing was confirmed, not that the refund is on its way", async () => {
@@ -1018,21 +1053,39 @@ describe("cash writes no ledger row until an admin settles it", () => {
   });
 });
 
-// Row 1133. Three sites in the decision ask "did this money move" and read the answer from
-// here. The values that mean it are named, so a value added to the vocabulary later is not
-// recorded as a payout on the strength of not being "manual_pending".
-describe("which refund statuses mean money moved", () => {
-  it("names the ones that moved and reads every other value as not moved", () => {
-    expect(moneyMovedByRefundStatus("manual_settled")).toBe(true);
-    expect(moneyMovedByRefundStatus("refunded")).toBe(true);
-    // Inherited from the existing design: a provider refund that has not settled is read
-    // as paid back, and this row did not decide that.
-    expect(moneyMovedByRefundStatus("pending")).toBe(true);
-    expect(moneyMovedByRefundStatus("manual_pending")).toBe(false);
-    expect(moneyMovedByRefundStatus("failed")).toBe(false);
-    expect(moneyMovedByRefundStatus("part_settled")).toBe(false);
-    expect(moneyMovedByRefundStatus(null)).toBe(false);
-    expect(moneyMovedByRefundStatus(undefined)).toBe(false);
+// Row 1133, split on 20 Dec. One predicate was answering three questions at once - the ledger
+// row, the cap inside `recordRefundedMinor`, and the settled marker - and `pending` is on the
+// right side of the first two and the wrong side of the third. Each question is named now, and
+// the two are asserted apart: a single flipped assertion would have left the ledger and the cap
+// covered by nothing.
+describe("which refund statuses mean the refund is committed and owed", () => {
+  it("names them, and reads every other value as not committed", () => {
+    expect(refundCommittedByStatus("manual_settled")).toBe(true);
+    expect(refundCommittedByStatus("refunded")).toBe(true);
+    // The provider has accepted the refund and has not paid it out. The order is owed it, which
+    // is what the cap and the ledger ask - so this one stays true.
+    expect(refundCommittedByStatus("pending")).toBe(true);
+    expect(refundCommittedByStatus("manual_pending")).toBe(false);
+    expect(refundCommittedByStatus("failed")).toBe(false);
+    expect(refundCommittedByStatus("part_settled")).toBe(false);
+    expect(refundCommittedByStatus(null)).toBe(false);
+    expect(refundCommittedByStatus(undefined)).toBe(false);
+  });
+});
+
+describe("which refund statuses mean the money has settled", () => {
+  it("excludes pending, because the provider has not paid it out", () => {
+    expect(moneySettledByStatus("manual_settled")).toBe(true);
+    expect(moneySettledByStatus("refunded")).toBe(true);
+    // The change: a pending refund raises nothing. The marker is the figure every hand payout is
+    // priced against, and no lane appends a `refund_settled` event for this arm, so a marker
+    // counting it says the money left on the row whose own sentence says it cannot be confirmed.
+    expect(moneySettledByStatus("pending")).toBe(false);
+    expect(moneySettledByStatus("manual_pending")).toBe(false);
+    expect(moneySettledByStatus("unverified")).toBe(false);
+    expect(moneySettledByStatus("failed")).toBe(false);
+    expect(moneySettledByStatus(null)).toBe(false);
+    expect(moneySettledByStatus(undefined)).toBe(false);
   });
 });
 

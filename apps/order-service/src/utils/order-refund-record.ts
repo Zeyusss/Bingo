@@ -885,6 +885,16 @@ export const recordRefundedMinor = async (input: {
    */
   moneyMoved?: boolean;
   /**
+   * Whether the money actually left, when that is a different question from `moneyMoved`.
+   *
+   * `moneyMoved` answers what the cap needs: the refund exists and the order is owed it, which is
+   * true of a provider refund the provider has accepted and not paid out. The settled marker is
+   * the figure every hand payout is priced against, so it answers a narrower question - the money
+   * left - and a caller that can tell the two apart says so here. Absent, it follows `moneyMoved`,
+   * which is what every other caller means by it.
+   */
+  moneySettled?: boolean;
+  /**
    * The provider refund this record counts, when the caller holds one. The case decision passes
    * the provider's own handle for the refund it just asked for; a manual clear and a cash
    * reservation have no provider refund behind them and pass nothing, because naming one would
@@ -1021,7 +1031,7 @@ export const recordRefundedMinor = async (input: {
       // The settled marker rides this same guarded write, under this same condition: a
       // refund that moved and a refund that was only committed differ by this field and
       // by nothing else, so writing them apart is how they drift.
-      ...(input.moneyMoved
+      ...((input.moneySettled ?? input.moneyMoved)
         ? settledMarkerFor({
             currentMarker: fresh?.refundSettledMinor ?? null,
             statusBefore: fresh?.refundStatus ?? null,
